@@ -8,6 +8,12 @@ extends RefCounted
 ## 3. 面が水を押す向きに動いていれば圧力抵抗
 ## 4. 面に沿った流れには ITTC-1957 の摩擦抵抗係数で粘性抵抗
 ## 船体の形がそのまま力の分布になるので、形を変えれば浮き方・揺れ方も変わる。
+##
+## 水平面の操縦運動 (前進・横流れ・回頭) による力は ShipManeuvering (MMG) と
+## HullResistance (直進抵抗) が受け持つ。三角形ごとの抗力では船体の揚力 (横流れで生じる
+## 横力と Munk モーメント) が出ず、前進では船首を板とみなした抗力で抵抗が実物の
+## 10倍近くになるため、ここでは水平の速度と回頭角速度を除いた相対速度で抗力を計算する
+## (二重に数えないため)。上下揺れ・横揺れ・縦揺れの減衰と波による力はここで計算する。
 
 const GRAVITY := 9.81
 const WATER_VISCOSITY := 1.19e-6  # 動粘性係数 [m²/s] (15℃の海水)
@@ -28,6 +34,8 @@ var last_buoyancy := Vector3.ZERO
 var last_drag := Vector3.ZERO
 var last_submerged_area := 0.0
 var last_wetted_ratio := 0.0
+var last_force := Vector3.ZERO   ## 重心にかかる合力 (世界座標)
+var last_torque := Vector3.ZERO  ## 重心まわりのモーメント (世界座標)
 var _total_area := 0.0
 
 
@@ -38,13 +46,15 @@ func set_mesh_triangles(tris: PackedVector3Array) -> void:
 		_total_area += 0.5 * (_verts[i + 1] - _verts[i]).cross(_verts[i + 2] - _verts[i]).length()
 
 
-## 1ステップ分の力を body に加える
-func apply(body: RigidBody3D, ocean: Ocean) -> void:
+## 1ステップ分の力を計算して last_force / last_torque に入れる (加えるのは呼び出し側)。
+## sway_velocity: 抗力から除く水平速度 (世界座標), yaw_rate: 除く回頭角速度 (鉛直軸まわり)
+func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw_rate := 0.0) -> void:
 	var rho := ocean.water_density
 	var xf := body.global_transform
 	var com := body.global_transform * body.center_of_mass
 	var v_lin := body.linear_velocity
 	var w := body.angular_velocity
+	var yaw := Vector3(0.0, yaw_rate, 0.0)
 
 	var speed := v_lin.length()
 	var re := maxf(speed * length / WATER_VISCOSITY, 1.0e4)
@@ -94,7 +104,7 @@ func apply(body: RigidBody3D, ocean: Ocean) -> void:
 
 			# 面の速度 (水の粒子の速度との相対)
 			var r := centroid - com
-			var v := v_lin + w.cross(r) - ocean.water_velocity_at(centroid)
+			var v := v_lin + w.cross(r) - ocean.water_velocity_at(centroid) - sway_velocity - yaw.cross(r)
 			var vn := v.dot(n)
 			var f_d := -rho * radiation_damping * area * vn * n
 			if vn > 0.0:
@@ -102,15 +112,25 @@ func apply(body: RigidBody3D, ocean: Ocean) -> void:
 			var vt := v - vn * n
 			f_d += -0.5 * rho * cf * area * vt.length() * vt
 
+			# 静水圧は深さとともに直線的に増えるので、圧力の中心は図心より深い所にある。
+			# ∫p·x dA = A/12·[Σp·Σx + Σp_i·x_i] から圧力中心を求める (図心で近似すると
+			# 三角形の分け方次第で左右がわずかに食い違い、静水中で船が回り出す)。
+			var d0 := maxf(-hs[0], 0.0)
+			var d1 := maxf(-hs[j], 0.0)
+			var d2 := maxf(-hs[j + 1], 0.0)
+			var dsum := d0 + d1 + d2
+			var r_cp := r
+			if dsum > 1.0e-9:
+				r_cp = (dsum * (p0 + p1 + p2) + d0 * p0 + d1 * p1 + d2 * p2) / (4.0 * dsum) - com
 			var f := f_b + f_d
 			total_force += f
-			total_torque += r.cross(f)
+			total_torque += r_cp.cross(f_b) + r.cross(f_d)
 			buoy += f_b
 			drag += f_d
 			wet_area += area
 
-	body.apply_central_force(total_force)
-	body.apply_torque(total_torque)
+	last_force = total_force
+	last_torque = total_torque
 	last_buoyancy = buoy
 	last_drag = drag
 	last_submerged_area = wet_area

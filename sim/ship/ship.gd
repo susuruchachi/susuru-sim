@@ -13,11 +13,13 @@ extends RigidBody3D
 ## 重心の高さ (船体原点から) [m]
 @export var center_of_mass_y := -0.7
 
-## スクリューの最大推力 [N] と位置 (ローカル)
+## スクリュー: 係留時の最大推力 [N] (ボラードプル) と直径 [m]
 @export var max_thrust := 60000.0
 @export var propeller_diameter := 1.0
-## 舵の面積 [m²] と最大舵角 [度]
-@export var rudder_area := 1.4
+## 舵の面積 [m²]、高さ (スパン) [m]、最大舵角 [度]
+## 面積は小型作業船・漁船の目安 (L·d の 1/24〜1/38。ここでは約 1/26)
+@export var rudder_area := 0.55
+@export var rudder_span := 1.0
 @export var max_rudder_deg := 35.0
 
 var ocean: Ocean
@@ -32,12 +34,21 @@ var rudder := 0.0     # -1 〜 1 (正 = 右へ曲がる)
 ## 舵取機の速さ [度/秒]
 @export var steering_gear_deg_s := 20.0
 var hydro := HullHydrodynamics.new()
+## 水平面の操縦運動 (MMG)。_ready で船体の寸法から係数を推定する。
+var maneuver: ShipManeuvering
 var hull_tris: PackedVector3Array
+## プロペラの最大回転 [回/秒] (max_thrust から決まる)
+var max_rps := 0.0
 
 var _visual: Node3D
 var _prop_pos: Vector3
 var _rudder_pos: Vector3
 var _last_thrust := 0.0
+var _rps := 0.0
+var _u := 0.0
+var _v := 0.0
+var _r := 0.0
+var dbg := Vector4()
 
 
 func _init() -> void:
@@ -62,6 +73,10 @@ func _ready() -> void:
 	var B := hull_beam
 	var H := hull_depth + hull_freeboard
 	inertia = Vector3(m * (B * B + H * H) / 12.0 * 0.8, m * (L * L + B * B) / 12.0 * 0.7, m * (L * L + H * H) / 12.0 * 0.7)
+	# Godot の既定の減衰 (速度に比例する空気抵抗のようなもの) は使わない。
+	# COMBINE のままだとプロジェクト既定の 0.1 が足されてしまう。
+	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
 	angular_damp = 0.0
 	can_sleep = false
@@ -78,8 +93,39 @@ func _ready() -> void:
 
 	set_visual(_make_default_visual())
 
-	_prop_pos = Vector3(0.0, -hull_depth * 0.6, hull_length * 0.5 - 0.3)
-	_rudder_pos = Vector3(0.0, -hull_depth * 0.6, hull_length * 0.5 + 0.2)
+	var prop_y := -hull_depth * 0.64
+	_prop_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.3)
+	_rudder_pos = Vector3(0.0, prop_y, hull_length * 0.5 + 0.2)
+	_setup_maneuvering(disp[0])
+
+
+## 船体の寸法・排水量から MMG の係数を推定する (小型船の推定式)
+func _setup_maneuvering(volume: float) -> void:
+	var draft := hull_depth + design_waterline
+	var cb := volume / (hull_length * hull_beam * draft)
+	# 竜骨線の傾き (船尾の喫水 - 船首の喫水) を「トリム」とみなす。推定式のトリムは
+	# 横から見た水中の面積の前後の偏りを表す量で、船首の反り上がりも同じ働きをする。
+	var keel_aft := 0.0
+	var keel_fwd := 0.0
+	for p in hull_tris:
+		if p.z > hull_length * 0.4:
+			keel_aft = maxf(keel_aft, -p.y)
+		elif p.z < -hull_length * 0.4:
+			keel_fwd = maxf(keel_fwd, -p.y)
+	var trim := maxf(keel_aft - keel_fwd, 0.0)
+	maneuver = ShipManeuvering.estimate_small_vessel(hull_length, hull_beam, draft, cb, mass, trim)
+	maneuver.x_G = -center_of_mass.z
+	maneuver.I_zG = inertia.y
+	# 直進の抵抗: 摩擦 (ITTC-1957) + 造波 (Michell 積分) を船体の形から表にする
+	var res := HullResistance.new()
+	res.build(hull_tris, design_waterline, hull_length, hull_beam)
+	maneuver.resistance = res
+	maneuver.D_p = propeller_diameter
+	maneuver.x_P = -_prop_pos.z / hull_length
+	maneuver.A_R = rudder_area
+	maneuver.H_R = rudder_span
+	# 係留推力 T = ρ n² D⁴ K_T(0) から最大回転を決める
+	max_rps = sqrt(max_thrust / (maneuver.RHO * maneuver.k0 * pow(propeller_diameter, 4.0)))
 
 
 ## 見た目だけを入れ替える (読み込んだ3Dモデルなど)。物理の船体形状はそのまま。
@@ -111,8 +157,7 @@ func _physics_process(delta: float) -> void:
 	_follow_commands(delta)
 	if ocean == null:
 		return
-	hydro.apply(self, ocean)
-	_apply_propulsion()
+	_apply_water_forces()
 
 
 func _follow_commands(delta: float) -> void:
@@ -123,54 +168,84 @@ func _follow_commands(delta: float) -> void:
 	rudder = move_toward(rudder, rudder_cmd, steering_gear_deg_s / max_rudder_deg * delta)
 
 
-func _apply_propulsion() -> void:
-	var rho := ocean.water_density
+## 水の力をまとめて加える。
+## - 浮力・前後の抵抗・上下/横揺れ/縦揺れ・波の力: HullHydrodynamics (三角形ごと)
+## - 横流れ・回頭による船体の力、プロペラ、舵: ShipManeuvering (MMG)
+## - 付加質量: 水平面の運動方程式 (m+m_x)u̇ - (m+m_y)vr = X など を、
+##   剛体 (質量 m) に加える力へ書き換えて加える (加速度を使わないので安定)。
+func _apply_water_forces() -> void:
 	var xf := global_transform
-	var fwd := -xf.basis.z
 	var com := xf * center_of_mass
+	var up := Vector3.UP
+	var fwd := -xf.basis.z
+	fwd.y = 0.0
+	if fwd.length_squared() < 1.0e-6:
+		fwd = Vector3.FORWARD
+	fwd = fwd.normalized()
+	var right := fwd.cross(up)
+	var lv := linear_velocity
+	var w := angular_velocity
 
-	# スクリュー: 水中にあるときだけ推力が出る。前進速度が上がると推力は落ちる。
+	# 重心での前後・横速度と回頭角速度 (MMG: r は右回頭が正)
+	var u_g := lv.dot(fwd)
+	var v_g := lv.dot(right)
+	var r := -w.dot(up)
+	# 船体中央 (MMG の基準点) での速度
+	var mid := xf * Vector3(0.0, center_of_mass.y, 0.0)
+	var vm := lv + w.cross(mid - com)
+	var u := vm.dot(fwd)
+	var v := vm.dot(right)
+	_u = u
+	_v = v
+	_r = r
+
+	# 1) 三角形ごとの力 (横流れと回頭の分は除く)
+	hydro.compute(self, ocean, lv - up * lv.dot(up), w.dot(up))
+	var fp := hydro.last_force
+	var tp := hydro.last_torque
+
+	# 2) MMG: 船体・プロペラ・舵
+	var m := maneuver
+	var hull := m.hull_forces(u, v, r)
 	var prop_world := xf * _prop_pos
-	var v_fwd := linear_velocity.dot(fwd)
-	var thrust := 0.0
-	if ocean.signed_height(prop_world) < 0.0:
-		var advance := clampf(1.0 - v_fwd / 9.0, 0.2, 1.0) if throttle > 0.0 else 1.0
-		thrust = throttle * max_thrust * advance
-		var f := fwd * thrust
-		apply_force(f, prop_world - xf.origin)
-	_last_thrust = thrust
-
-	# 舵: 揚力面。スクリューの後流 (運動量理論) で低速でも効く。
 	var rud_world := xf * _rudder_pos
+	var prop_wet := ocean.signed_height(prop_world) < 0.0
+	_rps = throttle * max_rps
+	var n := _rps if prop_wet else 0.0
+	var x_p := m.propeller_force(u, v, r, n)
+	_last_thrust = m.last_thrust
+	var delta := deg_to_rad(max_rudder_deg) * rudder
+	var rud := Vector3.ZERO
 	if ocean.signed_height(rud_world) < 0.0:
-		var r := rud_world - com
-		var v := linear_velocity + angular_velocity.cross(r) - ocean.water_velocity_at(rud_world)
-		var v_local := xf.basis.inverse() * v
-		# 舵が受ける水の流れ (ローカル XZ)。前進中は +Z (後ろ) 向きに流れる。
-		var flow := Vector2(-v_local.x, -v_local.z)
-		if thrust > 0.0:
-			# スクリューの後流 (運動量理論): 低速でも舵が効く
-			var disk := PI * pow(propeller_diameter * 0.5, 2.0)
-			var wash2 := 2.0 * thrust / (rho * disk)
-			flow.y = sqrt(maxf(flow.y, 0.0) ** 2 + wash2)
-		var speed2 := flow.length_squared()
-		if speed2 > 1.0e-4:
-			var f := flow / sqrt(speed2)
-			var d := deg_to_rad(max_rudder_deg) * rudder
-			var chord := Vector2(sin(d), cos(d))  # 前縁→後縁
-			var aoa := atan2(f.y * chord.x - f.x * chord.y, f.dot(chord))
-			# 揚力係数: 失速 (~25度) までは低アスペクト比翼の傾き、その先は平板
-			var ar := 1.5
-			var slope := TAU * ar / (ar + 2.0)
-			var stall := deg_to_rad(25.0)
-			var cl := slope * aoa if absf(aoa) < stall else slope * stall * sin(2.0 * aoa) / sin(2.0 * stall)
-			var cd := 0.02 + 1.2 * sin(aoa) * sin(aoa)
-			var q := 0.5 * rho * speed2 * rudder_area
-			var lift_dir := Vector3(-f.y, 0.0, f.x)
-			var drag_dir := Vector3(f.x, 0.0, f.y)
-			# 舵を右(正)に切る → 船尾が左へ押される → 船首が右を向く
-			var f_world := xf.basis * (lift_dir * q * cl + drag_dir * q * cd)
-			apply_force(f_world, rud_world - xf.origin)
+		rud = m.rudder_forces(u, v, r, delta, n)
+
+	# 船体中央まわり → 重心まわり (x_G = 重心の前方へのずれ)
+	var X := hull.x + rud.x + x_p + fp.dot(fwd)
+	var Y := hull.y + rud.y + fp.dot(right)
+	var N := hull.z + rud.z - m.x_G * (hull.y + rud.y) - tp.dot(up)
+
+	# 3) 付加質量を含めた水平面の運動方程式を剛体の力へ
+	var M := mass
+	var mx := m.m_x()
+	var my := m.m_y()
+	var Fx := M * (X + (my - mx) * v_g * r) / (M + mx)
+	var Fy := M * (Y + (my - mx) * u_g * r) / (M + my)
+	var Iz := inertia.y
+	var Nz := N * Iz / (Iz + m.J_z())
+	dbg = Vector4(hull.z, rud.z, -tp.dot(up), N)
+
+	var force := fwd * Fx + right * Fy + up * fp.dot(up)
+	var torque := -up * Nz + (tp - up * tp.dot(up))
+	# 力の高さによる横揺れ・縦揺れのモーメント (旋回中に外側へ傾く、推力で船首が上がる)
+	var body_up := xf.basis.y
+	var z_hull := design_waterline - 0.5 * (hull_depth + design_waterline)
+	var lever := Vector3.ZERO
+	lever += (body_up * (z_hull - center_of_mass.y)).cross(right * hull.y)
+	lever += (body_up * (_rudder_pos.y - center_of_mass.y)).cross(right * rud.y + fwd * rud.x)
+	lever += (body_up * (_prop_pos.y - center_of_mass.y)).cross(fwd * x_p)
+	torque += lever - up * lever.dot(up)
+	apply_central_force(force)
+	apply_torque(torque)
 
 
 func speed_knots() -> float:
@@ -189,6 +264,9 @@ func info() -> Dictionary:
 		"rudder_deg": rudder * max_rudder_deg,
 		"throttle_cmd": throttle_cmd,
 		"thrust_kN": _last_thrust / 1000.0,
+		"rpm": _rps * 60.0,
+		"drift_deg": rad_to_deg(atan2(-_v, _u)) if absf(_u) + absf(_v) > 0.05 else 0.0,
+		"rot_deg_min": rad_to_deg(_r) * 60.0,
 		"mass_t": mass / 1000.0,
 		"wetted": hydro.last_wetted_ratio,
 	}
