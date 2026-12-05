@@ -17,6 +17,9 @@ const PAGES_VERSION_URL := "https://susuruchachi.github.io/susuru-sim/version.js
 const APK_URL := BASE + "susuru-sim.apk"
 const WIN_ZIP_URL := BASE + "susuru-sim-win64.zip"
 const WIN_EXE_NAME := "SusuruSim.exe"
+## Windows は OS の証明書が古いと GitHub に繋がらないことがある (古いドライバ・更新の止まった PC)。
+## Mozilla のルート証明書 (curl.se/ca/cacert.pem) を同梱して使う
+const CA_BUNDLE := "res://assets/certs/ca-bundle.crt"
 const RELEASE_PAGE := "https://github.com/" + REPO + "/releases/tag/latest"
 ## アプリに戻ってきたときに確かめ直す間隔 [秒]
 const RECHECK_SEC := 1800.0
@@ -42,6 +45,7 @@ func _ready() -> void:
 		return
 	_http = HTTPRequest.new()
 	_http.timeout = 15.0
+	_use_bundled_ca(_http)
 	add_child(_http)
 	_http.request_completed.connect(_on_response)
 	get_tree().create_timer(3.0).timeout.connect(check)
@@ -169,6 +173,14 @@ func _button(text: String) -> Button:
 
 # ---------------------------------------------------------------- Windows
 
+static func _use_bundled_ca(req: HTTPRequest) -> void:
+	if not OS.has_feature("windows") or not ResourceLoader.exists(CA_BUNDLE):
+		return
+	var ca := load(CA_BUNDLE) as X509Certificate
+	if ca:
+		req.set_tls_options(TLSOptions.client(ca))
+
+
 ## 置き場所の exe を入れ替えられるか (書き込めるフォルダに置いてあるか)
 func _win_can_replace() -> bool:
 	var exe := OS.get_executable_path()
@@ -200,6 +212,7 @@ func _win_download() -> void:
 	_dl = HTTPRequest.new()
 	_dl.download_file = _update_dir().path_join("susuru-sim-win64.zip")
 	_dl.timeout = 600.0
+	_use_bundled_ca(_dl)
 	add_child(_dl)
 	_dl.request_completed.connect(_on_win_downloaded)
 	var err := _dl.request(WIN_ZIP_URL + "?t=%d" % Time.get_unix_time_from_system())

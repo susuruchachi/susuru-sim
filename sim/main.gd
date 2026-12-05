@@ -69,10 +69,32 @@ func _ready() -> void:
 	_auto_quality = not GraphicsQuality.has_saved() and not OS.has_feature("editor")
 
 	_make_model_panel()
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	_apply_debug_args()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--model="):
 			model_panel.visible = true
 			model_panel._load_path(arg.substr(8))
+
+
+## 重さの原因を調べるための起動オプション (-- のあとに書く)
+##   --no-ocean 海面を描かない  --no-shadow 影なし  --no-fx 船のまわりの波・しぶきを止める
+##   --physics=60 物理の回数/秒
+func _apply_debug_args() -> void:
+	var args := OS.get_cmdline_user_args()
+	if "--no-ocean" in args:
+		for c in ocean.get_children():
+			if c is MeshInstance3D:
+				c.visible = false
+		ocean.set_process(false)
+	if "--no-shadow" in args:
+		sky.sun.shadow_enabled = false
+	if "--no-fx" in args:
+		water_fx.process_mode = Node.PROCESS_MODE_DISABLED
+		water_fx.visible = false
+	for a in args:
+		if a.begins_with("--physics="):
+			Engine.physics_ticks_per_second = int(a.substr(10))
 
 
 func _make_model_panel() -> void:
