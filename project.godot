@@ -6,6 +6,7 @@ config_version=5
 config/name="Susuru Sim"
 config/description="Realistic physics vehicle simulator (ships first)"
 run/main_scene="res://main.tscn"
+config/icon="res://icon.svg"
 config/features=PackedStringArray("4.6", "Mobile")
 
 [display]
