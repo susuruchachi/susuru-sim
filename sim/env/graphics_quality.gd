@@ -25,6 +25,11 @@ static func is_mobile() -> bool:
 	return OS.has_feature("mobile") or OS.has_feature("web") or "--mobile" in OS.get_cmdline_user_args()
 
 
+## OpenGL (Compatibility) で描いているか (Web と Windows の既定。古い GPU でも動く)
+static func is_compat() -> bool:
+	return RenderingServer.get_current_rendering_method() == "gl_compatibility"
+
+
 static func save(q: int) -> void:
 	var cfg := ConfigFile.new()
 	cfg.load(SETTINGS_PATH)
@@ -43,7 +48,7 @@ static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> voi
 	sky.environment.sky.radiance_size = [Sky.RADIANCE_SIZE_32, Sky.RADIANCE_SIZE_64, Sky.RADIANCE_SIZE_128][q]
 	# 縁のギザギザ消し (MSAA)。Web (WebGL) では重いので使わない
 	var msaa: Viewport.MSAA = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][q]
-	if OS.has_feature("web"):
+	if OS.has_feature("web") or (is_compat() and q < 2):
 		msaa = Viewport.MSAA_DISABLED
 	elif mobile:
 		msaa = Viewport.MSAA_2X if q == 2 else Viewport.MSAA_DISABLED

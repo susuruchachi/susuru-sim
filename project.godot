@@ -28,14 +28,17 @@ theme/custom_font="res://assets/fonts/NotoSansJP-sim.woff2"
 common/physics_ticks_per_second=120
 common/physics_ticks_per_second.mobile=60
 common/physics_ticks_per_second.web=60
-common/max_physics_steps_per_frame=12
+common/max_physics_steps_per_frame=6
 common/max_physics_steps_per_frame.mobile=4
 common/max_physics_steps_per_frame.web=4
 
 [rendering]
 
+gl_compatibility/force_angle_on_devices=[]
+
 renderer/rendering_method="mobile"
 renderer/rendering_method.web="gl_compatibility"
+renderer/rendering_method.windows="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/msaa_3d=1
 anti_aliasing/quality/msaa_3d.web=0
