@@ -138,6 +138,20 @@ func _make_top_buttons() -> void:
 	hb.add_child(_sea_button)
 
 
+## 上の段にボタンを足す (船のモデルなど)
+func add_top_button(text: String, col: Color) -> Button:
+	var b := _top_button(text, col)
+	_sea_button.get_parent().add_child(b)
+	return b
+
+
+## 船を入れ替えたとき
+func set_ship(s: Ship) -> void:
+	ship = s
+	telegraph.ship = s
+	wheel.ship = s
+
+
 func _top_button(text: String, col: Color) -> Button:
 	var b := Button.new()
 	b.text = text

@@ -1,0 +1,45 @@
+class_name HullSpec
+extends RefCounted
+## 船 (Ship) を作るための寸法・重さ・形。HullAnalyzer が 3D モデルから作る。
+## 座標: 原点 = 水線長の中央・中心線上・設計喫水線の高さ。前 = -Z, 右 = +X, 上 = +Y。
+
+## 物理で使う船体 (閉じた三角形、外向きの巻き順)
+var tris := PackedVector3Array()
+## 水線長、水線幅 [m]
+var length := 12.0
+var beam := 4.0
+## 喫水 (設計喫水線から竜骨の一番低い所まで) [m]
+var draft := 1.2
+## 乾舷 (設計喫水線から甲板まで) [m]
+var freeboard := 1.0
+## 全長 (船首から船尾まで) [m]
+var length_overall := 12.0
+## 質量 [kg] と重心 (船体の座標)
+var mass := 40000.0
+var center_of_mass := Vector3.ZERO
+## 慣性モーメント (Godot の軸: X = 縦揺れ, Y = 回頭, Z = 横揺れ) [kg·m²]
+var inertia := Vector3.ONE
+## 推進・舵
+var max_thrust := 60000.0
+var propeller_diameter := 1.0
+var rudder_area := 0.5
+var rudder_span := 1.0
+## 直進抵抗の表 (できていれば Ship はそのまま使う)
+var resistance: HullResistance
+## 表示用: モデルの根に掛ける変換 (向き・大きさ・位置)
+var model_transform := Transform3D.IDENTITY
+
+# ---- 静水力の値 (表示・確認用) ----
+var volume := 0.0                ## 排水容積 [m³]
+var center_of_buoyancy := Vector3.ZERO
+var block_coefficient := 0.0     ## 方形係数 Cb
+var waterplane_area := 0.0       ## 水線面積 [m²]
+var waterplane_coefficient := 0.0
+var bm := 0.0                    ## 横メタセンタ半径 BM = I_T / V [m]
+var gm := 0.0                    ## 横メタセンタ高さ GM [m]
+var kg := 0.0                    ## 竜骨から重心まで [m]
+var depth := 2.0                 ## 型深さ (竜骨から甲板まで) [m]
+var roll_period := 0.0           ## 横揺れの固有周期 [秒]
+var design_speed := 0.0          ## 機関の大きさを決めた速さ [m/s]
+var max_volume := 0.0            ## 甲板まで沈めたときの容積 [m³] (予備浮力の確認用)
+var notes: PackedStringArray = []

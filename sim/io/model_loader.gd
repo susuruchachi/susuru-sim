@@ -3,55 +3,374 @@ extends RefCounted
 ## 実行中に3Dモデルを読み込む。
 ## - .glb / .gltf : Godot 標準の GLTFDocument
 ## - .fbx         : Godot 4.3 以降の FBXDocument (ufbx)
-## - それ以外 (.obj .stl .dae .3ds .ply .usd .blend ...) は tools/convert_with_blender.py で
-##   Blender を使って .glb に変換してから読み込む (Blender で扱える形式は全部対応できる)。
+## - .obj .stl .ply: ここにある小さな読み込み器 (スマホ・Web でも読める)
+## - それ以外 (.dae .3ds .blend .usd .abc .x3d ...): PC に Blender があれば
+##   tools/convert_with_blender.py で自動的に .glb に変換してから読み込む。
+##   Blender の場所は環境変数 BLENDER か、よくあるインストール先から探す。
+
+const NATIVE := ["glb", "gltf", "fbx", "obj", "stl", "ply"]
+const VIA_BLENDER := ["blend", "dae", "3ds", "abc", "usd", "usda", "usdc", "usdz", "x3d", "wrl", "svg"]
+
+## 最後のエラー (画面に出す用)
+static var last_error := ""
+
+
+static func supported_extensions() -> PackedStringArray:
+	var out := PackedStringArray()
+	for e: String in NATIVE + VIA_BLENDER:
+		out.append(e)
+	return out
 
 
 static func load_model(path: String) -> Node3D:
+	last_error = ""
 	var ext := path.get_extension().to_lower()
-	var doc: GLTFDocument
 	match ext:
 		"glb", "gltf":
-			doc = GLTFDocument.new()
+			return _gltf(GLTFDocument.new(), GLTFState.new(), path, PackedByteArray())
 		"fbx":
-			doc = FBXDocument.new()
+			return _gltf(FBXDocument.new(), FBXState.new(), path, PackedByteArray())
+		"obj", "stl", "ply":
+			var bytes := FileAccess.get_file_as_bytes(path)
+			if bytes.is_empty():
+				last_error = "ファイルを読めません: %s" % path
+				return null
+			return load_from_buffer(bytes, path.get_file(), path.get_base_dir())
+	if ext in VIA_BLENDER:
+		return _via_blender(path)
+	last_error = "未対応の形式です: .%s" % ext
+	return null
+
+
+## ファイルの中身から読み込む (Web やスマホのファイル選択で使う)。
+## .gltf で外部ファイル (.bin, 画像) を参照しているものは読めないので .glb を使う。
+static func load_from_buffer(bytes: PackedByteArray, file_name: String, base_dir := "") -> Node3D:
+	last_error = ""
+	var ext := file_name.get_extension().to_lower()
+	var mesh: ArrayMesh
+	match ext:
+		"glb", "gltf":
+			return _gltf(GLTFDocument.new(), GLTFState.new(), "", bytes, base_dir)
+		"fbx":
+			return _gltf(FBXDocument.new(), FBXState.new(), "", bytes, base_dir)
+		"obj":
+			mesh = parse_obj(bytes.get_string_from_utf8(), base_dir)
+		"stl":
+			mesh = parse_stl(bytes)
+		"ply":
+			mesh = parse_ply(bytes)
 		_:
-			push_error("未対応の形式です: %s (Blender で .glb に変換してください)" % ext)
+			last_error = "この画面では .%s は読めません (.glb / .obj / .stl / .ply / .fbx にしてください)" % ext
 			return null
-	var state := GLTFState.new() if ext != "fbx" else FBXState.new()
-	var err := doc.append_from_file(path, state)
-	if err != OK:
-		push_error("読み込み失敗: %s (%s)" % [path, error_string(err)])
+	if mesh == null or mesh.get_surface_count() == 0:
+		if last_error == "":
+			last_error = "三角形が見つかりません: %s" % file_name
 		return null
-	var scene := doc.generate_scene(state)
-	return scene as Node3D
+	var root := Node3D.new()
+	root.name = file_name.get_basename()
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	root.add_child(mi)
+	root.set_meta("source_format", ext)
+	return root
 
 
-## モデルを船の大きさ (全長) に合わせ、船首が -Z を向くように置く
-static func fit_to_length(model: Node3D, length: float) -> void:
-	var aabb := _aabb(model, Transform3D.IDENTITY)
-	var longest := maxf(aabb.size.x, aabb.size.z)
-	if longest <= 0.0:
+static func _gltf(doc: GLTFDocument, state: GLTFState, path: String, bytes: PackedByteArray, base_dir := "") -> Node3D:
+	var err: Error
+	if path != "":
+		err = doc.append_from_file(path, state)
+	else:
+		err = doc.append_from_buffer(bytes, base_dir, state)
+	if err != OK:
+		last_error = "読み込み失敗 (%s)" % error_string(err)
+		return null
+	var scene := doc.generate_scene(state) as Node3D
+	if scene:
+		scene.set_meta("source_format", "gltf")
+	return scene
+
+
+# ======================================================================
+# Blender で変換 (PC のみ)
+# ======================================================================
+
+static func find_blender() -> String:
+	var env := OS.get_environment("BLENDER")
+	if env != "" and FileAccess.file_exists(env):
+		return env
+	var cands: PackedStringArray = []
+	match OS.get_name():
+		"Windows":
+			for root in ["C:/Program Files/Blender Foundation", "C:/Program Files (x86)/Steam/steamapps/common"]:
+				var d := DirAccess.open(root)
+				if d == null:
+					continue
+				var names := d.get_directories()
+				names.reverse()  # 新しい版を先に
+				for n in names:
+					if n.begins_with("Blender"):
+						cands.append(root + "/" + n + "/blender.exe")
+		"macOS":
+			cands.append("/Applications/Blender.app/Contents/MacOS/Blender")
+		"Linux", "FreeBSD":
+			cands.append_array(["/usr/bin/blender", "/usr/local/bin/blender", "/snap/bin/blender",
+				OS.get_environment("HOME") + "/blender/blender"])
+	for c in cands:
+		if FileAccess.file_exists(c):
+			return c
+	return ""
+
+
+static func _via_blender(path: String) -> Node3D:
+	if OS.has_feature("mobile") or OS.has_feature("web"):
+		last_error = "この形式は PC の Blender で .glb に変換してから読み込んでください"
+		return null
+	var blender := find_blender()
+	if blender == "":
+		last_error = "Blender が見つかりません。Blender を入れるか、環境変数 BLENDER に blender の場所を入れてください"
+		return null
+	var script := ProjectSettings.globalize_path("res://tools/convert_with_blender.py")
+	if not FileAccess.file_exists(script):
+		# 書き出したアプリでは res:// の中身を一時ファイルへ書き出して使う
+		script = ProjectSettings.globalize_path("user://convert_with_blender.py")
+		var src := FileAccess.get_file_as_string("res://tools/convert_with_blender.py")
+		if src == "":
+			last_error = "変換スクリプトがありません"
+			return null
+		var f := FileAccess.open(script, FileAccess.WRITE)
+		f.store_string(src)
+		f.close()
+	var out := ProjectSettings.globalize_path("user://converted_%d.glb" % (hash(path) & 0x7fffffff))
+	var log: Array = []
+	var code := OS.execute(blender, ["-b", "--factory-startup", "-P", script, "--", path, out], log, true)
+	if code != 0 or not FileAccess.file_exists(out):
+		last_error = "Blender での変換に失敗しました (終了コード %d)" % code
+		if not log.is_empty():
+			push_warning(str(log[0]).right(2000))
+		return null
+	return _gltf(GLTFDocument.new(), GLTFState.new(), out, PackedByteArray())
+
+
+# ======================================================================
+# 小さな読み込み器
+# ======================================================================
+
+## Wavefront OBJ。v と f (多角形は扇形に分割、負の番号も可)。mtl の Kd (色) だけ使う。
+static func parse_obj(text: String, base_dir := "") -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var colors := {}
+	var groups := {}   # 材質名 -> PackedVector3Array
+	var cur := ""
+	groups[cur] = PackedVector3Array()
+	for raw in text.split("\n", false):
+		var line := raw.strip_edges()
+		if line.begins_with("v "):
+			var p := line.substr(2).split_floats(" ", false)
+			if p.size() >= 3:
+				verts.append(Vector3(p[0], p[1], p[2]))
+		elif line.begins_with("f "):
+			var idx := PackedInt32Array()
+			for tok in line.substr(2).split(" ", false):
+				var i := tok.get_slice("/", 0).to_int()
+				idx.append(i - 1 if i > 0 else verts.size() + i)
+			var arr: PackedVector3Array = groups[cur]
+			for k in range(1, idx.size() - 1):
+				var a := idx[0]
+				var b := idx[k]
+				var c := idx[k + 1]
+				if a < 0 or b < 0 or c < 0 or a >= verts.size() or b >= verts.size() or c >= verts.size():
+					continue
+				arr.append(verts[a]); arr.append(verts[b]); arr.append(verts[c])
+			groups[cur] = arr
+		elif line.begins_with("usemtl "):
+			cur = line.substr(7).strip_edges()
+			if not groups.has(cur):
+				groups[cur] = PackedVector3Array()
+		elif line.begins_with("mtllib ") and base_dir != "":
+			_read_mtl(base_dir.path_join(line.substr(7).strip_edges()), colors)
+	var mesh := ArrayMesh.new()
+	for name in groups:
+		var col: Color = colors.get(name, Color(0.8, 0.8, 0.8))
+		_add_surface(mesh, groups[name], col)
+	return mesh
+
+
+static func _read_mtl(path: String, colors: Dictionary) -> void:
+	var text := FileAccess.get_file_as_string(path)
+	var cur := ""
+	for raw in text.split("\n", false):
+		var line := raw.strip_edges()
+		if line.begins_with("newmtl "):
+			cur = line.substr(7).strip_edges()
+		elif line.begins_with("Kd ") and cur != "":
+			var c := line.substr(3).split_floats(" ", false)
+			if c.size() >= 3:
+				colors[cur] = Color(c[0], c[1], c[2])
+
+
+## STL (バイナリと文字の両方)
+static func parse_stl(bytes: PackedByteArray) -> ArrayMesh:
+	var tris := PackedVector3Array()
+	var binary := bytes.size() >= 84
+	if binary:
+		var n := bytes.decode_u32(80)
+		binary = 84 + n * 50 == bytes.size()
+	if binary:
+		var n := bytes.decode_u32(80)
+		tris.resize(n * 3)
+		for i in n:
+			var o := 84 + i * 50 + 12
+			for k in 3:
+				var q := o + k * 12
+				tris[i * 3 + k] = Vector3(bytes.decode_float(q), bytes.decode_float(q + 4), bytes.decode_float(q + 8))
+	else:
+		for raw in bytes.get_string_from_utf8().split("\n", false):
+			var line := raw.strip_edges()
+			if line.begins_with("vertex"):
+				var p := line.substr(6).split_floats(" ", false)
+				if p.size() >= 3:
+					tris.append(Vector3(p[0], p[1], p[2]))
+		tris.resize(tris.size() / 3 * 3)
+	var mesh := ArrayMesh.new()
+	_add_surface(mesh, tris, Color(0.8, 0.8, 0.82))
+	return mesh
+
+
+## PLY (ascii / binary_little_endian)。頂点の x y z と面の頂点番号の並びだけ読む。
+static func parse_ply(bytes: PackedByteArray) -> ArrayMesh:
+	var head_end := -1
+	for i in mini(bytes.size() - 10, 65536):
+		if bytes[i] == 0x65 and bytes.slice(i, i + 10).get_string_from_ascii() == "end_header":
+			head_end = i
+			break
+	if head_end < 0:
+		last_error = "PLY のヘッダーが読めません"
+		return null
+	var body := head_end + 10
+	while body < bytes.size() and bytes[body] != 0x0a:
+		body += 1
+	body += 1
+	var header := bytes.slice(0, head_end).get_string_from_ascii().split("\n", false)
+	var fmt := "ascii"
+	var elements: Array = []   # [名前, 数, [[型, 名前, list の数の型]...]]
+	for raw in header:
+		var t := raw.strip_edges().split(" ", false)
+		if t.size() == 0:
+			continue
+		if t[0] == "format":
+			fmt = t[1]
+		elif t[0] == "element":
+			elements.append([t[1], t[2].to_int(), []])
+		elif t[0] == "property" and not elements.is_empty():
+			if t[1] == "list":
+				elements[-1][2].append([t[3], t[4], t[2]])
+			else:
+				elements[-1][2].append([t[1], t[2], ""])
+	if fmt != "ascii" and fmt != "binary_little_endian":
+		last_error = "PLY の %s 形式には未対応です" % fmt
+		return null
+	var verts := PackedVector3Array()
+	var tris := PackedVector3Array()
+	var tokens := PackedStringArray()
+	var ti := 0
+	if fmt == "ascii":
+		tokens = bytes.slice(body).get_string_from_ascii().replace("\n", " ").replace("\r", " ").split(" ", false)
+	var pos := body
+	for el in elements:
+		for i in el[1]:
+			var xyz := Vector3.ZERO
+			var face := PackedInt32Array()
+			for prop in el[2]:
+				if prop[2] != "":
+					var cnt: int
+					if fmt == "ascii":
+						cnt = tokens[ti].to_int(); ti += 1
+					else:
+						var r := _ply_read(bytes, pos, prop[2]); cnt = int(r[0]); pos = r[1]
+					for k in cnt:
+						var v: float
+						if fmt == "ascii":
+							v = tokens[ti].to_float(); ti += 1
+						else:
+							var r2 := _ply_read(bytes, pos, prop[0]); v = r2[0]; pos = r2[1]
+						face.append(int(v))
+				else:
+					var v: float
+					if fmt == "ascii":
+						v = tokens[ti].to_float(); ti += 1
+					else:
+						var r := _ply_read(bytes, pos, prop[0]); v = r[0]; pos = r[1]
+					match prop[1]:
+						"x": xyz.x = v
+						"y": xyz.y = v
+						"z": xyz.z = v
+			if el[0] == "vertex":
+				verts.append(xyz)
+			elif el[0] == "face":
+				for k in range(1, face.size() - 1):
+					if face[0] < verts.size() and face[k] < verts.size() and face[k + 1] < verts.size():
+						tris.append(verts[face[0]]); tris.append(verts[face[k]]); tris.append(verts[face[k + 1]])
+	var mesh := ArrayMesh.new()
+	_add_surface(mesh, tris, Color(0.8, 0.8, 0.82))
+	return mesh
+
+
+static func _ply_read(b: PackedByteArray, pos: int, type: String) -> Array:
+	match type:
+		"char", "int8": return [b.decode_s8(pos), pos + 1]
+		"uchar", "uint8": return [b.decode_u8(pos), pos + 1]
+		"short", "int16": return [b.decode_s16(pos), pos + 2]
+		"ushort", "uint16": return [b.decode_u16(pos), pos + 2]
+		"int", "int32": return [b.decode_s32(pos), pos + 4]
+		"uint", "uint32": return [b.decode_u32(pos), pos + 4]
+		"float", "float32": return [b.decode_float(pos), pos + 4]
+		"double", "float64": return [b.decode_double(pos), pos + 8]
+	return [0.0, pos]
+
+
+## 反時計回り (OBJ/STL/PLY の表) の三角形を Godot の表 (時計回り) にして面を足す
+static func _add_surface(mesh: ArrayMesh, tris: PackedVector3Array, col: Color) -> void:
+	if tris.size() < 3:
 		return
-	var s := length / longest
-	model.scale = Vector3.ONE * s
-	var center := aabb.get_center()
-	model.position = -center * s
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(0, tris.size() - 2, 3):
+		st.add_vertex(tris[i])
+		st.add_vertex(tris[i + 2])
+		st.add_vertex(tris[i + 1])
+	st.generate_normals()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = 0.6
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED  # 片面だけのモデルも見えるように
+	st.set_material(mat)
+	st.commit(mesh)
 
 
-static func _aabb(node: Node, xf: Transform3D) -> AABB:
-	var result := AABB()
-	var first := true
+## モデルの中の三角形を全部、モデルの根の座標で集める (物理の形を作るため)
+static func collect_triangles(model: Node) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	_collect(model, Transform3D.IDENTITY, out, true)
+	return out
+
+
+static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_root: bool) -> void:
 	var t := xf
-	if node is Node3D:
+	if node is Node3D and not is_root:
 		t = xf * (node as Node3D).transform
-	if node is VisualInstance3D:
-		var box := t * (node as VisualInstance3D).get_aabb()
-		result = box
-		first = false
-	for child in node.get_children():
-		var cb := _aabb(child, t)
-		if cb.size != Vector3.ZERO:
-			result = cb if first else result.merge(cb)
-			first = false
-	return result
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh:
+		var mesh := (node as MeshInstance3D).mesh
+		for s in mesh.get_surface_count():
+			if mesh is ArrayMesh and (mesh as ArrayMesh).surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
+				continue
+			var arr := mesh.surface_get_arrays(s)
+			var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+			if idx.is_empty():
+				for i in range(0, v.size() - 2, 3):
+					out.append(t * v[i]); out.append(t * v[i + 1]); out.append(t * v[i + 2])
+			else:
+				for i in range(0, idx.size() - 2, 3):
+					out.append(t * v[idx[i]]); out.append(t * v[idx[i + 1]]); out.append(t * v[idx[i + 2]])
+	for c in node.get_children():
+		_collect(c, t, out, false)
