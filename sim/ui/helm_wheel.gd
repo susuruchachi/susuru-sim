@@ -3,11 +3,15 @@ extends Control
 ## 古典的な木の舵輪と、その上の舵角計。shipsim と同じ見た目・操作。
 ## 指で回した角度のまま止まる (本物の舵輪と同じ。手を離しても戻らない)。
 ## 舵は舵取機の速さで舵輪の指示へ追いつき、舵角計に実際の舵角が出る。
-## 舵輪の中心をダブルタップすると舵中央 (ミジップ) に戻る。
+## 舵輪のどこでもダブルタップすると舵中央 (ミジップ, 0°) に戻る。
 
 ## 片側いっぱいまで回す角度 [度]。1周半で舵いっぱい (shipsim の「軽く」と同じ)
 const LOCK_DEG := 540.0
 const CENTER_RATE := 1080.0
+## ダブルタップの判定: 2回のタップの間隔 [秒]、1回のタップの長さ [秒]・動いてよい距離 [px]
+const DOUBLE_TAP_SEC := 0.45
+const TAP_SEC := 0.35
+const TAP_MOVE_PX := 18.0
 const TEXT := "BROWN'S PATENT TELEMOTOR ROSEBANK IRONWORKS EDINBURGH"
 
 const WOOD := Color(0.45, 0.24, 0.1)
@@ -22,6 +26,10 @@ var wheel_deg := 0.0
 var _drag := -2
 var _last_angle := 0.0
 var _last_tap := -10.0
+var _last_tap_pos := Vector2.ZERO
+var _press_time := 0.0
+var _press_pos := Vector2.ZERO
+var _press_wheel := 0.0
 var _centering := false
 var _time := 0.0
 var _shown_rudder := 999.0
@@ -99,20 +107,30 @@ func _gui_input(event: InputEvent) -> void:
 		var dist := pos.distance_to(c)
 		if dist > _wheel_radius() * 1.1:
 			return
-		if dist < _wheel_radius() * 0.3:
-			# 中心をダブルタップで舵中央
-			if _time - _last_tap < 0.35:
-				midships()
-				_last_tap = -10.0
-			else:
-				_last_tap = _time
+		accept_event()
+		# 舵輪のどこでも、ダブルタップで舵中央 (0°) に戻す
+		if _time - _last_tap < DOUBLE_TAP_SEC and pos.distance_to(_last_tap_pos) < _wheel_radius() * 0.6:
+			_last_tap = -10.0
+			_drag = -2
+			midships()
+			return
 		_drag = idx
 		_centering = false
+		_press_time = _time
+		_press_pos = pos
+		_press_wheel = wheel_deg
 		_last_angle = _angle_at(pos)
-		accept_event()
 	elif idx == _drag:
 		if released:
 			_drag = -2
+			# 短く軽く触れただけなら「タップ」。回った分は戻す (ダブルタップの1回目で舵が動かないように)
+			if _time - _press_time < TAP_SEC and pos.distance_to(_press_pos) < TAP_MOVE_PX:
+				wheel_deg = _press_wheel
+				_last_tap = _time
+				_last_tap_pos = pos
+				queue_redraw()
+			else:
+				_last_tap = -10.0
 		else:
 			var a := _angle_at(pos)
 			var d := wrapf(a - _last_angle, -180.0, 180.0)
