@@ -32,6 +32,7 @@ var _deck_prev_s := PackedFloat32Array()
 var _deck_mesh: MeshInstance3D
 var _deck_im: ImmediateMesh
 var _frame := 0
+var _settle := 0.0   # 船を置いた直後 (落ちて揺れている間) は甲板の水を出さない
 var _dt_acc := 0.0
 
 
@@ -80,18 +81,29 @@ func _build_deck() -> void:
 	for p in tris:
 		lo = minf(lo, p.y)
 		hi = maxf(hi, p.y)
-	var tol := 0.08 * (hi - lo)
+	# 甲板の縁 = 区間ごとに、外側 (中心からの距離が区間の最大の 9 割以上) の点のうち一番高い点。
+	# 内側の高い所 (船室・煙突など) は甲板の縁ではないので選ばない。
+	var rmax := PackedFloat32Array()
+	rmax.resize(_bins)
+	rmax.fill(0.0)
 	for p in tris:
 		var b := _bin_of(p)
-		top[b] = maxf(top[b], p.y)
+		rmax[b] = maxf(rmax[b], Vector2(p.x, p.z).length())
 	for p in tris:
 		var b := _bin_of(p)
-		if p.y < top[b] - tol:
+		if Vector2(p.x, p.z).length() < 0.9 * rmax[b]:
 			continue
-		var r := Vector2(p.x, p.z).length()
-		if _deck_ok[b] == 0 or r > Vector2(_deck_local[b].x, _deck_local[b].z).length():
+		if _deck_ok[b] == 0 or p.y > _deck_local[b].y:
 			_deck_local[b] = p
 			_deck_ok[b] = 1
+	# 喫水線のすぐ上にしかない縁 (船尾の端など) は、静かな海でも水につかるので甲板とみなさない
+	var wl := ship.design_waterline
+	for b in _bins:
+		if _deck_ok[b] and _deck_local[b].y < wl + maxf(0.3, 0.25 * (hi - wl)):
+			_deck_ok[b] = 0
+	_deck_d.fill(0.0)
+	_deck_prev_s.fill(0.0)
+	_settle = 2.0
 	if _deck_mesh:
 		_deck_mesh.queue_free()
 	_deck_im = ImmediateMesh.new()
@@ -233,6 +245,7 @@ func _emit_spray(k: int, p: Vector3, nh: Vector2, vrel: Vector3, vn: float, len:
 
 func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: float) -> void:
 	var any := false
+	_settle -= dt
 	for k in _bins:
 		if _deck_ok[k] == 0:
 			continue
@@ -241,7 +254,7 @@ func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: flo
 		var s := ocean.height_at(p.x, p.z) - p.y
 		var rising := s - _deck_prev_s[k]
 		_deck_prev_s[k] = s
-		if s > 0.0:
+		if s > 0.03 and _settle <= 0.0:
 			_deck_d[k] = maxf(_deck_d[k], minf(s * 0.8, 1.5))
 			if rising > 0.0:
 				# 乗り上げた瞬間の水しぶき
@@ -271,39 +284,43 @@ func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: flo
 	_deck_mesh.visible = any
 	if not any:
 		return
-	# 甲板の縁を結んだ多角形 (中心から扇形) に、深さに応じた水の膜を張る
+	# 甲板の縁に沿って、内側へ幅 (船幅の 3 割、最大 4 m) の水の帯を張る。高さはどこも縁の高さ
+	# (中心へ向けた扇形にすると、甲板の高さが場所で違う船では斜めの板が浮いて見える)
 	_deck_im.clear_surfaces()
-	var center := Vector3.ZERO
-	var cnt := 0
-	var dsum := 0.0
-	for k in _bins:
-		if _deck_ok[k]:
-			center += _deck_local[k]
-			dsum += _deck_d[k]
-			cnt += 1
-	center /= maxf(cnt, 1)
-	var dc := dsum / maxf(cnt, 1)
+	var width := minf(4.0, 0.3 * ship.hull_beam)
 	_deck_im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-	var prev := -1
-	var first := -1
-	for k in _bins + 1:
-		var kk := k % _bins
-		if not _deck_ok[kk]:
+	for k in _bins:
+		var k2 := (k + 1) % _bins
+		if not _deck_ok[k] or not _deck_ok[k2]:
 			continue
-		if prev >= 0 and prev != kk:
-			_deck_tri(center, dc, prev, kk)
-		if first < 0:
-			first = kk
-		prev = kk
+		if _deck_d[k] < 0.003 and _deck_d[k2] < 0.003:
+			continue
+		var a := _deck_local[k]
+		var b := _deck_local[k2]
+		# 区間をまたいで縁が大きく跳ぶ所 (段差) はつながない
+		if absf(a.y - b.y) > 0.6:
+			continue
+		var ai := _inward(a, width)
+		var bi := _inward(b, width)
+		_deck_vert(a, _deck_d[k])
+		_deck_vert(b, _deck_d[k2])
+		_deck_vert(bi, _deck_d[k2] * 0.6)
+		_deck_vert(a, _deck_d[k])
+		_deck_vert(bi, _deck_d[k2] * 0.6)
+		_deck_vert(ai, _deck_d[k] * 0.6)
 	_deck_im.surface_end()
 
 
-func _deck_tri(center: Vector3, dc: float, a: int, b: int) -> void:
-	for item in [[center, dc], [_deck_local[a], _deck_d[a]], [_deck_local[b], _deck_d[b]]]:
-		var p: Vector3 = item[0]
-		var d: float = item[1]
-		var q := center.lerp(p, 0.96)
-		q.y = p.y + 0.04 + d * 0.5
-		_deck_im.surface_set_color(Color(1, 1, 1, clampf(d / 0.06, 0.0, 1.0)))
-		_deck_im.surface_set_normal(Vector3.UP)
-		_deck_im.surface_add_vertex(q)
+func _inward(p: Vector3, width: float) -> Vector3:
+	var h := Vector2(p.x, p.z)
+	var r := h.length()
+	if r < 1e-3:
+		return p
+	var q := h * maxf(r - width, 0.0) / r
+	return Vector3(q.x, p.y, q.y)
+
+
+func _deck_vert(p: Vector3, d: float) -> void:
+	_deck_im.surface_set_color(Color(1, 1, 1, clampf(d / 0.08, 0.0, 1.0)))
+	_deck_im.surface_set_normal(Vector3.UP)
+	_deck_im.surface_add_vertex(Vector3(p.x, p.y + 0.04 + d * 0.4, p.z))
