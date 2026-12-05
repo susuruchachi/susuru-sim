@@ -19,10 +19,7 @@ var _fps_frames := 0
 
 
 func _ready() -> void:
-	# スマホ・タブレット・Web は物理を 1 秒 60 回で計算する (project.godot の .mobile / .web)。
-	# PC で同じ条件を試す -- --mobile のときもそろえる
-	if "--mobile" in OS.get_cmdline_user_args():
-		Engine.physics_ticks_per_second = 60
+	# 物理の回数/秒は画質に合わせて GraphicsQuality.apply が決める (低・スマホ・Web は 60、ほかは 120)
 	sky = SkyTime.new()
 	sky.name = "Sky"
 	add_child(sky)
