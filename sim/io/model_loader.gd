@@ -83,11 +83,31 @@ static func _gltf(doc: GLTFDocument, state: GLTFState, path: String, bytes: Pack
 		err = doc.append_from_buffer(bytes, base_dir, state)
 	if err != OK:
 		last_error = "読み込み失敗 (%s)" % error_string(err)
+		var ext_req := _gltf_required_extensions(bytes if path == "" else FileAccess.get_file_as_bytes(path))
+		for e in ["KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_mesh_quantization"]:
+			if e in ext_req:
+				last_error = "このファイルは圧縮 (%s) されていて読めません。Blender で開いて、圧縮なしの .glb で書き出し直してください" % e
 		return null
 	var scene := doc.generate_scene(state) as Node3D
 	if scene:
 		scene.set_meta("source_format", "gltf")
 	return scene
+
+
+## .glb / .gltf の extensionsRequired (読むのに必須の拡張) を返す
+static func _gltf_required_extensions(bytes: PackedByteArray) -> PackedStringArray:
+	var text := ""
+	if bytes.size() >= 20 and bytes.slice(0, 4).get_string_from_ascii() == "glTF":
+		var n := bytes.decode_u32(12)
+		text = bytes.slice(20, 20 + n).get_string_from_utf8()
+	else:
+		text = bytes.get_string_from_utf8()
+	var data = JSON.parse_string(text)
+	var out := PackedStringArray()
+	if data is Dictionary and data.has("extensionsRequired"):
+		for e in data["extensionsRequired"]:
+			out.append(str(e))
+	return out
 
 
 # ======================================================================
