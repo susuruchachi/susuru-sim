@@ -95,6 +95,38 @@ func mmg_turn(m: ShipManeuvering, u0: float, n: float, gear_deg_s: float, max_de
 func _run() -> void:
 	var hz := Engine.physics_ticks_per_second
 
+	# 0) 波: 浮力に使う高さ (height_at) が、描画と同じゲルストナー波の面と一致すること
+	var wo := Ocean.new()
+	wo.set_sea_state(4)
+	wo.time = 7.3
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var worst := 0.0
+	for i in 300:
+		var x0 := Vector2(rng.randf_range(-200, 200), rng.randf_range(-200, 200))
+		var r := wo._eval(x0, wo.time)
+		var surf: Vector2 = x0 + r[0]
+		worst = maxf(worst, absf(wo.height_at(surf.x, surf.y) - r[1]))
+	check("浮力の波の高さが描画の波の面と一致 (1 cm 以内)", worst < 0.01, "最大のずれ %.4f m" % worst)
+	# 白波の面積の割合が、風速からの観測式 (Monahan) の値になっていること
+	var under := 0
+	var total := 0
+	for i in 4000:
+		var x0 := Vector2(rng.randf_range(-300, 300), rng.randf_range(-300, 300))
+		var r := wo._eval(x0, wo.time + rng.randf_range(0.0, 60.0))
+		total += 1
+		if r[3] < wo._foam_j:
+			under += 1
+	var frac := float(under) / total
+	check("白波の割合が風速の観測式に合う (±50%)", absf(frac - wo.whitecap_fraction) / wo.whitecap_fraction < 0.5,
+		"%.2f%% / 観測式 %.2f%% (風速 %.1f m/s)" % [frac * 100.0, wo.whitecap_fraction * 100.0, wo.wind_speed])
+	var t0 := Time.get_ticks_usec()
+	for i in 10000:
+		wo.height_at(float(i) * 0.37, float(i) * 0.11)
+	var us := float(Time.get_ticks_usec() - t0) / 10000.0
+	check("波の高さの計算が速い (1 回 40 μs 未満)", us < 40.0, "%.1f μs/回" % us)
+	wo.free()
+
 	# 1) 静かな水面: アルキメデスの釣り合い
 	var w := make_world(0)
 	var ship: Ship = w[2]
