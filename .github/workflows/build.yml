@@ -93,8 +93,9 @@ jobs:
       - name: Download Godot
         run: |
           curl -sSfL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_macos.universal.zip"
-          unzip -q godot.zip && rm godot.zip
-          echo "GODOT=$PWD/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
+          # プロジェクトの外に置く (中に置くと書き出しに混ざる)
+          unzip -q godot.zip -d "$RUNNER_TEMP" && rm godot.zip
+          echo "GODOT=$RUNNER_TEMP/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
       - name: Download export templates
         if: steps.tpl.outputs.cache-hit != 'true'
         run: |
