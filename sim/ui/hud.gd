@@ -4,10 +4,12 @@ extends CanvasLayer
 ## 左下にテレグラフ (機関指令)、右下に舵輪と舵角計、右上に計器 (TELEMETRY)。
 ## スマホ・タブレットは指で、PC はマウスとキーボードで操作できる。
 ##   W/S: テレグラフを一段ずつ  X: 停止  Q: スタンバイ  E: 機関終了
-##   A/D: 舵輪を回す  C: 舵中央  1〜5: 海況
+##   A/D: 舵輪を回す  C: 舵中央  1〜5: 海況  T: 時刻  G: 画質
 ## 画面の何もない所をドラッグで視点を回し、2本指でズーム。
 
 signal sea_state_requested(level: int)
+signal time_requested
+signal quality_requested
 
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
 const ACCENT := Color(0.0, 1.0, 0.8)
@@ -26,6 +28,8 @@ const ROWS := [["Telegraph", Color(0.88, 0.95, 1.0)], ["Screw", Color(0.88, 0.95
 	["FPS", Color(0.6, 0.7, 0.75)]]
 var _body: Control
 var _sea_button: Button
+var _time_button: Button
+var _quality_button: Button
 var _help: Label
 
 
@@ -46,7 +50,7 @@ func _ready() -> void:
 	_place(wheel, Vector2(1, 1), Vector2(-218, -280), Vector2(206, 274))
 
 	_help = Label.new()
-	_help.text = "W/S テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D 舵輪  C 舵中央  1〜5 海況  |  ドラッグ: 視点  ホイール/2本指: ズーム"
+	_help.text = "W/S テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  |  ドラッグ: 視点  ホイール/2本指: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -136,6 +140,12 @@ func _make_top_buttons() -> void:
 	_sea_button = _top_button("海況: " + SEA_NAMES[sea_level], Color(0.5, 0.8, 1.0))
 	_sea_button.pressed.connect(func(): sea_state_requested.emit((sea_level + 1) % SEA_NAMES.size()))
 	hb.add_child(_sea_button)
+	_time_button = _top_button("時刻: 昼", Color(1.0, 0.85, 0.55))
+	_time_button.pressed.connect(func(): time_requested.emit())
+	hb.add_child(_time_button)
+	_quality_button = _top_button("画質: 中", Color(0.75, 0.8, 0.85))
+	_quality_button.pressed.connect(func(): quality_requested.emit())
+	hb.add_child(_quality_button)
 
 
 ## 上の段にボタンを足す (船のモデルなど)
@@ -175,6 +185,16 @@ func set_sea_level(level: int) -> void:
 		_sea_button.text = "海況: " + SEA_NAMES[level]
 
 
+func set_time_name(n: String) -> void:
+	if _time_button:
+		_time_button.text = "時刻: " + n
+
+
+func set_quality_name(n: String) -> void:
+	if _quality_button:
+		_quality_button.text = "画質: " + n
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return
@@ -185,6 +205,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_Q: telegraph.set_order(Telegraph.STANDBY)
 		KEY_E: telegraph.set_order(Telegraph.FWE)
 		KEY_C: wheel.midships()
+		KEY_T: time_requested.emit()
+		KEY_G: quality_requested.emit()
 		_:
 			var k: int = event.keycode
 			if k >= KEY_1 and k <= KEY_5:
