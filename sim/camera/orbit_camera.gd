@@ -1,12 +1,15 @@
 class_name OrbitCamera
 extends Camera3D
-## 対象の周りを回るカメラ。マウス右ドラッグ(またはタッチのドラッグ)で回転、ホイール/ピンチで距離。
+## 対象の周りを回るカメラ。
+## PC: 右ドラッグ(または左ドラッグ)で回転、ホイールで距離。
+## スマホ・タブレット: 1本指のドラッグで回転、2本指のピンチで距離。
+## 操作パネル (テレグラフ・舵輪など) の上で始めたタッチはここに来ない。
 
 @export var target: Node3D
 @export var distance := 32.0
 var yaw := 0.6
 var pitch := -0.35
-var _pinch := {}
+var _touches := {}   # 指の番号 -> 位置
 
 
 func _ready() -> void:
@@ -15,25 +18,36 @@ func _ready() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion and (event.button_mask & MOUSE_BUTTON_MASK_RIGHT):
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			_touches[event.index] = event.position
+		else:
+			_touches.erase(event.index)
+	elif event is InputEventScreenDrag:
+		if not _touches.has(event.index):
+			return
+		if _touches.size() >= 2:
+			var other := -1
+			for k in _touches:
+				if k != event.index:
+					other = k
+					break
+			var o: Vector2 = _touches[other]
+			var before := o.distance_to(_touches[event.index])
+			var after := o.distance_to(event.position)
+			if before > 1.0 and after > 1.0:
+				distance = clampf(distance * before / after, 4.0, 2000.0)
+		else:
+			_rotate_by(event.relative)
+		_touches[event.index] = event.position
+	elif event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION \
+			and (event.button_mask & (MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_LEFT)):
 		_rotate_by(event.relative)
 	elif event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			distance = maxf(distance * 0.9, 4.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			distance = minf(distance * 1.1, 2000.0)
-	elif event is InputEventScreenDrag:
-		_pinch[event.index] = event.position
-		if _pinch.size() == 1:
-			_rotate_by(event.relative)
-		elif _pinch.size() == 2:
-			var pts: Array = _pinch.values()
-			var d: float = (pts[0] as Vector2).distance_to(pts[1])
-			var prev: float = ((pts[0] as Vector2) - (event.relative if event.index == 0 else Vector2.ZERO)).distance_to((pts[1] as Vector2) - (event.relative if event.index == 1 else Vector2.ZERO))
-			if prev > 1.0:
-				distance = clampf(distance * prev / d, 4.0, 2000.0)
-	elif event is InputEventScreenTouch and not event.pressed:
-		_pinch.erase(event.index)
 
 
 func _rotate_by(rel: Vector2) -> void:

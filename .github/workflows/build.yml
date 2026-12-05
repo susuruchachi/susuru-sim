@@ -1,0 +1,166 @@
+name: build-apps
+# スマホ・タブレット用のアプリを作る。
+#   Web 版      → gh-pages ブランチ (GitHub Pages: https://susuruchachi.github.io/susuru-sim/)
+#   Android APK → リリース「latest」の susuru-sim.apk
+#   iOS .ipa    → リリース「latest」の SusuruSim.ipa (署名なし。iloader などで入れる)
+# PR では作るだけ (Actions の成果物に置く)。main に入ったときだけ公開する。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: 4.6.2
+
+jobs:
+  web-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Cache Godot export templates
+        id: tpl
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/export_templates
+          key: godot-templates-linux-${{ env.GODOT_VERSION }}-web-android
+      - name: Download Godot
+        run: |
+          curl -sSfL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q godot.zip && mv Godot_v*_linux.x86_64 godot && chmod +x godot && rm godot.zip
+      - name: Download export templates
+        if: steps.tpl.outputs.cache-hit != 'true'
+        run: |
+          d=~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          mkdir -p "$d"
+          curl -sSfL -o tpl.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q -j tpl.tpz templates/version.txt templates/web_nothreads_release.zip templates/web_nothreads_debug.zip \
+            templates/android_release.apk templates/android_debug.apk -d "$d"
+          rm tpl.tpz
+      - name: Editor settings (Android SDK / Java)
+        run: |
+          mkdir -p ~/.config/godot
+          cat > ~/.config/godot/editor_settings-4.6.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${ANDROID_HOME}"
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          EOF
+      - name: Import project
+        run: timeout 300 ./godot --headless --path . --import
+      - name: Export Web
+        run: |
+          mkdir -p build/web
+          ./godot --headless --path . --export-release Web build/web/index.html
+          test -f build/web/index.wasm
+      - name: Export Android
+        env:
+          # 個人で入れて使う用の固定キー (更新しても入れ直しが要らないように固定)
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ github.workspace }}/ci/android-debug.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: android
+        run: |
+          mkdir -p build/android
+          ./godot --headless --path . --export-release Android build/android/susuru-sim.apk
+          test -f build/android/susuru-sim.apk
+          ls -la build/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: build/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: build/android/susuru-sim.apk
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Godot export templates
+        id: tpl
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Application Support/Godot/export_templates
+          key: godot-templates-macos-${{ env.GODOT_VERSION }}-ios
+      - name: Download Godot
+        run: |
+          curl -sSfL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_macos.universal.zip"
+          # プロジェクトの外に置く (中に置くと書き出しに混ざる)
+          unzip -q godot.zip -d "$RUNNER_TEMP" && rm godot.zip
+          echo "GODOT=$RUNNER_TEMP/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
+      - name: Download export templates
+        if: steps.tpl.outputs.cache-hit != 'true'
+        run: |
+          d="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$d"
+          curl -sSfL -o tpl.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q -j tpl.tpz templates/version.txt templates/ios.zip -d "$d"
+          rm tpl.tpz
+      - name: Import project
+        timeout-minutes: 5
+        run: '"$GODOT" --headless --path . --import'
+      - name: Export Xcode project
+        run: |
+          mkdir -p build/ios
+          "$GODOT" --headless --path . --export-release iOS build/ios/SusuruSim.ipa
+          ls -la build/ios
+      - name: Build unsigned .ipa
+        run: |
+          cd build/ios
+          xcodebuild -project SusuruSim.xcodeproj -scheme SusuruSim -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$PWD/SusuruSim.xcarchive" archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            | tail -n 40
+          app=$(find SusuruSim.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$app"
+          rm -rf Payload && mkdir Payload && cp -R "$app" Payload/
+          zip -qry ../SusuruSim.ipa Payload
+          ls -la ..
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: build/SusuruSim.ipa
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [web-android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Web page extras
+        run: |
+          touch out/web/.nojekyll
+      - name: Publish Web to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: out/web
+          force_orphan: true
+          commit_message: "Web build ${{ github.sha }}"
+      - name: Publish APK / IPA to release "latest"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes="main の最新 (${GITHUB_SHA::7}) から自動で作ったスマホ・タブレット用アプリ。
+          - Android: susuru-sim.apk をダウンロードして開く
+          - iPad / iPhone: SusuruSim.ipa を iloader などで入れる (署名なし)
+          - Web 版: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --notes "$notes" --prerelease
+          else
+            gh release create latest --title "最新ビルド" --notes "$notes" --prerelease --target "$GITHUB_SHA"
+          fi
+          gh release upload latest out/android-apk/susuru-sim.apk out/ios-ipa/SusuruSim.ipa --clobber

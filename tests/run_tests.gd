@@ -52,7 +52,7 @@ func _run() -> void:
 		"roll %.2f pitch %.2f" % [ship.info().roll_deg, ship.info().pitch_deg])
 
 	# 2) 前進
-	ship.throttle = 1.0
+	ship.throttle_cmd = 1.0
 	await steps(hz * 60)
 	var kn := ship.speed_knots()
 	check("全速で前に進む", kn > 4.0 and kn < 30.0, "%.1f kn" % kn)
@@ -61,9 +61,9 @@ func _run() -> void:
 
 	# 3) 舵を右に切ると右へ曲がる (方位が増える)
 	var h0: float = ship.info().heading_deg
-	ship.rudder = 1.0
-	await steps(hz * 8)
-	ship.rudder = 1.0
+	ship.rudder_cmd = 1.0
+	# 舵取機が舵を切り終わるまで約1.8秒。1周して戻らないうちに見る
+	await steps(hz * 3)
 	var h1: float = ship.info().heading_deg
 	var dh := wrapf(h1 - h0, -180.0, 180.0)
 	check("右舵で右旋回", dh > 5.0, "方位変化 %+.1f°" % dh)
@@ -73,7 +73,7 @@ func _run() -> void:
 	# 4) 荒れた海で壊れない
 	w = make_world(4)
 	ship = w[2]
-	ship.throttle = 0.6
+	ship.throttle_cmd = 0.6
 	var max_roll := 0.0
 	var finite := true
 	for i in 30:

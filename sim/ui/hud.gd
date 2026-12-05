@@ -1,62 +1,204 @@
 class_name Hud
 extends CanvasLayer
-## 計器表示と、スマホ・タブレット用の簡単なタッチ操作ボタン。
+## 計器表示と操作。画面の見た目・置き方は shipsim と同じ:
+## 左下にテレグラフ (機関指令)、右下に舵輪と舵角計、右上に計器 (TELEMETRY)。
+## スマホ・タブレットは指で、PC はマウスとキーボードで操作できる。
+##   W/S: テレグラフを一段ずつ  X: 停止  Q: スタンバイ  E: 機関終了
+##   A/D: 舵輪を回す  C: 舵中央  1〜5: 海況
+## 画面の何もない所をドラッグで視点を回し、2本指でズーム。
+
+signal sea_state_requested(level: int)
+
+const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
+const ACCENT := Color(0.0, 1.0, 0.8)
 
 var ship: Ship
 var ocean: Ocean
-var _label: Label
-var _held := {}
+var sea_level := 2
+var telegraph: Telegraph
+var wheel: HelmWheel
+
+var _root: Control
+var _values: Array[Label] = []
+const ROWS := [["Telegraph", Color(0.88, 0.95, 1.0)], ["Screw", Color(0.88, 0.95, 1.0)],
+	["Speed", Color(0.88, 0.95, 1.0)], ["Rudder", Color(0.88, 0.95, 1.0)], ["Heading", Color(0.88, 0.95, 1.0)],
+	["Roll", Color(0.67, 0.87, 1.0)], ["Pitch", Color(0.67, 0.87, 1.0)], ["Sea", Color(1.0, 0.91, 0.66)],
+	["FPS", Color(0.6, 0.7, 0.75)]]
+var _body: Control
+var _sea_button: Button
+var _help: Label
 
 
 func _ready() -> void:
-	_label = Label.new()
-	_label.position = Vector2(12, 10)
-	_label.add_theme_font_size_override("font_size", 18)
-	_label.add_theme_color_override("font_outline_color", Color.BLACK)
-	_label.add_theme_constant_override("outline_size", 4)
-	add_child(_label)
-	if DisplayServer.is_touchscreen_available():
-		_make_touch_buttons()
+	_root = Control.new()
+	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+
+	_make_telemetry()
+	_make_top_buttons()
+
+	telegraph = Telegraph.new()
+	telegraph.ship = ship
+	_place(telegraph, Vector2(0, 1), Vector2(30, -222), Vector2(196, 216))
+	wheel = HelmWheel.new()
+	wheel.ship = ship
+	_place(wheel, Vector2(1, 1), Vector2(-218, -280), Vector2(206, 274))
+
+	_help = Label.new()
+	_help.text = "W/S テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D 舵輪  C 舵中央  1〜5 海況  |  ドラッグ: 視点  ホイール/2本指: ズーム"
+	_help.add_theme_font_size_override("font_size", 13)
+	_help.add_theme_color_override("font_outline_color", Color.BLACK)
+	_help.add_theme_constant_override("outline_size", 4)
+	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_help.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_help.anchor_left = 0.0
+	_help.anchor_right = 1.0
+	_help.anchor_top = 1.0
+	_help.anchor_bottom = 1.0
+	_help.offset_top = -26
+	_help.offset_bottom = -6
+	_help.visible = not DisplayServer.is_touchscreen_available()
+	_root.add_child(_help)
 
 
-func _make_touch_buttons() -> void:
-	var defs := [["▲", "up", Vector2(-170, -230)], ["▼", "down", Vector2(-170, -110)],
-		["◀", "left", Vector2(30, -140)], ["▶", "right", Vector2(150, -140)]]
-	for d in defs:
-		var b := Button.new()
-		b.text = d[0]
-		b.custom_minimum_size = Vector2(100, 100)
-		b.add_theme_font_size_override("font_size", 40)
-		var right: bool = d[1] in ["up", "down"]
-		b.anchor_left = 1.0 if right else 0.0
-		b.anchor_right = b.anchor_left
-		b.anchor_top = 1.0
-		b.anchor_bottom = 1.0
-		b.offset_left = d[2].x
-		b.offset_top = d[2].y
-		var key: String = d[1]
-		b.button_down.connect(func(): _held[key] = true)
-		b.button_up.connect(func(): _held.erase(key))
-		add_child(b)
+func _place(c: Control, anchor: Vector2, offset: Vector2, sz: Vector2) -> void:
+	c.anchor_left = anchor.x
+	c.anchor_right = anchor.x
+	c.anchor_top = anchor.y
+	c.anchor_bottom = anchor.y
+	c.offset_left = offset.x
+	c.offset_top = offset.y
+	c.offset_right = offset.x + sz.x
+	c.offset_bottom = offset.y + sz.y
+	_root.add_child(c)
+
+
+func _panel_style(border: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.04, 0.1, 0.16, 0.78)
+	sb.border_color = border
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(6)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	return sb
+
+
+func _make_telemetry() -> void:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _panel_style(ACCENT * Color(1, 1, 1, 0.6)))
+	panel.anchor_left = 1.0
+	panel.anchor_right = 1.0
+	panel.offset_left = -270
+	panel.offset_right = -10
+	panel.offset_top = 10
+	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_root.add_child(panel)
+	var vb := VBoxContainer.new()
+	panel.add_child(vb)
+	var head := Button.new()
+	head.text = "TELEMETRY ▼"
+	head.flat = true
+	head.focus_mode = Control.FOCUS_NONE
+	head.add_theme_color_override("font_color", ACCENT)
+	head.add_theme_font_size_override("font_size", 14)
+	vb.add_child(head)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", -2)
+	vb.add_child(grid)
+	for row in ROWS:
+		var k := Label.new()
+		k.text = row[0]
+		k.add_theme_font_size_override("font_size", 14)
+		k.add_theme_color_override("font_color", row[1])
+		grid.add_child(k)
+		var v := Label.new()
+		v.add_theme_font_size_override("font_size", 14)
+		v.add_theme_color_override("font_color", row[1])
+		grid.add_child(v)
+		_values.append(v)
+	_body = grid
+	head.pressed.connect(func():
+		_body.visible = not _body.visible
+		head.text = "TELEMETRY " + ("▼" if _body.visible else "▶"))
+
+
+func _make_top_buttons() -> void:
+	var hb := HBoxContainer.new()
+	hb.position = Vector2(10, 10)
+	hb.add_theme_constant_override("separation", 8)
+	_root.add_child(hb)
+	_sea_button = _top_button("海況: " + SEA_NAMES[sea_level], Color(0.5, 0.8, 1.0))
+	_sea_button.pressed.connect(func(): sea_state_requested.emit((sea_level + 1) % SEA_NAMES.size()))
+	hb.add_child(_sea_button)
+
+
+func _top_button(text: String, col: Color) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(0, 44)
+	b.add_theme_font_size_override("font_size", 17)
+	b.add_theme_color_override("font_color", col)
+	b.add_theme_color_override("font_hover_color", col.lightened(0.3))
+	b.add_theme_color_override("font_pressed_color", col.lightened(0.3))
+	for s in ["normal", "hover", "pressed"]:
+		var sb := _panel_style(col)
+		if s == "pressed":
+			sb.bg_color = Color(0.1, 0.2, 0.3, 0.9)
+		b.add_theme_stylebox_override(s, sb)
+	return b
+
+
+func set_sea_level(level: int) -> void:
+	sea_level = level
+	if _sea_button:
+		_sea_button.text = "海況: " + SEA_NAMES[level]
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not (event is InputEventKey and event.pressed and not event.echo):
+		return
+	match event.keycode:
+		KEY_W: telegraph.step(1)
+		KEY_S: telegraph.step(-1)
+		KEY_X: telegraph.set_order(0)
+		KEY_Q: telegraph.set_order(Telegraph.STANDBY)
+		KEY_E: telegraph.set_order(Telegraph.FWE)
+		KEY_C: wheel.midships()
+		_:
+			var k: int = event.keycode
+			if k >= KEY_1 and k <= KEY_5:
+				sea_state_requested.emit(k - KEY_1)
+			return
+	get_viewport().set_input_as_handled()
 
 
 func _process(delta: float) -> void:
 	if ship == null:
 		return
-	if _held.has("up"):
-		ship.throttle = minf(ship.throttle + 0.4 * delta, 1.0)
-	if _held.has("down"):
-		ship.throttle = maxf(ship.throttle - 0.4 * delta, -0.5)
-	if _held.has("left"):
-		ship.rudder = move_toward(ship.rudder, -1.0, 2.4 * delta)
-	elif _held.has("right"):
-		ship.rudder = move_toward(ship.rudder, 1.0, 2.4 * delta)
+	if Input.is_key_pressed(KEY_A):
+		wheel.turn_by_key(-1.0, delta)
+	if Input.is_key_pressed(KEY_D):
+		wheel.turn_by_key(1.0, delta)
+	if not _body.visible:
+		return
 	var i := ship.info()
-	_label.text = "速度 %5.1f kn   方位 %05.1f°\n出力 %+4d%%  推力 %5.1f kN   舵 %+4d%%\n横揺れ %+5.1f°  縦揺れ %+5.1f°   排水量 %.1f t\n海況 %s  (1〜5で変更)   FPS %d\nW/S: 出力  A/D: 舵  X: 停止  右ドラッグ: 視点" % [
-		i.speed_kn, i.heading_deg, int(i.throttle * 100.0), i.thrust_kN, int(i.rudder * 100.0),
-		i.roll_deg, i.pitch_deg, i.mass_t, _sea_name(), Engine.get_frames_per_second()]
-
-
-var sea_level := 2
-func _sea_name() -> String:
-	return ["凪", "穏やか", "やや波", "波高い", "荒れ"][clampi(sea_level, 0, 4)]
+	var vals := [
+		Telegraph.JP[telegraph.order] + ("" if telegraph.answer == telegraph.order else "（応答待ち）"),
+		"%+d%%   %.1f kN" % [int(i.throttle * 100.0), i.thrust_kN],
+		"%.1f kn" % i.speed_kn,
+		"%+.1f°" % i.rudder_deg,
+		"%03d°" % int(i.heading_deg),
+		"%+.1f°" % i.roll_deg,
+		"%+.1f°" % i.pitch_deg,
+		SEA_NAMES[sea_level],
+		"%d" % Engine.get_frames_per_second(),
+	]
+	for n in vals.size():
+		_values[n].text = vals[n]
