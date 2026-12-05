@@ -51,8 +51,10 @@ func _ready() -> void:
 	environment.sky = sky
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
-	environment.tonemap_white = 6.0
+	# AgX: 明るい所が白く飛びにくく、暗い所もつぶれにくい (ACES よりコントラストが穏やか)
+	environment.tonemap_mode = Environment.TONE_MAPPER_AGX
+	environment.tonemap_agx_white = 8.0
+	environment.tonemap_agx_contrast = 1.18
 	# 遠くは空気で霞む (空の色を使う空気遠近法)。視程 20 km ほどの澄んだ海の上の空気
 	environment.fog_enabled = true
 	environment.fog_mode = Environment.FOG_MODE_EXPONENTIAL
@@ -104,7 +106,7 @@ func set_hour(h: float) -> void:
 		environment.fog_light_color = horizon_color.clamp(Color(0, 0, 0), Color(1, 1, 1))
 		# 明るさの自動調整の代わり: 薄暗いときは露出を上げる (人の目が慣れるのと同じ)
 		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
-		environment.tonemap_exposure = clampf(1.7 / maxf(lum, 0.05), 0.5, 2.0)
+		environment.tonemap_exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 2.0)
 		environment.ambient_light_energy = 1.0
 	changed.emit()
 

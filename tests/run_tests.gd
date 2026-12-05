@@ -127,6 +127,33 @@ func _run() -> void:
 	check("波の高さの計算が速い (1 回 40 μs 未満)", us < 40.0, "%.1f μs/回" % us)
 	wo.free()
 
+	# 0b) 船体まわりの水: 本当の喫水線 (船体の形) に沿うこと、船首で水が盛り上がること、甲板に水が乗ること
+	var fw := make_world(0)
+	var fship: Ship = fw[2]
+	var fx := HullWaterFx.new()
+	fx.ocean = fw[1]
+	fw[0].add_child(fx)
+	fx.set_ship(fship)
+	await steps(hz * 3)
+	fship.linear_velocity = -fship.global_transform.basis.z * 5.0
+	fx._process(0.2)
+	fx._process(0.2)
+	var nb := fx._bins
+	var bow_local := fship.global_transform.affine_inverse() * fx._pos[nb / 2]
+	var side_local := fship.global_transform.affine_inverse() * fx._pos[nb / 4]
+	check("船首の波の源が船首の細い所にある (箱の角ではない)", absf(bow_local.x) < 0.2 * fship.hull_beam and bow_local.z < -0.35 * fship.hull_length,
+		"x %.2f m, z %.2f m" % [bow_local.x, bow_local.z])
+	check("船側の波の源が船側の喫水線にある", absf(absf(side_local.x) - 0.5 * fship.hull_beam) < 0.3 * fship.hull_beam,
+		"x %.2f m (幅の半分 %.2f m)" % [side_local.x, 0.5 * fship.hull_beam])
+	check("進むと船首で水が盛り上がる", fx._eta[nb / 2] > 0.05, "%.2f m" % fx._eta[nb / 2])
+	# 船首を下げて甲板の縁を水面より下へ
+	fship.freeze = true
+	fship.global_transform = Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-25.0)), Vector3(0, -0.5, 0))
+	fx._process(0.05)
+	check("船首が沈むと甲板に水が乗る", fx._deck_d[nb / 2] > 0.05 or fx._deck_d[nb / 2 - 1] > 0.05, "%.2f m" % maxf(fx._deck_d[nb / 2], fx._deck_d[nb / 2 - 1]))
+	fw[0].queue_free()
+	await steps(2)
+
 	# 1) 静かな水面: アルキメデスの釣り合い
 	var w := make_world(0)
 	var ship: Ship = w[2]

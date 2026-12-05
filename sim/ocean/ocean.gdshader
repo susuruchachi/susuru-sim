@@ -49,8 +49,28 @@ uniform int u_trail_n = 0;
 uniform vec4 u_wake_box = vec4(0.0);   // 航跡のある範囲 (min x, min z, max x, max z)
 uniform vec2 u_ship_size = vec2(4.0, 12.0); // 船の幅・長さ [m]
 
+// 船のまわりの細かい海面 (u_is_near = true) と、広い海面が描かない四角
+uniform bool u_is_near = false;
+uniform vec4 u_near_rect = vec4(0.0);
+uniform float u_coarse_step = 3.0;
+// 船体から出る波の源 (喫水線を角度で分けた区間ごと、hull_water_fx.gd が計算)
+//   a = (x, z, 盛り上がり[m], 広がり[m]), b = (外向きの水平な向き x, z, 泡, 0)
+#if QUALITY == 0
+const int SRC_MAX = 16;
+#elif QUALITY == 1
+const int SRC_MAX = 24;
+#else
+const int SRC_MAX = 32;
+#endif
+uniform vec4 u_src_a[SRC_MAX];
+uniform vec4 u_src_b[SRC_MAX];
+uniform int u_src_n = 0;
+uniform vec2 u_flow = vec2(0.0);   // 船の水平速度 [m/s]
+
 varying vec2 v_x0;
 varying float v_fade;
+varying vec2 v_pxz;   // 動いた後の水平位置
+varying float v_nb;   // 船のまわりの波を効かせる割合 (細かい海面の端で 0)
 #if QUALITY == 0
 varying vec3 v_n;
 varying float v_j;
@@ -92,6 +112,45 @@ vec3 surface_normal(vec2 grad, vec3 jac, out float j) {
 	return normalize(cross(tz, tx));
 }
 
+// 元の位置 x0 の水面の点 (広い海面の格子の点と同じ計算)
+vec3 surf(vec2 x0) {
+	float h; vec2 d; vec2 g; vec3 jac; float lv;
+	waves(x0, 0.0, h, d, g, jac, lv);
+	return vec3(x0.x + d.x, h, x0.y + d.y);
+}
+
+// 船体が押しのけた水の盛り上がり (へこみ) を、喫水線の区間ごとのなめらかな山の和で表す。
+// 船が進むと山は後ろへ引き伸ばされ、船首から斜め後ろへ流れる波になる。
+// 戻り値: x = 高さ [m], yz = 傾き (∂/∂x, ∂/∂z), w = 泡
+vec4 hullfx(vec2 p) {
+	float sw = 0.0;
+	float h = 0.0;
+	vec2 g = vec2(0.0);
+	float f = 0.0;
+	float spd = length(u_flow);
+	vec2 fd = spd > 0.05 ? u_flow / spd : vec2(0.0);
+	for (int i = 0; i < SRC_MAX; i++) {
+		if (i >= u_src_n) break;
+		vec4 a = u_src_a[i];
+		vec4 b = u_src_b[i];
+		float ell = a.w;
+		vec2 r = p - (a.xy + b.xy * (0.4 * ell));
+		float al = dot(r, fd);
+		vec2 rr = r;
+		if (al < 0.0) {
+			// 後ろ側は、速いほど長く伸びる
+			rr = r - fd * al * (1.0 - 1.0 / (1.0 + 0.6 * spd));
+		}
+		float w = exp(-dot(rr, rr) / (ell * ell));
+		h += a.z * w;
+		g += a.z * w * (-2.0 * rr / (ell * ell));
+		f += b.z * w;
+		sw += w;
+	}
+	float nrm = 1.0 / max(1.0, sw);
+	return vec4(h * nrm, g * nrm, min(f * nrm, 1.0));
+}
+
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec2 x0 = wp.xz;
@@ -115,6 +174,25 @@ void vertex() {
 		v_h = h * v_fade;
 #endif
 	}
+	v_nb = 0.0;
+	if (u_is_near) {
+		// 端から粗い格子 2 つ分の幅で、広い海面の格子 (四隅の点の間を直線で結んだ形) へなめらかに合わせる
+		vec2 lo = x0 - u_near_rect.xy;
+		vec2 hi = u_near_rect.zw - x0;
+		float ed = min(min(lo.x, lo.y), min(hi.x, hi.y));
+		float b = smoothstep(0.0, 2.0 * u_coarse_step, ed);
+		if (b < 1.0) {
+			float st = u_coarse_step;
+			vec2 c0 = floor(x0 / st + 1e-4) * st;
+			vec2 f = clamp((x0 - c0) / st, 0.0, 1.0);
+			vec3 cs = mix(mix(surf(c0), surf(c0 + vec2(st, 0.0)), f.x),
+				mix(surf(c0 + vec2(0.0, st)), surf(c0 + vec2(st, st)), f.x), f.y);
+			p = mix(cs, p, b);
+		}
+		p.y += hullfx(p.xz).x * b;
+		v_nb = b;
+	}
+	v_pxz = p.xz;
 	// 地球の丸み: カメラから離れるほど海面が下がる (10 km で約 8 m)
 	vec2 dc = p.xz - CAMERA_POSITION_WORLD.xz;
 	p.y -= dot(dc, dc) / (2.0 * EARTH_R);
@@ -161,17 +239,23 @@ float wake(vec2 p, out float slick) {
 		* smoothstep(0.2 * len, 0.5 * len, behind);
 	// 船首波の砕けた泡: ケルビン角 19.47° (tan = 0.354) の線に沿って広がる。フルード数が大きいほど強い
 	float fn = spd / sqrt(GRAVITY * len);
+	// 船体の横の泡は船体の形から (hullfx)。ここでは船尾より後ろだけ
 	float from_bow = behind + 0.5 * len;
-	float yk = max(0.5 * beam, from_bow * 0.354) + 0.3;
+	float yk = from_bow * 0.354 + 0.3;
 	float wk = 0.1 * beam + 0.05 * max(behind, 0.0);
 	float arm = exp(-pow((best - yk) / wk, 2.0)) * exp(-age / 9.0) * smoothstep(0.12, 0.35, fn) * moving
-		* smoothstep(-0.5, 1.0, from_bow);
+		* smoothstep(0.3 * len, 0.7 * len, behind);
 	slick = (1.0 - smoothstep(wt, 1.8 * wt, best)) * exp(-age / 150.0) * moving * smoothstep(0.0, 0.5 * len, behind);
 	return max(turb, 0.85 * arm);
 }
 
 void fragment() {
 	vec2 x0 = v_x0;
+	// 広い海面は、船のまわりの細かい海面がある四角の中を描かない
+	if (!u_is_near && u_near_rect.z > u_near_rect.x && x0.x > u_near_rect.x && x0.y > u_near_rect.y
+			&& x0.x < u_near_rect.z && x0.y < u_near_rect.w) {
+		discard;
+	}
 	float fp = max(length(fwidth(x0)), 1e-3);
 	float h;
 	vec3 n;
@@ -191,9 +275,17 @@ void fragment() {
 	}
 #endif
 
-	// 航跡
+	// 船体のまわりの波 (向きと泡)
+	float hull_foam = 0.0;
+	if (u_is_near && v_nb > 0.0) {
+		vec4 fx = hullfx(v_pxz);
+		n = normalize(n + vec3(-fx.y, 0.0, -fx.z) * v_nb);
+		h += fx.x * v_nb;
+		hull_foam = fx.w * v_nb;
+	}
+
 	float slick;
-	float wk = wake(x0, slick);
+	float wk = max(wake(x0, slick), hull_foam);
 
 	// さざ波 (2 枚の法線マップを、風の向きにずらしてゆっくり流す)
 	vec2 wd = u_wind_dir;
@@ -226,14 +318,19 @@ void fragment() {
 	// 崩れている波頭 (濃い泡) と、その後に残る薄い泡
 	float cap = smoothstep(u_foam_j + u_foam_band * 0.4, u_foam_j - u_foam_band, j);
 	float rest = smoothstep(u_foam_j + u_foam_band * 2.5, u_foam_j, j);
-	float lace = pat * 0.65 + pat2 * 0.55;
-	float foam = smoothstep(0.0, 0.6, cap * 1.5 - (1.0 - lace) * 1.3) * 0.9 + rest * 0.3 * smoothstep(0.55, 0.9, lace);
+	// 白波は風下へ流れる筋になる: 風の向きに長く伸ばした模様を重ねる
+	float streak = texture(foam_tex, vec2(dot(x0, wd) / 18.0, dot(x0, wp) / 4.5) + vec2(u_time * 0.008, 0.0)).r;
+	float lace = pat * 0.45 + pat2 * 0.3 + streak * 0.45;
+	// 波頭のいちばん崩れた所でも、模様の明るい所だけが泡になる (一面の白い板にならない)
+	float foam = smoothstep(0.1, 0.7, cap * 1.3 - (1.0 - lace) * 2.2) * 0.85
+		+ rest * 0.22 * smoothstep(0.62, 0.95, lace);
 	// 航跡の泡は細かく途切れ、泡の下の水は気泡で明るい青緑になる
 	float lace_fine = texture(foam_tex, x0 / 2.6 + vec2(0.0, u_time * 0.02)).r;
-	float wake_foam = smoothstep(0.0, 0.5, wk * 1.3 - (1.0 - lace_fine * 0.6 - lace * 0.5) * 1.5) * 0.75;
+	// 細かい模様のレース状の泡と、その下の薄い白濁 (一枚一枚の氷のような粒にならないよう、境目はぼかす)
+	float wake_foam = smoothstep(0.0, 0.9, wk * 1.2 - (1.0 - lace_fine * 0.6 - lace * 0.45) * 1.2) * 0.65 + wk * 0.05;
 	foam = max(foam, wake_foam);
 	// 遠くでは泡の模様は見分けられず、平均の明るさになる
-	foam = mix(foam, max(cap * 0.4, wk * 0.5), smoothstep(0.3, 3.0, fp));
+	foam = mix(foam, max(cap * 0.3, wk * 0.5), smoothstep(0.3, 3.0, fp));
 	foam = clamp(foam, 0.0, 1.0);
 
 	if (!FRONT_FACING) {
