@@ -242,6 +242,25 @@ func _run() -> void:
 	check("荒れた海で計算が壊れない", finite)
 	check("荒れた海で転覆しない", max_roll < 60.0, "最大横揺れ %.1f°" % max_roll)
 	check("荒れた海で沈まない", ship.global_position.y > -3.0, "y=%.2f" % ship.global_position.y)
+	# 速くした計算 (頂点ごとに水面を求めて内挿) が、点ごとに素直に求めた計算と同じ力になること
+	var worst_f := 0.0
+	var worst_t := 0.0
+	var t_fast := 0
+	var t_ref := 0
+	for i in 20:
+		await physics_frame
+		var t1 := Time.get_ticks_usec()
+		ship.hydro.compute_reference(ship, ship.ocean)
+		t_ref += Time.get_ticks_usec() - t1
+		var fr := ship.hydro.last_force
+		var tr := ship.hydro.last_torque
+		t1 = Time.get_ticks_usec()
+		ship.hydro.compute(ship, ship.ocean)
+		t_fast += Time.get_ticks_usec() - t1
+		worst_f = maxf(worst_f, (ship.hydro.last_force - fr).length() / (ship.mass * g))
+		worst_t = maxf(worst_t, (ship.hydro.last_torque - tr).length() / (ship.mass * g * ship.hull_length))
+	check("速い水の力の計算が素直な計算と一致 (重さの 1% 以内)", worst_f < 0.01 and worst_t < 0.002,
+		"力 %.3f%% モーメント %.4f%% / 時間 %.2f ms (素直 %.2f ms)" % [worst_f * 100.0, worst_t * 100.0, t_fast / 20000.0, t_ref / 20000.0])
 
 	await test_model_import()
 

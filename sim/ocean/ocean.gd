@@ -432,3 +432,138 @@ func water_velocity_at(p: Vector3) -> Vector3:
 		v.z += amp * _dz[i] * sn
 		v.y += -amp * cos(ph)
 	return v
+
+
+## 波の高さの上限 [m] (成分波の振幅の和)。これより高い点は必ず水の外。
+func max_height() -> float:
+	var s := 0.0
+	for a in _a:
+		s += absf(a)
+	return s * wave_scale
+
+
+## 多くの点の水面の高さをまとめて求める (船体の浮力用。height_at を点ごとに呼ぶより数倍速い)。
+## pos: 点 (世界座標)。need[i] が 0 の点は飛ばす。
+## x0: 各点の真上の水の粒子の元の位置。warm[i] が 1 なら入っている値 (前のステップの答え + 動いた分) を
+##   ニュートン法の出発点にして反復 1 回、0 なら (x, z) から 2 回反復する。答えを書き戻す。
+## out_h: 水面の高さ
+func sample_heights(pos: PackedVector3Array, need: PackedByteArray, x0: PackedVector2Array,
+		warm: PackedByteArray, out_h: PackedFloat64Array) -> void:
+	var n := pos.size()
+	var nw := _k.size()
+	if nw == 0:
+		for i in n:
+			out_h[i] = 0.0
+			x0[i] = Vector2(pos[i].x, pos[i].z)
+		return
+	# 成分波ごとの定数を先にかけておく (GDScript は演算 1 つごとに時間がかかるので)
+	var kx := PackedFloat64Array()
+	var kz := PackedFloat64Array()
+	var ph := PackedFloat64Array()
+	var ah := PackedFloat64Array()   # 振幅
+	var cx := PackedFloat64Array()   # 横の動き: chop·a·dir
+	var cz := PackedFloat64Array()
+	var qxx := PackedFloat64Array()  # 横の動きの偏微分: chop·a·k·dir·dir
+	var qzz := PackedFloat64Array()
+	var qxz := PackedFloat64Array()
+	var gxs := PackedFloat64Array()  # 高さの傾き: a·k·dir
+	var gzs := PackedFloat64Array()
+	for arr in [kx, kz, ph, ah, cx, cz, qxx, qzz, qxz, gxs, gzs]:
+		arr.resize(nw)
+	var chop := maxf(choppiness, 0.0)
+	for j in nw:
+		var a := _a[j] * wave_scale
+		kx[j] = _k[j] * _dx[j]
+		kz[j] = _k[j] * _dz[j]
+		ph[j] = _ph[j] - _w[j] * time
+		ah[j] = a
+		cx[j] = chop * a * _dx[j]
+		cz[j] = chop * a * _dz[j]
+		qxx[j] = chop * a * _k[j] * _dx[j] * _dx[j]
+		qzz[j] = chop * a * _k[j] * _dz[j] * _dz[j]
+		qxz[j] = chop * a * _k[j] * _dx[j] * _dz[j]
+		gxs[j] = a * _k[j] * _dx[j]
+		gzs[j] = a * _k[j] * _dz[j]
+	for i in n:
+		if need[i] == 0:
+			continue
+		var p := pos[i]
+		var wm := warm[i] == 1
+		var gx: float = x0[i].x if wm else p.x
+		var gz: float = x0[i].y if wm else p.z
+		# ニュートン法: x0 + D(x0) = (x, z)。前のステップの答えから始めたときは 1 回、
+		# そうでなければ 2 回。同じ sin・cos で高さとその傾きも足し、最後に更新した分 Δx0 だけ
+		# 傾きで直す (Δx0 は小さいので誤差は Δx0² の程度。height_at との差は 1 mm 未満)
+		var h := 0.0
+		for it in (1 if wm else 2):
+			var fx := gx - p.x
+			var fz := gz - p.z
+			var m00 := 1.0
+			var m11 := 1.0
+			var m01 := 0.0
+			var hh := 0.0
+			var hx := 0.0
+			var hz := 0.0
+			for j in nw:
+				var th := kx[j] * gx + kz[j] * gz + ph[j]
+				var sn := sin(th)
+				var cs := cos(th)
+				fx += cx[j] * cs
+				fz += cz[j] * cs
+				m00 -= qxx[j] * sn
+				m11 -= qzz[j] * sn
+				m01 -= qxz[j] * sn
+				hh += ah[j] * sn
+				hx += gxs[j] * cs
+				hz += gzs[j] * cs
+			var det := maxf(m00 * m11 - m01 * m01, 0.2)
+			var ux := (m01 * fz - m11 * fx) / det
+			var uz := (m01 * fx - m00 * fz) / det
+			gx += ux
+			gz += uz
+			h = hh + hx * ux + hz * uz
+		x0[i] = Vector2(gx, gz)
+		out_h[i] = h
+
+
+## sample_heights で求めた点の、水の粒子の速度 (water_velocity_at と同じ式。水面より上の点は水面の値)
+func sample_velocities(pos: PackedVector3Array, need: PackedByteArray, x0: PackedVector2Array,
+		eta: PackedFloat64Array, out_v: PackedVector3Array) -> void:
+	var nw := _k.size()
+	if nw == 0:
+		for i in pos.size():
+			out_v[i] = Vector3.ZERO
+		return
+	var kk := _k
+	var kx := PackedFloat64Array()
+	var kz := PackedFloat64Array()
+	var ph := PackedFloat64Array()
+	var ax := PackedFloat64Array()
+	var az := PackedFloat64Array()
+	var ay := PackedFloat64Array()
+	for arr in [kx, kz, ph, ax, az, ay]:
+		arr.resize(nw)
+	for j in nw:
+		var a := _a[j] * wave_scale * _w[j]
+		kx[j] = _k[j] * _dx[j]
+		kz[j] = _k[j] * _dz[j]
+		ph[j] = _ph[j] - _w[j] * time
+		ax[j] = a * _dx[j]
+		az[j] = a * _dz[j]
+		ay[j] = a
+	for i in pos.size():
+		if need[i] == 0:
+			continue
+		var g := x0[i]
+		var depth := maxf(0.0, eta[i] - pos[i].y)
+		var vx := 0.0
+		var vy := 0.0
+		var vz := 0.0
+		for j in nw:
+			var th := kx[j] * g.x + kz[j] * g.y + ph[j]
+			var e := exp(-kk[j] * depth)
+			var sn := sin(th) * e
+			vx += ax[j] * sn
+			vz += az[j] * sn
+			vy -= ay[j] * e * cos(th)
+		out_v[i] = Vector3(vx, vy, vz)

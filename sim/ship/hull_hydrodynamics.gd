@@ -39,16 +39,216 @@ var last_torque := Vector3.ZERO  ## 重心まわりのモーメント (世界座
 var _total_area := 0.0
 
 
+## 重なる頂点をまとめた頂点の表と、三角形ごとの頂点番号 (水面の高さを頂点ごとに 1 回だけ求める)
+var _pv := PackedVector3Array()
+var _idx := PackedInt32Array()
+# 頂点ごとの作業用 (毎ステップ使い回す)
+var _wp := PackedVector3Array()      # 世界座標
+var _x0 := PackedVector2Array()      # 真上の水の粒子の元の位置 (次のステップの出発点)
+var _x0_valid := PackedByteArray()
+var _need := PackedByteArray()
+var _vneed := PackedByteArray()
+var _eta := PackedFloat64Array()     # 水面の高さ
+var _wv := PackedVector3Array()      # 水の粒子の速度
+var _prev_pos := Vector3.INF
+
+
 func set_mesh_triangles(tris: PackedVector3Array) -> void:
 	_verts = tris
 	_total_area = 0.0
 	for i in range(0, _verts.size(), 3):
 		_total_area += 0.5 * (_verts[i + 1] - _verts[i]).cross(_verts[i + 2] - _verts[i]).length()
+	var map := {}
+	_pv = PackedVector3Array()
+	_idx = PackedInt32Array()
+	_idx.resize(tris.size())
+	for i in tris.size():
+		var v := tris[i]
+		if not map.has(v):
+			map[v] = _pv.size()
+			_pv.append(v)
+		_idx[i] = map[v]
+	var nv := _pv.size()
+	_wp.resize(nv)
+	_x0.resize(nv)
+	_x0_valid.resize(nv)
+	_x0_valid.fill(0)
+	_need.resize(nv)
+	_vneed.resize(nv)
+	_eta.resize(nv)
+	_wv.resize(nv)
+	_prev_pos = Vector3.INF
 
 
 ## 1ステップ分の力を計算して last_force / last_torque に入れる (加えるのは呼び出し側)。
 ## sway_velocity: 抗力から除く水平速度 (世界座標), yaw_rate: 除く回頭角速度 (鉛直軸まわり)
+##
+## 速くするための工夫 (力の式は compute_reference と同じ):
+## - 水面の高さと水の粒子の速度は、三角形の角ではなく重複をまとめた頂点ごとに 1 回だけ求める
+## - 波の最も高い所より上にある三角形 (甲板・上の舷側) は水面を求めずに飛ばす
+## - 水の粒子の元の位置 (ゲルストナー波の逆算) は前のステップの答えから始め、反復 1 回で済ませる
+## - 小さい三角形の中では水の粒子の速度は直線的に変わるとみなし、頂点の値を内挿する
 func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw_rate := 0.0) -> void:
+	var rho := ocean.water_density
+	var xf := body.global_transform
+	var com := xf * body.center_of_mass
+	var v_lin := body.linear_velocity
+	var w := body.angular_velocity
+	var yaw := Vector3(0.0, yaw_rate, 0.0)
+	var nv := _pv.size()
+
+	var speed := v_lin.length()
+	var re := maxf(speed * length / WATER_VISCOSITY, 1.0e4)
+	var log_re := log(re) / log(10.0)
+	var cf := 0.075 / pow(log_re - 2.0, 2.0)
+
+	# 頂点を世界座標へ。波の最も高い所より下にある頂点を含む三角形だけ水面を求める
+	var top := ocean.max_height() + 1.0e-3
+	# 出発点: 前のステップの元の位置 + その頂点が動いた分 (大きく飛んだら最初から)
+	var jumped := (xf.origin - _prev_pos).length_squared() > 1.0
+	_prev_pos = xf.origin
+	if jumped:
+		_x0_valid.fill(0)
+	for i in nv:
+		var q := xf * _pv[i]
+		if not jumped:
+			_x0[i] += Vector2(q.x - _wp[i].x, q.z - _wp[i].z)
+		_wp[i] = q
+	_need.fill(0)
+	var any := false
+	for i in range(0, _idx.size(), 3):
+		var ia := _idx[i]
+		var ib := _idx[i + 1]
+		var ic := _idx[i + 2]
+		if _wp[ia].y < top or _wp[ib].y < top or _wp[ic].y < top:
+			_need[ia] = 1
+			_need[ib] = 1
+			_need[ic] = 1
+			any = true
+	if any:
+		ocean.sample_heights(_wp, _need, _x0, _x0_valid, _eta)
+		# 求めた頂点だけ、次のステップの出発点に使える
+		_x0_valid = _need.duplicate()
+		# 水の速度は、水に入っている三角形の頂点だけ
+		_vneed.fill(0)
+		for i in range(0, _idx.size(), 3):
+			var ia := _idx[i]
+			var ib := _idx[i + 1]
+			var ic := _idx[i + 2]
+			if _need[ia] == 0:
+				continue
+			if _wp[ia].y < _eta[ia] or _wp[ib].y < _eta[ib] or _wp[ic].y < _eta[ic]:
+				_vneed[ia] = 1
+				_vneed[ib] = 1
+				_vneed[ic] = 1
+		ocean.sample_velocities(_wp, _vneed, _x0, _eta, _wv)
+	else:
+		_x0_valid.fill(0)
+
+	var total_force := Vector3.ZERO
+	var total_torque := Vector3.ZERO
+	var buoy := Vector3.ZERO
+	var drag := Vector3.ZERO
+	var wet_area := 0.0
+
+	var poly: Array[Vector3] = []
+	var hs: Array[float] = []
+	var vw: Array[Vector3] = []
+	if any:
+		for i in range(0, _idx.size(), 3):
+			var ia := _idx[i]
+			var ib := _idx[i + 1]
+			var ic := _idx[i + 2]
+			if _need[ia] == 0:
+				continue
+			var a := _wp[ia]
+			var b := _wp[ib]
+			var c := _wp[ic]
+			var ha := a.y - _eta[ia]
+			var hb := b.y - _eta[ib]
+			var hc := c.y - _eta[ic]
+			if ha >= 0.0 and hb >= 0.0 and hc >= 0.0:
+				continue
+			poly.clear()
+			hs.clear()
+			vw.clear()
+			if ha < 0.0 and hb < 0.0 and hc < 0.0:
+				poly.append_array([a, b, c])
+				hs.append_array([ha, hb, hc])
+				vw.append_array([_wv[ia], _wv[ib], _wv[ic]])
+			else:
+				# 水面で切る (Sutherland–Hodgman、h < 0 が水中)。水の速度も同じ割合で内挿する
+				_clip_edge_v(a, ha, _wv[ia], b, hb, _wv[ib], poly, hs, vw)
+				_clip_edge_v(b, hb, _wv[ib], c, hc, _wv[ic], poly, hs, vw)
+				_clip_edge_v(c, hc, _wv[ic], a, ha, _wv[ia], poly, hs, vw)
+				if poly.size() < 3:
+					continue
+			for j in range(1, poly.size() - 1):
+				var p0 := poly[0]
+				var p1 := poly[j]
+				var p2 := poly[j + 1]
+				var cr := (p1 - p0).cross(p2 - p0)
+				var area := 0.5 * cr.length()
+				if area < 1.0e-8:
+					continue
+				var n := cr / (2.0 * area)  # 外向き法線
+				var centroid := (p0 + p1 + p2) / 3.0
+				var d0 := maxf(-hs[0], 0.0)
+				var d1 := maxf(-hs[j], 0.0)
+				var d2 := maxf(-hs[j + 1], 0.0)
+				var dsum := d0 + d1 + d2
+				var depth := dsum / 3.0
+
+				# 静水圧 (外向き法線の逆向きに押される)
+				var f_b := -rho * GRAVITY * depth * area * n
+
+				# 面の速度 (水の粒子の速度との相対)
+				var r := centroid - com
+				var v := v_lin + w.cross(r) - (vw[0] + vw[j] + vw[j + 1]) / 3.0 - sway_velocity - yaw.cross(r)
+				var vn := v.dot(n)
+				var f_d := -rho * radiation_damping * area * vn * n
+				if vn > 0.0:
+					f_d += -0.5 * rho * pressure_drag_coef * area * vn * vn * n
+				var vt := v - vn * n
+				f_d += -0.5 * rho * cf * area * vt.length() * vt
+
+				# 圧力の中心 (compute_reference の説明を参照)
+				var r_cp := r
+				if dsum > 1.0e-9:
+					r_cp = (dsum * (p0 + p1 + p2) + d0 * p0 + d1 * p1 + d2 * p2) / (4.0 * dsum) - com
+				var f := f_b + f_d
+				total_force += f
+				total_torque += r_cp.cross(f_b) + r.cross(f_d)
+				buoy += f_b
+				drag += f_d
+				wet_area += area
+
+	last_force = total_force
+	last_torque = total_torque
+	last_buoyancy = buoy
+	last_drag = drag
+	last_submerged_area = wet_area
+	last_wetted_ratio = wet_area / maxf(_total_area, 1.0e-6)
+
+
+static func _clip_edge_v(p: Vector3, hp: float, vp: Vector3, q: Vector3, hq: float, vq: Vector3,
+		out: Array[Vector3], out_h: Array[float], out_v: Array[Vector3]) -> void:
+	var p_in := hp < 0.0
+	var q_in := hq < 0.0
+	if p_in:
+		out.append(p)
+		out_h.append(hp)
+		out_v.append(vp)
+	if p_in != q_in:
+		var t := hp / (hp - hq)
+		out.append(p.lerp(q, t))
+		out_h.append(0.0)
+		out_v.append(vp.lerp(vq, t))
+
+
+## compute と同じ力を、点ごとに Ocean.height_at / water_velocity_at を呼んで素直に計算する
+## (遅い。compute の検算用)。
+func compute_reference(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw_rate := 0.0) -> void:
 	var rho := ocean.water_density
 	var xf := body.global_transform
 	var com := body.global_transform * body.center_of_mass
