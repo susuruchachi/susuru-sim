@@ -153,7 +153,60 @@ func _spin(grid: GridContainer, label: String, lo: float, hi: float, step: float
 	s.custom_minimum_size = Vector2(120, 36)
 	s.select_all_on_focus = true
 	grid.add_child(s)
+	if OS.has_feature("web"):
+		_web_number_input(s, label)
 	return s
+
+
+## Web 版 (とくに iPad) では Godot の入力欄にキーボードが出ないので、数字の所を触ると
+## ブラウザの入力窓 (prompt) を出す。ファイル選択と同じく、指を離した瞬間にブラウザ側で開く。
+var _web_spins: Array[SpinBox] = []
+var _js_prompt_cb: JavaScriptObject
+
+
+func _web_number_input(s: SpinBox, label: String) -> void:
+	if _js_prompt_cb == null:
+		_js_prompt_cb = JavaScriptBridge.create_callback(func(args):
+			var idx := int(args[0])
+			var text = args[1]
+			if text == null or idx < 0 or idx >= _web_spins.size():
+				return
+			var t := str(text).strip_edges().replace(",", ".").replace("，", ".")
+			if t.is_valid_float():
+				_web_spins[idx].value = t.to_float())  # value_changed が出るので手で入れたのと同じ
+		JavaScriptBridge.get_interface("window").susuruPromptDone = _js_prompt_cb
+		JavaScriptBridge.eval("""
+			(function () {
+				if (window.susuruPromptArm) return;
+				var pending = null;
+				var fire = function () {
+					if (!pending) return;
+					var p = pending;
+					pending = null;
+					var r = window.prompt(p.label, p.value);
+					window.susuruPromptDone(p.idx, r);
+				};
+				var lastUp = -1e9;
+				['pointerup', 'touchend', 'mouseup'].forEach(function (t) {
+					window.addEventListener(t, function () { lastUp = performance.now(); setTimeout(fire, 0); }, true);
+				});
+				window.susuruPromptArm = function (idx, label, value) {
+					pending = {idx: idx, label: label, value: value};
+					// 短いタップで指がもう離れていたら、すぐ出す
+					if (!window.susuruDown && performance.now() - lastUp < 1000) setTimeout(fire, 0);
+				};
+			})();
+		""", true)
+	var idx := _web_spins.size()
+	_web_spins.append(s)
+	var le := s.get_line_edit()
+	le.editable = false
+	le.mouse_filter = Control.MOUSE_FILTER_STOP
+	le.gui_input.connect(func(ev: InputEvent):
+		var down: bool = (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) \
+			or (ev is InputEventScreenTouch and ev.pressed)
+		if down and s.editable:
+			JavaScriptBridge.eval("window.susuruPromptArm(%d, %s, %s);" % [idx, JSON.stringify(label), JSON.stringify(str(s.value))], true))
 
 
 func _set_inputs_enabled(on: bool) -> void:
@@ -237,16 +290,25 @@ func _setup_web_picker() -> void:
 				input.click();
 			};
 			['pointerup', 'touchend', 'mouseup'].forEach(function (t) {
-				window.addEventListener(t, open, true);
+				window.addEventListener(t, function () { window.susuruLastUp = performance.now(); window.susuruDown = false; open(); }, true);
+			});
+			['pointerdown', 'touchstart', 'mousedown'].forEach(function (t) {
+				window.addEventListener(t, function () { window.susuruDown = true; }, true);
 			});
 			window.susuruOpenPicker = function () { window.susuruWantFile = true; open(); };
+			// とても短いタップで、Godot が押し下げを処理する前に指が離れていたら、すぐ開く
+			// (指を離してから 1 秒以内ならブラウザはまだ操作の続きとみなす)
+			window.susuruArmPicker = function () {
+				window.susuruWantFile = true;
+				if (!window.susuruDown && performance.now() - (window.susuruLastUp || -1e9) < 1000) open();
+			};
 		})();
 	""", true)
 
 
 func _open_file_web_armed() -> void:
 	# ボタンを押し下げた: 指を離した瞬間にブラウザ側で開く
-	JavaScriptBridge.eval("window.susuruWantFile = true;", true)
+	JavaScriptBridge.eval("window.susuruArmPicker();", true)
 
 
 func _open_file_web() -> void:
