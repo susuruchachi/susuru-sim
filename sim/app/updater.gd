@@ -33,6 +33,12 @@ var _status: Label
 var _bar: ProgressBar
 var _downloading := false
 var _dl: HTTPRequest
+var _os_tried := false
+## OS のコマンド (curl.exe) で取っているもの: プロセス番号・書き出し先・終わったら呼ぶ関数
+var _os_pid := -1
+var _os_out := ""
+var _os_done: Callable
+var _os_started := 0.0
 
 
 static func should_check() -> bool:
@@ -62,11 +68,21 @@ func check() -> void:
 		return
 	_last_check = Time.get_ticks_msec() / 1000.0
 	_urls = [PAGES_VERSION_URL, VERSION_URL]
+	_os_tried = false
 	_request_next()
 
 
 func _request_next() -> void:
-	if _urls.is_empty() or _downloading:
+	if _downloading:
+		return
+	if _urls.is_empty():
+		# Windows: セキュリティソフト (Norton など) が HTTPS を検査して自分の証明書で掛け直していると、
+		# Godot の通信では証明書を確かめられない。Windows の curl.exe (OS の証明書を使う) で取り直す
+		if OS.has_feature("windows") and not _os_tried:
+			_os_tried = true
+			var out := _update_dir().path_join("version.json")
+			DirAccess.remove_absolute(out)
+			_os_fetch(PAGES_VERSION_URL + "?t=%d" % Time.get_unix_time_from_system(), out, _on_os_version)
 		return
 	# 途中のキャッシュに古い version.json が残らないよう毎回ちがう URL にする
 	var err := _http.request(_urls.pop_front() + "?t=%d" % Time.get_unix_time_from_system())
@@ -224,6 +240,8 @@ func _win_download() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _os_pid > 0:
+		_poll_os_fetch()
 	if not _downloading or _dl == null or _bar == null:
 		return
 	var total := _dl.get_body_size()
@@ -234,18 +252,32 @@ func _process(_delta: float) -> void:
 
 
 func _on_win_downloaded(result: int, code: int, _h: PackedStringArray, _b: PackedByteArray) -> void:
-	_downloading = false
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-		_win_fail("ダウンロードに失敗しました (%d / %d)" % [result, code])
+		# 証明書の検査などで Godot の通信が通らないときは curl.exe で取り直す
+		var zip := _dl.download_file
+		_dl.queue_free()
+		_dl = null
+		DirAccess.remove_absolute(zip)
+		_set_status("ダウンロード中…（Windows の通信で）")
+		_os_fetch(WIN_ZIP_URL, zip, func(ok: bool):
+			if ok:
+				_extract_and_apply(zip)
+			else:
+				_win_fail("ダウンロードに失敗しました (%d / %d)" % [result, code]))
 		return
+	_extract_and_apply(_dl.download_file)
+
+
+func _extract_and_apply(zip: String) -> void:
+	_downloading = false
 	_set_status("取り出し中…")
 	_bar.value = 100.0
 	# 画面に「取り出し中」を出してから重い処理をする
 	await get_tree().process_frame
 	await get_tree().process_frame
 	var new_exe := _update_dir().path_join("SusuruSim.new.exe")
-	var err := extract_exe(_dl.download_file, new_exe)
-	DirAccess.remove_absolute(_dl.download_file)
+	var err := extract_exe(zip, new_exe)
+	DirAccess.remove_absolute(zip)
 	if err != "":
 		_win_fail(err)
 		return
@@ -266,6 +298,48 @@ func _on_win_downloaded(result: int, code: int, _h: PackedStringArray, _b: Packe
 	_set_status("入れ替えて起動し直します…")
 	await get_tree().create_timer(0.5).timeout
 	get_tree().quit()
+
+
+## url を OS のコマンドで out に保存する。終わると done(成功したか) を呼ぶ。
+## curl.exe は Windows 10 (1803 以降) に入っていて、OS の証明書ストアを使う。
+func _os_fetch(url: String, out: String, done: Callable) -> void:
+	_os_out = out
+	_os_done = done
+	_os_started = Time.get_ticks_msec() / 1000.0
+	_os_pid = OS.create_process(("curl.exe" if OS.has_feature("windows") else "curl"), ["-sSfL", "--retry", "2", "--max-time", "900", "-o", out, url])
+	if _os_pid <= 0:
+		# curl が無い古い Windows では PowerShell で
+		var ps := "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; " \
+			+ "Invoke-WebRequest -UseBasicParsing -Uri '%s' -OutFile '%s'" % [url, out.replace("'", "''")]
+		_os_pid = OS.create_process("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+	if _os_pid <= 0:
+		_os_pid = -1
+		done.call(false)
+
+
+func _poll_os_fetch() -> void:
+	if OS.is_process_running(_os_pid):
+		if _downloading and _bar:
+			# 大きさが分からないので、経った時間だけ出す
+			var t := Time.get_ticks_msec() / 1000.0 - _os_started
+			_bar.value = fmod(t * 10.0, 100.0)
+			_set_status("ダウンロード中…（Windows の通信で） %d 秒" % int(t))
+		return
+	var code := OS.get_process_exit_code(_os_pid)
+	_os_pid = -1
+	var ok := code == 0 and FileAccess.file_exists(_os_out)
+	_os_done.call(ok)
+
+
+func _on_os_version(ok: bool) -> void:
+	if not ok:
+		return
+	var data = JSON.parse_string(FileAccess.get_file_as_string(_os_out))
+	if typeof(data) != TYPE_DICTIONARY:
+		return
+	var remote := int(data.get("build", 0))
+	if remote > BuildInfo.BUILD and remote != _dismissed_build:
+		_show(remote, str(data.get("message", "")))
 
 
 func _win_fail(msg: String) -> void:
