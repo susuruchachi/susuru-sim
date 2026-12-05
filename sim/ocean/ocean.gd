@@ -57,6 +57,8 @@ var _h_cache_time := -1.0
 var _wake_ship: Node3D
 var _wake_size := Vector2(4.0, 12.0)
 var _trail: Array[Vector4] = []   # 新しい順 (x, z, 時刻, 速さ)
+## 航跡の泡が消えきるまでの時間 [s] (シェーダーの u_wake_life と同じ)
+const WAKE_LIFE := 75.0
 var _last_trail_time := -1.0e9
 
 
@@ -367,18 +369,22 @@ func _update_trail() -> void:
 		spd = Vector2(v.x, v.z).length()
 	var cap: int = [16, 32, 48][quality]
 	var head := Vector4(p.x, p.z, time, spd)
-	var spacing := maxf(1.5, _wake_size.y * 0.3)
+	# 点の間隔は、点の数 (cap) で泡が消えきるまでの長さ (WAKE_LIFE 秒分) をおおえるように広げる。
+	# 数が足りずに古い点を捨てると、まだ見えている泡の端が一区間ずつ消えてカクカクするため
+	var spacing := maxf(maxf(1.5, _wake_size.y * 0.3), spd * WAKE_LIFE / float(cap - 2))
+	var interval := WAKE_LIFE / float(cap - 2)
 	if _trail.size() < 2:
 		_trail = [head, head]
 		_last_trail_time = time
 		return
 	# 先頭はいつも今の位置。一つ前の点から十分離れたか、時間が経ったら新しい点を残す
 	var prev := _trail[1]
-	if Vector2(p.x - prev.x, p.z - prev.y).length() > spacing or time - _last_trail_time > 3.0:
+	if Vector2(p.x - prev.x, p.z - prev.y).length() > spacing or time - _last_trail_time > interval:
 		_trail.insert(1, head)
 		_last_trail_time = time
-		while _trail.size() > cap:
-			_trail.pop_back()
+	# 古い点は、泡が消えきってから (WAKE_LIFE 秒を過ぎてから) 捨てる
+	while _trail.size() > 2 and (time - _trail[_trail.size() - 2].z > WAKE_LIFE or _trail.size() > cap):
+		_trail.pop_back()
 	_trail[0] = head
 
 
@@ -411,6 +417,7 @@ func _push_trail() -> void:
 		hi = Vector2(maxf(hi.x, t.x + r), maxf(hi.y, t.y + r))
 	_param("u_trail", arr)
 	_param("u_trail_n", mini(n, arr.size()))
+	_param("u_wake_life", WAKE_LIFE)
 	_param("u_wake_box", Vector4(lo.x, lo.y, hi.x, hi.y))
 	_param("u_ship_size", _wake_size)
 

@@ -127,6 +127,30 @@ func _run() -> void:
 	check("波の高さの計算が速い (1 回 40 μs 未満)", us < 40.0, "%.1f μs/回" % us)
 	wo.free()
 
+	# 0a) 航跡: 古い点は泡が消えきってから捨てる (まだ見えている泡の端が一区間ずつ消えない)
+	for q in 3:
+		var wo2 := Ocean.new()
+		wo2.quality = q
+		var body := RigidBody3D.new()
+		body.freeze = true
+		root.add_child(body)
+		wo2.track_wake(body, 4.0, 12.0)
+		var worst_age := 1e9
+		var speed := 6.0
+		for i in 120 * 30:
+			wo2.time += 1.0 / 30.0
+			body.linear_velocity = Vector3(speed, 0, 0)
+			body.global_position = Vector3(speed * wo2.time, 0, 20.0 * sin(wo2.time * 0.05))
+			var before: Vector4 = wo2._trail[wo2._trail.size() - 1] if wo2._trail.size() > 0 else Vector4.ZERO
+			var n0 := wo2._trail.size()
+			wo2._update_trail()
+			if wo2._trail.size() < n0 + 1 and wo2._trail.size() > 0 and wo2._trail[wo2._trail.size() - 1] != before and n0 > 2:
+				worst_age = minf(worst_age, wo2.time - before.z)
+		check("航跡の点は泡が消えてから捨てる (画質 %d)" % q, worst_age >= 0.95 * Ocean.WAKE_LIFE,
+			"捨てた点の最小の古さ %.1f 秒 / 泡が消えきる %.0f 秒" % [worst_age, Ocean.WAKE_LIFE])
+		body.free()
+		wo2.free()
+
 	# 0b) 船体まわりの水: 本当の喫水線 (船体の形) に沿うこと、船首で水が盛り上がること、甲板に水が乗ること
 	var fw := make_world(0)
 	var fship: Ship = fw[2]

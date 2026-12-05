@@ -48,6 +48,7 @@ uniform vec4 u_trail[TRAIL_MAX];
 uniform int u_trail_n = 0;
 uniform vec4 u_wake_box = vec4(0.0);   // 航跡のある範囲 (min x, min z, max x, max z)
 uniform vec2 u_ship_size = vec2(4.0, 12.0); // 船の幅・長さ [m]
+uniform float u_wake_life = 75.0;   // 航跡の泡が消えきるまでの時間 [s]
 
 // 船のまわりの細かい海面 (u_is_near = true) と、広い海面が描かない四角
 uniform bool u_is_near = false;
@@ -232,7 +233,8 @@ float wake(vec2 p, out float slick) {
 	float beam = u_ship_size.x;
 	float len = u_ship_size.y;
 	float behind = spd * age - ahead;   // 船の中心から後ろへの距離 (前なら負)
-	float moving = smoothstep(0.4, 2.0, spd);
+	// 古くなるにつれてなめらかに 0 へ (点を捨てる前に必ず消えきる)
+	float moving = smoothstep(0.4, 2.0, spd) * (1.0 - smoothstep(0.45 * u_wake_life, 0.95 * u_wake_life, age));
 	// 船尾の乱流の跡: 船の幅から、ゆっくり (距離の平方根で) 広がる。泡は数十秒残る
 	float wt = 0.5 * beam * (1.0 + 0.5 * sqrt(max(behind, 0.0) / beam));
 	float turb = (1.0 - smoothstep(0.55 * wt, wt, best)) * exp(-age / 40.0) * moving
@@ -327,7 +329,8 @@ void fragment() {
 	// 航跡の泡は細かく途切れ、泡の下の水は気泡で明るい青緑になる
 	float lace_fine = texture(foam_tex, x0 / 2.6 + vec2(0.0, u_time * 0.02)).r;
 	// 細かい模様のレース状の泡と、その下の薄い白濁 (一枚一枚の氷のような粒にならないよう、境目はぼかす)
-	float wake_foam = smoothstep(0.0, 0.9, wk * 1.2 - (1.0 - lace_fine * 0.6 - lace * 0.45) * 1.2) * 0.65 + wk * 0.05;
+	// 泡の濃さも一緒に下げ、模様が一粒ずつ消えるのではなく全体が薄れていくようにする
+	float wake_foam = smoothstep(0.0, 0.9, wk * 1.2 - (1.0 - lace_fine * 0.6 - lace * 0.45) * 1.2) * 0.65 * smoothstep(0.0, 0.45, wk) + wk * 0.05;
 	foam = max(foam, wake_foam);
 	// 遠くでは泡の模様は見分けられず、平均の明るさになる
 	foam = mix(foam, max(cap * 0.3, wk * 0.5), smoothstep(0.3, 3.0, fp));
