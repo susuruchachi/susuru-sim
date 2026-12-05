@@ -5,6 +5,7 @@ extends CanvasLayer
 ## スマホ・タブレットは指で、PC はマウスとキーボードで操作できる。
 ##   W/S: テレグラフを一段ずつ  X: 停止  Q: スタンバイ  E: 機関終了
 ##   A/D: 舵輪を回す  C: 舵中央  1〜5: 海況  T: 時刻  G: 画質
+##   矢印キーでも同じ (↑↓ テレグラフ、←→ 舵輪)  F11 / Alt+Enter: 全画面  H: 操作の説明を出す・隠す
 ## 画面の何もない所をドラッグで視点を回し、2本指でズーム。
 
 signal sea_state_requested(level: int)
@@ -51,7 +52,7 @@ func _ready() -> void:
 	_place(wheel, Vector2(1, 1), Vector2(-218, -280), Vector2(206, 274))
 
 	_help = Label.new()
-	_help.text = "W/S テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  |  ドラッグ: 視点  ホイール/2本指: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -196,18 +197,52 @@ func set_quality_name(n: String) -> void:
 		_quality_button.text = "画質: " + n
 
 
+## 画面の上の方に少しのあいだ出すお知らせ
+func toast(text: String, sec := 6.0) -> void:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 16)
+	l.add_theme_color_override("font_color", Color(1.0, 0.92, 0.6))
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	l.add_theme_constant_override("outline_size", 5)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.anchor_right = 1.0
+	l.offset_top = 64
+	_root.add_child(l)
+	var tw := l.create_tween()
+	tw.tween_interval(sec)
+	tw.tween_property(l, "modulate:a", 0.0, 0.8)
+	tw.tween_callback(l.queue_free)
+
+
+static func toggle_fullscreen() -> void:
+	if DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_FULLSCREEN, DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN]:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
+	else:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return
+	if event.keycode == KEY_F11 or (event.keycode == KEY_ENTER and event.alt_pressed):
+		toggle_fullscreen()
+		get_viewport().set_input_as_handled()
+		return
 	match event.keycode:
-		KEY_W: telegraph.step(1)
-		KEY_S: telegraph.step(-1)
+		KEY_W, KEY_UP: telegraph.step(1)
+		KEY_S, KEY_DOWN: telegraph.step(-1)
 		KEY_X: telegraph.set_order(0)
 		KEY_Q: telegraph.set_order(Telegraph.STANDBY)
 		KEY_E: telegraph.set_order(Telegraph.FWE)
 		KEY_C: wheel.midships()
 		KEY_T: time_requested.emit()
 		KEY_G: quality_requested.emit()
+		KEY_H: _help.visible = not _help.visible
+		KEY_ESCAPE:
+			if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN:
+				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 		_:
 			var k: int = event.keycode
 			if k >= KEY_1 and k <= KEY_5:
@@ -219,9 +254,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	if ship == null:
 		return
-	if Input.is_key_pressed(KEY_A):
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
 		wheel.turn_by_key(-1.0, delta)
-	if Input.is_key_pressed(KEY_D):
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
 		wheel.turn_by_key(1.0, delta)
 	if not _body.visible:
 		return

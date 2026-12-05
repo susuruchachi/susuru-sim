@@ -13,6 +13,7 @@ config/features=PackedStringArray("4.6", "Mobile")
 
 window/size/viewport_width=960
 window/size/viewport_height=540
+window/size/mode.pc=2
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=4

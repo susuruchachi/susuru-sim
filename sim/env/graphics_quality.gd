@@ -14,6 +14,12 @@ static func initial() -> int:
 	return 0 if OS.has_feature("web") else 1
 
 
+## 画質を自分で選んだ (または自動で下げた) ことがあるか
+static func has_saved() -> bool:
+	var cfg := ConfigFile.new()
+	return cfg.load(SETTINGS_PATH) == OK and cfg.has_section_key("graphics", "quality")
+
+
 ## スマホ・タブレット・Web (軽い設定を使う)。PC で試すときは起動オプション -- --mobile
 static func is_mobile() -> bool:
 	return OS.has_feature("mobile") or OS.has_feature("web") or "--mobile" in OS.get_cmdline_user_args()
