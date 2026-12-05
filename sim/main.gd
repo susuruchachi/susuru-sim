@@ -46,6 +46,7 @@ func _ready() -> void:
 	add_child(hud)
 	hud.set_time_name(sky.preset_name())
 	hud.set_quality_name(GraphicsQuality.NAMES[quality])
+	add_child(Updater.new())
 
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--model="):

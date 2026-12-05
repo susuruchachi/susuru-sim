@@ -19,6 +19,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Stamp build number
+        # アプリにビルド番号を埋め込む (起動時の更新確認と、Android の上書きインストールに使う)
+        run: |
+          n="$GITHUB_RUN_NUMBER"
+          printf 'class_name BuildInfo\nextends RefCounted\n## CI が書き換えたビルド番号\n\nconst BUILD := %s\nconst SHA := "%s"\n' "$n" "${GITHUB_SHA::7}" > sim/app/build_info.gd
+          perl -pi -e "s/^version\/code=.*/version\/code=$n/; s/^version\/name=.*/version\/name=\"0.1.$n\"/; s/^application\/version=.*/application\/version=\"$n\"/; s/^application\/short_version=.*/application\/short_version=\"0.1.$n\"/" export_presets.cfg
+          cat sim/app/build_info.gd
+          grep -E "^(version|application/(short_)?version)" export_presets.cfg
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -84,6 +92,14 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Stamp build number
+        # アプリにビルド番号を埋め込む (起動時の更新確認と、Android の上書きインストールに使う)
+        run: |
+          n="$GITHUB_RUN_NUMBER"
+          printf 'class_name BuildInfo\nextends RefCounted\n## CI が書き換えたビルド番号\n\nconst BUILD := %s\nconst SHA := "%s"\n' "$n" "${GITHUB_SHA::7}" > sim/app/build_info.gd
+          perl -pi -e "s/^version\/code=.*/version\/code=$n/; s/^version\/name=.*/version\/name=\"0.1.$n\"/; s/^application\/version=.*/application\/version=\"$n\"/; s/^application\/short_version=.*/application\/short_version=\"0.1.$n\"/" export_presets.cfg
+          cat sim/app/build_info.gd
+          grep -E "^(version|application/(short_)?version)" export_presets.cfg
       - name: Cache Godot export templates
         id: tpl
         uses: actions/cache@v4
@@ -153,6 +169,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          COMMIT_SUBJECT: ${{ github.event.head_commit.message }}
         run: |
           notes="main の最新 (${GITHUB_SHA::7}) から自動で作ったスマホ・タブレット用アプリ。
           - Android: susuru-sim.apk をダウンロードして開く
@@ -163,4 +180,10 @@ jobs:
           else
             gh release create latest --title "最新ビルド" --notes "$notes" --prerelease --target "$GITHUB_SHA"
           fi
+          # アプリが起動時に見る最新のビルド番号 (APK / IPA を置いてから最後に出す)
+          subject="${COMMIT_SUBJECT%%$'\n'*}"
+          jq -n --argjson build "$GITHUB_RUN_NUMBER" --arg sha "${GITHUB_SHA::7}" --arg message "$subject" \
+            '{build: $build, sha: $sha, message: $message}' > version.json
+          cat version.json
           gh release upload latest out/android-apk/susuru-sim.apk out/ios-ipa/SusuruSim.ipa --clobber
+          gh release upload latest version.json --clobber
