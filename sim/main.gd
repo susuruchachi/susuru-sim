@@ -11,6 +11,11 @@ var model_panel: ModelPanel
 var sky: SkyTime
 var quality := 1
 var water_fx: HullWaterFx
+## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
+var _auto_quality := false
+var _fps_wait := 4.0
+var _fps_time := 0.0
+var _fps_frames := 0
 
 
 func _ready() -> void:
@@ -61,6 +66,7 @@ func _ready() -> void:
 	hud.set_time_name(sky.preset_name())
 	hud.set_quality_name(GraphicsQuality.NAMES[quality])
 	add_child(Updater.new())
+	_auto_quality = not GraphicsQuality.has_saved() and not OS.has_feature("editor")
 
 	_make_model_panel()
 	for arg in OS.get_cmdline_user_args():
@@ -140,7 +146,33 @@ func _next_time() -> void:
 	hud.set_time_name(sky.preset_name())
 
 
+func _process(delta: float) -> void:
+	if not _auto_quality:
+		return
+	# 読み込み直後のもたつきは数えない。5 秒の平均が 1 秒 28 コマ未満なら 1 段下げる
+	if _fps_wait > 0.0:
+		_fps_wait -= delta
+		return
+	_fps_time += delta
+	_fps_frames += 1
+	if _fps_time < 5.0:
+		return
+	var fps := _fps_frames / _fps_time
+	_fps_time = 0.0
+	_fps_frames = 0
+	_fps_wait = 2.0
+	if fps >= 28.0 or quality == 0:
+		_auto_quality = false
+		return
+	quality -= 1
+	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
+	GraphicsQuality.save(quality)
+	hud.set_quality_name(GraphicsQuality.NAMES[quality])
+	hud.toast("動きが重いので画質を「%s」にしました（%d コマ/秒）。G キー・左上のボタンで変えられます" % [GraphicsQuality.NAMES[quality], int(fps)])
+
+
 func _next_quality() -> void:
+	_auto_quality = false
 	quality = (quality + 1) % GraphicsQuality.NAMES.size()
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)

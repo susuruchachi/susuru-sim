@@ -5,6 +5,8 @@ extends CanvasLayer
 ## このアプリのビルド番号 (BuildInfo.BUILD) をくらべる。
 ##   Android: 「更新する」で新しい APK をダウンロード → 開くと上書きインストール
 ##   iPad / iPhone: iloader で入れ直すよう知らせ、ダウンロードページを開ける
+##   Windows: 「更新する」で新しい zip をダウンロードして中の exe を取り出し、
+##            アプリを閉じたあとに小さな PowerShell の手順で exe を入れ替えて起動し直す
 ## Web 版はページを開き直すだけで最新になるので確認しない。
 
 const REPO := "susuruchachi/susuru-sim"
@@ -13,6 +15,8 @@ const VERSION_URL := BASE + "version.json"
 ## まずこちら (GitHub Pages。転送なしで速い)、だめならリリースの方を見る
 const PAGES_VERSION_URL := "https://susuruchachi.github.io/susuru-sim/version.json"
 const APK_URL := BASE + "susuru-sim.apk"
+const WIN_ZIP_URL := BASE + "susuru-sim-win64.zip"
+const WIN_EXE_NAME := "SusuruSim.exe"
 const RELEASE_PAGE := "https://github.com/" + REPO + "/releases/tag/latest"
 ## アプリに戻ってきたときに確かめ直す間隔 [秒]
 const RECHECK_SEC := 1800.0
@@ -22,10 +26,14 @@ var _panel: PanelContainer
 var _last_check := -1.0e9
 var _dismissed_build := 0
 var _urls: Array[String] = []
+var _status: Label
+var _bar: ProgressBar
+var _downloading := false
+var _dl: HTTPRequest
 
 
 static func should_check() -> bool:
-	return BuildInfo.BUILD > 0 and (OS.has_feature("android") or OS.has_feature("ios"))
+	return BuildInfo.BUILD > 0 and (OS.has_feature("android") or OS.has_feature("ios") or OS.has_feature("windows"))
 
 
 func _ready() -> void:
@@ -40,7 +48,7 @@ func _ready() -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_RESUMED and _http \
+	if (what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN) and _http \
 			and Time.get_ticks_msec() / 1000.0 - _last_check > RECHECK_SEC:
 		check()
 
@@ -54,7 +62,7 @@ func check() -> void:
 
 
 func _request_next() -> void:
-	if _urls.is_empty():
+	if _urls.is_empty() or _downloading:
 		return
 	# 途中のキャッシュに古い version.json が残らないよう毎回ちがう URL にする
 	var err := _http.request(_urls.pop_front() + "?t=%d" % Time.get_unix_time_from_system())
@@ -109,10 +117,21 @@ func _show(remote: int, message: String) -> void:
 	var how := ""
 	if OS.has_feature("android"):
 		how = "「更新する」でダウンロードが始まります。終わったら通知（またはダウンロード）から開いて「更新」を押すと、上書きで入ります。"
+	elif OS.has_feature("windows"):
+		how = "「更新する」で新しい版をダウンロードし、終わると自動で入れ替えて起動し直します（約 40 MB）。"
 	else:
 		how = "パソコンの iloader で新しい SusuruSim.ipa を入れ直すと更新できます。"
 	body.text = ("変更: " + message + "\n\n" if message != "" else "") + how
 	vb.add_child(body)
+	_status = Label.new()
+	_status.add_theme_font_size_override("font_size", 15)
+	_status.add_theme_color_override("font_color", Color(1.0, 0.9, 0.6))
+	_status.visible = false
+	vb.add_child(_status)
+	_bar = ProgressBar.new()
+	_bar.custom_minimum_size = Vector2(0, 18)
+	_bar.visible = false
+	vb.add_child(_bar)
 
 	var hb := HBoxContainer.new()
 	hb.alignment = BoxContainer.ALIGNMENT_END
@@ -124,8 +143,14 @@ func _show(remote: int, message: String) -> void:
 		_panel.queue_free()
 		_panel = null)
 	hb.add_child(later)
-	var go := _button("更新する" if OS.has_feature("android") else "ダウンロードページを開く")
+	var can_update := OS.has_feature("android") or (OS.has_feature("windows") and _win_can_replace())
+	var go := _button("更新する" if can_update else "ダウンロードページを開く")
 	go.pressed.connect(func():
+		if OS.has_feature("windows") and can_update:
+			later.disabled = true
+			go.disabled = true
+			_win_download()
+			return
 		OS.shell_open(APK_URL if OS.has_feature("android") else RELEASE_PAGE)
 		_dismissed_build = remote
 		_panel.queue_free()
@@ -140,3 +165,148 @@ func _button(text: String) -> Button:
 	b.custom_minimum_size = Vector2(150, 48)
 	b.add_theme_font_size_override("font_size", 17)
 	return b
+
+
+# ---------------------------------------------------------------- Windows
+
+## 置き場所の exe を入れ替えられるか (書き込めるフォルダに置いてあるか)
+func _win_can_replace() -> bool:
+	var exe := OS.get_executable_path()
+	if not exe.get_file().to_lower().ends_with(".exe"):
+		return false
+	var probe := exe.get_base_dir().path_join(".susuru-update-test")
+	var f := FileAccess.open(probe, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.close()
+	DirAccess.remove_absolute(probe)
+	return true
+
+
+func _update_dir() -> String:
+	var d := OS.get_user_data_dir().path_join("update")
+	DirAccess.make_dir_recursive_absolute(d)
+	return d
+
+
+func _set_status(t: String) -> void:
+	if _status:
+		_status.text = t
+		_status.visible = true
+
+
+func _win_download() -> void:
+	_downloading = true
+	_dl = HTTPRequest.new()
+	_dl.download_file = _update_dir().path_join("susuru-sim-win64.zip")
+	_dl.timeout = 600.0
+	add_child(_dl)
+	_dl.request_completed.connect(_on_win_downloaded)
+	var err := _dl.request(WIN_ZIP_URL + "?t=%d" % Time.get_unix_time_from_system())
+	if err != OK:
+		_win_fail("ダウンロードを始められませんでした (%d)" % err)
+		return
+	_set_status("ダウンロード中…")
+	_bar.visible = true
+
+
+func _process(_delta: float) -> void:
+	if not _downloading or _dl == null or _bar == null:
+		return
+	var total := _dl.get_body_size()
+	var got := _dl.get_downloaded_bytes()
+	if total > 0:
+		_bar.value = 100.0 * got / total
+		_set_status("ダウンロード中… %.1f / %.1f MB" % [got / 1048576.0, total / 1048576.0])
+
+
+func _on_win_downloaded(result: int, code: int, _h: PackedStringArray, _b: PackedByteArray) -> void:
+	_downloading = false
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		_win_fail("ダウンロードに失敗しました (%d / %d)" % [result, code])
+		return
+	_set_status("取り出し中…")
+	_bar.value = 100.0
+	# 画面に「取り出し中」を出してから重い処理をする
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var new_exe := _update_dir().path_join("SusuruSim.new.exe")
+	var err := extract_exe(_dl.download_file, new_exe)
+	DirAccess.remove_absolute(_dl.download_file)
+	if err != "":
+		_win_fail(err)
+		return
+	var script := _update_dir().path_join("apply-update.ps1")
+	var f := FileAccess.open(script, FileAccess.WRITE)
+	if f == null:
+		_win_fail("更新の手順を書けませんでした")
+		return
+	f.store_string(APPLY_PS1)
+	f.close()
+	var exe := OS.get_executable_path()
+	var pid := OS.create_process("powershell.exe", [
+		"-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script,
+		"-WaitPid", str(OS.get_process_id()), "-Src", new_exe, "-Dst", exe])
+	if pid <= 0:
+		_win_fail("更新の手順を始められませんでした")
+		return
+	_set_status("入れ替えて起動し直します…")
+	await get_tree().create_timer(0.5).timeout
+	get_tree().quit()
+
+
+func _win_fail(msg: String) -> void:
+	_downloading = false
+	_set_status(msg + "。ダウンロードページから入れ直してください。")
+	if _bar:
+		_bar.visible = false
+	OS.shell_open(RELEASE_PAGE)
+
+
+## zip の中から SusuruSim.exe を取り出して dst に書く。失敗したら理由を返す。
+static func extract_exe(zip_path: String, dst: String) -> String:
+	var zr := ZIPReader.new()
+	if zr.open(zip_path) != OK:
+		return "ダウンロードした zip を開けませんでした"
+	var inner := ""
+	for p in zr.get_files():
+		if p.get_file() == WIN_EXE_NAME:
+			inner = p
+			break
+	if inner == "":
+		zr.close()
+		return "zip の中に " + WIN_EXE_NAME + " がありません"
+	var data := zr.read_file(inner)
+	zr.close()
+	if data.size() < 1000000:
+		return "取り出した exe が小さすぎます"
+	var f := FileAccess.open(dst, FileAccess.WRITE)
+	if f == null:
+		return "新しい exe を書けませんでした"
+	f.store_buffer(data)
+	f.close()
+	return ""
+
+
+## アプリが閉じるのを待ってから exe を入れ替え、新しい版を起動する。
+## 入れ替えに失敗したら古い版のまま起動する (どちらにしても起動はする)。
+const APPLY_PS1 := """param([int]$WaitPid, [string]$Src, [string]$Dst)
+try { Wait-Process -Id $WaitPid -Timeout 60 -ErrorAction SilentlyContinue } catch {}
+$old = $Dst + '.old'
+$ok = $false
+for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+  try {
+    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+    Move-Item -LiteralPath $Dst -Destination $old -Force -ErrorAction Stop
+    try {
+      Move-Item -LiteralPath $Src -Destination $Dst -Force -ErrorAction Stop
+      $ok = $true
+    } catch {
+      Move-Item -LiteralPath $old -Destination $Dst -Force -ErrorAction SilentlyContinue
+      throw
+    }
+  } catch { Start-Sleep -Milliseconds 500 }
+}
+if ($ok) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+Start-Process -FilePath $Dst -WorkingDirectory (Split-Path -Parent $Dst)
+"""
