@@ -147,13 +147,41 @@ func _process(delta: float) -> void:
 	acc_n.fill(Vector3.ZERO)
 	acc_l.fill(0.0)
 	var tris := ship.hull_tris
+	# 水面の高さは、浮力の計算 (物理の 1 ステップごと) が頂点ごとに求めた値を使い回す。
+	# ここで三角形の角ごとに求め直すと、古い PC では 1 回 40 ms ほどかかっていた
+	var hy := ship.hydro
+	var reuse := hy._idx.size() == tris.size() and hy._eta.size() == hy._pv.size() and hy._wp.size() == hy._pv.size()
+	var wp := hy._wp
+	var eta := hy._eta
+	var need := hy._need
+	var idx := hy._idx
 	for i in range(0, tris.size(), 3):
-		var a := xf * tris[i]
-		var b := xf * tris[i + 1]
-		var c := xf * tris[i + 2]
-		var ha := ocean.signed_height(a)
-		var hb := ocean.signed_height(b)
-		var hc := ocean.signed_height(c)
+		var a: Vector3
+		var b: Vector3
+		var c: Vector3
+		var ha: float
+		var hb: float
+		var hc: float
+		if reuse:
+			var ia := idx[i]
+			var ib := idx[i + 1]
+			var ic := idx[i + 2]
+			# 波の最も高い所より上の頂点は求めていない (必ず水の外)
+			if need[ia] == 0 and need[ib] == 0 and need[ic] == 0:
+				continue
+			a = wp[ia]
+			b = wp[ib]
+			c = wp[ic]
+			ha = a.y - eta[ia] if need[ia] == 1 else 1.0
+			hb = b.y - eta[ib] if need[ib] == 1 else 1.0
+			hc = c.y - eta[ic] if need[ic] == 1 else 1.0
+		else:
+			a = xf * tris[i]
+			b = xf * tris[i + 1]
+			c = xf * tris[i + 2]
+			ha = ocean.signed_height(a)
+			hb = ocean.signed_height(b)
+			hc = ocean.signed_height(c)
 		var neg := int(ha < 0.0) + int(hb < 0.0) + int(hc < 0.0)
 		if neg == 0 or neg == 3:
 			continue
