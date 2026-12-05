@@ -29,7 +29,9 @@ const STATIONS := 24
 const FINE_LEVELS := 200
 ## 物理の船体の断面の刻み (喫水線より下、上)
 const LEVELS_BELOW := 8
-const LEVELS_ABOVE := 3
+## 喫水線より上の段の数は乾舷の高さに合わせて増やす (客船のように乾舷が高い船でも角張らない)
+const LEVELS_ABOVE_MIN := 3
+const LEVELS_ABOVE_MAX := 12
 
 ## 読み込んだモデルの三角形 (モデルの根の座標)
 var raw_tris := PackedVector3Array()
@@ -279,13 +281,17 @@ func analyze(threaded := true) -> HullSpec:
 	# 喫水線にちょうど 1 段置く (水線面と排水量が正確になる)。
 	var make_sections := func(y_wl: float) -> Array[PackedVector3Array]:
 		var out: Array[PackedVector3Array] = []
+		# 上の段の間隔を、下の段の平均の間隔の 1.4 倍くらいにそろえる
+		var below := maxf(y_wl - y_keel, 1.0e-3)
+		var above := maxf(y_deck - y_wl, 0.0)
+		var n_above := clampi(int(ceil(above / below * LEVELS_BELOW / 1.4)), LEVELS_ABOVE_MIN, LEVELS_ABOVE_MAX)
 		for i in STATIONS:
 			var z: float = zs_of.call(i)
 			var yk := minf(keel[i], y_deck - 1.0e-3)
 			var ys := PackedFloat32Array()
 			var split := clampf(y_wl, yk, y_deck)
-			for m in range(LEVELS_ABOVE, 0, -1):
-				ys.append(lerpf(split, y_deck, float(m) / LEVELS_ABOVE))
+			for m in range(n_above, 0, -1):
+				ys.append(lerpf(split, y_deck, float(m) / n_above))
 			for m in range(LEVELS_BELOW, -1, -1):
 				ys.append(lerpf(yk, split, pow(float(m) / LEVELS_BELOW, 1.3)))  # 船底の曲がりを細かく
 			var side: Array[Vector2] = []
