@@ -34,6 +34,64 @@ func steps(n: int) -> void:
 		await physics_frame
 
 
+## 旋回試験: 直進から舵いっぱい。縦距 (90°回頭時の前進距離)、旋回径 (180°回頭時の横距離)、
+## 定常旋回での横流れ角・速力比・横傾斜を返す
+func turning_test(ship: Ship) -> Dictionary:
+	var hz := Engine.physics_ticks_per_second
+	var p0 := ship.global_position
+	var fwd0 := -ship.global_transform.basis.z
+	var right0 := ship.global_transform.basis.x
+	var u0 := ship.linear_velocity.length()
+	var h_prev: float = ship.info().heading_deg
+	var turned := 0.0
+	var out := {"advance": 0.0, "tactical": 0.0, "turned": 0.0, "drift": 0.0, "speed_ratio": 0.0, "heel": 0.0, "u0": u0}
+	ship.rudder_cmd = 1.0
+	for i in hz * 120:
+		await physics_frame
+		var h: float = ship.info().heading_deg
+		turned += wrapf(h - h_prev, -180.0, 180.0)
+		h_prev = h
+		var d := ship.global_position - p0
+		if out.advance == 0.0 and turned >= 90.0:
+			out.advance = d.dot(fwd0)
+		if turned >= 180.0 and out.tactical == 0.0:
+			out.tactical = d.dot(right0)
+		if turned >= 540.0:
+			break
+	# 定常旋回 (1回転半したあと) の値を数秒平均する
+	var n := 0
+	for i in hz * 4:
+		await physics_frame
+		var inf := ship.info()
+		out.drift += absf(inf.drift_deg)
+		out.heel += inf.roll_deg  # 正 = 左舷へ傾く (右旋回の外側)
+		out.speed_ratio += ship.linear_velocity.length() / u0
+		n += 1
+	out.drift /= n
+	out.heel /= n
+	out.speed_ratio /= n
+	out.turned = turned
+	ship.rudder_cmd = 0.0
+	return out
+
+
+## 同じ係数で 3自由度の MMG 計算をして旋回試験の値を返す
+func mmg_turn(m: ShipManeuvering, u0: float, n: float, gear_deg_s: float, max_deg: float) -> Dictionary:
+	var st := PackedFloat64Array([u0, 0.0, 0.0, 0.0, 0.0, 0.0])
+	var dt := 0.01
+	var delta := 0.0
+	var out := {"advance": 0.0, "tactical": 0.0}
+	for i in 100000:
+		delta = move_toward(delta, deg_to_rad(max_deg), deg_to_rad(gear_deg_s) * dt)
+		st = m.step_3dof(st, delta, n, dt)
+		if out.advance == 0.0 and st[5] >= PI * 0.5:
+			out.advance = st[3]
+		if st[5] >= PI:
+			out.tactical = st[4]
+			break
+	return out
+
+
 func _run() -> void:
 	var hz := Engine.physics_ticks_per_second
 
@@ -41,6 +99,7 @@ func _run() -> void:
 	var w := make_world(0)
 	var ship: Ship = w[2]
 	await steps(hz * 25)
+	check("造波抵抗の表ができている", ship.maneuver.resistance.is_ready)
 	var g := 9.81
 	var buoy := ship.hydro.last_buoyancy.y
 	var weight := ship.mass * g
@@ -50,6 +109,33 @@ func _run() -> void:
 	check("設計喫水で浮く", absf(draft_err) < 0.08, "誤差 %.3f m" % draft_err)
 	check("静水で傾かない", absf(ship.info().roll_deg) < 1.0 and absf(ship.info().pitch_deg) < 1.5,
 		"roll %.2f pitch %.2f" % [ship.info().roll_deg, ship.info().pitch_deg])
+	var yaw_rate := absf(rad_to_deg(ship.angular_velocity.y))
+	check("静水でひとりでに回らない", yaw_rate < 0.05, "%.3f°/秒" % yaw_rate)
+
+	# 1b) 横揺れの固有周期 = 2π√(I / (W·GM))。GM は少し傾けたときの復原モーメントから求める
+	var y0 := ship.global_position.y
+	var heel := deg_to_rad(4.0)
+	ship.global_transform = Transform3D(Basis(Vector3.BACK, heel), Vector3(0, y0, 0))
+	ship.linear_velocity = Vector3.ZERO
+	ship.angular_velocity = Vector3.ZERO
+	ship.hydro.compute(ship, ship.ocean)
+	var gm := -ship.hydro.last_torque.z / (weight * sin(heel))
+	var t_theory := TAU * sqrt(ship.inertia.z / (weight * gm))
+	var crossings: Array[float] = []
+	var prev: float = ship.info().roll_deg
+	for i in hz * 12:
+		await physics_frame
+		var rd: float = ship.info().roll_deg
+		if prev > 0.0 and rd <= 0.0 or prev < 0.0 and rd >= 0.0:
+			crossings.append(float(i) / hz)
+		prev = rd
+	var t_meas := 0.0
+	if crossings.size() >= 3:
+		t_meas = (crossings[crossings.size() - 1] - crossings[0]) / (crossings.size() - 1) * 2.0
+	check("横揺れの周期が復原力と慣性モーメントに合う", t_meas > 0.0 and absf(t_meas - t_theory) / t_theory < 0.15,
+		"計測 %.2f 秒 / 理論 %.2f 秒 (GM %.2f m)" % [t_meas, t_theory, gm])
+	await steps(hz * 10)
+
 
 	# 2) 前進
 	ship.throttle_cmd = 1.0
@@ -59,14 +145,54 @@ func _run() -> void:
 	var fwd := -ship.global_transform.basis.z
 	check("進む向きが船首方向", ship.linear_velocity.normalized().dot(fwd) > 0.95)
 
-	# 3) 舵を右に切ると右へ曲がる (方位が増える)
-	var h0: float = ship.info().heading_deg
-	ship.rudder_cmd = 1.0
-	# 舵取機が舵を切り終わるまで約1.8秒。1周して戻らないうちに見る
-	await steps(hz * 3)
-	var h1: float = ship.info().heading_deg
-	var dh := wrapf(h1 - h0, -180.0, 180.0)
-	check("右舵で右旋回", dh > 5.0, "方位変化 %+.1f°" % dh)
+	# 3) 旋回試験 (全速から舵 35°)。IMO 操縦性基準 (MSC.137(76)): 縦距 < 4.5L, 旋回径 < 5L。
+	# 小型の肥えた船 (L/B ≈ 3) の実測は旋回径 2〜3L 程度 (Yoshimura & Ma 2003 の漁船など)。
+	var res := await turning_test(ship)
+	var L := ship.hull_length
+	check("右舵で右旋回", res.turned > 170.0, "方位変化 %+.0f°" % res.turned)
+	check("縦距が実物の範囲 (1.5〜4.5 L)", res.advance / L > 1.5 and res.advance / L < 4.5, "%.2f L" % (res.advance / L))
+	check("旋回径が実物の範囲 (1.5〜5 L)", res.tactical / L > 1.5 and res.tactical / L < 5.0, "%.2f L" % (res.tactical / L))
+	check("旋回中の横流れ角 (5〜30°)", res.drift > 5.0 and res.drift < 30.0, "%.1f°" % res.drift)
+	check("旋回で速力が落ちる (元の 40〜90%)", res.speed_ratio > 0.4 and res.speed_ratio < 0.9, "%.0f%%" % (res.speed_ratio * 100.0))
+	check("定常旋回で外側へ傾く (1〜15°)", res.heel > 1.0 and res.heel < 15.0, "%.1f°" % res.heel)
+	# 同じ係数の 3自由度 MMG 計算と、浮力・横揺れまで含めた本体の計算が一致すること
+	var pred := mmg_turn(ship.maneuver, res.u0, ship.max_rps, ship.steering_gear_deg_s, ship.max_rudder_deg)
+	check("本体の旋回径が MMG の予測と一致 (±15%)", absf(res.tactical - pred.tactical) / pred.tactical < 0.15,
+		"本体 %.2f L / MMG %.2f L" % [res.tactical / L, pred.tactical / L])
+	w[0].queue_free()
+	await steps(2)
+
+	# 3b) MMG の計算そのものの検証: KVLCC2 模型 (Yasukawa & Yoshimura 2015 の係数) の 35° 旋回を
+	# 自由航走模型試験と比べる (縦距 3.11L, 旋回径 3.08L: Kim et al. 2021, IJNAOE 13, 表8)。
+	var kv := ShipManeuvering.kvlcc2_model()
+	var u_app := 1.179  # 実船 15.5 kn 相当
+	# プロペラ回転は、その速さで直進の釣り合う値 (自航点) にする
+	var lo := 5.0
+	var hi := 30.0
+	for i in 40:
+		var mid := 0.5 * (lo + hi)
+		if kv.forces(u_app, 0.0, 0.0, 0.0, mid).x > 0.0:
+			hi = mid
+		else:
+			lo = mid
+	# 実船の舵取機 2.32°/秒 を模型の縮尺 1/45.7 でフルード相似にした速さ
+	var kres := mmg_turn(kv, u_app, lo, 2.32 * sqrt(45.7), 35.0)
+	check("KVLCC2 の縦距が水槽試験と合う (±10%)", absf(kres.advance / kv.L - 3.11) / 3.11 < 0.10, "%.2f L (試験 3.11 L)" % (kres.advance / kv.L))
+	check("KVLCC2 の旋回径が水槽試験と合う (±10%)", absf(kres.tactical / kv.L - 3.08) / 3.08 < 0.10, "%.2f L (試験 3.08 L)" % (kres.tactical / kv.L))
+
+	# 3c) 直進の抵抗: 排水量型の船らしく、船長で決まる速さ (Fn ≈ 0.4) を超えると急に増える
+	w = make_world(0)
+	ship = w[2]
+	await steps(2)
+	var rr := ship.maneuver.resistance
+	while not rr.is_ready:
+		await physics_frame
+	var u30 := 0.30 * sqrt(g * ship.hull_length)
+	var u45 := 0.45 * sqrt(g * ship.hull_length)
+	var rw30 := rr.total(u30) / (ship.mass * g)
+	check("Fn 0.3 での抵抗/重さが小型船の範囲 (0.5〜3%)", rw30 > 0.005 and rw30 < 0.03, "%.2f%%" % (rw30 * 100.0))
+	check("Fn 0.45 で抵抗が急に増える (Fn 0.3 の3倍以上)", rr.total(u45) > 3.0 * rr.total(u30),
+		"%.1f kN → %.1f kN" % [rr.total(u30) / 1000.0, rr.total(u45) / 1000.0])
 	w[0].queue_free()
 	await steps(2)
 

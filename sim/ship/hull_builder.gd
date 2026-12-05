@@ -12,22 +12,28 @@ static func build(length := 12.0, beam := 4.0, depth := 1.8, freeboard := 1.2,
 	for i in stations + 1:
 		var s := float(i) / stations  # 0 = 船尾, 1 = 船首
 		var z := lerpf(length * 0.5, -length * 0.5, s)
-		# 平面形: 後ろ6割は幅いっぱい、前で細くなる
+		# 平面形: 中央部は幅いっぱい。船首は有限の入射角で細くなり (丸い船首は造波抵抗が大きい)、
+		# 船尾板の幅は少し狭い。
 		var hb := beam * 0.5
-		if s > 0.55:
-			var u := (s - 0.55) / 0.45
-			hb *= sqrt(maxf(0.0, 1.0 - u * u))
+		if s > 0.5:
+			var u := (s - 0.5) / 0.5
+			hb *= 1.0 - pow(u, 1.8)
+		elif s < 0.25:
+			hb *= lerpf(0.85, 1.0, smoothstep(0.0, 0.25, s))
 		hb = maxf(hb, 0.001)
-		# 船首は船底が少し上がる (船首の反り上がり)
+		# 側面形: 船首は船底が上がる (船首の反り上がり)。竜骨 (中心線) は船尾まで深いまま。
 		var d := depth * (1.0 - 0.35 * pow(s, 4.0))
+		# 断面形: 中央部は船底の平らな形。船尾へ行くほど V 字になり (船底の両側が上がる)、
+		# 船尾板は中心線の近くだけが水に入る (小型船の一般的な形)。
+		var vee := lerpf(3.0, 0.6, smoothstep(0.0, 0.4, s))
 		var pts := PackedVector3Array()
 		pts.append(Vector3(-hb, freeboard, z))
 		for j in section_points + 1:
 			var th := PI * float(j) / section_points
-			# 半楕円より少し角ばった断面 (pow で船底を平らに)
+			# 半楕円より少し角ばった断面 (pow で船底を平らに、船尾では V 字に)
 			var cx := -cos(th)
 			var sy := sin(th)
-			var sq := pow(sy, 0.6)
+			var sq := pow(sy, vee)
 			pts.append(Vector3(hb * signf(cx) * pow(absf(cx), 0.6), -d * sq, z))
 		pts.append(Vector3(hb, freeboard, z))
 		sections.append(pts)
@@ -38,8 +44,14 @@ static func build(length := 12.0, beam := 4.0, depth := 1.8, freeboard := 1.2,
 	for i in stations:
 		var s0 := sections[i]
 		var s1 := sections[i + 1]
+		var half := (s0.size() - 1) / 2
 		for j in s0.size() - 1:
-			_add_quad(tris, s0[j], s0[j + 1], s1[j + 1], s1[j], center)
+			# 左右で対角線の向きを鏡に映した形にする (そろえないと、ねじれた四角形の
+			# 分け方の違いで左右の浮力がわずかに食い違い、止まっていても船が回り出す)
+			if j < half:
+				_add_quad(tris, s0[j], s0[j + 1], s1[j + 1], s1[j], center)
+			else:
+				_add_quad(tris, s0[j + 1], s1[j + 1], s1[j], s0[j], center)
 		# 甲板 (左右の甲板の端をつなぐ)
 		_add_quad(tris, s0[s0.size() - 1], s0[0], s1[0], s1[s1.size() - 1], center)
 	# 船尾板と船首 (断面をふさぐ)
