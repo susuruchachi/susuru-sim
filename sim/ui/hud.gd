@@ -25,7 +25,7 @@ var _values: Array[Label] = []
 const ROWS := [["Telegraph", Color(0.88, 0.95, 1.0)], ["Screw", Color(0.88, 0.95, 1.0)],
 	["Speed", Color(0.88, 0.95, 1.0)], ["Rudder", Color(0.88, 0.95, 1.0)], ["Heading", Color(0.88, 0.95, 1.0)],
 	["Roll", Color(0.67, 0.87, 1.0)], ["Pitch", Color(0.67, 0.87, 1.0)], ["Sea", Color(1.0, 0.91, 0.66)],
-	["FPS", Color(0.6, 0.7, 0.75)]]
+	["FPS", Color(0.6, 0.7, 0.75)], ["Build", Color(0.6, 0.7, 0.75)]]
 var _body: Control
 var _since_update := 1.0
 var _sea_button: Button
@@ -241,6 +241,7 @@ func _process(delta: float) -> void:
 		"%+.1f°" % i.pitch_deg,
 		SEA_NAMES[sea_level],
 		"%d  (3D %dx%d)" % [Engine.get_frames_per_second(), GraphicsQuality.render_size(get_viewport()).x, GraphicsQuality.render_size(get_viewport()).y],
+		("%d" % BuildInfo.BUILD) if BuildInfo.BUILD > 0 else "手元の版",
 	]
 	for n in vals.size():
 		_values[n].text = vals[n]

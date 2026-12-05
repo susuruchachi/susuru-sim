@@ -10,6 +10,8 @@ extends CanvasLayer
 const REPO := "susuruchachi/susuru-sim"
 const BASE := "https://github.com/" + REPO + "/releases/download/latest/"
 const VERSION_URL := BASE + "version.json"
+## まずこちら (GitHub Pages。転送なしで速い)、だめならリリースの方を見る
+const PAGES_VERSION_URL := "https://susuruchachi.github.io/susuru-sim/version.json"
 const APK_URL := BASE + "susuru-sim.apk"
 const RELEASE_PAGE := "https://github.com/" + REPO + "/releases/tag/latest"
 ## アプリに戻ってきたときに確かめ直す間隔 [秒]
@@ -19,6 +21,7 @@ var _http: HTTPRequest
 var _panel: PanelContainer
 var _last_check := -1.0e9
 var _dismissed_build := 0
+var _urls: Array[String] = []
 
 
 static func should_check() -> bool:
@@ -46,15 +49,25 @@ func check() -> void:
 	if _http == null or _http.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
 	_last_check = Time.get_ticks_msec() / 1000.0
-	# 途中の CDN に古い version.json が残らないよう毎回ちがう URL にする
-	_http.request(VERSION_URL + "?t=%d" % Time.get_unix_time_from_system())
+	_urls = [PAGES_VERSION_URL, VERSION_URL]
+	_request_next()
+
+
+func _request_next() -> void:
+	if _urls.is_empty():
+		return
+	# 途中のキャッシュに古い version.json が残らないよう毎回ちがう URL にする
+	var err := _http.request(_urls.pop_front() + "?t=%d" % Time.get_unix_time_from_system())
+	if err != OK:
+		_request_next()
 
 
 func _on_response(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-		return
-	var data = JSON.parse_string(body.get_string_from_utf8())
+	var data = null
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200:
+		data = JSON.parse_string(body.get_string_from_utf8())
 	if typeof(data) != TYPE_DICTIONARY:
+		_request_next.call_deferred()
 		return
 	var remote := int(data.get("build", 0))
 	if remote > BuildInfo.BUILD and remote != _dismissed_build:
