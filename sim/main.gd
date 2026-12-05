@@ -13,6 +13,10 @@ var quality := 1
 
 
 func _ready() -> void:
+	# スマホ・タブレット・Web は物理を 1 秒 60 回で計算する (project.godot の .mobile / .web)。
+	# PC で同じ条件を試す -- --mobile のときもそろえる
+	if "--mobile" in OS.get_cmdline_user_args():
+		Engine.physics_ticks_per_second = 60
 	sky = SkyTime.new()
 	sky.name = "Sky"
 	add_child(sky)
@@ -24,6 +28,7 @@ func _ready() -> void:
 	ocean.set_lighting(sky.sun_dir, sky.sun_color)
 	quality = GraphicsQuality.initial()
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
+	get_viewport().size_changed.connect(func(): GraphicsQuality.apply_resolution(quality, get_viewport()))
 
 	ship = Ship.new()
 	ship.name = "Ship"
@@ -115,7 +120,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 
 ## スマホ・タブレット・Web (描画の軽い設定を使う)
 static func is_mobile() -> bool:
-	return OS.has_feature("mobile") or OS.has_feature("web")
+	return GraphicsQuality.is_mobile()
 
 
 func _set_sea_state(level: int) -> void:

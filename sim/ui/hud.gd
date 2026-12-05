@@ -27,6 +27,7 @@ const ROWS := [["Telegraph", Color(0.88, 0.95, 1.0)], ["Screw", Color(0.88, 0.95
 	["Roll", Color(0.67, 0.87, 1.0)], ["Pitch", Color(0.67, 0.87, 1.0)], ["Sea", Color(1.0, 0.91, 0.66)],
 	["FPS", Color(0.6, 0.7, 0.75)]]
 var _body: Control
+var _since_update := 1.0
 var _sea_button: Button
 var _time_button: Button
 var _quality_button: Button
@@ -224,6 +225,11 @@ func _process(delta: float) -> void:
 		wheel.turn_by_key(1.0, delta)
 	if not _body.visible:
 		return
+	# 数字の表示は 1 秒に 10 回で十分 (文字を作り直すのは、スマホではそれなりに重い)
+	_since_update += delta
+	if _since_update < 0.1:
+		return
+	_since_update = 0.0
 	var i := ship.info()
 	var vals := [
 		Telegraph.JP[telegraph.order] + ("" if telegraph.answer == telegraph.order else "（応答待ち）"),
@@ -234,7 +240,7 @@ func _process(delta: float) -> void:
 		"%+.1f°" % i.roll_deg,
 		"%+.1f°" % i.pitch_deg,
 		SEA_NAMES[sea_level],
-		"%d" % Engine.get_frames_per_second(),
+		"%d  (3D %dx%d)" % [Engine.get_frames_per_second(), GraphicsQuality.render_size(get_viewport()).x, GraphicsQuality.render_size(get_viewport()).y],
 	]
 	for n in vals.size():
 		_values[n].text = vals[n]

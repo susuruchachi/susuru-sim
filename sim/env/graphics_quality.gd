@@ -14,6 +14,11 @@ static func initial() -> int:
 	return 0 if OS.has_feature("web") else 1
 
 
+## スマホ・タブレット・Web (軽い設定を使う)。PC で試すときは起動オプション -- --mobile
+static func is_mobile() -> bool:
+	return OS.has_feature("mobile") or OS.has_feature("web") or "--mobile" in OS.get_cmdline_user_args()
+
+
 static func save(q: int) -> void:
 	var cfg := ConfigFile.new()
 	cfg.load(SETTINGS_PATH)
@@ -22,7 +27,7 @@ static func save(q: int) -> void:
 
 
 static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> void:
-	var mobile := OS.has_feature("mobile") or OS.has_feature("web")
+	var mobile := is_mobile()
 	# 海面の格子 (600 m 四方を何分割するか)。波長の短い成分波 (海況「やや波」で約 2 m) を表せる細かさ
 	ocean.set_quality(q, [128, 192, 256][q])
 	var sun := sky.sun
@@ -37,3 +42,26 @@ static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> voi
 	elif mobile:
 		msaa = Viewport.MSAA_2X if q == 2 else Viewport.MSAA_DISABLED
 	viewport.msaa_3d = msaa
+	apply_resolution(q, viewport)
+
+
+## 3D を描く解像度。スマホ・タブレットの画面は画素がとても多く (iPad 約 2360×1640、
+## Xperia 5 III 約 2520×1080)、全部の画素で海の計算をすると GPU が追いつかない。
+## 3D だけ縦の画素数を段階ごとの値まで下げて描き、画面に引き伸ばす (文字や計器はそのままの細かさ)。
+## 画面の大きさが変わったとき (縦横の回転) にも呼ぶ。
+static func apply_resolution(q: int, viewport: Viewport) -> void:
+	var mobile := is_mobile()
+	var target: float = ([540.0, 810.0, 1080.0] if mobile else [720.0, 1080.0, 1.0e9])[q]
+	var h := float(DisplayServer.window_get_size().y)
+	var w := float(DisplayServer.window_get_size().x)
+	# 縦長の画面では短い辺で比べる
+	var short_side := maxf(minf(h, w), 1.0)
+	var scale := clampf(target / short_side, 0.25, 1.0)
+	viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	viewport.scaling_3d_scale = scale
+
+
+## 3D を描いている解像度 (表示用)
+static func render_size(viewport: Viewport) -> Vector2i:
+	var s := Vector2(DisplayServer.window_get_size()) * viewport.scaling_3d_scale
+	return Vector2i(s.round())
