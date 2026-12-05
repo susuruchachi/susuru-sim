@@ -10,14 +10,31 @@
 - スクリュー推力、舵（揚力面＋失速＋スクリュー後流）
 - 実行中の 3D モデル読み込み（.glb / .gltf / .fbx）。ほかの形式は Blender で .glb に変換
 
-## 動かし方
+## スマホ・タブレットで動かす
+
+main に入るたびに GitHub Actions が自動で作ります。
+
+- **Web 版**（そのままブラウザで）: https://susuruchachi.github.io/susuru-sim/
+- **Android**（Xperia など）: [susuru-sim.apk](https://github.com/susuruchachi/susuru-sim/releases/download/latest/susuru-sim.apk) をダウンロードして開く
+  （「提供元不明のアプリ」を許可。個人で入れる用の固定キーで署名しているので、更新はそのまま上書きで入る）
+- **iPad / iPhone**: [SusuruSim.ipa](https://github.com/susuruchachi/susuru-sim/releases/download/latest/SusuruSim.ipa)（署名なし）を iloader などで入れる
+
+## 動かし方（PC）
 
 1. [Godot 4.6](https://godotengine.org/download/) をダウンロード（.NET 版ではない普通の版）
 2. Godot を開いて「インポート」→ このフォルダの `project.godot` を選ぶ
 3. F5 で実行
 
-操作: **W/S** 出力、**A/D** 舵、**X** 停止、**1〜5** 海況、**右ドラッグ** 視点、**ホイール** ズーム。
-スマホ・タブレットでは画面のボタンとドラッグ・ピンチ。
+操作（画面は shipsim と同じ: 左下にテレグラフ、右下に舵輪と舵角計、右上に計器）
+
+| | 指・マウス | キーボード |
+|---|---|---|
+| 機関指令（テレグラフ） | ハンドルをドラッグ、または文字の所をタップ | **W/S** 一段ずつ、**X** 停止、**Q** スタンバイ、**E** 機関終了 |
+| 舵輪 | 輪を指で回す（離してもそのまま）。中心をダブルタップで舵中央 | **A/D** 回す、**C** 舵中央 |
+| 視点 | 何もない所をドラッグ、2本指でズーム | 右ドラッグ、ホイール |
+| 海況 | 左上のボタン | **1〜5** |
+
+指令すると少しして機関室が応答し（赤い針）、それから機関の回転が変わります。舵は舵取機の速さ（20°/秒）で舵輪に追いつきます。
 
 ### 自分の 3D モデルを船の見た目にする
 
@@ -53,6 +70,9 @@ GitHub Actions でも PR ごとに自動で走ります。
 | `sim/camera/`, `sim/ui/` | カメラ、計器表示 |
 | `tests/` | ヘッドレス物理テスト |
 | `tools/` | Blender 変換スクリプト |
+| `assets/fonts/` | 日本語フォント（Noto Sans JP の必要な文字だけ。OFL） |
+| `ci/` | Android 用の署名キー（個人で入れる用。秘密ではない） |
+| `.github/workflows/build.yml` | Web・Android・iOS の自動ビルドと公開 |
 
 ## 今後の予定
 

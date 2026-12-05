@@ -1,7 +1,8 @@
 class_name Ship
 extends RigidBody3D
 ## 船。浮力と水の抵抗は HullHydrodynamics、推進はスクリュー、操舵は舵 (揚力面)。
-## 操作: W/S = 出力(スロットル)、A/D = 舵、X = 出力0
+## 操作は throttle_cmd (機関への指令) と rudder_cmd (舵輪の指示) で行う。
+## 実際の出力・舵角は、機関と舵取機の速さで指令に追いつく。
 
 @export var hull_length := 12.0
 @export var hull_beam := 4.0
@@ -20,8 +21,16 @@ extends RigidBody3D
 @export var max_rudder_deg := 35.0
 
 var ocean: Ocean
+## 機関への指令 (-0.5 〜 1) と、舵輪の指示 (-1 〜 1, 正 = 右へ曲がる)
+var throttle_cmd := 0.0
+var rudder_cmd := 0.0
+## 実際の出力と舵角 (指令へ追いつく)
 var throttle := 0.0   # -0.5 〜 1
 var rudder := 0.0     # -1 〜 1 (正 = 右へ曲がる)
+## 機関の出力が変わる速さ [1/秒] (ディーゼルが回転を上げ下げする時間)
+@export var engine_rate := 0.25
+## 舵取機の速さ [度/秒]
+@export var steering_gear_deg_s := 20.0
 var hydro := HullHydrodynamics.new()
 var hull_tris: PackedVector3Array
 
@@ -99,27 +108,19 @@ func _make_default_visual() -> Node3D:
 
 
 func _physics_process(delta: float) -> void:
-	_read_input(delta)
+	_follow_commands(delta)
 	if ocean == null:
 		return
 	hydro.apply(self, ocean)
 	_apply_propulsion()
 
 
-func _read_input(delta: float) -> void:
-	if Input.is_key_pressed(KEY_W):
-		throttle = minf(throttle + 0.4 * delta, 1.0)
-	if Input.is_key_pressed(KEY_S):
-		throttle = maxf(throttle - 0.4 * delta, -0.5)
-	if Input.is_key_pressed(KEY_X):
-		throttle = 0.0
-	var target := 0.0
-	if Input.is_key_pressed(KEY_A):
-		target -= 1.0
-	if Input.is_key_pressed(KEY_D):
-		target += 1.0
-	# 舵はゆっくり動く (実船の舵取機はだいたい 2〜3 度/秒、ここでは操作しやすく速め)
-	rudder = move_toward(rudder, target, 1.2 * delta)
+func _follow_commands(delta: float) -> void:
+	throttle_cmd = clampf(throttle_cmd, -0.5, 1.0)
+	rudder_cmd = clampf(rudder_cmd, -1.0, 1.0)
+	throttle = move_toward(throttle, throttle_cmd, engine_rate * delta)
+	# 舵取機: 舵輪の指示へ一定の速さで追いつく
+	rudder = move_toward(rudder, rudder_cmd, steering_gear_deg_s / max_rudder_deg * delta)
 
 
 func _apply_propulsion() -> void:
@@ -185,6 +186,8 @@ func info() -> Dictionary:
 		"pitch_deg": rad_to_deg(e.x),
 		"throttle": throttle,
 		"rudder": rudder,
+		"rudder_deg": rudder * max_rudder_deg,
+		"throttle_cmd": throttle_cmd,
 		"thrust_kN": _last_thrust / 1000.0,
 		"mass_t": mass / 1000.0,
 		"wetted": hydro.last_wetted_ratio,

@@ -12,6 +12,9 @@ func _ready() -> void:
 
 	ocean = Ocean.new()
 	ocean.name = "Ocean"
+	if is_mobile():
+		# スマホ・タブレット・Web は海面の格子を粗くして軽くする
+		ocean.mesh_subdivisions = 150
 	add_child(ocean)
 
 	ship = Ship.new()
@@ -29,6 +32,7 @@ func _ready() -> void:
 	hud = Hud.new()
 	hud.ship = ship
 	hud.ocean = ocean
+	hud.sea_state_requested.connect(_set_sea_state)
 	add_child(hud)
 
 	for arg in OS.get_cmdline_user_args():
@@ -44,13 +48,14 @@ func _load_ship_model(path: String) -> void:
 	ship.set_visual(model)
 
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo:
-		var k: int = event.keycode
-		if k >= KEY_1 and k <= KEY_5:
-			var level := k - KEY_1
-			ocean.set_sea_state(level)
-			hud.sea_level = level
+## スマホ・タブレット・Web (描画の軽い設定を使う)
+static func is_mobile() -> bool:
+	return OS.has_feature("mobile") or OS.has_feature("web")
+
+
+func _set_sea_state(level: int) -> void:
+	ocean.set_sea_state(level)
+	hud.set_sea_level(level)
 
 
 func _make_environment() -> void:
@@ -59,6 +64,10 @@ func _make_environment() -> void:
 	sun.light_energy = 1.1
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 200.0
+	if is_mobile():
+		# 影は近くだけ・分割を減らして軽く
+		sun.directional_shadow_max_distance = 90.0
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(sun)
 
 	var sky_mat := PhysicalSkyMaterial.new()
