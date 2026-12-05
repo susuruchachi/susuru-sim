@@ -37,6 +37,8 @@ var hydro := HullHydrodynamics.new()
 ## 水平面の操縦運動 (MMG)。_ready で船体の寸法から係数を推定する。
 var maneuver: ShipManeuvering
 var hull_tris: PackedVector3Array
+## 読み込んだ 3D モデルから作った船体 (HullAnalyzer)。add_child の前に入れる。null なら内蔵の船体。
+var spec: HullSpec
 ## プロペラの最大回転 [回/秒] (max_thrust から決まる)
 var max_rps := 0.0
 
@@ -55,6 +57,8 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	if spec:
+		_apply_spec()
 	hydro.length = hull_length
 	hydro.set_mesh_triangles(hull_tris)
 
@@ -66,13 +70,16 @@ func _ready() -> void:
 	var cb: Vector3 = disp[1]
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
 	center_of_mass = Vector3(0.0, center_of_mass_y, cb.z)
-	# 慣性モーメント: 船体を中身の詰まった箱とみなした近似
-	var m := mass
-	var L := hull_length
-	var B := hull_beam
-	var H := hull_depth + hull_freeboard
-	# Godot の軸: X = 左右 (縦揺れの軸), Y = 上下 (回頭), Z = 前後 (横揺れの軸)
-	inertia = Vector3(m * (L * L + H * H) / 12.0 * 0.7, m * (L * L + B * B) / 12.0 * 0.7, m * (B * B + H * H) / 12.0 * 0.8)
+	if spec:
+		inertia = spec.inertia * (mass / spec.mass)
+	else:
+		# 慣性モーメント: 船体を中身の詰まった箱とみなした近似
+		var m := mass
+		var L := hull_length
+		var B := hull_beam
+		var H := hull_depth + hull_freeboard
+		# Godot の軸: X = 左右 (縦揺れの軸), Y = 上下 (回頭), Z = 前後 (横揺れの軸)
+		inertia = Vector3(m * (L * L + H * H) / 12.0 * 0.7, m * (L * L + B * B) / 12.0 * 0.7, m * (B * B + H * H) / 12.0 * 0.8)
 	# Godot の既定の減衰 (速度に比例する空気抵抗のようなもの) は使わない。
 	# COMBINE のままだとプロジェクト既定の 0.1 が足されてしまう。
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -91,11 +98,17 @@ func _ready() -> void:
 	col.shape = shape
 	add_child(col)
 
-	set_visual(_make_default_visual())
+	if _visual == null:
+		set_visual(_make_default_visual())
 
 	var prop_y := -hull_depth * 0.64
 	_prop_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.3)
 	_rudder_pos = Vector3(0.0, prop_y, hull_length * 0.5 + 0.2)
+	if spec:
+		# 船尾の竜骨は船首より浅いことが多いので、喫水の 55% の深さに置く
+		prop_y = -hull_depth * 0.55
+		_prop_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.04 * hull_length)
+		_rudder_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.005 * hull_length)
 	_setup_maneuvering(disp[0])
 
 
@@ -117,8 +130,9 @@ func _setup_maneuvering(volume: float) -> void:
 	maneuver.x_G = -center_of_mass.z
 	maneuver.I_zG = inertia.y
 	# 直進の抵抗: 摩擦 (ITTC-1957) + 造波 (Michell 積分) を船体の形から表にする
-	var res := HullResistance.new()
-	res.build(hull_tris, design_waterline, hull_length, hull_beam)
+	var res := spec.resistance if spec and spec.resistance else HullResistance.new()
+	if not res.started():
+		res.build(hull_tris, design_waterline, hull_length, hull_beam)
 	maneuver.resistance = res
 	maneuver.D_p = propeller_diameter
 	maneuver.x_P = -_prop_pos.z / hull_length
@@ -128,12 +142,67 @@ func _setup_maneuvering(volume: float) -> void:
 	max_rps = sqrt(max_thrust / (maneuver.RHO * maneuver.k0 * pow(propeller_diameter, 4.0)))
 
 
+## 読み込んだモデルの船体の寸法・重さ・機関を使う
+func _apply_spec() -> void:
+	hull_tris = spec.tris
+	hull_length = spec.length
+	hull_beam = spec.beam
+	hull_depth = spec.draft
+	hull_freeboard = spec.freeboard
+	design_waterline = 0.0
+	center_of_mass_y = spec.center_of_mass.y
+	max_thrust = spec.max_thrust
+	propeller_diameter = spec.propeller_diameter
+	rudder_area = spec.rudder_area
+	rudder_span = spec.rudder_span
+
+
 ## 見た目だけを入れ替える (読み込んだ3Dモデルなど)。物理の船体形状はそのまま。
 func set_visual(node: Node3D) -> void:
 	if _visual:
 		_visual.queue_free()
 	_visual = node
 	add_child(node)
+
+
+## 喫水線 (水色の線) と、物理で使っている船体 (半透明) を表示する
+func show_hull_debug(on: bool) -> void:
+	var old := get_node_or_null("HullDebug")
+	if old:
+		old.queue_free()
+	if not on:
+		return
+	var root := Node3D.new()
+	root.name = "HullDebug"
+	var hull := MeshInstance3D.new()
+	hull.mesh = HullBuilder.to_mesh(hull_tris, Color(1.0, 0.5, 0.1))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.55, 0.1, 0.35)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	hull.material_override = mat
+	root.add_child(hull)
+	var tmp := HullSpec.new()
+	tmp.tris = hull_tris
+	if not is_zero_approx(design_waterline):
+		tmp.tris = Transform3D(Basis.IDENTITY, Vector3(0, -design_waterline, 0)) * hull_tris
+	var pts := HullAnalyzer.waterline_points(tmp)
+	if pts.size() > 2:
+		var im := ImmediateMesh.new()
+		im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
+		for p in pts:
+			im.surface_add_vertex(Vector3(p.x * 1.01, p.y + design_waterline + 0.01, p.z * 1.002))
+		im.surface_end()
+		var line := MeshInstance3D.new()
+		line.mesh = im
+		var lm := StandardMaterial3D.new()
+		lm.albedo_color = Color(0.2, 1.0, 1.0)
+		lm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		lm.no_depth_test = true
+		line.material_override = lm
+		root.add_child(line)
+	add_child(root)
 
 
 func _make_default_visual() -> Node3D:

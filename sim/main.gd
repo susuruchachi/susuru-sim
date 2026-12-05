@@ -1,10 +1,13 @@
 extends Node3D
 ## シーンをコードで組み立てる。
-## 起動オプション: -- --model=パス.glb  で船の見た目を差し替え
+## 起動オプション: -- --model=パス.glb  でそのモデルの形の船にする
+## 画面左上の「船のモデル」からも読み込める。
 
 var ocean: Ocean
 var ship: Ship
 var hud: Hud
+var cam: OrbitCamera
+var model_panel: ModelPanel
 var sky: SkyTime
 var quality := 1
 
@@ -29,7 +32,7 @@ func _ready() -> void:
 	add_child(ship)
 	ocean.track_wake(ship, ship.hull_beam, ship.hull_length)
 
-	var cam := OrbitCamera.new()
+	cam = OrbitCamera.new()
 	cam.target = ship
 	add_child(cam)
 	cam.make_current()
@@ -48,17 +51,66 @@ func _ready() -> void:
 	hud.set_quality_name(GraphicsQuality.NAMES[quality])
 	add_child(Updater.new())
 
+	_make_model_panel()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--model="):
-			_load_ship_model(arg.substr(8))
+			model_panel.visible = true
+			model_panel._load_path(arg.substr(8))
 
 
-func _load_ship_model(path: String) -> void:
-	var model := ModelLoader.load_model(path)
-	if model == null:
-		return
-	ModelLoader.fit_to_length(model, ship.hull_length)
-	ship.set_visual(model)
+func _make_model_panel() -> void:
+	model_panel = ModelPanel.new()
+	model_panel.visible = false
+	model_panel.position = Vector2(10, 62)
+	model_panel.size = Vector2(340, 0)
+	hud.add_child(model_panel)
+	var b := hud.add_top_button("船のモデル", Color(0.55, 0.85, 1.0))
+	b.pressed.connect(func(): model_panel.visible = not model_panel.visible)
+	model_panel.ship_requested.connect(replace_ship)
+	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
+	get_viewport().size_changed.connect(_fit_model_panel)
+	_fit_model_panel()
+
+
+func _fit_model_panel() -> void:
+	var h := get_viewport().get_visible_rect().size.y
+	model_panel.custom_minimum_size = Vector2(340, 0)
+	model_panel.size = Vector2(340, minf(h - 72.0, 640.0))
+
+
+## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
+func replace_ship(spec: HullSpec, model: Node3D) -> void:
+	var old := ship
+	var s := Ship.new()
+	s.name = "Ship"
+	s.ocean = ocean
+	s.spec = spec
+	if spec and model:
+		if model.get_parent():
+			model.get_parent().remove_child(model)
+		model.transform = spec.model_transform
+		var vis := Node3D.new()
+		vis.add_child(model)
+		s.set_visual(vis)
+	var yaw := old.global_rotation.y
+	s.position = Vector3(old.global_position.x, 0.2, old.global_position.z)
+	s.rotation = Vector3(0.0, yaw, 0.0)
+	s.throttle_cmd = old.throttle_cmd
+	s.throttle = old.throttle
+	s.rudder_cmd = old.rudder_cmd
+	s.rudder = old.rudder
+	old.name = "OldShip"
+	remove_child(old)
+	old.queue_free()
+	add_child(s)
+	ship = s
+	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
+	ocean.track_wake(s, s.hull_beam, s.hull_length)
+	cam.target = s
+	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
+	hud.set_ship(s)
+	if model_panel and model_panel._debug.button_pressed:
+		s.show_hull_debug(true)
 
 
 ## スマホ・タブレット・Web (描画の軽い設定を使う)

@@ -243,5 +243,177 @@ func _run() -> void:
 	check("荒れた海で転覆しない", max_roll < 60.0, "最大横揺れ %.1f°" % max_roll)
 	check("荒れた海で沈まない", ship.global_position.y > -3.0, "y=%.2f" % ship.global_position.y)
 
+	await test_model_import()
+
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+# ======================================================================
+# 3D モデルから船を作る
+# ======================================================================
+
+func _node_of(tris: PackedVector3Array, fmt := "gltf") -> Node3D:
+	var n := Node3D.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = HullBuilder.to_mesh(tris, Color.RED)
+	n.add_child(mi)
+	n.set_meta("source_format", fmt)
+	return n
+
+
+func _analyze(tris: PackedVector3Array, draft: float, fmt := "gltf") -> HullSpec:
+	var n := _node_of(tris, fmt)
+	var an := HullAnalyzer.from_model(n)
+	an.draft = draft
+	n.free()
+	return an.analyze()
+
+
+func test_model_import() -> void:
+	var hz := Engine.physics_ticks_per_second
+	var g := 9.81
+	# 内蔵の船体 (閉じた形、喫水 1.2 m) の排水量と比べる
+	var tris := HullBuilder.build()
+	var exact: Array = HullHydrodynamics.displacement(tris, -0.6)
+	var sp := _analyze(tris, 1.2)
+	check("モデル: 排水容積が元の形と合う (±2%)", absf(sp.volume - exact[0]) / exact[0] < 0.02,
+		"%.2f m³ / 元 %.2f m³" % [sp.volume, exact[0]])
+	check("モデル: 水線長・幅・喫水", absf(sp.length - 12.0) < 0.2 and absf(sp.beam - 4.0) < 0.15 and absf(sp.draft - 1.2) < 0.01,
+		"L %.2f B %.2f d %.2f" % [sp.length, sp.beam, sp.draft])
+
+	# 箱船 20×6×3 m、喫水 1.5 m: V = 180 m³, KB = 0.75 m, BM = B²/(12d) = 2.0 m
+	var box := BoxMesh.new()
+	box.size = Vector3(6, 3, 20)
+	var bn := Node3D.new()
+	var bmi := MeshInstance3D.new()
+	bmi.mesh = box
+	bn.add_child(bmi)
+	var an := HullAnalyzer.from_model(bn)
+	bn.free()
+	an.draft = 1.5
+	var bs := an.analyze()
+	var kb := bs.center_of_buoyancy.y + bs.draft
+	check("箱船: 排水容積・浮心・BM が式どおり", absf(bs.volume - 180.0) < 2.0 and absf(kb - 0.75) < 0.02 and absf(bs.bm - 2.0) < 0.06,
+		"V %.1f m³ KB %.3f m BM %.3f m" % [bs.volume, kb, bs.bm])
+
+	# 穴あき (甲板と船尾板が無い) + 船内の箱 + 船室 + マスト でも同じ船体になる
+	var messy := PackedVector3Array()
+	for i in range(0, tris.size(), 3):
+		var c := (tris[i] + tris[i + 1] + tris[i + 2]) / 3.0
+		if c.y > 1.15 or c.z > 5.99:
+			continue
+		messy.append(tris[i]); messy.append(tris[i + 1]); messy.append(tris[i + 2])
+	for p in HullBuilder.build(3.0, 2.4, 0.1, 1.5, 6, 6):
+		messy.append(p + Vector3(0, 2.6, 1.0))
+	for p in HullBuilder.build(2.0, 1.0, 0.5, 0.5, 4, 4):
+		messy.append(p + Vector3(0.3, -0.5, -2.0))
+	for p in HullBuilder.build(0.2, 0.2, 0.0, 8.0, 2, 4):
+		messy.append(p + Vector3(0, 1.2, -1.0))
+	var ms := _analyze(messy, 1.2)
+	check("穴あき・船室・マスト入りのモデルでも排水量が同じ (±2%)", absf(ms.volume - exact[0]) / exact[0] < 0.02 and absf(ms.depth - 3.0) < 0.1,
+		"%.2f m³ 型深さ %.2f m" % [ms.volume, ms.depth])
+
+	# STL の決まり (上 = +Z) で mm 単位、船首が +X 向き
+	var xf := Transform3D(Basis(Vector3.RIGHT, PI / 2) * Basis(Vector3.UP, PI / 2), Vector3(5, 0.2, -0.3)).scaled(Vector3.ONE * 1000.0)
+	var ss := _analyze(xf * tris, 1.2, "stl")
+	var bow: Vector3 = ss.model_transform * (xf * Vector3(0, 0, -6))
+	check("向き・単位の自動判定 (STL, mm, 船首 +X)", absf(ss.length_overall - 12.0) < 0.05 and bow.z < -5.5,
+		"全長 %.2f m 船首 z %.2f" % [ss.length_overall, bow.z])
+	# 上 = +Z で書かれた OBJ (決まりは +Y)。幅と高さがほぼ同じでも、左右対称の向きから上下を見分ける
+	var zx := Transform3D(Basis(Vector3.RIGHT, PI / 2), Vector3.ZERO)
+	var zs := _analyze(zx * messy, 1.2, "obj")
+	check("向きの自動判定 (上が +Z の OBJ、船室・マスト入り)", absf(zs.depth - 3.0) < 0.1 and absf(zs.beam - 3.94) < 0.1,
+		"型深さ %.2f m 幅 %.2f m" % [zs.depth, zs.beam])
+	var rs := _analyze(Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO) * tris, 1.2)
+	bow = rs.model_transform * Vector3(0, 0, 6)
+	check("船首の向きを形から判定 (前後逆のモデル)", bow.z < -5.5, "船首 z %.2f" % bow.z)
+
+	# OBJ・STL・GLB を書き出して読み戻す
+	var obj := ""
+	for p in tris:
+		obj += "v %f %f %f\n" % [p.x, p.y, p.z]
+	for i in range(0, tris.size(), 3):
+		obj += "f %d %d %d\n" % [i + 1, i + 2, i + 3]
+	var f := FileAccess.open("user://test_hull.obj", FileAccess.WRITE)
+	f.store_string(obj)
+	f.close()
+	var stl := PackedByteArray()
+	stl.resize(84 + tris.size() / 3 * 50)
+	stl.encode_u32(80, tris.size() / 3)
+	for i in tris.size() / 3:
+		for k in 3:
+			var p := tris[i * 3 + k]
+			var o := 84 + i * 50 + 12 + k * 12
+			stl.encode_float(o, p.x); stl.encode_float(o + 4, -p.z); stl.encode_float(o + 8, p.y)
+	f = FileAccess.open("user://test_hull.stl", FileAccess.WRITE)
+	f.store_buffer(stl)
+	f.close()
+	var gl := _node_of(tris)
+	var doc := GLTFDocument.new()
+	var st := GLTFState.new()
+	doc.append_from_scene(gl, st)
+	doc.write_to_filesystem(st, "user://test_hull.glb")
+	gl.free()
+	for path in ["user://test_hull.obj", "user://test_hull.stl", "user://test_hull.glb"]:
+		var m := ModelLoader.load_model(path)
+		var ok := m != null
+		var detail := ModelLoader.last_error
+		if ok:
+			var a2 := HullAnalyzer.from_model(m)
+			a2.draft = 1.2
+			var s2 := a2.analyze()
+			ok = s2 != null and absf(s2.volume - exact[0]) / exact[0] < 0.02
+			detail = "%d 三角形, %.2f m³" % [a2.raw_tris.size() / 3, s2.volume if s2 else 0.0]
+			m.free()
+		check("読み込み " + path.get_extension().to_upper(), ok, detail)
+
+	# 読み込んだ形の船 (30 m) を浮かべて走らせる
+	var big := HullBuilder.build(30.0, 8.0, 3.0, 2.5)
+	var spec := _analyze(big, 0.0)
+	var world := Node3D.new()
+	root.add_child(world)
+	var ocean := Ocean.new()
+	ocean.set_sea_state(0)
+	world.add_child(ocean)
+	var ship := Ship.new()
+	ship.spec = spec
+	ship.ocean = ocean
+	ship.position = Vector3(0, 0.3, 0)
+	world.add_child(ship)
+	await steps(hz * 25)
+	var inf := ship.info()
+	check("モデルの船: 計算した喫水で浮く", absf(ship.global_position.y) < 0.08, "誤差 %.3f m (喫水 %.2f m)" % [ship.global_position.y, spec.draft])
+	check("モデルの船: 傾かず、ひとりでに回らない",
+		absf(inf.roll_deg) < 1.0 and absf(inf.pitch_deg) < 1.0 and absf(rad_to_deg(ship.angular_velocity.y)) < 0.05,
+		"roll %.2f pitch %.2f" % [inf.roll_deg, inf.pitch_deg])
+	# 横揺れ周期: 形から計算した GM と回転半径 0.4B から出した周期と、実際に揺らした周期
+	ship.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(4.0)), Vector3(0, ship.global_position.y, 0))
+	ship.linear_velocity = Vector3.ZERO
+	ship.angular_velocity = Vector3.ZERO
+	var crossings: Array[float] = []
+	var prev: float = ship.info().roll_deg
+	for i in hz * 25:
+		await physics_frame
+		var rd: float = ship.info().roll_deg
+		if prev > 0.0 and rd <= 0.0 or prev < 0.0 and rd >= 0.0:
+			crossings.append(float(i) / hz)
+		prev = rd
+	var t_meas := 0.0
+	if crossings.size() >= 3:
+		t_meas = (crossings[crossings.size() - 1] - crossings[0]) / (crossings.size() - 1) * 2.0
+	check("モデルの船: 横揺れの周期が GM から計算した値に合う (±15%)",
+		t_meas > 0.0 and absf(t_meas - spec.roll_period) / spec.roll_period < 0.15,
+		"計測 %.1f 秒 / 計算 %.1f 秒 (GM %.2f m)" % [t_meas, spec.roll_period, spec.gm])
+	await steps(hz * 10)
+	ship.throttle_cmd = 1.0
+	await steps(hz * 90)
+	var u := ship.linear_velocity.length()
+	check("モデルの船: 全速が機関を決めた速さに近い (0.9〜1.3 倍)", u > 0.9 * spec.design_speed and u < 1.3 * spec.design_speed,
+		"%.1f kn / 設計 %.1f kn" % [u * 1.943844, spec.design_speed * 1.943844])
+	var res := await turning_test(ship)
+	var L := ship.hull_length
+	check("モデルの船: 旋回径が実物の範囲 (1.5〜5 L)", res.tactical / L > 1.5 and res.tactical / L < 5.0,
+		"縦距 %.2f L 旋回径 %.2f L" % [res.advance / L, res.tactical / L])
+	world.queue_free()
+	await steps(2)

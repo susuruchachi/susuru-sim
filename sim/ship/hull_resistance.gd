@@ -86,6 +86,11 @@ func _finish(sp: PackedFloat32Array, wr: PackedFloat32Array) -> void:
 		_task = -1
 
 
+## 表を作り始めたか (作り終えたか)
+func started() -> bool:
+	return is_ready or _task >= 0
+
+
 ## 全抵抗 [N] (前進の速さ U [m/s] に対して)
 func total(U: float) -> float:
 	var a := absf(U)
