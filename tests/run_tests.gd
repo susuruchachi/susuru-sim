@@ -492,5 +492,30 @@ func test_model_import() -> void:
 	var L := ship.hull_length
 	check("モデルの船: 旋回径が実物の範囲 (1.5〜5 L)", res.tactical / L > 1.5 and res.tactical / L < 5.0,
 		"縦距 %.2f L 旋回径 %.2f L" % [res.advance / L, res.tactical / L])
+	# 最高速力を入れると、その速さで抵抗と推力が釣り合う機関になる
+	for kn in [8.0, 14.0]:
+		var n2 := _node_of(big)
+		var a3 := HullAnalyzer.from_model(n2)
+		n2.free()
+		a3.max_speed_kn = kn
+		var sp3 := a3.analyze()
+		var s3 := Ship.new()
+		s3.spec = sp3
+		s3.ocean = ocean
+		s3.position = Vector3(200, 0, 0)
+		world.add_child(s3)
+		while not s3.maneuver.resistance.is_ready:
+			await physics_frame
+		var lo := 0.1
+		var hi := 30.0
+		for it in 50:
+			var mid := 0.5 * (lo + hi)
+			if s3.maneuver.forces(mid, 0.0, 0.0, 0.0, s3.max_rps).x > 0.0:
+				lo = mid
+			else:
+				hi = mid
+		check("最高速力 %.0f ノットを入れると全速でその速さ (±5%%)" % kn, absf(lo * 1.943844 - kn) / kn < 0.05,
+			"%.2f ノット (係留推力 %.0f kN)" % [lo * 1.943844, sp3.max_thrust / 1000.0])
+		s3.queue_free()
 	world.queue_free()
 	await steps(2)

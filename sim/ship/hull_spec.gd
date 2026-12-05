@@ -41,5 +41,6 @@ var kg := 0.0                    ## 竜骨から重心まで [m]
 var depth := 2.0                 ## 型深さ (竜骨から甲板まで) [m]
 var roll_period := 0.0           ## 横揺れの固有周期 [秒]
 var design_speed := 0.0          ## 機関の大きさを決めた速さ [m/s]
+var speed_from_user := false     ## design_speed が画面で入れた最高速力か
 var max_volume := 0.0            ## 甲板まで沈めたときの容積 [m³] (予備浮力の確認用)
 var notes: PackedStringArray = []
