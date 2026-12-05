@@ -104,7 +104,8 @@ jobs:
           unzip -q -j tpl.tpz templates/version.txt templates/ios.zip -d "$d"
           rm tpl.tpz
       - name: Import project
-        run: timeout 300 "$GODOT" --headless --path . --import
+        timeout-minutes: 5
+        run: '"$GODOT" --headless --path . --import'
       - name: Export Xcode project
         run: |
           mkdir -p build/ios
