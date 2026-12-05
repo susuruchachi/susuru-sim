@@ -48,7 +48,6 @@ var _rps := 0.0
 var _u := 0.0
 var _v := 0.0
 var _r := 0.0
-var dbg := Vector4()
 
 
 func _init() -> void:
@@ -72,7 +71,8 @@ func _ready() -> void:
 	var L := hull_length
 	var B := hull_beam
 	var H := hull_depth + hull_freeboard
-	inertia = Vector3(m * (B * B + H * H) / 12.0 * 0.8, m * (L * L + B * B) / 12.0 * 0.7, m * (L * L + H * H) / 12.0 * 0.7)
+	# Godot の軸: X = 左右 (縦揺れの軸), Y = 上下 (回頭), Z = 前後 (横揺れの軸)
+	inertia = Vector3(m * (L * L + H * H) / 12.0 * 0.7, m * (L * L + B * B) / 12.0 * 0.7, m * (B * B + H * H) / 12.0 * 0.8)
 	# Godot の既定の減衰 (速度に比例する空気抵抗のようなもの) は使わない。
 	# COMBINE のままだとプロジェクト既定の 0.1 が足されてしまう。
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -232,7 +232,6 @@ func _apply_water_forces() -> void:
 	var Fy := M * (Y + (my - mx) * u_g * r) / (M + my)
 	var Iz := inertia.y
 	var Nz := N * Iz / (Iz + m.J_z())
-	dbg = Vector4(hull.z, rud.z, -tp.dot(up), N)
 
 	var force := fwd * Fx + right * Fy + up * fp.dot(up)
 	var torque := -up * Nz + (tp - up * tp.dot(up))

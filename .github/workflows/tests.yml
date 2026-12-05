@@ -18,4 +18,4 @@ jobs:
       - name: Import project
         run: timeout 300 ./godot --headless --path . --import
       - name: Run physics tests
-        run: timeout 900 ./godot --headless --path . -s tests/run_tests.gd
+        run: timeout 900 ./godot --headless --fixed-fps 120 --path . -s tests/run_tests.gd

@@ -41,23 +41,49 @@ var _dxi := PackedFloat32Array()    # 三角形の前後の広がり
 var _dzeta := PackedFloat32Array()  # 三角形の上下の広がり
 
 
+## 計算が終わって表が使えるか (造波抵抗の表は別スレッドで作る。それまでは造波抵抗 0。
+## 起動直後は止まっているので、低速では造波抵抗はもともとほとんど無い)
+var is_ready := false
+var _task := -1
+
+
 ## tris: ローカル座標の閉じた三角形 (前 = -Z, 右 = +X, 上 = +Y), waterline_y: 喫水線の高さ
+## threaded = true なら造波抵抗の表を別スレッドで作る (スマホで起動が遅くならないように)
 func build(tris: PackedVector3Array, waterline_y: float, p_length: float, p_beam: float,
-		max_speed := 12.0) -> void:
+		max_speed := 12.0, threaded := true) -> void:
 	length = p_length
 	beam = p_beam
 	virtual_run = 0.25 * p_length
 	_collect_sources(tris, waterline_y)
-	speeds = PackedFloat32Array()
-	wave_resistance = PackedFloat32Array()
-	speeds.append(0.0)
-	wave_resistance.append(0.0)
-	# 低速は波がほとんど出ないので粗く、フルード数 0.2〜0.6 を細かく
+	is_ready = false
+	if threaded:
+		_task = WorkerThreadPool.add_task(_make_table.bind(max_speed, true), false, "Michell 造波抵抗")
+	else:
+		_make_table(max_speed, false)
+
+
+func _make_table(max_speed: float, deferred: bool) -> void:
+	var sp := PackedFloat32Array([0.0])
+	var wr := PackedFloat32Array([0.0])
+	# 低速は波がほとんど出ないので粗く、フルード数 0.2〜0.6 あたりを細かく
 	var u := 0.25
 	while u <= max_speed + 1.0e-3:
-		speeds.append(u)
-		wave_resistance.append(michell(u))
+		sp.append(u)
+		wr.append(michell(u))
 		u += 0.25 if u < 6.0 else 0.5
+	if deferred:
+		_finish.call_deferred(sp, wr)
+	else:
+		_finish(sp, wr)
+
+
+func _finish(sp: PackedFloat32Array, wr: PackedFloat32Array) -> void:
+	speeds = sp
+	wave_resistance = wr
+	is_ready = true
+	if _task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
 
 
 ## 全抵抗 [N] (前進の速さ U [m/s] に対して)
