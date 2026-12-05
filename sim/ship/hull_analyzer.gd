@@ -22,6 +22,7 @@ extends RefCounted
 ## 6) 慣性: 回転半径の目安 横揺れ 0.40 B、縦揺れ・回頭 0.25 L (ITTC の推奨値の範囲)。
 ## 7) 機関: 船長で決まる速さ (フルード数 0.35) で、抵抗の 15% 増し (航海の余裕) に
 ##    釣り合うプロペラ推力を、船体の形から計算した抵抗 (HullResistance) から逆算する。
+##    最高速力を指定したら、静かな海でその速さで抵抗と推力が釣り合う大きさにする。
 
 const RHO := 1025.0
 const G := 9.81
@@ -48,6 +49,9 @@ var draft := 0.0
 var mass_t := 0.0
 ## 重心の高さ KG (竜骨から) [m] (0 = 自動)
 var kg := 0.0
+## 最高速力 [ノット] (0 = 自動: フルード数 0.35 に 15% の余裕)。
+## 入れると、静かな海で全速にしたときにこの速さになる推力を、船体の抵抗から逆算する。
+var max_speed_kn := 0.0
 
 # ---- 途中結果 ----
 var _auto_basis := Basis.IDENTITY
@@ -432,7 +436,12 @@ func analyze(threaded := true) -> HullSpec:
 	spec.rudder_area = Lwl * d / 26.0
 	spec.rudder_span = 0.8 * d
 	var u_design := 0.35 * sqrt(G * Lwl)
+	var margin := 1.15
+	if max_speed_kn > 0.0:
+		u_design = max_speed_kn / 1.943844
+		margin = 1.0
 	spec.design_speed = u_design
+	spec.speed_from_user = max_speed_kn > 0.0
 	var res := HullResistance.new()
 	# 速さごとの表は別スレッドで作り、ここでは設計速力の 1 点だけ計算する
 	res.build(hull, 0.0, Lwl, Bwl, maxf(12.0, 1.8 * u_design), threaded)
@@ -441,11 +450,11 @@ func analyze(threaded := true) -> HullSpec:
 	# 設計速力で 抵抗 × 1.15 (波・風・汚れの余裕, sea margin) = 推力 × (1 - t) となる回転 n を求め、
 	# その回転の係留推力を最大推力とする
 	var mm := ShipManeuvering.new()
-	var need := 1.15 * r_design / (1.0 - mm.t_P)
+	var need := margin * r_design / (1.0 - mm.t_P)
 	var Dp := spec.propeller_diameter
 	var n_lo := 0.1
-	var n_hi := 200.0
-	for it in 60:
+	var n_hi := 5000.0
+	for it in 80:
 		var n := 0.5 * (n_lo + n_hi)
 		var J := u_design * (1.0 - mm.w_P0) / (n * Dp)
 		var T := RHO * n * n * pow(Dp, 4.0) * mm.kt(J)

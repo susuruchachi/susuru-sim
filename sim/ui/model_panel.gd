@@ -21,6 +21,7 @@ var _len: SpinBox
 var _draft: SpinBox
 var _mass: SpinBox
 var _kg: SpinBox
+var _speed: SpinBox
 var _apply: Button
 var _debug: CheckBox
 var _task := -1
@@ -93,6 +94,10 @@ func _ready() -> void:
 	_kg.value_changed.connect(func(_v): _set_dirty())
 	_kg.set_meta("user", false)
 	_kg.value_changed.connect(func(_v): _kg.set_meta("user", true))
+	_speed = _spin(grid, "最高速力 [ノット]", 0.5, 80.0, 0.1)
+	_speed.value_changed.connect(func(_v): _set_dirty())
+	_speed.set_meta("user", false)
+	_speed.value_changed.connect(func(_v): _speed.set_meta("user", true))
 
 	var rot := HBoxContainer.new()
 	vb.add_child(rot)
@@ -108,8 +113,10 @@ func _ready() -> void:
 				analyzer.draft = 0.0
 				analyzer.mass_t = 0.0
 				analyzer.kg = 0.0
+				analyzer.max_speed_kn = 0.0
 				_weight_mode = ""
 				_kg.set_meta("user", false)
+				_speed.set_meta("user", false)
 				_run())
 		rot.add_child(b)
 
@@ -210,7 +217,7 @@ func _web_number_input(s: SpinBox, label: String) -> void:
 
 
 func _set_inputs_enabled(on: bool) -> void:
-	for c in [_len, _draft, _mass, _kg]:
+	for c in [_len, _draft, _mass, _kg, _speed]:
 		c.editable = on
 	_apply.disabled = not on
 
@@ -361,6 +368,7 @@ func _model_loaded(m: Node3D) -> void:
 	analyzer = HullAnalyzer.from_model(m)
 	_weight_mode = ""
 	_kg.set_meta("user", false)
+	_speed.set_meta("user", false)
 	_status.text = "%s (%d 三角形) の形を計算中…" % [_file_name, analyzer.raw_tris.size() / 3]
 	_run()
 
@@ -384,6 +392,7 @@ func _apply_settings() -> void:
 		if absf(_len.value - spec.length_overall) > 1.0e-3:
 			analyzer.draft = spec.draft * _len.value / spec.length_overall
 	analyzer.kg = _kg.value if _kg.get_meta("user") else 0.0
+	analyzer.max_speed_kn = _speed.value if _speed.get_meta("user") else 0.0
 	_run()
 
 
@@ -413,6 +422,7 @@ func _finished() -> void:
 	_draft.set_value_no_signal(s.draft)
 	_mass.set_value_no_signal(s.mass / 1000.0)
 	_kg.set_value_no_signal(s.kg)
+	_speed.set_value_no_signal(s.design_speed * 1.943844)
 	_status.text = _file_name
 	_result.text = describe(s)
 	ship_requested.emit(s, model)
@@ -427,7 +437,8 @@ static func describe(s: HullSpec) -> String:
 		"甲板まで沈めたときの浮力 %.1f t（予備浮力 %d%%）" % [s.max_volume * 1.025, int(100.0 * (s.max_volume / maxf(s.volume, 1.0e-6) - 1.0))],
 		"浮心 KB %.2f m　BM %.2f m　重心 KG %.2f m" % [s.center_of_buoyancy.y + s.draft, s.bm, s.kg],
 		"GM %.2f m　横揺れの周期 %.1f 秒" % [s.gm, s.roll_period],
-		"機関: 係留推力 %.1f kN（%.1f ノットで走れる大きさ）" % [s.max_thrust / 1000.0, s.design_speed * 1.943844],
+		("機関: 係留推力 %.1f kN（静かな海で全速 %.1f ノットになる大きさ）" if s.speed_from_user else
+			"機関: 係留推力 %.1f kN（%.1f ノットで走れる大きさ。最高速力を入れると変えられます）") % [s.max_thrust / 1000.0, s.design_speed * 1.943844],
 		"プロペラ直径 %.2f m　舵面積 %.2f m²" % [s.propeller_diameter, s.rudder_area],
 	])
 	for n in s.notes:
