@@ -1,0 +1,153 @@
+class_name SkyTime
+extends Node3D
+## 空・太陽・時刻。
+## 太陽の位置は緯度・日付・時刻から天文の式で求め、太陽光の色と強さは
+## 空のシェーダー (sky.gdshader) と同じ大気の光学的厚さから計算する (夕日が赤いのは同じ理由)。
+
+signal changed
+
+## 時刻の切り替え (時)。夜明け・朝・昼・午後・夕日・薄暮
+const PRESETS: Array[float] = [5.4, 8.0, 12.0, 15.5, 18.25, 18.75]
+const PRESET_NAMES: Array[String] = ["夜明け", "朝", "昼", "午後", "夕日", "薄暮"]
+
+## 緯度 [度] と、1月1日からの日数 (120 = 5月初め)
+@export var latitude := 35.0
+@export var day_of_year := 120
+@export var hour := 12.0
+## 大気の外での太陽の明るさ (Godot の光の強さの単位)
+@export var sun_e0 := 3.2
+
+## 赤・緑・青 (680 / 550 / 440 nm) の鉛直光学的厚さ。レイリーは 0.0088·λ^-4.05 (λ: μm)、
+## エアロゾルは海の上の澄んだ空気 (オングストローム指数 0.5 程度)
+const TAU_R := Vector3(0.042, 0.099, 0.244)
+const TAU_A := Vector3(0.085, 0.095, 0.11)
+
+var sun: DirectionalLight3D
+var environment: Environment
+var sky_material: ShaderMaterial
+## 太陽へ向かう単位ベクトル、地表に届く太陽光の色 (強さ込み)、空の地平線あたりの明るさ
+var sun_dir := Vector3.UP
+var sun_color := Color.WHITE
+var horizon_color := Color(0.6, 0.7, 0.8)
+var preset_index := 2
+
+
+func _ready() -> void:
+	sun = DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 200.0
+	sun.light_angular_distance = 0.0
+	add_child(sun)
+
+	sky_material = ShaderMaterial.new()
+	sky_material.shader = preload("res://sim/env/sky.gdshader")
+	sky_material.set_shader_parameter("tau_rayleigh", TAU_R)
+	sky_material.set_shader_parameter("tau_aerosol", TAU_A)
+	var sky := Sky.new()
+	sky.sky_material = sky_material
+	sky.radiance_size = Sky.RADIANCE_SIZE_64
+	environment = Environment.new()
+	environment.background_mode = Environment.BG_SKY
+	environment.sky = sky
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
+	environment.tonemap_white = 6.0
+	# 遠くは空気で霞む (空の色を使う空気遠近法)。視程 20 km ほどの澄んだ海の上の空気
+	environment.fog_enabled = true
+	environment.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	environment.fog_density = 0.00011
+	environment.fog_aerial_perspective = 1.0
+	environment.fog_sky_affect = 0.0
+	var we := WorldEnvironment.new()
+	we.environment = environment
+	add_child(we)
+	set_hour(hour)
+
+
+func next_preset() -> void:
+	preset_index = (preset_index + 1) % PRESETS.size()
+	set_hour(PRESETS[preset_index])
+
+
+func preset_name() -> String:
+	return PRESET_NAMES[preset_index]
+
+
+## 地平線からの高さ [度]
+func sun_elevation_deg() -> float:
+	return rad_to_deg(asin(clampf(sun_dir.y, -1.0, 1.0)))
+
+
+func set_hour(h: float) -> void:
+	hour = h
+	sun_dir = solar_direction(latitude, day_of_year, hour)
+	var m := airmass(sun_dir.y)
+	var t := Vector3(exp(-(TAU_R.x + TAU_A.x) * m), exp(-(TAU_R.y + TAU_A.y) * m), exp(-(TAU_R.z + TAU_A.z) * m))
+	# 日没後は直射光が無い (太陽の円盤が地平線の下に入るにつれて消える)
+	var vis := smoothstep(-0.9, 0.5, sun_elevation_deg())
+	var e := sun_e0 * maxf(t.x, maxf(t.y, t.z)) * vis
+	var col := Color(t.x, t.y, t.z) / maxf(t.x, maxf(t.y, t.z))
+	sun_color = col * e
+	if sun:
+		# 光は太陽から来る向き。太陽が地平線の下でも、空のシェーダーのために向きは保つ
+		sun.look_at_from_position(Vector3.ZERO, -sun_dir, Vector3.UP if absf(sun_dir.y) < 0.99 else Vector3.FORWARD)
+		sun.light_color = col
+		sun.light_energy = e
+		sun.visible = true
+		sun.shadow_enabled = e > 0.05
+	if sky_material:
+		sky_material.set_shader_parameter("sun_e0", sun_e0)
+	# 地平線の空の色 (霧と海の照り返しの目安): 空のシェーダーと同じ式を CPU で
+	horizon_color = _sky_radiance(Vector3(-sun_dir.x, 0.02, -sun_dir.z).normalized())
+	if environment:
+		environment.fog_light_color = horizon_color.clamp(Color(0, 0, 0), Color(1, 1, 1))
+		# 明るさの自動調整の代わり: 薄暗いときは露出を上げる (人の目が慣れるのと同じ)
+		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
+		environment.tonemap_exposure = clampf(1.7 / maxf(lum, 0.05), 0.5, 2.0)
+		environment.ambient_light_energy = 1.0
+	changed.emit()
+
+
+## 空の明るさ (sky.gdshader の単散乱の式と同じ)
+func _sky_radiance(dir: Vector3) -> Color:
+	var mv := airmass(maxf(dir.y, 0.0))
+	var ms := airmass(sun_dir.y)
+	var c := dir.dot(sun_dir)
+	var pr := 0.0596831 * (1.0 + c * c)
+	var g := 0.76
+	var pm := 0.0795775 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5)
+	var out := Vector3.ZERO
+	for i in 3:
+		var tr: float = TAU_R[i]
+		var ta: float = TAU_A[i]
+		var tau := tr + ta
+		var p := (tr * pr + ta * pm) / tau
+		var a := exp(-tau * ms)
+		var b := exp(-tau * mv)
+		var path := tau * a if absf(mv - ms) < 1e-3 else (a - b) / (mv - ms)
+		var single := sun_e0 * p * mv * path
+		var multi := sun_e0 * a * maxf(sun_dir.y, 0.0) * tr * 0.35 * (1.0 - b)
+		out[i] = (single + multi) * PI
+	return Color(out.x, out.y, out.z)
+
+
+## Kasten & Young (1989) のエアマス。sin_elev: 地平線からの高さの sin
+static func airmass(sin_elev: float) -> float:
+	var e := maxf(rad_to_deg(asin(clampf(sin_elev, -1.0, 1.0))), -1.0)
+	return 1.0 / (sin(deg_to_rad(maxf(e, 0.0))) + 0.50572 * pow(e + 6.07995, -1.6364))
+
+
+## 太陽の向き (Godot の座標: -Z = 北, +X = 東, +Y = 上)。平均太陽時、均時差は無視。
+static func solar_direction(lat_deg: float, day: int, h: float) -> Vector3:
+	var decl := deg_to_rad(23.44) * sin(TAU * (284.0 + day) / 365.0)
+	var lat := deg_to_rad(lat_deg)
+	var ha := deg_to_rad(15.0 * (h - 12.0))
+	var sin_el := sin(lat) * sin(decl) + cos(lat) * cos(decl) * cos(ha)
+	var el := asin(sin_el)
+	# 方位角 (北から東回り)
+	var cos_az := (sin(decl) - sin_el * sin(lat)) / maxf(cos(el) * cos(lat), 1e-6)
+	var az := acos(clampf(cos_az, -1.0, 1.0))
+	if ha > 0.0:
+		az = TAU - az
+	return Vector3(sin(az) * cos(el), sin_el, -cos(az) * cos(el))

@@ -5,35 +5,47 @@ extends Node3D
 var ocean: Ocean
 var ship: Ship
 var hud: Hud
+var sky: SkyTime
+var quality := 1
 
 
 func _ready() -> void:
-	_make_environment()
+	sky = SkyTime.new()
+	sky.name = "Sky"
+	add_child(sky)
 
 	ocean = Ocean.new()
 	ocean.name = "Ocean"
-	if is_mobile():
-		# スマホ・タブレット・Web は海面の格子を粗くして軽くする
-		ocean.mesh_subdivisions = 150
 	add_child(ocean)
+	sky.changed.connect(func(): ocean.set_lighting(sky.sun_dir, sky.sun_color))
+	ocean.set_lighting(sky.sun_dir, sky.sun_color)
+	quality = GraphicsQuality.initial()
+	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 
 	ship = Ship.new()
 	ship.name = "Ship"
 	ship.ocean = ocean
 	ship.position = Vector3(0, 0.5, 0)
 	add_child(ship)
+	ocean.track_wake(ship, ship.hull_beam, ship.hull_length)
 
 	var cam := OrbitCamera.new()
 	cam.target = ship
 	add_child(cam)
 	cam.make_current()
+	# 海の地平線 (高さ 10 m で約 11 km、高い視点ではもっと遠い) まで見えるように
+	cam.far = 60000.0
 	ocean.follow(cam)
 
 	hud = Hud.new()
 	hud.ship = ship
 	hud.ocean = ocean
 	hud.sea_state_requested.connect(_set_sea_state)
+	hud.time_requested.connect(_next_time)
+	hud.quality_requested.connect(_next_quality)
 	add_child(hud)
+	hud.set_time_name(sky.preset_name())
+	hud.set_quality_name(GraphicsQuality.NAMES[quality])
 
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--model="):
@@ -58,30 +70,13 @@ func _set_sea_state(level: int) -> void:
 	hud.set_sea_level(level)
 
 
-func _make_environment() -> void:
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-35, -40, 0)
-	sun.light_energy = 1.1
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 200.0
-	if is_mobile():
-		# 影は近くだけ・分割を減らして軽く
-		sun.directional_shadow_max_distance = 90.0
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	add_child(sun)
+func _next_time() -> void:
+	sky.next_preset()
+	hud.set_time_name(sky.preset_name())
 
-	var sky_mat := PhysicalSkyMaterial.new()
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.fog_enabled = true
-	env.fog_density = 0.0006
-	env.fog_light_color = Color(0.7, 0.78, 0.88)
-	var we := WorldEnvironment.new()
-	we.environment = env
-	add_child(we)
+
+func _next_quality() -> void:
+	quality = (quality + 1) % GraphicsQuality.NAMES.size()
+	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
+	GraphicsQuality.save(quality)
+	hud.set_quality_name(GraphicsQuality.NAMES[quality])

@@ -1,8 +1,9 @@
 class_name Ocean
 extends Node3D
 ## 波のある海。
-## 深海の分散関係 ω² = g·k に従う正弦波の重ね合わせで海面の高さを決める。
-## 物理(CPU)と描画(シェーダー)が同じ式・同じ時刻を使うので、見た目と浮力がずれない。
+## 深海の分散関係 ω² = g·k に従う成分波を重ねたゲルストナー波 (トロコイド波) で海面を決める。
+## 水の粒子は円を描いて動くので、波頭は尖り谷は平らになる (実際の海の波の形)。
+## 物理 (CPU) と描画 (シェーダー) が同じ式・同じ時刻を使うので、見た目と浮力がずれない。
 
 const GRAVITY := 9.81
 const MAX_WAVES := 8
@@ -11,18 +12,45 @@ const MAX_WAVES := 8
 @export var water_density := 1025.0
 ## 波の全体の強さ (0 = 凪)
 @export var wave_scale := 1.0
-## 描画する海面の大きさ [m] と分割数
+## 波を付ける範囲の大きさ [m] と分割数 (外側は地平線まで平らな板 + 法線だけの波)
 @export var mesh_size := 600.0
 @export var mesh_subdivisions := 240
+## 波頭の尖り (0 = 正弦波)。成分波の傾きの和に掛かる (Σ chop·a·k < 1 なら面が裏返らない)
+@export var choppiness := 1.4
 
 ## 各波: Vector4(進む向き[度], 波長[m], 振幅[m], 位相[rad])
 var waves: Array[Vector4] = []
 ## シミュレーション時刻 [s]。物理ステップで進める。
 var time := 0.0
+## 海況から決まる風速 [m/s] (海面上 19.5 m、十分発達した海)
+var wind_speed := 0.0
+## 白波の面積の割合 (Monahan & O'Muircheartaigh 1980)
+var whitecap_fraction := 0.0
+## 画質 (0: 低, 1: 中, 2: 高)
+var quality := 1
+
+# 計算を速くするための成分波の表
+var _dx := PackedFloat32Array()
+var _dz := PackedFloat32Array()
+var _k := PackedFloat32Array()
+var _w := PackedFloat32Array()
+var _a := PackedFloat32Array()
+var _ph := PackedFloat32Array()
 
 var _mesh_instance: MeshInstance3D
+var _far_instance: MeshInstance3D
 var _material: ShaderMaterial
 var _follow: Node3D
+var _foam_j := -1.0
+# 同じ時刻に同じ点の高さを何度も聞かれる (船体の三角形は頂点を共有する) ので覚えておく
+var _h_cache := {}
+var _h_cache_time := -1.0
+
+# 航跡
+var _wake_ship: Node3D
+var _wake_size := Vector2(4.0, 12.0)
+var _trail: Array[Vector4] = []   # 新しい順 (x, z, 時刻, 速さ)
+var _last_trail_time := -1.0e9
 
 
 func _init() -> void:
@@ -31,22 +59,133 @@ func _init() -> void:
 
 func _ready() -> void:
 	_material = ShaderMaterial.new()
-	_material.shader = preload("res://sim/ocean/ocean.gdshader")
+	_build_shader()
+	_material.set_shader_parameter("detail_normal", _make_detail_normal())
+	_material.set_shader_parameter("foam_tex", _make_foam_texture())
+	_mesh_instance = MeshInstance3D.new()
+	_mesh_instance.material_override = _material
+	_mesh_instance.extra_cull_margin = 50.0
+	_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_mesh_instance)
+	_far_instance = MeshInstance3D.new()
+	_far_instance.material_override = _material
+	_far_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_far_instance.extra_cull_margin = 100.0
+	_mesh_instance.add_child(_far_instance)
+	_build_meshes()
+	_push_params()
+
+
+## 画質を変える (0: 低, 1: 中, 2: 高)
+func set_quality(q: int, subdivisions: int) -> void:
+	quality = q
+	mesh_subdivisions = subdivisions
+	if _material:
+		_build_shader()
+		_build_meshes()
+		_push_params()
+
+
+func _build_shader() -> void:
+	var base: Shader = preload("res://sim/ocean/ocean.gdshader")
+	var sh := Shader.new()
+	sh.code = base.code.replace("#define QUALITY 1", "#define QUALITY %d" % quality)
+	_material.shader = sh
+
+
+func _build_meshes() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(mesh_size, mesh_size)
 	plane.subdivide_width = mesh_subdivisions
 	plane.subdivide_depth = mesh_subdivisions
-	_mesh_instance = MeshInstance3D.new()
 	_mesh_instance.mesh = plane
-	_mesh_instance.material_override = _material
-	_mesh_instance.extra_cull_margin = 50.0
-	add_child(_mesh_instance)
-	_push_params()
+	_far_instance.mesh = _make_far_ring(mesh_size * 0.5, 60000.0)
+	_material.set_shader_parameter("u_patch_half", mesh_size * 0.5)
+
+
+## 波を付ける範囲の外側から地平線までの板 (中央に穴の開いた正方形の輪を、外ほど粗く重ねる)。
+## 頂点ごとに地球の丸みで下げるので、ある程度の分割が要る。
+static func _make_far_ring(inner: float, outer: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var seg := 16
+	var r0 := inner
+	while r0 < outer:
+		var r1 := minf(r0 * 1.6, outer)
+		for side in 4:
+			for i in seg:
+				var t0 := -1.0 + 2.0 * float(i) / seg
+				var t1 := -1.0 + 2.0 * float(i + 1) / seg
+				var a := _ring_pt(side, t0, r0)
+				var b := _ring_pt(side, t1, r0)
+				var c := _ring_pt(side, t1, r1)
+				var d := _ring_pt(side, t0, r1)
+				for p in [a, c, b, a, d, c]:
+					st.set_normal(Vector3.UP)
+					st.add_vertex(p)
+		r0 = r1
+	return st.commit()
+
+
+static func _ring_pt(side: int, t: float, r: float) -> Vector3:
+	match side:
+		0: return Vector3(t * r, 0.0, -r)
+		1: return Vector3(r, 0.0, t * r)
+		2: return Vector3(-t * r, 0.0, r)
+		_: return Vector3(-r, 0.0, -t * r)
+
+
+## さざ波の法線マップ (継ぎ目なく繰り返すノイズから作る。画像ファイルは使わない)
+func _make_detail_normal() -> NoiseTexture2D:
+	var n := FastNoiseLite.new()
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = 0.012
+	n.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n.fractal_octaves = 4
+	n.fractal_gain = 0.45
+	var t := NoiseTexture2D.new()
+	t.width = 256
+	t.height = 256
+	t.seamless = true
+	t.as_normal_map = true
+	t.bump_strength = 3.0
+	t.noise = n
+	return t
+
+
+func _make_foam_texture() -> NoiseTexture2D:
+	var n := FastNoiseLite.new()
+	n.noise_type = FastNoiseLite.TYPE_CELLULAR
+	n.frequency = 0.03
+	n.cellular_return_type = FastNoiseLite.RETURN_DISTANCE2_SUB
+	n.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n.fractal_octaves = 3
+	var t := NoiseTexture2D.new()
+	t.width = 256
+	t.height = 256
+	t.seamless = true
+	t.normalize = true
+	t.noise = n
+	return t
 
 
 ## 海面メッシュをこのノード(普通はカメラ)の周りに置く
 func follow(node: Node3D) -> void:
 	_follow = node
+
+
+## 航跡を描く船
+func track_wake(ship: Node3D, beam: float, length: float) -> void:
+	_wake_ship = ship
+	_wake_size = Vector2(beam, length)
+	_trail.clear()
+
+
+## 太陽の向きと、海面に届く太陽光の色 (強さ込み)
+func set_lighting(sun_dir: Vector3, sun_color: Color) -> void:
+	if _material:
+		_material.set_shader_parameter("u_sun_dir", sun_dir)
+		_material.set_shader_parameter("u_sun_color", Vector3(sun_color.r, sun_color.g, sun_color.b))
 
 
 ## 海況 0〜4 (0: 凪, 1: 穏やか, 2: やや波, 3: 波高い, 4: 荒れ)
@@ -57,25 +196,138 @@ const SEA_HS: Array[float] = [0.0, 0.3, 0.9, 1.8, 3.0]
 func set_sea_state(level: int) -> void:
 	waves = []
 	var hs: float = SEA_HS[clampi(level, 0, SEA_HS.size() - 1)]
-	if hs <= 0.0:
-		_push_params()
-		return
-	var tp := 4.0 * sqrt(hs)
-	var peak_len := GRAVITY * tp * tp / TAU
-	var dirs: Array[float] = [0.0, 25.0, -30.0, 60.0, -70.0, 12.0, -15.0, 95.0]
-	var len_f: Array[float] = [1.0, 0.71, 0.53, 0.37, 0.29, 0.21, 0.16, 0.12]
-	var weight: Array[float] = [1.0, 0.75, 0.55, 0.4, 0.3, 0.22, 0.16, 0.12]
-	var sum_sq := 0.0
-	for x in weight:
-		sum_sq += x * x
-	var scale := (hs / 4.0) * sqrt(2.0 / sum_sq)
-	for i in MAX_WAVES:
-		waves.append(Vector4(dirs[i], peak_len * len_f[i], weight[i] * scale, float(i) * 1.7))
+	# 十分発達した海の風速: Hs = 0.21·U²/g (Pierson & Moskowitz 1964)。凪でも弱い風 1.5 m/s
+	wind_speed = maxf(sqrt(hs * GRAVITY / 0.21), 1.5)
+	# 白波の面積の割合 W = 3.84e-6·U^3.41 (Monahan & O'Muircheartaigh 1980)
+	whitecap_fraction = 3.84e-6 * pow(wind_speed, 3.41) if hs > 0.0 else 0.0
+	if hs > 0.0:
+		var tp := 4.0 * sqrt(hs)
+		var peak_len := GRAVITY * tp * tp / TAU
+		var dirs: Array[float] = [0.0, 25.0, -30.0, 60.0, -70.0, 12.0, -15.0, 95.0]
+		var len_f: Array[float] = [1.0, 0.71, 0.53, 0.37, 0.29, 0.21, 0.16, 0.12]
+		var weight: Array[float] = [1.0, 0.75, 0.55, 0.4, 0.3, 0.22, 0.16, 0.12]
+		var sum_sq := 0.0
+		for x in weight:
+			sum_sq += x * x
+		var scale := (hs / 4.0) * sqrt(2.0 / sum_sq)
+		for i in MAX_WAVES:
+			waves.append(Vector4(dirs[i], peak_len * len_f[i], weight[i] * scale, float(i) * 1.7))
+	_rebuild_tables()
+	_foam_j = _calibrate_foam()
 	_push_params()
+
+
+func _rebuild_tables() -> void:
+	_h_cache.clear()
+	var n := waves.size()
+	for arr in [_dx, _dz, _k, _w, _a, _ph]:
+		arr.resize(n)
+	for i in n:
+		var w := waves[i]
+		var ang := deg_to_rad(w.x)
+		_dx[i] = cos(ang)
+		_dz[i] = sin(ang)
+		_k[i] = TAU / w.y
+		_w[i] = sqrt(GRAVITY * _k[i])
+		_a[i] = w.z
+		_ph[i] = w.w
+
+
+## 白波のしきい値: 面の縮み J の分布を調べ、J がしきい値より小さい面積が白波の割合 W になる値。
+func _calibrate_foam() -> float:
+	if waves.is_empty() or whitecap_fraction <= 0.0:
+		return -1.0
+	var samples := PackedFloat32Array()
+	var span := waves[0].y * 3.0
+	for t in 4:
+		var tt := float(t) * 3.7
+		for iz in 40:
+			for ix in 40:
+				var r := _eval(Vector2(ix * span / 40.0 + 0.37 * iz, iz * span / 40.0), tt)
+				samples.append(r[3])
+	samples.sort()
+	return samples[clampi(int(whitecap_fraction * samples.size()), 0, samples.size() - 1)]
+
+
+## 元の位置 x0 にいた水の粒子の、時刻 t での [横の動き Vector2, 高さ, 偏微分(2x2), 面の縮み J]
+## 戻り値: [disp: Vector2, h: float, jac: Vector3(∂Dx/∂x, ∂Dz/∂z, ∂Dx/∂z), j: float]
+func _eval(x0: Vector2, t: float) -> Array:
+	var d := Vector2.ZERO
+	var h := 0.0
+	var jac := Vector3.ZERO
+	var s := wave_scale
+	for i in _k.size():
+		var th := _k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * t + _ph[i]
+		var a := _a[i] * s
+		var sn := sin(th)
+		var cs := cos(th)
+		h += a * sn
+		var ca := choppiness * a * cs
+		d.x += ca * _dx[i]
+		d.y += ca * _dz[i]
+		var q := choppiness * a * _k[i] * sn
+		jac.x -= q * _dx[i] * _dx[i]
+		jac.y -= q * _dz[i] * _dz[i]
+		jac.z -= q * _dx[i] * _dz[i]
+	var j := (1.0 + jac.x) * (1.0 + jac.y) - jac.z * jac.z
+	return [d, h, jac, j]
+
+
+## 位置 (x, z) の真上・真下にある水面の粒子の、元の位置 x0 を求める
+## (x0 + D(x0) = (x, z) をニュートン法で解く。2回で十分に収束する)
+func _find_x0(x: float, z: float, iterations := 2) -> Vector2:
+	var x0 := Vector2(x, z)
+	if choppiness <= 0.0 or _k.is_empty():
+		return x0
+	var sc := choppiness * wave_scale
+	for it in iterations:
+		# 横の動き D と、その偏微分 (配列を作らないよう直接計算する。浮力で毎ステップ何百回も呼ばれる)
+		var fx := x0.x - x
+		var fz := x0.y - z
+		var m00 := 1.0
+		var m11 := 1.0
+		var m01 := 0.0
+		for i in _k.size():
+			var th := _k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i]
+			var ca := sc * _a[i] * cos(th)
+			fx += ca * _dx[i]
+			fz += ca * _dz[i]
+			var q := sc * _a[i] * _k[i] * sin(th)
+			m00 -= q * _dx[i] * _dx[i]
+			m11 -= q * _dz[i] * _dz[i]
+			m01 -= q * _dx[i] * _dz[i]
+		var det := maxf(m00 * m11 - m01 * m01, 0.2)
+		x0 -= Vector2(m11 * fx - m01 * fz, -m01 * fx + m00 * fz) / det
+	return x0
 
 
 func _physics_process(delta: float) -> void:
 	time += delta
+	if _wake_ship and is_instance_valid(_wake_ship):
+		_update_trail()
+
+
+func _update_trail() -> void:
+	var p := _wake_ship.global_position
+	var spd := 0.0
+	if _wake_ship is RigidBody3D:
+		var v: Vector3 = (_wake_ship as RigidBody3D).linear_velocity
+		spd = Vector2(v.x, v.z).length()
+	var cap: int = [16, 32, 48][quality]
+	var head := Vector4(p.x, p.z, time, spd)
+	var spacing := maxf(1.5, _wake_size.y * 0.3)
+	if _trail.size() < 2:
+		_trail = [head, head]
+		_last_trail_time = time
+		return
+	# 先頭はいつも今の位置。一つ前の点から十分離れたか、時間が経ったら新しい点を残す
+	var prev := _trail[1]
+	if Vector2(p.x - prev.x, p.z - prev.y).length() > spacing or time - _last_trail_time > 3.0:
+		_trail.insert(1, head)
+		_last_trail_time = time
+		while _trail.size() > cap:
+			_trail.pop_back()
+	_trail[0] = head
 
 
 func _process(_delta: float) -> void:
@@ -87,6 +339,27 @@ func _process(_delta: float) -> void:
 	if _material:
 		_material.set_shader_parameter("u_time", time)
 		_material.set_shader_parameter("u_scale", wave_scale)
+		_push_trail()
+
+
+func _push_trail() -> void:
+	var n := _trail.size()
+	var arr := PackedVector4Array()
+	arr.resize([16, 32, 48][quality])
+	var lo := Vector2(1e9, 1e9)
+	var hi := Vector2(-1e9, -1e9)
+	for i in mini(n, arr.size()):
+		var t := _trail[i]
+		arr[i] = t
+		# 泡が見えなくなるまでの広がり (船首波の泡の線は 19.47° で広がる) を見込んだ範囲
+		var age := time - t.z
+		var r := _wake_size.x + (t.w * minf(age, 40.0) + _wake_size.y) * 0.4 + 4.0
+		lo = Vector2(minf(lo.x, t.x - r), minf(lo.y, t.y - r))
+		hi = Vector2(maxf(hi.x, t.x + r), maxf(hi.y, t.y + r))
+	_material.set_shader_parameter("u_trail", arr)
+	_material.set_shader_parameter("u_trail_n", mini(n, arr.size()))
+	_material.set_shader_parameter("u_wake_box", Vector4(lo.x, lo.y, hi.x, hi.y))
+	_material.set_shader_parameter("u_ship_size", _wake_size)
 
 
 func _push_params() -> void:
@@ -94,30 +367,45 @@ func _push_params() -> void:
 		return
 	var data := PackedVector4Array()
 	data.resize(MAX_WAVES)
-	for i in waves.size():
-		var w := waves[i]
-		var a := deg_to_rad(w.x)
-		var k := TAU / w.y
-		# (dir.x, dir.z, k, amp) と、位相は別配列
-		data[i] = Vector4(cos(a), sin(a), k, w.z)
 	var phases := PackedFloat32Array()
 	phases.resize(MAX_WAVES)
 	for i in waves.size():
-		phases[i] = waves[i].w
+		# (dir.x, dir.z, k, amp) と、位相は別配列
+		data[i] = Vector4(_dx[i], _dz[i], _k[i], _a[i])
+		phases[i] = _ph[i]
 	_material.set_shader_parameter("u_waves", data)
 	_material.set_shader_parameter("u_phases", phases)
 	_material.set_shader_parameter("u_count", waves.size())
+	_material.set_shader_parameter("u_chop", choppiness)
+	_material.set_shader_parameter("u_foam_j", _foam_j)
+	# 海面の傾きの分散 (Cox & Munk 1954): σ² = 0.003 + 0.00512·U。成分波で表した分を引いた残りがさざ波
+	var resolved := 0.0
+	for i in waves.size():
+		resolved += 0.5 * pow(_a[i] * _k[i], 2.0)
+	var total := 0.003 + 0.00512 * wind_speed
+	_material.set_shader_parameter("u_ripple_var", maxf(total - resolved, 0.002))
+	# 風は一番大きい波の向きから吹く
+	var wd := Vector2(_dx[0], _dz[0]) if waves.size() > 0 else Vector2(1, 0)
+	_material.set_shader_parameter("u_wind_dir", wd)
 
 
 ## 位置 (x, z) の海面の高さ [m]
 func height_at(x: float, z: float) -> float:
+	if _k.is_empty():
+		return 0.0
+	if _h_cache_time != time:
+		_h_cache.clear()
+		_h_cache_time = time
+	var key := Vector2(x, z)
+	if _h_cache.has(key):
+		return _h_cache[key]
+	var x0 := _find_x0(x, z)
 	var h := 0.0
-	for w in waves:
-		var a := deg_to_rad(w.x)
-		var k := TAU / w.y
-		var omega := sqrt(GRAVITY * k)
-		h += w.z * sin(k * (cos(a) * x + sin(a) * z) - omega * time + w.w)
-	return h * wave_scale
+	for i in _k.size():
+		h += _a[i] * sin(_k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i])
+	h *= wave_scale
+	_h_cache[key] = h
+	return h
 
 
 ## 点 p の「水面からの高さ」。負なら水中で、その絶対値が深さ。
@@ -125,18 +413,22 @@ func signed_height(p: Vector3) -> float:
 	return p.y - height_at(p.x, p.z)
 
 
-## 位置 (x, z) での水の粒子の速度 (深海の線形波理論、水面近似)
+## 位置 (x, z) での水の粒子の速度 (深海の線形波理論、水面近似)。
+## その位置の水面の粒子の元の位置 x0 での位相を使う (速度はなめらかなので、x0 はニュートン法 1 回で十分)。
 func water_velocity_at(p: Vector3) -> Vector3:
 	var v := Vector3.ZERO
-	var depth := maxf(0.0, -signed_height(p))
-	for w in waves:
-		var a := deg_to_rad(w.x)
-		var k := TAU / w.y
-		var omega := sqrt(GRAVITY * k)
-		var ph := k * (cos(a) * p.x + sin(a) * p.z) - omega * time + w.w
-		var decay := exp(-k * depth)
-		var amp := w.z * wave_scale * omega * decay
-		v.x += amp * cos(a) * sin(ph)
-		v.z += amp * sin(a) * sin(ph)
+	if _k.is_empty():
+		return v
+	var x0 := _find_x0(p.x, p.z, 1)
+	var h := 0.0
+	for i in _k.size():
+		h += _a[i] * sin(_k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i])
+	var depth := maxf(0.0, h * wave_scale - p.y)
+	for i in _k.size():
+		var ph := _k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i]
+		var amp := _a[i] * wave_scale * _w[i] * exp(-_k[i] * depth)
+		var sn := sin(ph)
+		v.x += amp * _dx[i] * sn
+		v.z += amp * _dz[i] * sn
 		v.y += -amp * cos(ph)
 	return v
