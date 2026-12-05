@@ -34,6 +34,9 @@ common/max_physics_steps_per_frame.web=4
 
 [rendering]
 
+gl_compatibility/force_angle_on_devices=[]
+gl_compatibility/fallback_to_angle=false
+
 renderer/rendering_method="mobile"
 renderer/rendering_method.web="gl_compatibility"
 renderer/rendering_method.windows="gl_compatibility"
