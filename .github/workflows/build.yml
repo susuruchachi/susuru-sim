@@ -65,8 +65,13 @@ jobs:
       - name: Export Web
         run: |
           mkdir -p build/web
-          ./godot --headless --path . --export-release Web build/web/index.html
-          test -f build/web/index.wasm
+          # 中身のファイル名をビルドごとに変える (ブラウザに古い版が残らないように)。入口は index.html
+          name="susuru-sim-$GITHUB_RUN_NUMBER"
+          ./godot --headless --path . --export-release Web "build/web/$name.html"
+          test -f "build/web/$name.wasm"
+          mv "build/web/$name.html" build/web/index.html
+          sed -i 's#<head>#<head><meta http-equiv="Cache-Control" content="no-cache">#' build/web/index.html
+          ls build/web
       - name: Export Android
         env:
           # 個人で入れて使う用の固定キー (更新しても入れ直しが要らないように固定)
@@ -148,6 +153,10 @@ jobs:
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [web-android, ios]
+    # 続けてマージしたときに、古いビルドがあとから上書きしないよう順番に
+    concurrency:
+      group: publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -155,16 +164,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
-      - name: Web page extras
-        run: |
-          touch out/web/.nojekyll
-      - name: Publish Web to gh-pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: out/web
-          force_orphan: true
-          commit_message: "Web build ${{ github.sha }}"
       - name: Publish APK / IPA to release "latest"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -187,3 +186,15 @@ jobs:
           cat version.json
           gh release upload latest out/android-apk/susuru-sim.apk out/ios-ipa/SusuruSim.ipa --clobber
           gh release upload latest version.json --clobber
+          # Web 版にも同じものを置く (アプリはまずこちらを見る)
+          cp version.json out/web/version.json
+      - name: Web page extras
+        run: |
+          touch out/web/.nojekyll
+      - name: Publish Web to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: out/web
+          force_orphan: true
+          commit_message: "Web build ${{ github.sha }}"
