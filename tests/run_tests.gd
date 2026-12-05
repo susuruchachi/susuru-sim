@@ -159,6 +159,13 @@ func _run() -> void:
 	fw[0].add_child(fx)
 	fx.set_ship(fship)
 	await steps(hz * 3)
+	var calm_max := 0.0
+	for v in fx._deck_d: calm_max = maxf(calm_max, v)
+	check("静かな海で止まっていると甲板に水の膜が出ない", calm_max < 0.003, "最大 %.3f m" % calm_max)
+	var low_deck := 0
+	for b in fx._bins:
+		if fx._deck_ok[b] and fx._deck_local[b].y < fship.design_waterline + 0.3: low_deck += 1
+	check("甲板の縁を喫水線の近くに取らない", low_deck == 0, "%d 区画" % low_deck)
 	fship.linear_velocity = -fship.global_transform.basis.z * 5.0
 	fx._process(0.2)
 	fx._process(0.2)

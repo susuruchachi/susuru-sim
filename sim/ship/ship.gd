@@ -181,6 +181,10 @@ func show_hull_debug(on: bool) -> void:
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	# 模型の面と同じ位置に重なるとちらついて「まだら」に見えるので、少し外側に膨らませ、奥行きも書かない
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.grow = true
+	mat.grow_amount = clampf(0.004 * hull_length, 0.03, 0.6)
 	hull.material_override = mat
 	root.add_child(hull)
 	var tmp := HullSpec.new()
