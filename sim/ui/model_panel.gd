@@ -58,6 +58,9 @@ func _ready() -> void:
 	vb.add_child(row)
 	var open := _button("ファイルを開く…")
 	open.pressed.connect(_open_file)
+	if OS.has_feature("web"):
+		_setup_web_picker()
+		open.button_down.connect(_open_file_web_armed)
 	row.add_child(open)
 	var back := _button("内蔵の船")
 	back.pressed.connect(func():
@@ -198,8 +201,12 @@ func _open_file() -> void:
 	fd.popup_centered_ratio(0.8)
 
 
-func _open_file_web() -> void:
-	# ブラウザのファイル選択。選んだファイルの中身を Godot へ渡す
+## Web 版のファイル選択の準備。
+## iPad (Safari も Chrome も中身は WebKit) では、ファイル選択は指を離したその瞬間の処理の中で
+## 開かないと黙って無視される。Godot のボタンは次の描画のときに処理されるので間に合わない。
+## そこで、ボタンを押し下げた時点で「開きたい」印を付け、ブラウザ側で指を離した瞬間に開く。
+## また iPad は accept に知らない拡張子 (.glb など) があるとファイルを選べなくなるので付けない。
+func _setup_web_picker() -> void:
 	_js_callback = JavaScriptBridge.create_callback(func(args):
 		var name: String = args[0]
 		var buf = args[1]
@@ -209,17 +216,42 @@ func _open_file_web() -> void:
 	win.susuruModelPicked = _js_callback
 	JavaScriptBridge.eval("""
 		(function () {
+			if (window.susuruPicker) return;
 			var input = document.createElement('input');
 			input.type = 'file';
-			input.accept = '.glb,.gltf,.fbx,.obj,.stl,.ply';
-			input.onchange = function () {
-				var f = input.files[0];
+			input.style.position = 'fixed';
+			input.style.left = '-1000px';
+			input.style.opacity = '0';
+			document.body.appendChild(input);
+			input.addEventListener('change', function () {
+				var f = input.files && input.files[0];
 				if (!f) return;
 				f.arrayBuffer().then(function (buf) { window.susuruModelPicked(f.name, buf); });
+			});
+			window.susuruPicker = input;
+			window.susuruWantFile = false;
+			var open = function () {
+				if (!window.susuruWantFile) return;
+				window.susuruWantFile = false;
+				input.value = '';
+				input.click();
 			};
-			input.click();
+			['pointerup', 'touchend', 'mouseup'].forEach(function (t) {
+				window.addEventListener(t, open, true);
+			});
+			window.susuruOpenPicker = function () { window.susuruWantFile = true; open(); };
 		})();
 	""", true)
+
+
+func _open_file_web_armed() -> void:
+	# ボタンを押し下げた: 指を離した瞬間にブラウザ側で開く
+	JavaScriptBridge.eval("window.susuruWantFile = true;", true)
+
+
+func _open_file_web() -> void:
+	# 指を離した瞬間に開けなかったとき (PC のブラウザなど) はここで開く
+	JavaScriptBridge.eval("if (window.susuruWantFile) window.susuruOpenPicker();", true)
 
 
 func _load_path(path: String) -> void:
