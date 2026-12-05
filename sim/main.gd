@@ -10,6 +10,7 @@ var cam: OrbitCamera
 var model_panel: ModelPanel
 var sky: SkyTime
 var quality := 1
+var water_fx: HullWaterFx
 
 
 func _ready() -> void:
@@ -31,6 +32,11 @@ func _ready() -> void:
 	ship.position = Vector3(0, 0.5, 0)
 	add_child(ship)
 	ocean.track_wake(ship, ship.hull_beam, ship.hull_length)
+	water_fx = HullWaterFx.new()
+	water_fx.name = "HullWaterFx"
+	water_fx.ocean = ocean
+	add_child(water_fx)
+	water_fx.set_ship(ship)
 
 	cam = OrbitCamera.new()
 	cam.target = ship
@@ -106,6 +112,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	ship = s
 	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
+	water_fx.set_ship(s)
 	cam.target = s
 	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
 	hud.set_ship(s)

@@ -40,6 +40,13 @@ var _ph := PackedFloat32Array()
 var _mesh_instance: MeshInstance3D
 var _far_instance: MeshInstance3D
 var _material: ShaderMaterial
+# 船のまわりだけの細かい海面 (船首波・喫水線の波を描く)。同じシェーダーで u_is_near = true
+var _near_material: ShaderMaterial
+var _foam_tex: Texture2D
+var _near_instance: MeshInstance3D
+var _near_target: Node3D
+var _near_extent := 20.0
+var _near_key := Vector2i.ZERO
 var _follow: Node3D
 var _foam_j := -1.0
 # 同じ時刻に同じ点の高さを何度も聞かれる (船体の三角形は頂点を共有する) ので覚えておく
@@ -59,9 +66,11 @@ func _init() -> void:
 
 func _ready() -> void:
 	_material = ShaderMaterial.new()
+	_near_material = ShaderMaterial.new()
+	_near_material.set_shader_parameter("u_is_near", true)
 	_build_shader()
-	_material.set_shader_parameter("detail_normal", _make_detail_normal())
-	_material.set_shader_parameter("foam_tex", _make_foam_texture())
+	_param("detail_normal", _make_detail_normal())
+	_param("foam_tex", _make_foam_texture())
 	_mesh_instance = MeshInstance3D.new()
 	_mesh_instance.material_override = _material
 	_mesh_instance.extra_cull_margin = 50.0
@@ -72,6 +81,12 @@ func _ready() -> void:
 	_far_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_far_instance.extra_cull_margin = 100.0
 	_mesh_instance.add_child(_far_instance)
+	_near_instance = MeshInstance3D.new()
+	_near_instance.material_override = _near_material
+	_near_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_near_instance.extra_cull_margin = 20.0
+	_near_instance.visible = false
+	add_child(_near_instance)
 	_build_meshes()
 	_push_params()
 
@@ -91,16 +106,53 @@ func _build_shader() -> void:
 	var sh := Shader.new()
 	sh.code = base.code.replace("#define QUALITY 1", "#define QUALITY %d" % quality)
 	_material.shader = sh
+	_near_material.shader = sh
+	_near_key = Vector2i.ZERO
+
+
+## シェーダーの値を、広い海面と船のまわりの細かい海面の両方に入れる
+func _param(name: String, value: Variant) -> void:
+	_material.set_shader_parameter(name, value)
+	if _near_material:
+		_near_material.set_shader_parameter(name, value)
+
+
+## 船のまわりを細かい海面にする (extent: 船の中心から細かくする範囲 [m])
+func set_near_target(node: Node3D, extent: float) -> void:
+	_near_target = node
+	_near_extent = extent
+
+
+## 船体から出る波の源 (HullWaterFx が毎フレーム計算する)。
+## a[i] = (x, z, 盛り上がり[m], 広がり[m]), b[i] = (外向きの水平な向き x, z, 泡の強さ, 0)、flow = 船の水平速度
+func set_hull_sources(a: PackedVector4Array, b: PackedVector4Array, n: int, flow: Vector2) -> void:
+	if _near_material == null:
+		return
+	_near_material.set_shader_parameter("u_src_a", a)
+	_near_material.set_shader_parameter("u_src_b", b)
+	_near_material.set_shader_parameter("u_src_n", n)
+	_near_material.set_shader_parameter("u_flow", flow)
+
+
+## 泡の模様 (甲板の水などでも使う)
+func foam_texture() -> Texture2D:
+	return _foam_tex
+
+
+## 画質ごとの波の源の数 (シェーダーの SRC_MAX と同じ)
+func hull_source_capacity() -> int:
+	return [16, 24, 32][quality]
 
 
 func _build_meshes() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(mesh_size, mesh_size)
-	plane.subdivide_width = mesh_subdivisions
-	plane.subdivide_depth = mesh_subdivisions
+	# subdivide は「間に入れる線の数」なので、区切りの数 = mesh_subdivisions にするには 1 引く
+	plane.subdivide_width = mesh_subdivisions - 1
+	plane.subdivide_depth = mesh_subdivisions - 1
 	_mesh_instance.mesh = plane
 	_far_instance.mesh = _make_far_ring(mesh_size * 0.5, 60000.0)
-	_material.set_shader_parameter("u_patch_half", mesh_size * 0.5)
+	_param("u_patch_half", mesh_size * 0.5)
 
 
 ## 波を付ける範囲の外側から地平線までの板 (中央に穴の開いた正方形の輪を、外ほど粗く重ねる)。
@@ -184,8 +236,8 @@ func track_wake(ship: Node3D, beam: float, length: float) -> void:
 ## 太陽の向きと、海面に届く太陽光の色 (強さ込み)
 func set_lighting(sun_dir: Vector3, sun_color: Color) -> void:
 	if _material:
-		_material.set_shader_parameter("u_sun_dir", sun_dir)
-		_material.set_shader_parameter("u_sun_color", Vector3(sun_color.r, sun_color.g, sun_color.b))
+		_param("u_sun_dir", sun_dir)
+		_param("u_sun_color", Vector3(sun_color.r, sun_color.g, sun_color.b))
 
 
 ## 海況 0〜4 (0: 凪, 1: 穏やか, 2: やや波, 3: 波高い, 4: 荒れ)
@@ -337,8 +389,9 @@ func _process(_delta: float) -> void:
 		var p := _follow.global_position
 		_mesh_instance.global_position = Vector3(snappedf(p.x, step), 0.0, snappedf(p.z, step))
 	if _material:
-		_material.set_shader_parameter("u_time", time)
-		_material.set_shader_parameter("u_scale", wave_scale)
+		_update_near()
+		_param("u_time", time)
+		_param("u_scale", wave_scale)
 		_push_trail()
 
 
@@ -356,10 +409,10 @@ func _push_trail() -> void:
 		var r := _wake_size.x + (t.w * minf(age, 40.0) + _wake_size.y) * 0.4 + 4.0
 		lo = Vector2(minf(lo.x, t.x - r), minf(lo.y, t.y - r))
 		hi = Vector2(maxf(hi.x, t.x + r), maxf(hi.y, t.y + r))
-	_material.set_shader_parameter("u_trail", arr)
-	_material.set_shader_parameter("u_trail_n", mini(n, arr.size()))
-	_material.set_shader_parameter("u_wake_box", Vector4(lo.x, lo.y, hi.x, hi.y))
-	_material.set_shader_parameter("u_ship_size", _wake_size)
+	_param("u_trail", arr)
+	_param("u_trail_n", mini(n, arr.size()))
+	_param("u_wake_box", Vector4(lo.x, lo.y, hi.x, hi.y))
+	_param("u_ship_size", _wake_size)
 
 
 func _push_params() -> void:
@@ -373,20 +426,56 @@ func _push_params() -> void:
 		# (dir.x, dir.z, k, amp) と、位相は別配列
 		data[i] = Vector4(_dx[i], _dz[i], _k[i], _a[i])
 		phases[i] = _ph[i]
-	_material.set_shader_parameter("u_waves", data)
-	_material.set_shader_parameter("u_phases", phases)
-	_material.set_shader_parameter("u_count", waves.size())
-	_material.set_shader_parameter("u_chop", choppiness)
-	_material.set_shader_parameter("u_foam_j", _foam_j)
+	_param("u_waves", data)
+	_param("u_phases", phases)
+	_param("u_count", waves.size())
+	_param("u_chop", choppiness)
+	_param("u_foam_j", _foam_j)
 	# 海面の傾きの分散 (Cox & Munk 1954): σ² = 0.003 + 0.00512·U。成分波で表した分を引いた残りがさざ波
 	var resolved := 0.0
 	for i in waves.size():
 		resolved += 0.5 * pow(_a[i] * _k[i], 2.0)
 	var total := 0.003 + 0.00512 * wind_speed
-	_material.set_shader_parameter("u_ripple_var", maxf(total - resolved, 0.002))
+	_param("u_ripple_var", maxf(total - resolved, 0.002))
 	# 風は一番大きい波の向きから吹く
 	var wd := Vector2(_dx[0], _dz[0]) if waves.size() > 0 else Vector2(1, 0)
-	_material.set_shader_parameter("u_wind_dir", wd)
+	_param("u_wind_dir", wd)
+
+
+## 船のまわりの細かい海面を置く。広い海面の格子の線にそろえて置き、広い海面はその四角の中を描かない。
+## 境目では細かい海面の形を広い海面の格子に合わせて変形するので、すき間ができない。
+func _update_near() -> void:
+	var step := mesh_size / mesh_subdivisions
+	var center := _mesh_instance.global_position
+	var ok := _near_target != null and is_instance_valid(_near_target) and _near_target.is_inside_tree()
+	var tp := Vector3.ZERO
+	if ok:
+		tp = _near_target.global_position
+		# 細かい四角が広い海面の波を付ける範囲 (中心から 0.72 倍まで) に収まるときだけ
+		var lim := 0.7 * mesh_size * 0.5 - _near_extent
+		ok = absf(tp.x - center.x) < lim and absf(tp.z - center.z) < lim
+	if not ok:
+		_near_instance.visible = false
+		_param("u_near_rect", Vector4.ZERO)
+		return
+	var cells := int(ceil(_near_extent * 2.0 / step))
+	cells += cells % 2
+	var r: int = [3, 5, 8][quality]
+	r = maxi(1, mini(r, 180 / cells))
+	var key := Vector2i(cells, r)
+	if key != _near_key:
+		_near_key = key
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(cells * step, cells * step)
+		plane.subdivide_width = cells * r - 1
+		plane.subdivide_depth = cells * r - 1
+		_near_instance.mesh = plane
+	var c := Vector3(snappedf(tp.x, step), 0.0, snappedf(tp.z, step))
+	_near_instance.global_position = c
+	_near_instance.visible = true
+	var h := cells * step * 0.5
+	_param("u_near_rect", Vector4(c.x - h, c.z - h, c.x + h, c.z + h))
+	_param("u_coarse_step", step)
 
 
 ## 位置 (x, z) の海面の高さ [m]
