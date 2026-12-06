@@ -51,6 +51,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _rotate_by(rel: Vector2) -> void:
+	# 計器の大きさに合わせて画面全体の倍率 (content_scale_factor) を変えても回る速さが変わらないように
+	rel *= get_window().content_scale_factor
 	yaw -= rel.x * 0.005
 	pitch = clampf(pitch - rel.y * 0.005, -1.45, 0.3)
 

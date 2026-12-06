@@ -37,7 +37,7 @@ var _shown_rudder := 999.0
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	custom_minimum_size = Vector2(200, 250)
+	custom_minimum_size = Vector2(60, 70)
 
 
 ## 舵輪の指示 (-1 〜 1)

@@ -20,6 +20,8 @@ var ocean: Ocean
 var sea_level := 2
 var telegraph: Telegraph
 var wheel: HelmWheel
+## UiScale.current() の結果 (表示用)
+var ui_scale := {}
 
 var _root: Control
 var _values: Array[Label] = []
@@ -47,10 +49,12 @@ func _ready() -> void:
 
 	telegraph = Telegraph.new()
 	telegraph.ship = ship
-	_place(telegraph, Vector2(0, 1), Vector2(30, -222), Vector2(196, 216))
+	_root.add_child(telegraph)
 	wheel = HelmWheel.new()
 	wheel.ship = ship
-	_place(wheel, Vector2(1, 1), Vector2(-218, -280), Vector2(206, 274))
+	_root.add_child(wheel)
+	_apply_ui_scale()
+	get_tree().root.size_changed.connect(_apply_ui_scale)
 
 	_help = Label.new()
 	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
@@ -69,6 +73,19 @@ func _ready() -> void:
 	_root.add_child(_help)
 
 
+## 画面の実際の大きさに合わせて全体の倍率と、テレグラフ・舵輪の大きさを決める (ui_scale.gd)。
+## 窓の大きさが変わったとき・画面を回したときにも呼ぶ。
+func _apply_ui_scale() -> void:
+	var win := get_tree().root
+	var s := UiScale.current(win)
+	ui_scale = s
+	if absf(win.content_scale_factor - s.text) > 0.005:
+		win.content_scale_factor = s.text
+	var c: float = s.control
+	_place(telegraph, Vector2(0, 1), Vector2(30, -222) * c, Vector2(196, 216) * c)
+	_place(wheel, Vector2(1, 1), Vector2(-218, -280) * c, Vector2(206, 274) * c)
+
+
 func _place(c: Control, anchor: Vector2, offset: Vector2, sz: Vector2) -> void:
 	c.anchor_left = anchor.x
 	c.anchor_right = anchor.x
@@ -78,7 +95,6 @@ func _place(c: Control, anchor: Vector2, offset: Vector2, sz: Vector2) -> void:
 	c.offset_top = offset.y
 	c.offset_right = offset.x + sz.x
 	c.offset_bottom = offset.y + sz.y
-	_root.add_child(c)
 
 
 func _panel_style(border: Color) -> StyleBoxFlat:

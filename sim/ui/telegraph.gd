@@ -43,7 +43,7 @@ var _time := 0.0
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	custom_minimum_size = Vector2(190, 210)
+	custom_minimum_size = Vector2(60, 60)
 
 
 func set_order(o: int) -> void:
