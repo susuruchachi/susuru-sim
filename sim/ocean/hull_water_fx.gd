@@ -19,7 +19,8 @@ var spray: Spray
 var _bins := 0
 var _eta := PackedFloat32Array()      # なめらかにした盛り上がり [m]
 var _foam := PackedFloat32Array()
-var _ell := PackedFloat32Array()
+var _ell := PackedFloat32Array()      # 船体に沿った広がり [m]
+var _elln := PackedFloat32Array()     # 船体から外へ向かう広がり [m]
 var _pos := PackedVector3Array()      # 区間の喫水線の中点 (世界座標)
 var _nrm := PackedVector2Array()      # 外向きの水平な向き
 var _emit_acc := PackedFloat32Array() # 飛沫を出す数のはした
@@ -34,6 +35,7 @@ var _deck_im: ImmediateMesh
 var _frame := 0
 var _settle := 0.0   # 船を置いた直後 (落ちて揺れている間) は甲板の水を出さない
 var _dt_acc := 0.0
+var _draft := 1.0   # 喫水 [m] (船首波の高さの式で使う)
 
 
 func _ready() -> void:
@@ -45,6 +47,8 @@ func _ready() -> void:
 func set_ship(s: Ship) -> void:
 	ship = s
 	_bins = 0
+	if s:
+		_draft = maxf(0.3, s.hull_depth + s.design_waterline)
 	if ocean and s:
 		ocean.set_near_target(s, maxf(s.hull_length, s.hull_beam) * 0.75 + 6.0)
 
@@ -52,7 +56,7 @@ func set_ship(s: Ship) -> void:
 func _setup() -> void:
 	var q := ocean.quality
 	_bins = ocean.hull_source_capacity()
-	for arr in [_eta, _foam, _ell, _emit_acc, _deck_d, _deck_prev_s]:
+	for arr in [_eta, _foam, _ell, _elln, _emit_acc, _deck_d, _deck_prev_s]:
 		arr.resize(_bins)
 		arr.fill(0.0)
 	_pos.resize(_bins)
@@ -218,6 +222,7 @@ func _process(delta: float) -> void:
 		var eta_t := 0.0
 		var foam_t := 0.0
 		var ell_t := 0.5
+		var elln_t := 0.5
 		if acc_l[k] > 0.0:
 			var p := acc_p[k] / acc_l[k]
 			var n3 := acc_n[k].normalized()
@@ -227,24 +232,38 @@ func _process(delta: float) -> void:
 			var vn := vrel.dot(n3)
 			var vt := (vrel - n3 * vn).length()
 			var head := vn * vn / (2.0 * GRAVITY)
-			eta_t = minf(1.2 * head, 0.25 * L) if vn > 0.0 else -0.5 * head
+			# 船首波の高さ: よどみ点の水頭 v_n²/2g だけだと、大きな船の細い船首 (v_n が船速の 2 割ほど) では
+			# 数十 cm にしかならない。実際の船首波は Noblesse ら (2008, JFM 600) の関係
+			#   z_b ≈ 2.2 · U · U tanα / g / (1 + F_D)   (F_D = U/√(g·喫水), U tanα ≈ v_n)
+			# に従い、200 m 級の客船が 22 kn で 3 m ほどになる。大きい方を使う
+			var uf := Vector2(vrel.x, vrel.z).length()
+			var bow := 2.2 * uf * vn / GRAVITY / (1.0 + uf / sqrt(GRAVITY * _draft)) if vn > 0.0 else 0.0
+			eta_t = minf(maxf(1.2 * head, bow), minf(0.25 * L, 0.6 * uf * uf / GRAVITY)) if vn > 0.0 else -0.5 * head
 			# 船側を流れる水は速いぶん水面が下がる (ベルヌーイ)
 			eta_t -= 0.12 * vt * vt / (2.0 * GRAVITY)
 			# 山の広がり: 区間の長さより狭いと粒が並んだように見えるので、それ以上。速いほど波長 (U²/g) に比例して広い
-			ell_t = clampf(maxf(0.6 * acc_l[k], 0.45 + 1.2 * vn * vn / GRAVITY), 0.45, 0.3 * L)
+			# 船体から外へ向かう広がり: 速いほど波長 (U²/g) に比例して広く、船首波の山は高さの 2.5 倍ほど
+			# (船体の横を流れる乱れた水の帯は、大きな船ほど幅が広い: 船の長さの 1.5% ほど)
+			# (小さな船は船首波の山も船体に比べて小さいので、高さによる広がりは船の長さの 4% まで)
+			elln_t = clampf(maxf(maxf(0.45 + 1.2 * vn * vn / GRAVITY, minf(2.5 * maxf(eta_t, 0.0), 0.04 * L)), 0.015 * L), 0.45, 0.3 * L)
+			# 船体に沿った広がり: 区間の長さより狭いと粒が並んだように見えるので、それ以上
+			ell_t = clampf(maxf(0.6 * acc_l[k], elln_t), 0.45, 0.3 * L)
 			# 泡: 押して砕ける所、船側を水がこすれる所、上下にばしゃばしゃ動く所
-			foam_t = clampf(smoothstep(0.8, 2.5, vn) + 0.3 * smoothstep(1.5, 5.0, vt) + 0.4 * smoothstep(0.5, 2.0, absf(vrel.y)), 0.0, 1.0)
+			# 大きな船首波は頂が崩れて白くなる。船側をこする泡は、船が速いほど (船の長さに比べて) 強い
+			foam_t = clampf(smoothstep(0.8, 2.5, vn) + 0.3 * smoothstep(1.5, 5.0, vt) + 0.4 * smoothstep(0.5, 2.0, absf(vrel.y))
+				+ smoothstep(0.6, 2.0, eta_t), 0.0, 1.0)
 			_pos[k] = p
 			_nrm[k] = nh
-			_emit_spray(k, p, nh, vrel, vn, acc_l[k], v + w.cross(p - com), dt)
+			_emit_spray(k, p, nh, vrel, vn, acc_l[k], v + w.cross(p - com), dt, maxf(eta_t, 0.0))
 		_eta[k] += (eta_t - _eta[k]) * k_s
 		_foam[k] += (foam_t - _foam[k]) * k_s
 		_ell[k] += (ell_t - _ell[k]) * k_s
+		_elln[k] += (elln_t - _elln[k]) * k_s
 		if _ell[k] <= 0.0 or (absf(_eta[k]) < 0.005 and _foam[k] < 0.02):
 			continue
 		var p2 := _pos[k]
 		A[n_out] = Vector4(p2.x, p2.z, _eta[k], maxf(_ell[k], 0.3))
-		B[n_out] = Vector4(_nrm[k].x, _nrm[k].y, _foam[k], 0.0)
+		B[n_out] = Vector4(_nrm[k].x, _nrm[k].y, _foam[k], maxf(_elln[k], 0.3))
 		n_out += 1
 	ocean.set_hull_sources(A, B, n_out, Vector2(v.x, v.z))
 
@@ -252,23 +271,32 @@ func _process(delta: float) -> void:
 	_update_deck(xf, com, v, w, dt)
 
 
-## 船首が水を強く押す所から飛沫を出す。数は押す速さの 2 乗と喫水線の長さに比例
-func _emit_spray(k: int, p: Vector3, nh: Vector2, vrel: Vector3, vn: float, len: float, v_hull: Vector3, dt: float) -> void:
-	if vn < 1.4:
+## 船首が水を強く押す所から飛沫を出す。数は押す速さの 2 乗と喫水線の長さに比例。
+## 船首波が高い (大きな船) ほど、しぶきのかたまりは大きく、高く上がる。
+## かたまりを大きくした分だけ数を減らす (水の量はほぼ同じ、CPU の仕事は増やさない)
+func _emit_spray(k: int, p: Vector3, nh: Vector2, vrel: Vector3, vn: float, len: float, v_hull: Vector3, dt: float, eta: float) -> void:
+	# 波の頂が崩れるほど高い船首波 (大きな船) は、押す速さが小さくても砕けて飛沫を上げる
+	var push := maxf(vn - 1.4, 0.0) + 0.6 * maxf(eta - 0.5, 0.0)
+	if push <= 0.0:
 		return
-	var rate: float = 35.0 * pow(vn - 1.4, 2.0) * len * [0.4, 1.0, 1.8][ocean.quality]
+	# かたまりの大きさ: 船首波の高さに比例 (船の長さ 25 m ごとに 1 倍まで。小さな船は今までどおり)
+	var sc := clampf(minf(eta / 0.35, ship.hull_length / 25.0), 1.0, 8.0)
+	var rate: float = 35.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / sc
+	rate = minf(rate, [60.0, 150.0, 300.0][ocean.quality] / float(_bins) * 6.0)
 	_emit_acc[k] += rate * dt
-	var floor_y := p.y - 0.2
+	var floor_y := p.y - 0.2 * sc
+	# 船首波の頂まで上がる速さ √(2 g η)
+	var up := maxf(vn, sqrt(2.0 * GRAVITY * eta))
 	while _emit_acc[k] >= 1.0:
 		_emit_acc[k] -= 1.0
 		var out := Vector3(nh.x, 0.0, nh.y)
 		# 船体に沿って上へめくれ上がり、外へ飛ぶ
-		var vel := v_hull * 0.85 + out * vn * randf_range(0.3, 1.0) + Vector3.UP * vn * randf_range(0.6, 1.5)
-		spray.emit(p + out * 0.45 + Vector3.UP * 0.15, vel, randf_range(0.2, 0.5) * clampf(vn / 3.0, 0.7, 2.5),
-			randf_range(0.7, 1.5), floor_y)
+		var vel := v_hull * 0.85 + out * up * randf_range(0.3, 1.0) + Vector3.UP * up * randf_range(0.6, 1.5)
+		spray.emit(p + out * 0.45 * sc + Vector3.UP * 0.15 * sc, vel, randf_range(0.2, 0.5) * clampf(vn / 3.0, 0.7, 2.5) * sc,
+			randf_range(0.7, 1.5) * sqrt(sc), floor_y)
 		# 強く押すときは、細かい霧になった大きな飛沫も
-		if vn > 2.5 and randf() < 0.3:
-			spray.emit(p + out * 0.6 + Vector3.UP * 0.3, vel * 0.7, randf_range(0.8, 1.5), randf_range(0.8, 1.4), floor_y)
+		if up > 2.5 and randf() < 0.45:
+			spray.emit(p + out * 0.6 * sc + Vector3.UP * 0.3 * sc, vel * 0.7, randf_range(0.8, 1.5) * sc, randf_range(0.8, 1.4) * sqrt(sc), floor_y)
 
 
 func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: float) -> void:

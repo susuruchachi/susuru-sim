@@ -16,6 +16,8 @@ uniform float u_scale = 1.0;
 uniform float u_chop = 0.0;
 // 波を付ける範囲 (中心からの半分の幅 [m])。外は平らな遠景の板につながる
 uniform float u_patch_half = 300.0;
+// 広い海面の中心 (船のまわりの細かい海面も、波を弱める範囲を広い海面と同じにする)
+uniform vec2 u_main_center = vec2(0.0);
 
 // 光: 太陽へ向かう向きと、海面に届く太陽光の色 (sky_time.gd から)
 uniform vec3 u_sun_dir = vec3(0.0, 1.0, 0.0);
@@ -113,11 +115,17 @@ vec3 surface_normal(vec2 grad, vec3 jac, out float j) {
 	return normalize(cross(tz, tx));
 }
 
-// 元の位置 x0 の水面の点 (広い海面の格子の点と同じ計算)
+// 広い海面の端で波を 0 へ落とす割合 (1 = そのまま)
+float patch_fade(vec2 x0) {
+	vec2 rel = abs(x0 - u_main_center);
+	return 1.0 - smoothstep(0.72 * u_patch_half, 0.97 * u_patch_half, max(rel.x, rel.y));
+}
+
+// 元の位置 x0 の水面の点 (広い海面の格子の点と同じ計算。端で波を弱めるのも同じ)
 vec3 surf(vec2 x0) {
 	float h; vec2 d; vec2 g; vec3 jac; float lv;
 	waves(x0, 0.0, h, d, g, jac, lv);
-	return vec3(x0.x + d.x, h, x0.y + d.y);
+	return vec3(x0.x, 0.0, x0.y) + vec3(d.x, h, d.y) * patch_fade(x0);
 }
 
 // 船体が押しのけた水の盛り上がり (へこみ) を、喫水線の区間ごとのなめらかな山の和で表す。
@@ -134,17 +142,28 @@ vec4 hullfx(vec2 p) {
 		if (i >= u_src_n) break;
 		vec4 a = u_src_a[i];
 		vec4 b = u_src_b[i];
+		// 山は船体に沿って a.w、船体から外へ b.w の広がりを持つ楕円
 		float ell = a.w;
-		vec2 r = p - (a.xy + b.xy * (0.4 * ell));
-		float al = dot(r, fd);
+		float elln = b.w;
+		vec2 n = b.xy;
+		vec2 t = vec2(-n.y, n.x);
+		vec2 r = p - (a.xy + n * (0.4 * elln));
+		// 後ろ側は、速いほど長く伸びる (伸ばすのは船の長さの半分ほどまで)。
+		// 前を向いた所 (船首) の山は、船首波としてケルビン角 (tan = 0.354) で斜め外へ広がる
+		vec2 pf = vec2(-fd.y, fd.x);
+		float side = dot(n, pf) >= 0.0 ? 1.0 : -1.0;
+		vec2 sd = spd > 0.05 ? normalize(fd - pf * (side * 0.354 * smoothstep(0.05, 0.3, dot(n, fd)))) : vec2(0.0);
+		float al = dot(r, sd);
 		vec2 rr = r;
 		if (al < 0.0) {
-			// 後ろ側は、速いほど長く伸びる
-			rr = r - fd * al * (1.0 - 1.0 / (1.0 + 0.6 * spd));
+			float st = (1.0 - 1.0 / (1.0 + 0.6 * spd)) * min(1.0, 0.5 * u_ship_size.y / max(-al, 1.0));
+			rr = r - sd * al * st;
 		}
-		float w = exp(-dot(rr, rr) / (ell * ell));
+		float rn = dot(rr, n);
+		float rt = dot(rr, t);
+		float w = exp(-(rn * rn / (elln * elln) + rt * rt / (ell * ell)));
 		h += a.z * w;
-		g += a.z * w * (-2.0 * rr / (ell * ell));
+		g += a.z * w * (-2.0 * (n * rn / (elln * elln) + t * rt / (ell * ell)));
 		f += b.z * w;
 		sw += w;
 	}
@@ -155,9 +174,8 @@ vec4 hullfx(vec2 p) {
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec2 x0 = wp.xz;
-	vec2 rel = abs(x0 - MODEL_MATRIX[3].xz);
 	// 波を付ける範囲の端で、波を 0 へなめらかに落とす (外の平らな遠景とすき間なくつなぐ)
-	v_fade = 1.0 - smoothstep(0.72 * u_patch_half, 0.97 * u_patch_half, max(rel.x, rel.y));
+	v_fade = patch_fade(x0);
 	vec3 p = vec3(x0.x, 0.0, x0.y);
 #if QUALITY == 0
 	v_n = vec3(0.0, 1.0, 0.0);
@@ -202,8 +220,9 @@ void vertex() {
 }
 
 // 航跡の泡と、泡の筋で細かいさざ波が消える「なめらかな帯」
-float wake(vec2 p, out float slick) {
+float wake(vec2 p, out float slick, out vec2 wdir) {
 	slick = 0.0;
+	wdir = vec2(1.0, 0.0);
 	if (u_trail_n < 2 || p.x < u_wake_box.x || p.y < u_wake_box.y || p.x > u_wake_box.z || p.y > u_wake_box.w) {
 		return 0.0;
 	}
@@ -225,6 +244,7 @@ float wake(vec2 p, out float slick) {
 			age = u_time - mix(a.z, b.z, s);
 			spd = mix(a.w, b.w, s);
 			ahead = i == 0 ? max(-sr, 0.0) * sqrt(l2) : 0.0;
+			wdir = ab / sqrt(l2);
 			if (i == 0 && sr < 0.0) {
 				best = abs(dot(p - a.xy, vec2(-ab.y, ab.x))) / sqrt(l2);
 			}
@@ -283,11 +303,17 @@ void fragment() {
 		vec4 fx = hullfx(v_pxz);
 		n = normalize(n + vec3(-fx.y, 0.0, -fx.z) * v_nb);
 		h += fx.x * v_nb;
-		hull_foam = fx.w * v_nb;
+		// 泡は細かい海面の四角の端より手前でなめらかに消す (四角い縁が見えないように)
+		vec2 elo = v_pxz - u_near_rect.xy;
+		vec2 ehi = u_near_rect.zw - v_pxz;
+		float ed = min(min(elo.x, elo.y), min(ehi.x, ehi.y));
+		hull_foam = fx.w * v_nb * smoothstep(0.0, 0.25 * (u_near_rect.z - u_near_rect.x) * 0.5, ed);
 	}
 
 	float slick;
-	float wk = max(wake(x0, slick), hull_foam);
+	vec2 wdir;
+	float wk_trail = wake(x0, slick, wdir);
+	float wk = max(wk_trail, hull_foam);
 
 	// さざ波 (2 枚の法線マップを、風の向きにずらしてゆっくり流す)
 	vec2 wd = u_wind_dir;
@@ -326,14 +352,36 @@ void fragment() {
 	// 波頭のいちばん崩れた所でも、模様の明るい所だけが泡になる (一面の白い板にならない)
 	float foam = smoothstep(0.1, 0.7, cap * 1.3 - (1.0 - lace) * 2.2) * 0.85
 		+ rest * 0.22 * smoothstep(0.62, 0.95, lace);
-	// 航跡の泡は細かく途切れ、泡の下の水は気泡で明るい青緑になる
-	float lace_fine = texture(foam_tex, x0 / 2.6 + vec2(0.0, u_time * 0.02)).r;
-	// 細かい模様のレース状の泡と、その下の薄い白濁 (一枚一枚の氷のような粒にならないよう、境目はぼかす)
-	// 泡の濃さも一緒に下げ、模様が一粒ずつ消えるのではなく全体が薄れていくようにする
-	float wake_foam = smoothstep(0.0, 0.9, wk * 1.2 - (1.0 - lace_fine * 0.6 - lace * 0.45) * 1.2) * 0.65 * smoothstep(0.0, 0.45, wk) + wk * 0.05;
-	foam = max(foam, wake_foam);
-	// 遠くでは泡の模様は見分けられず、平均の明るさになる
-	foam = mix(foam, max(cap * 0.3, wk * 0.5), smoothstep(0.3, 3.0, fp));
+	// 遠くでは白波の模様は見分けられず、平均の明るさになる
+	foam = mix(foam, cap * 0.3, smoothstep(0.3, 3.0, fp));
+
+	// 航跡と船体のまわりの泡。大きな船の航跡は幅が数十 m あり、泡は船の幅ほどの大きな塊・
+	// 航跡に沿って伸びる筋・数 m の細かいレースが重なって見える。模様の大きさは船の幅に合わせ、
+	// 「泡が覆う割合 wk」をしきい値にして模様を切り抜く (wk が大きい船尾のすぐ後ろは一面の白、
+	// 古くなるとまだらに途切れる)。遠くで細かい模様が画素に収まらなくなっても、大きな模様は残る。
+	float bubble = 0.0;
+	if (wk > 0.002) {
+		float bw = max(u_ship_size.x, 4.0);
+		vec2 wn = vec2(-wdir.y, wdir.x);
+		vec2 q = vec2(dot(x0, wdir), dot(x0, wn));
+		// 大きさ: 船幅の 3 倍、船幅ほど、航跡に沿った筋 (長さ 2.5 倍・幅 0.3 倍)
+		float m1 = texture(foam_tex, x0 / (bw * 3.0) + vec2(0.37, 0.11)).r;
+		float m2 = texture(foam_tex, q / (bw * 0.9) + vec2(0.0, u_time * 0.004)).r;
+		float m3 = texture(foam_tex, vec2(q.x / (bw * 2.5), q.y / (bw * 0.3)) + vec2(0.61, 0.0)).r;
+		float big = m1 * 0.35 + m2 * 0.35 + m3 * 0.3;
+		// 細かいレース (数 m)。画素より細かくなるほど平均値 0.5 へ
+		float lace_fine = texture(foam_tex, x0 / 2.6 + vec2(0.0, u_time * 0.02)).r;
+		float fine = mix(lace_fine * 0.6 + lace * 0.4, 0.5, smoothstep(0.3, 2.5, fp));
+		float wpat = big * 0.7 + fine * 0.3;
+		// 模様の境目のぼかし: 画素が大きいほど広く (遠くではちらつかず、平均の濃さになる)
+		float soft = 0.06 + clamp(fp / (bw * 0.25), 0.0, 0.35);
+		float cover = clamp(wk * 0.8, 0.0, 0.8);
+		float th = 1.0 - cover;
+		float wake_foam = smoothstep(th - soft, th + soft, wpat) * (0.55 + 0.35 * cover) * smoothstep(0.0, 0.25, wk);
+		// 泡の下と、泡が消えた後に残る気泡の白濁 (明るい青緑)。これも大きな模様でむらにする
+		bubble = clamp(max(wk_trail, hull_foam) * (0.5 + 1.0 * big), 0.0, 1.0);
+		foam = max(foam, wake_foam + wk * 0.04);
+	}
 	foam = clamp(foam, 0.0, 1.0);
 
 	if (!FRONT_FACING) {
@@ -351,7 +399,7 @@ void fragment() {
 	// 傾きの分散 m² → GGX の粗さ (α ≈ m, Godot の roughness = √α)
 	float rough = sqrt(sqrt(rough_var));
 
-	vec3 water = scatter_color + vec3(0.0, 0.035, 0.035) * wk;
+	vec3 water = scatter_color + vec3(0.02, 0.10, 0.09) * bubble;
 	ALBEDO = mix(water, vec3(0.82, 0.86, 0.88), foam);
 	EMISSION = sss * (1.0 - foam);
 	ROUGHNESS = mix(clamp(rough, 0.05, 0.75), 0.85, foam);
