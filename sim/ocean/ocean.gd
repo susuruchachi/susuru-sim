@@ -393,7 +393,18 @@ func _process(_delta: float) -> void:
 		# 頂点が泳がないよう、格子の間隔でスナップする
 		var step := mesh_size / mesh_subdivisions
 		var p := _follow.global_position
+		# 大きな船を遠くから見ると、船がカメラから波を付ける範囲 (中心から 0.72 倍) より遠くなり、
+		# 船のまわりが平らな遠景になってしまう。カメラと船の両方が範囲に入るよう、中心を船の方へ寄せる
+		# (寄せるのは船が中心から 0.55 倍より遠いときだけ、最大でカメラと船の中点まで)
+		if _near_target != null and is_instance_valid(_near_target) and _near_target.is_inside_tree():
+			var to := _near_target.global_position - p
+			to.y = 0.0
+			var d := to.length()
+			var shift := minf(0.5 * d, maxf(0.0, d - 0.55 * mesh_size * 0.5))
+			if d > 1e-3 and shift > 0.0:
+				p += to / d * shift
 		_mesh_instance.global_position = Vector3(snappedf(p.x, step), 0.0, snappedf(p.z, step))
+		_param("u_main_center", Vector2(_mesh_instance.global_position.x, _mesh_instance.global_position.z))
 	if _material:
 		_update_near()
 		_param("u_time", time)
@@ -458,8 +469,9 @@ func _update_near() -> void:
 	var tp := Vector3.ZERO
 	if ok:
 		tp = _near_target.global_position
-		# 細かい四角が広い海面の波を付ける範囲 (中心から 0.72 倍まで) に収まるときだけ
-		var lim := 0.7 * mesh_size * 0.5 - _near_extent
+		# 細かい四角は、広い海面の外 (平らな遠景) にはみ出してもよい: 波を弱める範囲を広い海面と同じに
+		# しているので、はみ出した所は遠景と同じく平らになる。船があまりに遠いときだけ出さない
+		var lim := 8.0 * mesh_size
 		ok = absf(tp.x - center.x) < lim and absf(tp.z - center.z) < lim
 	if not ok:
 		_near_instance.visible = false
