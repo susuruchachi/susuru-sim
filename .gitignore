@@ -4,3 +4,6 @@ export/
 build/
 *.tmp
 .DS_Store
+native/ios_file_picker/godot-cpp/
+native/ios_file_picker/bin/
+addons/ios_file_picker/

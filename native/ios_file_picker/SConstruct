@@ -1,0 +1,12 @@
+#!/usr/bin/env python
+# iPad / iPhone のファイル App (iCloud Drive、このiPad内 など) からファイルを選ぶための小さな GDExtension。
+# CI (macOS) でだけ作る:  scons platform=ios arch=arm64 target=template_release
+# godot-cpp は CI が native/ios_file_picker/godot-cpp に取ってくる。
+env = SConscript("godot-cpp/SConstruct")
+env = env.Clone()
+env.Append(CPPPATH=["src/"])
+env.Append(CCFLAGS=["-fobjc-arc"])
+sources = Glob("src/*.cpp") + Glob("src/*.mm")
+library = env.StaticLibrary("bin/libiosfilepicker.{}.{}.a".format(env["platform"], env["target"]), source=sources)
+env.NoCache(library)
+Default(library)

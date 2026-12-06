@@ -2,7 +2,7 @@ class_name ModelPanel
 extends PanelContainer
 ## 「船のモデル」画面: 3D モデルのファイルを選び、全長・向き・喫水・重さ・重心を決めて浮かべる。
 ## 形から計算した値 (排水量、方形係数、GM、横揺れの周期、機関の大きさ) をここに出す。
-## PC はファイル選択の窓、スマホ・タブレットは OS のファイル選択、Web はブラウザのファイル選択。
+## PC はファイル選択の窓、Android は OS のファイル選択、iPad/iPhone はファイル App の選択画面、Web はブラウザのファイル選択。
 
 ## 計算が終わって船を作り直すとき (model は表示用のモデル、spec が null なら内蔵の船へ戻す)
 signal ship_requested(spec: HullSpec, model: Node3D)
@@ -234,6 +234,8 @@ func _open_file() -> void:
 	if OS.has_feature("web"):
 		_open_file_web()
 		return
+	if OS.get_name() == "iOS" and _open_file_ios():
+		return
 	var filters := PackedStringArray()
 	var exts: Array = ModelLoader.NATIVE if OS.has_feature("mobile") else ModelLoader.supported_extensions()
 	var pats := PackedStringArray()
@@ -253,12 +255,48 @@ func _open_file() -> void:
 	fd.filters = filters
 	fd.use_native_dialog = false
 	fd.title = "3D モデルを選ぶ"
+	if OS.get_name() == "iOS":
+		# アプリの中身のフォルダではなく、ファイル App の「このiPad内 › SusuruSim」から始める
+		fd.current_dir = OS.get_user_data_dir()
+		_status.text = "ファイル App の「このiPad内 › SusuruSim」に入れたモデルがここに出ます。"
 	fd.file_selected.connect(func(p):
 		fd.queue_free()
 		_load_path(p))
 	fd.canceled.connect(fd.queue_free)
 	add_child(fd)
 	fd.popup_centered_ratio(0.8)
+
+
+## iPad / iPhone: ファイル App の選択画面 (iCloud Drive、このiPad内 など) を出す。
+## CI が作る小さな部品 (native/ios_file_picker) が入っていないときは false を返し、アプリ内の画面を使う。
+## OBJ は .mtl や画像も一緒に選べば同じフォルダに並ぶので、色も読める。
+var _ios_picker: RefCounted
+
+
+func _open_file_ios() -> bool:
+	if _ios_picker == null:
+		if not ClassDB.class_exists("IOSFilePicker"):
+			return false
+		_ios_picker = ClassDB.instantiate("IOSFilePicker")
+		_ios_picker.connect("files_picked", _on_ios_files_picked)
+	return _ios_picker.call("pick", true)
+
+
+func _on_ios_files_picked(paths: PackedStringArray) -> void:
+	var path := pick_model_file(paths)
+	if path == "":
+		_status.text = "3D モデルのファイルが選ばれていません (glb / gltf / fbx / obj / stl / ply)"
+		return
+	_load_path(path)
+
+
+## いっしょに選ばれた .mtl や画像の中から、モデル本体を選ぶ (glb を一番に)。
+static func pick_model_file(paths: PackedStringArray) -> String:
+	for e: String in ModelLoader.NATIVE:
+		for p in paths:
+			if p.get_extension().to_lower() == e:
+				return p
+	return ""
 
 
 ## Web 版のファイル選択の準備。

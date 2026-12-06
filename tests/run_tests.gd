@@ -320,6 +320,7 @@ func _run() -> void:
 	check("速い水の力の計算が素直な計算と一致 (重さの 1% 以内)", worst_f < 0.01 and worst_t < 0.002,
 		"力 %.3f%% モーメント %.4f%% / 時間 %.2f ms (素直 %.2f ms)" % [worst_f * 100.0, worst_t * 100.0, t_fast / 20000.0, t_ref / 20000.0])
 
+	test_ios_pick_model_file()
 	await test_model_import()
 
 	print("---- %d failure(s)" % failures)
@@ -345,6 +346,14 @@ func _analyze(tris: PackedVector3Array, draft: float, fmt := "gltf") -> HullSpec
 	an.draft = draft
 	n.free()
 	return an.analyze()
+
+
+func test_ios_pick_model_file() -> void:
+	# iPad のファイル App で .obj と .mtl と画像をいっしょに選んだとき、本体を選ぶ
+	var got := ModelPanel.pick_model_file(PackedStringArray(["/t/a.mtl", "/t/tex.png", "/t/ship.OBJ"]))
+	check("iPad: いっしょに選んだファイルからモデル本体を選ぶ", got == "/t/ship.OBJ", got)
+	check("iPad: glb を優先", ModelPanel.pick_model_file(PackedStringArray(["/t/a.obj", "/t/b.glb"])) == "/t/b.glb")
+	check("iPad: モデルが無ければ空", ModelPanel.pick_model_file(PackedStringArray(["/t/a.png"])) == "")
 
 
 func test_model_import() -> void:
