@@ -1,0 +1,20 @@
+; CI (iOS) がこのファイルとライブラリを res://addons/ios_file_picker/ に置く。
+; ほかの機種では読み込まないので、リポジトリでは native/ の下に置いておく。
+[configuration]
+
+entry_symbol = "ios_file_picker_init"
+compatibility_minimum = "4.5"
+
+[libraries]
+
+ios.debug = "res://addons/ios_file_picker/libiosfilepicker.ios.template_release.xcframework"
+ios.release = "res://addons/ios_file_picker/libiosfilepicker.ios.template_release.xcframework"
+
+[dependencies]
+
+ios.debug = {
+	"res://addons/ios_file_picker/libgodot-cpp.ios.template_release.xcframework": ""
+}
+ios.release = {
+	"res://addons/ios_file_picker/libgodot-cpp.ios.template_release.xcframework": ""
+}

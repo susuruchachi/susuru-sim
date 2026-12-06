@@ -145,6 +145,26 @@ jobs:
           curl -sSfL -o tpl.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
           unzip -q -j tpl.tpz templates/version.txt templates/ios.zip -d "$d"
           rm tpl.tpz
+      - name: Build iOS file picker (GDExtension)
+        # iPad のファイル App (iCloud Drive / このiPad内) から船のモデルを選ぶ画面を出す部品。
+        # 失敗してもアプリは作る (そのときはアプリ内の簡易なファイル選択になる)。
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          brew install scons
+          cd native/ios_file_picker
+          git init -q godot-cpp
+          git -C godot-cpp fetch -q --depth 1 https://github.com/godotengine/godot-cpp 27d9dd23c83871e0619fca5dc2cddfbfd69e926a
+          git -C godot-cpp checkout -q FETCH_HEAD
+          scons platform=ios arch=arm64 target=template_release -j"$(sysctl -n hw.ncpu)"
+          out="$GITHUB_WORKSPACE/addons/ios_file_picker"
+          mkdir -p "$out"
+          xcodebuild -create-xcframework -library bin/libiosfilepicker.ios.template_release.a \
+            -output "$out/libiosfilepicker.ios.template_release.xcframework"
+          xcodebuild -create-xcframework -library godot-cpp/bin/libgodot-cpp.ios.template_release.arm64.a \
+            -output "$out/libgodot-cpp.ios.template_release.xcframework"
+          cp ios_file_picker.gdextension "$out/"
+          find "$out" -maxdepth 3
       - name: Import project
         timeout-minutes: 5
         run: '"$GODOT" --headless --path . --import'
