@@ -1,0 +1,49 @@
+shader_type spatial;
+// 飛沫の動きを GPU で計算する。CPU は出した時に 1 回だけ初めの位置・速さ・時刻を書き込む。
+// 運動: 重力 + 速さに比例する空気の抵抗 (係数 k) の厳密解
+//   v(t) = v0·e^(-kt) - g(1 - e^(-kt))/k ,  p(t) = p0 + v0(1 - e^(-kt))/k - g(t/k - (1 - e^(-kt))/k²)
+// インスタンスの値は全部インスタンスの変換行列に入れる (色・カスタムは端末によって精度が低いので):
+//   列0 = 初めの速さ, 列1 = (大きさ, 寿命, 水に戻る高さ), 列2.x = 出した時刻, 列3 = 初めの位置
+// ノード自体は動かさない (top_level・単位行列) ので MODEL_MATRIX = インスタンスの変換
+render_mode skip_vertex_transform, blend_mix, depth_draw_never, cull_disabled, shadows_disabled;
+
+const float GRAVITY = 9.81;
+uniform float u_time = 0.0;
+uniform vec3 u_tint = vec3(0.94, 0.96, 0.98);
+
+varying float v_alpha;
+
+void vertex() {
+	vec3 v0 = MODEL_MATRIX[0].xyz;
+	float size = MODEL_MATRIX[1].x;
+	float life = MODEL_MATRIX[1].y;
+	float floor_y = MODEL_MATRIX[1].z;
+	float t = u_time - MODEL_MATRIX[2].x;
+	vec3 base = MODEL_MATRIX[3].xyz;
+	float k = 0.08 / max(size, 0.05);
+	float e = exp(-k * t);
+	vec3 pos = base + v0 * (1.0 - e) / k;
+	pos.y -= GRAVITY * (t / k - (1.0 - e) / (k * k));
+	float vy = v0.y * e - GRAVITY * (1.0 - e) / k;
+	float age = t / max(life, 1e-3);
+	bool dead = t < 0.0 || age >= 1.0 || (pos.y < floor_y && vy < 0.0);
+	// 広がりながら薄くなる (水滴のかたまりはほどけて 1.3 倍くらいまで広がる)
+	float s = dead ? 0.0 : size * (0.7 + 0.6 * age);
+	v_alpha = 0.9 * (1.0 - age) * min(1.0, age * 8.0);
+	// カメラの方を向いた板 (ビルボード)
+	vec3 right = INV_VIEW_MATRIX[0].xyz;
+	vec3 up = INV_VIEW_MATRIX[1].xyz;
+	vec3 world = pos + (right * VERTEX.x + up * VERTEX.y) * s;
+	VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
+	NORMAL = vec3(0.0, 0.0, 1.0);
+	POSITION = PROJECTION_MATRIX * vec4(VERTEX, 1.0);
+}
+
+void fragment() {
+	// 丸くぼけた水滴のかたまり
+	float r = length(UV - 0.5) * 2.0;
+	float a = r < 0.45 ? mix(0.95, 0.6, r / 0.45) : mix(0.6, 0.0, (r - 0.45) / 0.55);
+	ALBEDO = u_tint;
+	ROUGHNESS = 0.6;
+	ALPHA = clamp(a, 0.0, 1.0) * v_alpha;
+}
