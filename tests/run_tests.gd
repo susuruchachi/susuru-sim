@@ -321,6 +321,7 @@ func _run() -> void:
 		"力 %.3f%% モーメント %.4f%% / 時間 %.2f ms (素直 %.2f ms)" % [worst_f * 100.0, worst_t * 100.0, t_fast / 20000.0, t_ref / 20000.0])
 
 	test_ios_pick_model_file()
+	test_model_bulb_and_appendages()
 	await test_model_import()
 
 	print("---- %d failure(s)" % failures)
@@ -354,6 +355,78 @@ func test_ios_pick_model_file() -> void:
 	check("iPad: いっしょに選んだファイルからモデル本体を選ぶ", got == "/t/ship.OBJ", got)
 	check("iPad: glb を優先", ModelPanel.pick_model_file(PackedStringArray(["/t/a.obj", "/t/b.glb"])) == "/t/b.glb")
 	check("iPad: モデルが無ければ空", ModelPanel.pick_model_file(PackedStringArray(["/t/a.png"])) == "")
+
+
+func _mesh_part(n: Node3D, tris: PackedVector3Array) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = HullBuilder.to_mesh(tris, Color.RED)
+	n.add_child(mi)
+
+
+func _box_tris(lo: Vector3, hi: Vector3) -> PackedVector3Array:
+	var bm := BoxMesh.new()
+	bm.size = hi - lo
+	var arr := bm.get_mesh_arrays()
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+	var out := PackedVector3Array()
+	for i in idx:
+		out.append(v[i] + (lo + hi) * 0.5)
+	return out
+
+
+## 球状船首・スクリュー・舵が別の部品になった 100 m の船:
+## 物理の船体が球状船首の先まで届き (船首材の前の水は埋めない)、スクリューと舵は入らない
+func test_model_bulb_and_appendages() -> void:
+	var base := HullBuilder.build(100.0, 16.0, 6.0, 5.0, 40, 12)
+	# 球状船首: 長さ 10 m・幅 3 m・高さ 3 m、中心は喫水線の 4 m 下、船首材より 5 m 前へ出る
+	var bulb := PackedVector3Array()
+	for p in HullBuilder.build(10.0, 3.0, 1.5, 1.5, 12, 8):
+		bulb.append(p + Vector3(0.0, -4.0, -50.0))
+	var parts := [base, bulb]
+	var app: Array[PackedVector3Array] = []
+	for sx in [-1.0, 1.0]:
+		app.append(_box_tris(Vector3(4.0 * sx - 1.6, -5.6, 44.0), Vector3(4.0 * sx + 1.6, -2.4, 44.6)))  # スクリュー
+	app.append(_box_tris(Vector3(-0.15, -5.0, 50.5), Vector3(0.15, -1.0, 53.5)))  # 舵 (船尾の後ろ)
+	var run := func(with_bulb: bool, with_app: bool) -> HullSpec:
+		var n := Node3D.new()
+		_mesh_part(n, base)
+		if with_bulb:
+			_mesh_part(n, bulb)
+		if with_app:
+			for t in app:
+				_mesh_part(n, t)
+		var an := HullAnalyzer.from_model(n)
+		n.free()
+		an.draft = 6.0
+		return an.analyze(false)
+	var plain: HullSpec = run.call(false, false)
+	var full: HullSpec = run.call(true, true)
+	var nob: HullSpec = run.call(false, true)
+	# 船首の喫水線の先と、喫水線の 4 m 下の先 (物理の船体の座標)
+	var tip := func(sp: HullSpec, y: float) -> float:
+		var zmin := 1.0e9
+		var t := sp.tris
+		for i in range(0, t.size(), 3):
+			for e in 3:
+				var p := t[i + e]
+				var q := t[i + (e + 1) % 3]
+				if (p.y - y) * (q.y - y) < 0.0:
+					zmin = minf(zmin, lerpf(p.z, q.z, (y - p.y) / (q.y - p.y)))
+		return zmin
+	var wl_tip: float = tip.call(full, -0.05)
+	var bulb_tip: float = tip.call(full, -4.0)
+	check("球状船首: 物理の船体が球状船首の先まで届く (喫水線の船首より 5 m 前、±1 m)",
+		absf((wl_tip - bulb_tip) - 5.0) < 1.0, "喫水線の先より %.2f m 前" % (wl_tip - bulb_tip))
+	# 喫水線の 1.5 m 下 (球状船首の上、船首材の前は水) では前へ出ない
+	var mid_tip: float = tip.call(full, -1.5)
+	check("球状船首: 球状船首と船首材の間の水を埋めない", mid_tip > bulb_tip + 3.0,
+		"喫水線 %.2f / 1.5 m 下 %.2f / 4 m 下 %.2f" % [wl_tip, mid_tip, bulb_tip])
+	check("球状船首: 喫水線の長さ・幅は変わらない", absf(full.length - plain.length) < 1.0 and absf(full.beam - plain.beam) < 0.1,
+		"L %.2f / %.2f m B %.2f / %.2f m" % [full.length, plain.length, full.beam, plain.beam])
+	check("スクリュー・舵: 物理の船体に入らない (排水量・幅・水線長が同じ)",
+		absf(nob.volume - plain.volume) / plain.volume < 0.005 and absf(nob.beam - plain.beam) < 0.05 and absf(nob.length - plain.length) < 0.5,
+		"V %.1f / %.1f m³ B %.2f / %.2f m" % [nob.volume, plain.volume, nob.beam, plain.beam])
 
 
 func test_model_import() -> void:
