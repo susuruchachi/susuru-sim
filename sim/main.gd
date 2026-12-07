@@ -100,6 +100,8 @@ func _apply_debug_args() -> void:
 	for a in args:
 		if a.begins_with("--physics="):
 			Engine.physics_ticks_per_second = int(a.substr(10))
+		if a.begins_with("--hydro-every="):
+			Ship.hydro_every = int(a.substr(14))
 
 
 func _make_model_panel() -> void:

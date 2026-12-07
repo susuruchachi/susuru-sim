@@ -188,10 +188,10 @@ func _process(delta: float) -> void:
 	# 水面の高さは、浮力の計算 (物理の 1 ステップごと) が頂点ごとに求めた値を使い回す。
 	# ここで三角形の角ごとに求め直すと、古い PC では 1 回 40 ms ほどかかっていた
 	var hy := ship.hydro
-	var reuse := hy._idx.size() == tris.size() and hy._eta.size() == hy._pv.size() and hy._wp.size() == hy._pv.size()
+	var reuse := hy._idx.size() == tris.size() and hy._eta.size() == hy._pv.size() and hy._known.size() == hy._pv.size() and hy._wp.size() == hy._pv.size()
 	var wp := hy._wp
 	var eta := hy._eta
-	var need := hy._need
+	var need := hy._known
 	var idx := hy._idx
 	for i in range(0, tris.size(), 3):
 		var a: Vector3

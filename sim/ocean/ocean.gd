@@ -619,7 +619,7 @@ func max_height() -> float:
 
 ## 多くの点の水面の高さをまとめて求める (船体の浮力用。height_at を点ごとに呼ぶより数倍速い)。
 ## pos: 点 (世界座標)。need[i] が 0 の点は飛ばす。
-## x0: 各点の真上の水の粒子の元の位置。warm[i] が 1 なら入っている値 (前のステップの答え + 動いた分) を
+## x0: 各点の真上の水の粒子の元の位置。warm[i] が 0 でなければ入っている値 (前のステップの答え + 動いた分) を
 ##   ニュートン法の出発点にして反復 1 回、0 なら (x, z) から 2 回反復する。答えを書き戻す。
 ## out_h: 水面の高さ
 func sample_heights(pos: PackedVector3Array, need: PackedByteArray, x0: PackedVector2Array,
@@ -663,7 +663,7 @@ func sample_heights(pos: PackedVector3Array, need: PackedByteArray, x0: PackedVe
 		if need[i] == 0:
 			continue
 		var p := pos[i]
-		var wm := warm[i] == 1
+		var wm := warm[i] > 0
 		var gx: float = x0[i].x if wm else p.x
 		var gz: float = x0[i].y if wm else p.z
 		# ニュートン法: x0 + D(x0) = (x, z)。前のステップの答えから始めたときは 1 回、

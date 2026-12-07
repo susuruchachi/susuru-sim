@@ -195,6 +195,10 @@ func _run() -> void:
 	var w := make_world(0)
 	var ship: Ship = w[2]
 	await steps(hz * 25)
+	# 表は別スレッドで作る。計算の軽い設定では 25 秒分のステップが実時間ではすぐ終わるので、実時間で最大 30 秒待つ
+	var t_wait := Time.get_ticks_msec()
+	while not ship.maneuver.resistance.is_ready and Time.get_ticks_msec() - t_wait < 30000:
+		await physics_frame
 	check("造波抵抗の表ができている", ship.maneuver.resistance.is_ready)
 	var g := 9.81
 	var buoy := ship.hydro.last_buoyancy.y
