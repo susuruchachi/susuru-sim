@@ -45,11 +45,14 @@ func sync() -> void:
 func _sync_once() -> void:
 	_say("同期中…")
 	if not await client.ensure_session():
-		_say("ログインし直してください" if not client.logged_in() else "Supabase に繋がりません (あとで同期します)")
+		_say("ログインし直してください" if not client.logged_in() else "Supabase に繋がりません (%s)" % client.last_error)
 		return
 	var r := await client.request("GET", "/rest/v1/vehicles?select=id,rev,updated")
 	if r["code"] != 200 or not (r["json"] is Array):
-		_say("同期できませんでした (%d)。supabase/setup.sql を実行したか確かめてください" % r["code"])
+		if r["code"] == 0:
+			_say("Supabase に繋がりませんでした (%s)" % client.last_error)
+		else:
+			_say("同期できませんでした (%d) %s" % [r["code"], _err(r)])
 		return
 	var remote := {}
 	for row in r["json"]:

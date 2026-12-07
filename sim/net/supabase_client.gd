@@ -17,6 +17,8 @@ var refresh_token := ""
 var user_id := ""
 var email := ""
 var _expires := 0.0
+## 最後に繋がらなかった理由 (画面に出す)
+var last_error := ""
 
 
 func _init() -> void:
@@ -62,6 +64,9 @@ func request(method: String, path: String, body := PackedByteArray(), headers :=
 		lines.append("%s: %s" % [k, h[k]])
 	var full := url + path
 	var r := await _godot_request(method, full, lines, body)
+	if r["code"] == 0:  # 一度だけ待って送り直す (通信の切り替わりなど)
+		await get_tree().create_timer(1.0, true).timeout
+		r = await _godot_request(method, full, lines, body)
 	if r["code"] == 0 and OS.has_feature("windows"):
 		r = await _curl_request(method, full, lines, body)
 	var v = JSON.parse_string(r["body"].get_string_from_utf8()) if r["body"].size() < 4000000 else null
@@ -72,16 +77,22 @@ func request(method: String, path: String, body := PackedByteArray(), headers :=
 func _godot_request(method: String, full: String, lines: PackedStringArray, body: PackedByteArray) -> Dictionary:
 	var req := HTTPRequest.new()
 	req.timeout = 600.0
+	# Web: ブラウザがもう gzip を戻しているのに Godot がもう一度戻そうとして失敗する
+	# (中身が大きく、Supabase が縮めて返したときだけ = 小さい応答だけだった最初は通っていた)
+	req.accept_gzip = not OS.has_feature("web")
 	add_child(req)
 	Updater._use_bundled_ca(req)
 	var m: int = {"GET": HTTPClient.METHOD_GET, "POST": HTTPClient.METHOD_POST, "PATCH": HTTPClient.METHOD_PATCH,
 		"DELETE": HTTPClient.METHOD_DELETE, "PUT": HTTPClient.METHOD_PUT}[method]
 	var err := req.request_raw(full, lines, m, body)
-	var out := {"code": 0, "body": PackedByteArray()}
+	var out := {"code": 0, "body": PackedByteArray(), "why": "要求を作れません (%s)" % error_string(err)}
 	if err == OK:
 		var res: Array = await req.request_completed
 		if res[0] == HTTPRequest.RESULT_SUCCESS:
 			out = {"code": res[1], "body": res[3]}
+		else:
+			out["why"] = "通信の結果 %d" % res[0]  # HTTPRequest.Result (2 接続できない, 3 証明書, 4 名前解決, 13 時間切れ など)
+	last_error = out.get("why", "")
 	req.queue_free()
 	return out
 
