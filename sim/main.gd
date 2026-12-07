@@ -8,6 +8,7 @@ var ship: Ship
 var hud: Hud
 var cam: OrbitCamera
 var model_panel: ModelPanel
+var vehicle_editor: VehicleEditor
 var sky: SkyTime
 var quality := 1
 var water_fx: HullWaterFx
@@ -81,7 +82,6 @@ func _ready() -> void:
 	_apply_debug_args()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--model="):
-			model_panel.visible = true
 			model_panel._load_path(arg.substr(8))
 
 
@@ -109,19 +109,17 @@ func _apply_debug_args() -> void:
 
 func _make_model_panel() -> void:
 	model_panel = ModelPanel.new()
-	model_panel.visible = false
-	model_panel.position = Vector2(10, 62)
-	model_panel.size = Vector2(340, 0)
-	hud.add_child(model_panel)
+	vehicle_editor = VehicleEditor.new(model_panel)
+	add_child(vehicle_editor)
 	var b := hud.add_top_button("乗り物", Color(0.55, 0.85, 1.0))
 	b.pressed.connect(func():
-		model_panel.visible = not model_panel.visible
-		if model_panel.visible and env_panel:
-			env_panel.visible = false)
+		if env_panel:
+			env_panel.visible = false
+		hud.visible = false
+		vehicle_editor.open())
+	vehicle_editor.closed.connect(func(): hud.visible = true)
 	model_panel.ship_requested.connect(replace_ship)
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
-	get_viewport().size_changed.connect(_fit_model_panel)
-	_fit_model_panel()
 	model_panel.autoload_last.call_deferred()
 
 
@@ -136,15 +134,7 @@ func _make_env_panel() -> void:
 	var b := hud.add_top_button("風・水深", Color(0.6, 0.95, 0.75))
 	b.pressed.connect(func():
 		env_panel.visible = not env_panel.visible
-		if env_panel.visible:
-			model_panel.visible = false)
-
-
-func _fit_model_panel() -> void:
-	var h := get_viewport().get_visible_rect().size.y
-	var w := clampf(get_viewport().get_visible_rect().size.x - 20.0, 340.0, 440.0)
-	model_panel.custom_minimum_size = Vector2(w, 0)
-	model_panel.size = Vector2(w, minf(h - 72.0, 720.0))
+		pass)
 
 
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
