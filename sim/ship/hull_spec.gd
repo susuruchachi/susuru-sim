@@ -26,6 +26,8 @@ var rudder_area := 0.5
 var rudder_span := 1.0
 ## 直進抵抗の表 (できていれば Ship はそのまま使う)
 var resistance: HullResistance
+## 風を受ける面積 (モデル全体の水面より上の投影面積)
+var wind: WindLoad
 ## 表示用: モデルの根に掛ける変換 (向き・大きさ・位置)
 var model_transform := Transform3D.IDENTITY
 

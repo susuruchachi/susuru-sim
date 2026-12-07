@@ -28,6 +28,7 @@ var _values: Array[Label] = []
 const ROWS := [["Telegraph", Color(0.88, 0.95, 1.0)], ["Screw", Color(0.88, 0.95, 1.0)],
 	["Speed", Color(0.88, 0.95, 1.0)], ["Rudder", Color(0.88, 0.95, 1.0)], ["Heading", Color(0.88, 0.95, 1.0)],
 	["Roll", Color(0.67, 0.87, 1.0)], ["Pitch", Color(0.67, 0.87, 1.0)], ["Sea", Color(1.0, 0.91, 0.66)],
+	["Wind", Color(0.75, 1.0, 0.85)], ["Depth", Color(0.75, 1.0, 0.85)],
 	["FPS", Color(0.6, 0.7, 0.75)], ["CPU ms", Color(0.6, 0.7, 0.75)], ["Draw ms", Color(0.6, 0.7, 0.75)],
 	["Build", Color(0.6, 0.7, 0.75)]]
 var _body: Control
@@ -233,6 +234,26 @@ func toast(text: String, sec := 6.0) -> void:
 	tw.tween_callback(l.queue_free)
 
 
+## 船から見た風 (相対風): 速さと、船首から右舷・左舷へ何度の向きから吹いてくるか
+func _wind_text(i: Dictionary) -> String:
+	if i.wind_rel_kn < 0.5:
+		return "—"
+	var a: float = i.wind_rel_deg
+	var side := "正面" if absf(a) < 5.0 else ("右" if a > 0.0 else "左")
+	if absf(a) > 175.0:
+		side = "真後ろ"
+	return "%.0f kn %s%s  %.1f kN" % [i.wind_rel_kn, side, ("" if side in ["正面", "真後ろ"] else " %.0f°" % absf(a)), i.wind_kN]
+
+
+func _depth_text(i: Dictionary) -> String:
+	if not is_finite(i.depth):
+		return "深い"
+	var t := "%.1f m  余裕 %.2f m" % [i.depth, i.ukc]
+	if i.squat > 0.02:
+		t += "  沈下 %.2f" % i.squat
+	return t
+
+
 static func toggle_fullscreen() -> void:
 	if DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_FULLSCREEN, DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN]:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
@@ -292,6 +313,8 @@ func _process(delta: float) -> void:
 		"%+.1f°" % i.roll_deg,
 		"%+.1f°" % i.pitch_deg,
 		SEA_NAMES[sea_level],
+		_wind_text(i),
+		_depth_text(i),
 		"%d  (3D %dx%d)" % [Engine.get_frames_per_second(), GraphicsQuality.render_size(get_viewport()).x, GraphicsQuality.render_size(get_viewport()).y],
 		"処理 %.1f  物理 %.1f" % [Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0],
 		"CPU %.1f  GPU %.1f  %s" % [RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid()) + RenderingServer.get_frame_setup_time_cpu(),
