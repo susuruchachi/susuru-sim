@@ -367,14 +367,15 @@ static func _add_surface(mesh: ArrayMesh, tris: PackedVector3Array, col: Color) 
 	st.commit(mesh)
 
 
-## モデルの中の三角形を全部、モデルの根の座標で集める (物理の形を作るため)
-static func collect_triangles(model: Node) -> PackedVector3Array:
+## モデルの中の三角形を全部、モデルの根の座標で集める (物理の形を作るため)。
+## part_starts を渡すと、部品 (メッシュの面のまとまり) ごとの最初の頂点の番号を足していく
+static func collect_triangles(model: Node, part_starts: Array = []) -> PackedVector3Array:
 	var out := PackedVector3Array()
-	_collect(model, Transform3D.IDENTITY, out, true)
+	_collect(model, Transform3D.IDENTITY, out, true, part_starts)
 	return out
 
 
-static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_root: bool) -> void:
+static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_root: bool, part_starts: Array) -> void:
 	var t := xf
 	if node is Node3D and not is_root:
 		t = xf * (node as Node3D).transform
@@ -383,6 +384,7 @@ static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_ro
 		for s in mesh.get_surface_count():
 			if mesh is ArrayMesh and (mesh as ArrayMesh).surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
 				continue
+			part_starts.append(out.size())
 			var arr := mesh.surface_get_arrays(s)
 			var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
@@ -393,4 +395,4 @@ static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_ro
 				for i in range(0, idx.size() - 2, 3):
 					out.append(t * v[idx[i]]); out.append(t * v[idx[i + 1]]); out.append(t * v[idx[i + 2]])
 	for c in node.get_children():
-		_collect(c, t, out, false)
+		_collect(c, t, out, false, part_starts)

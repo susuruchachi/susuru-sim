@@ -137,9 +137,13 @@ func michell(U: float) -> float:
 		return 0.0
 	# 最も浅いわき出しでも exp(2λ²k₀ζ) が十分小さくなる所まで t を積分する
 	var zmin := 1.0e9
+	var zmax := 0.0
 	for i in n:
 		zmin = minf(zmin, -_zeta[i])
-	zmin = maxf(zmin, 0.02)
+		zmax = maxf(zmax, -_zeta[i])
+	# 喫水線のすぐ下の小さな三角形 (船首尾の細かい断面) のために積分を延ばしすぎない。
+	# そこまで短い波は三角形の広がりで平均されて消える
+	zmin = maxf(zmin, maxf(0.02, 0.03 * zmax))
 	var lam_max := sqrt(maxf(1.0, 9.0 / (k0 * zmin)))
 	var t_max := minf(log(lam_max + sqrt(lam_max * lam_max - 1.0)), 7.0)
 	# 波数 λk₀ と船長の積で振動するので、1周期に数点入るように刻む

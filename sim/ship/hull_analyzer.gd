@@ -5,11 +5,14 @@ extends RefCounted
 ## 1) 向きと大きさ: glTF は「上 = +Y」、STL は「上 = +Z」が決まり。いちばん長い水平の向きを船の
 ##    前後とし、船首は水面下の断面が細い方 (船尾は幅のある船尾板や丸い船尾) とみなす。
 ##    単位は glTF が m。数百 m を超える長さは mm で作られたものとみなす。どれも画面で直せる。
-## 2) 物理の船体 (外殻): モデルを前後に並べた 24 の断面 (ステーション) で切り、各高さでの左右の
-##    いちばん外側の幅を測って、閉じた船体を作り直す。こうすると
+## 2) 物理の船体 (外殻): モデルを前後に並べた 128 の細かい断面 (船首・船尾ほど細かい) で切り、
+##    各高さでの左右の外側の幅を測る。そのうち 28 枚 (13 枚はほぼ等間隔、残りは球状船首・船首材・
+##    船尾の張り出し・船尾板のように形が急に変わる所) を選んで、閉じた船体を作り直す。こうすると
 ##    - 穴のあいたモデル、面の向きがばらばらのモデル、船内の部屋や機械もそのまま使える
-##    - 100万三角形の細かいモデルでも、物理は 1,200 三角形ほどで軽い
+##    - 100万三角形の細かいモデルでも、物理は 2,000 三角形ほどで軽い
 ##    - 左右対称にそろえるので、止まっているのにひとりでに回ったりしない
+##    断面の中で面がつながっていない所 (球状船首と船首材の間、船尾の張り出しの下の水) は埋めない。
+##    船体から離れたスクリュー・舵・軸の覆いなどの小さな部品は船体に入れない。
 ##    甲板より上 (船室など) は、断面の幅が急に狭くなる高さを甲板とみなして外す。
 ## 3) 静水力: 排水容積と浮心 (三角形の静水圧の積分)、水線面の 2 次モーメント I_T、
 ##    BM = I_T / V、GM = KB + BM - KG。
@@ -27,16 +30,25 @@ extends RefCounted
 
 const RHO := 1025.0
 const G := 9.81
-const STATIONS := 24
+## 形を調べる細かい断面の数と、横の升目の数
+const FINE_STATIONS := 128
+## 細かい断面を船首・船尾に寄せる強さ (0 = 等間隔)
+const END_REFINE := 0.8
+const COLS := 48
+## 物理の船体に使う断面の数 (そのうち UNIFORM_STATIONS 枚はほぼ等間隔、残りは形が急に変わる所)
+const STATIONS := 28
+const UNIFORM_STATIONS := 13
 const FINE_LEVELS := 200
 ## 物理の船体の断面の刻み (喫水線より下、上)
 const LEVELS_BELOW := 8
 ## 喫水線より上の段の数は乾舷の高さに合わせて増やす (客船のように乾舷が高い船でも角張らない)
 const LEVELS_ABOVE_MIN := 3
-const LEVELS_ABOVE_MAX := 12
+const LEVELS_ABOVE_MAX := 10
 
 ## 読み込んだモデルの三角形 (モデルの根の座標)
 var raw_tris := PackedVector3Array()
+## 部品 (メッシュの面のまとまり) ごとの raw_tris の最初の番号 (空なら全体で 1 つ)
+var part_starts := PackedInt32Array()
 var source_format := "gltf"
 
 # ---- 画面から変えられる設定 ----
@@ -67,7 +79,10 @@ func _init(tris := PackedVector3Array(), fmt := "gltf") -> void:
 
 static func from_model(model: Node3D) -> HullAnalyzer:
 	var fmt: String = model.get_meta("source_format", "gltf")
-	return HullAnalyzer.new(ModelLoader.collect_triangles(model), fmt)
+	var starts := []
+	var an := HullAnalyzer.new(ModelLoader.collect_triangles(model, starts), fmt)
+	an.part_starts = PackedInt32Array(starts)
+	return an
 
 
 ## 計算する。重い (細かいモデルで数秒) のでスマホでは別スレッドで呼ぶ。
@@ -142,23 +157,40 @@ func analyze(threaded := true) -> HullSpec:
 	spec.length_overall = Loa
 
 	# ---- 2) 断面で切る ----
+	# 前後に細かく FINE_STATIONS 枚の断面で切り、各断面を (高さ FINE_LEVELS 段 × 横 COLS 列) の升目に分けて、
+	# 升目ごとにそこを通る面の左右の端を記録する。升目でつながった面を「かたまり」として分けると、
+	#   - 船体から離れて浮いているスクリュー・舵・軸の覆い・救命艇などを船体の幅に入れずにすむ
+	#   - 球状船首 (バルバスバウ) と斜めの船首材のあいだ、船尾の張り出しの下などの水の所を埋めずにすむ
+	# (前の作り方は断面ごとの一番外側の幅だけを見て、高さ方向のすき間を補っていたので、どちらも船体に入っていた)
+	var NF := FINE_STATIONS
+	var NL := FINE_LEVELS
+	var NX := COLS
 	var z0 := bmin.z + 0.002 * Loa
 	var z1 := bmax.z - 0.002 * Loa
-	var dz := (z1 - z0) / (STATIONS - 1)
+	# 断面の位置 (モデルの中央から)。船首・船尾の近くを細かく (端で中央の 1/9 の間隔):
+	# 球状船首や船尾の張り出しは船の長さの数 % しかない
+	var zrel := PackedFloat32Array()
+	zrel.resize(NF)
+	for i in NF:
+		var s := float(i) / (NF - 1)
+		zrel[i] = z0 - center.z + (z1 - z0) * (s - END_REFINE * sin(TAU * s) / TAU)
 	var y0 := bmin.y
-	var dy := (bmax.y - bmin.y) / (FINE_LEVELS - 1)
-	var NL := FINE_LEVELS
-	var xmin := PackedFloat32Array()
-	var xmax := PackedFloat32Array()
-	xmin.resize(STATIONS * NL)
-	xmax.resize(STATIONS * NL)
-	xmin.fill(1.0e9)
-	xmax.fill(-1.0e9)
-	var keel := PackedFloat32Array()
-	keel.resize(STATIONS)
-	keel.fill(1.0e9)
+	var dy := (bmax.y - bmin.y) / (NL - 1)
+	var x0 := bmin.x - center.x
+	var dxc := maxf(bmax.x - bmin.x, 1.0e-6) / NX
+	var cmin := PackedFloat32Array()
+	var cmax := PackedFloat32Array()
+	cmin.resize(NF * NL * NX)
+	cmax.resize(NF * NL * NX)
+	cmin.fill(1.0e9)
+	cmax.fill(-1.0e9)
+	# 段の高さちょうど (帯の中心の線) で面が通る左右の端。幅はこちらで測る (帯の端で測ると
+	# 傾いた外板の幅を帯の半分だけ大きく見てしまう)
+	var lmin := cmin.duplicate()
+	var lmax := cmax.duplicate()
 	var shell_area := 0.0
 	var shell_y := 0.0
+	var skip := _appendage_parts(tris, part_starts, center, Loa, bmax.x - bmin.x)
 	for t in range(0, tris.size() - 2, 3):
 		var a := tris[t] - center
 		var b := tris[t + 1] - center
@@ -166,12 +198,14 @@ func analyze(threaded := true) -> HullSpec:
 		var ar := 0.5 * (b - a).cross(c - a).length()
 		shell_area += ar
 		shell_y += ar * (a.y + b.y + c.y) / 3.0
+		if not skip.is_empty() and skip[t / 3] == 1:
+			continue
 		var tz0 := minf(a.z, minf(b.z, c.z))
 		var tz1 := maxf(a.z, maxf(b.z, c.z))
-		var i0 := maxi(int(ceil((tz0 - (z0 - center.z)) / dz)), 0)
-		var i1 := mini(int(floor((tz1 - (z0 - center.z)) / dz)), STATIONS - 1)
+		var i0 := zrel.bsearch(tz0)
+		var i1 := zrel.bsearch(tz1, false) - 1
 		for i in range(i0, i1 + 1):
-			var zs := z0 - center.z + i * dz
+			var zs := zrel[i]
 			var pts: Array[Vector2] = []
 			_cut(a, b, zs, pts)
 			_cut(b, c, zs, pts)
@@ -184,103 +218,253 @@ func analyze(threaded := true) -> HullSpec:
 				var tmp := p
 				p = q
 				q = tmp
-			keel[i] = minf(keel[i], p.y)
-			var l0 := maxi(int(ceil((p.y + center.y - y0) / dy)), 0)
-			var l1 := mini(int(floor((q.y + center.y - y0) / dy)), NL - 1)
+			# 升目の高さの座標 (段 lv の中心が lv·dy)
+			var py := p.y + center.y - y0
+			var qy := q.y + center.y - y0
+			var l0 := clampi(int(floor(py / dy + 0.5)), 0, NL - 1)
+			var l1 := clampi(int(floor(qy / dy + 0.5)), 0, NL - 1)
+			var flat := qy - py < 1.0e-9
 			for lv in range(l0, l1 + 1):
-				var yl := y0 + lv * dy
-				var x := p.x if q.y - p.y < 1.0e-9 else lerpf(p.x, q.x, (yl - p.y) / (q.y - p.y))
-				var k := i * NL + lv
-				if q.y - p.y < 1.0e-9:
-					xmin[k] = minf(xmin[k], minf(p.x, q.x))
-					xmax[k] = maxf(xmax[k], maxf(p.x, q.x))
-				else:
-					xmin[k] = minf(xmin[k], x)
-					xmax[k] = maxf(xmax[k], x)
+				var xa := minf(p.x, q.x)
+				var xb := maxf(p.x, q.x)
+				if not flat:
+					# 線分のうち、この段の帯 [lv - ½, lv + ½]·dy に入る部分
+					xa = lerpf(p.x, q.x, (clampf((lv - 0.5) * dy, py, qy) - py) / (qy - py))
+					xb = lerpf(p.x, q.x, (clampf((lv + 0.5) * dy, py, qy) - py) / (qy - py))
+					if xa > xb:
+						var tx := xa
+						xa = xb
+						xb = tx
+				var c0 := clampi(int((xa - x0) / dxc), 0, NX - 1)
+				var c1 := clampi(int((xb - x0) / dxc), 0, NX - 1)
+				var base := (i * NL + lv) * NX
+				var yl := lv * dy
+				if flat:
+					if absf(py - yl) < 1.0e-6 * dy:
+						for col in range(c0, c1 + 1):
+							lmin[base + col] = minf(lmin[base + col], maxf(xa, x0 + col * dxc))
+							lmax[base + col] = maxf(lmax[base + col], minf(xb, x0 + (col + 1) * dxc))
+				elif yl >= py and yl <= qy:
+					var xl := lerpf(p.x, q.x, (yl - py) / (qy - py))
+					var kl := base + clampi(int((xl - x0) / dxc), 0, NX - 1)
+					lmin[kl] = minf(lmin[kl], xl)
+					lmax[kl] = maxf(lmax[kl], xl)
+				for col in range(c0, c1 + 1):
+					var k := base + col
+					var lo := maxf(xa, x0 + col * dxc)
+					var hi := minf(xb, x0 + (col + 1) * dxc)
+					if lo < cmin[k]:
+						cmin[k] = lo
+					if hi > cmax[k]:
+						cmax[k] = hi
 
-	# 半幅の表 (空きは上下から補う)
+	# 断面ごとに、升目でつながった面 (斜めも含む 8 近傍) をかたまりに分ける
+	var SN := NL * NX
+	var label := PackedInt32Array()
+	label.resize(NF * SN)
+	label.fill(-1)
+	var c_xmin := PackedFloat32Array()
+	var c_xmax := PackedFloat32Array()
+	var c_lmin := PackedInt32Array()
+	var c_lmax := PackedInt32Array()
+	var stack := PackedInt32Array()
+	for i in NF:
+		var sb := i * SN
+		for cell in SN:
+			var k0 := sb + cell
+			if label[k0] >= 0 or cmax[k0] < cmin[k0]:
+				continue
+			var id := c_xmin.size()
+			var exn := 1.0e9
+			var exx := -1.0e9
+			var lmn := NL
+			var lmx := -1
+			label[k0] = id
+			stack.resize(0)
+			stack.append(cell)
+			while not stack.is_empty():
+				var cc := stack[stack.size() - 1]
+				stack.resize(stack.size() - 1)
+				var lv := cc / NX
+				var col := cc - lv * NX
+				exn = minf(exn, cmin[sb + cc])
+				exx = maxf(exx, cmax[sb + cc])
+				lmn = mini(lmn, lv)
+				lmx = maxi(lmx, lv)
+				for dl in range(-1, 2):
+					var l2 := lv + dl
+					if l2 < 0 or l2 >= NL:
+						continue
+					for dc in range(-1, 2):
+						var c2 := col + dc
+						if c2 < 0 or c2 >= NX:
+							continue
+						var k2 := sb + l2 * NX + c2
+						if label[k2] < 0 and cmax[k2] >= cmin[k2]:
+							label[k2] = id
+							stack.append(l2 * NX + c2)
+			c_xmin.append(exn)
+			c_xmax.append(exx)
+			c_lmin.append(lmn)
+			c_lmax.append(lmx)
+	var n_comp := c_xmin.size()
+	# 中心線 (x = 0) にかかるかたまりは船体 (竜骨・船首材・球状船首・舵もここ)
+	var on_center := PackedByteArray()
+	on_center.resize(n_comp)
+	var tol := 0.5 * dxc
+	for id in n_comp:
+		on_center[id] = 1 if c_xmin[id] <= tol and c_xmax[id] >= -tol else 0
+
+	# 断面ごと・段ごとの半幅 (keep[id] = 1 のかたまりだけで)。すき間は埋めない (水の所)
 	var half := PackedFloat32Array()
-	half.resize(STATIONS * NL)
-	for i in STATIONS:
-		var last := -1
-		for lv in NL:
-			var k := i * NL + lv
-			if xmax[k] >= xmin[k]:
-				half[k] = 0.5 * (xmax[k] - xmin[k])
-				if last >= 0 and lv - last > 1:
-					for m in range(last + 1, lv):
-						half[i * NL + m] = lerpf(half[i * NL + last], half[k], float(m - last) / (lv - last))
-				last = lv
-			else:
-				half[k] = -1.0
-		for lv in NL:
-			if half[i * NL + lv] < 0.0:
-				half[i * NL + lv] = 0.0
-
-	# 断面が一つも無いステーション (モデルの切れ目) は前後から補う
-	for i in STATIONS:
-		if keel[i] > 1.0e8:
-			var j0 := i - 1
-			while j0 >= 0 and keel[j0] > 1.0e8:
-				j0 -= 1
-			var j1 := i + 1
-			while j1 < STATIONS and keel[j1] > 1.0e8:
-				j1 += 1
-			if j0 < 0 and j1 >= STATIONS:
-				return null
-			var src := j0 if j1 >= STATIONS else (j1 if j0 < 0 else (j0 if i - j0 <= j1 - i else j1))
-			keel[i] = keel[src]
+	half.resize(NF * NL)
+	var keel := PackedFloat32Array()
+	keel.resize(NF)
+	var fill_half := func(keep: PackedByteArray) -> void:
+		for i in NF:
+			keel[i] = 1.0e9
 			for lv in NL:
-				half[i * NL + lv] = half[src * NL + lv]
+				var mn := 1.0e9
+				var mx := -1.0e9
+				var bmn := 1.0e9
+				var bmx := -1.0e9
+				var base := (i * NL + lv) * NX
+				for col in NX:
+					var k := base + col
+					var id := label[k]
+					if id < 0 or keep[id] == 0:
+						continue
+					mn = minf(mn, lmin[k])
+					mx = maxf(mx, lmax[k])
+					bmn = minf(bmn, cmin[k])
+					bmx = maxf(bmx, cmax[k])
+				if mx < mn:
+					# 段の線ちょうどを通る面が無い (平らな船底が段と段の間にあるなど): 帯の端で
+					mn = bmn
+					mx = bmx
+				var h := 0.0
+				if mx >= mn:
+					# 片側しか無い段 (モデルの穴など) は、ある側の幅を使う
+					h = 0.5 * (mx - mn) if mn < 0.0 and mx > 0.0 else maxf(absf(mn), absf(mx))
+					keel[i] = minf(keel[i], y0 - center.y + lv * dy)
+				half[i * NL + lv] = h
+
+	# 甲板の高さ: 断面の幅の合計が、下から見てきた最大の 6 割を下回る高さ
+	var find_deck := func() -> int:
+		var area_max := 0.0
+		var started := false
+		for lv in NL:
+			var s := 0.0
+			for i in NF:
+				# 断面の間隔で重みをつける (船首尾の断面は細かいので)
+				s += half[i * NL + lv] * (zrel[mini(i + 1, NF - 1)] - zrel[maxi(i - 1, 0)])
+			if s > area_max:
+				area_max = s
+			if s >= 0.5 * area_max and area_max > 0.0:
+				started = true
+			if started and s < 0.6 * area_max and lv > 2:
+				return lv - 1
+		return NL - 1
+
+	# 1 回目: 全部のかたまりで、おおよその甲板・竜骨・喫水線を決める
+	var keep := PackedByteArray()
+	keep.resize(n_comp)
+	keep.fill(1)
+	fill_half.call(keep)
+	var deck_lv: int = find_deck.call()
+	var y_deck := y0 - center.y + deck_lv * dy
+	var y_keel := 1.0e9
+	for i in NF:
+		y_keel = minf(y_keel, keel[i])
+	var D := y_deck - y_keel
+	var origin_y := -center.y   # モデルの原点の高さ (この座標で)
+	var wl0 := y_keel + 0.55 * D
+	if draft > 0.0:
+		wl0 = y_keel + draft
+	elif origin_y > y_keel + 0.2 * D and origin_y < y_keel + 0.8 * D:
+		wl0 = origin_y
+	# 中心線から離れたかたまりのうち、喫水線をまたがないもの (水の中だけのスクリュー・軸・舵・
+	# ビルジキール、水の上だけの救命艇など) は船体ではない。双胴船の片方の船体や、船底でつながって
+	# いない左右の外板は喫水線をまたぐので残る
+	var lw0 := int(round((wl0 - (y0 - center.y)) / dy))
+	var dropped := 0
+	for id in n_comp:
+		if on_center[id] == 0 and (c_lmin[id] > lw0 or c_lmax[id] < lw0):
+			keep[id] = 0
+			dropped += 1
+	if dropped > 0:
+		fill_half.call(keep)
+		deck_lv = find_deck.call()
+		y_deck = y0 - center.y + deck_lv * dy
+		y_keel = 1.0e9
+		for i in NF:
+			y_keel = minf(y_keel, keel[i])
+		D = y_deck - y_keel
+
+	# 船体のある断面 (甲板より下に面がある) の前後の端。間の空の断面は前後から補う
+	var i_first := -1
+	var i_last := -1
+	for i in NF:
+		if keel[i] < y_deck:
+			if i_first < 0:
+				i_first = i
+			i_last = i
+	if i_first < 0 or i_last - i_first < 2:
+		spec.notes.append("船体の形が見つかりません")
+		return null
+	for i in range(i_first, i_last + 1):
+		if keel[i] < y_deck:
+			continue
+		var j0 := i - 1
+		while keel[j0] >= y_deck:
+			j0 -= 1
+		var j1 := i + 1
+		while keel[j1] >= y_deck:
+			j1 += 1
+		var src := j0 if i - j0 <= j1 - i else j1
+		keel[i] = keel[src]
+		for lv in NL:
+			half[i * NL + lv] = half[src * NL + lv]
 
 	# ---- 船首の向き: 水面下の断面が細い方が船首 ----
-	var y_keel := 1.0e9
-	for i in STATIONS:
-		y_keel = minf(y_keel, keel[i])
-	var y_top := bmax.y - center.y
-	# 甲板の高さ: 断面の幅の合計が、下から見てきた最大の 6 割を下回る高さ
-	var area_max := 0.0
-	var deck_lv := NL - 1
-	var started := false
-	for lv in NL:
-		var s := 0.0
-		for i in STATIONS:
-			s += half[i * NL + lv]
-		if s > area_max:
-			area_max = s
-		if s >= 0.5 * area_max and area_max > 0.0:
-			started = true
-		if started and s < 0.6 * area_max and lv > 2:
-			deck_lv = lv - 1
-			break
-	var y_deck := y0 - center.y + deck_lv * dy
-	var D := y_deck - y_keel
 	var lower := int((y_keel + 0.35 * D - (y0 - center.y)) / dy)
 	var fore := 0.0
 	var aft := 0.0
-	for lv in range(0, maxi(lower, 1)):
-		for k in 3:
-			fore += half[(2 + k) * NL + lv]
-			aft += half[(STATIONS - 3 - k) * NL + lv]
+	var span := zrel[i_last] - zrel[i_first]
+	for f in [0.08, 0.125, 0.17]:
+		var jf := clampi(zrel.bsearch(zrel[i_first] + f * span), i_first, i_last)
+		var ja := clampi(zrel.bsearch(zrel[i_last] - f * span), i_first, i_last)
+		for lv in range(0, maxi(lower, 1)):
+			fore += half[jf * NL + lv]
+			aft += half[ja * NL + lv]
 	_flip = fore > aft * 1.05
 	if _flip:
 		# 前後を入れ替える (上から見て 180° 回す)
 		var h2 := half.duplicate()
 		var k2 := keel.duplicate()
-		for i in STATIONS:
-			keel[i] = k2[STATIONS - 1 - i]
+		for i in NF:
+			keel[i] = k2[NF - 1 - i]
 			for lv in NL:
-				half[i * NL + lv] = h2[(STATIONS - 1 - i) * NL + lv]
+				half[i * NL + lv] = h2[(NF - 1 - i) * NL + lv]
+		var f0 := i_first
+		i_first = NF - 1 - i_last
+		i_last = NF - 1 - f0
 		basis = Basis(Vector3.UP, PI) * basis
 		center = Vector3(-center.x, center.y, -center.z)
 
 	# ---- 3) 喫水 ----
-	var zs_of := func(i: int) -> float: return z0 - (bmin.z + bmax.z) * 0.5 + i * dz
+	var zs_of := func(i: int) -> float: return zrel[i]
 	var h_at := func(i: int, y: float) -> float:
 		var f := (y - (y0 - center.y)) / dy
 		var lo := clampi(int(floor(f)), 0, NL - 1)
 		var hi := mini(lo + 1, NL - 1)
 		return lerpf(half[i * NL + lo], half[i * NL + hi], clampf(f - lo, 0.0, 1.0))
+
+	# ---- 物理の船体に使う断面を選ぶ ----
+	# 細かい断面のうち、前後の端と、船の長さに沿ってほぼ等間隔の UNIFORM_STATIONS 枚を必ず使い、
+	# 残りは「両隣の断面から直線で補ったときに形が一番ずれる所」から順に足す。
+	# 球状船首の先・くびれ、船首材、船尾の張り出し・船尾板のように前後で形が急に変わる所に断面が集まる
+	var sel := _select_stations(half, keel, zrel, NL, i_first, i_last, y0 - center.y, dy, y_keel, y_deck, wl0)
 
 	# ステーションごとの断面 (左舷の甲板 → 竜骨 → 右舷の甲板)。高さの刻みは喫水線より下を細かく、
 	# 喫水線にちょうど 1 段置く (水線面と排水量が正確になる)。
@@ -290,7 +474,7 @@ func analyze(threaded := true) -> HullSpec:
 		var below := maxf(y_wl - y_keel, 1.0e-3)
 		var above := maxf(y_deck - y_wl, 0.0)
 		var n_above := clampi(int(ceil(above / below * LEVELS_BELOW / 1.4)), LEVELS_ABOVE_MIN, LEVELS_ABOVE_MAX)
-		for i in STATIONS:
+		for i in sel:
 			var z: float = zs_of.call(i)
 			var yk := minf(keel[i], y_deck - 1.0e-3)
 			var ys := PackedFloat32Array()
@@ -318,7 +502,6 @@ func analyze(threaded := true) -> HullSpec:
 
 	# 喫水線の高さ (竜骨から)
 	var wl_y := 0.0
-	var origin_y := -center.y   # モデルの原点の高さ (この座標で)
 	var auto_note := ""
 	if mass_t > 0.0:
 		var target := mass_t * 1000.0 / RHO
@@ -354,7 +537,7 @@ func analyze(threaded := true) -> HullSpec:
 	var zf := 1.0e9
 	var za := -1.0e9
 	var bw := 0.0
-	for i in STATIONS:
+	for i in range(i_first, i_last + 1):
 		var h: float = h_at.call(i, wl_y)
 		if h > 1.0e-4 and keel[i] < wl_y:
 			var z: float = zs_of.call(i)
@@ -380,16 +563,19 @@ func analyze(threaded := true) -> HullSpec:
 	var disp := HullHydrodynamics.displacement(hull, 0.0)
 	var V: float = disp[0]
 	var Bc: Vector3 = disp[1]
-	var Lwl := (za - zf) + dz  # 端のステーションの半分ずつ
+	# 端の断面の外へ、隣の断面との間隔の半分ずつ
+	var i_f := zrel.bsearch(zf)
+	var i_a := zrel.bsearch(za)
+	var Lwl := (za - zf) + 0.5 * (zrel[mini(i_f + 1, NF - 1)] - zrel[i_f]) + 0.5 * (zrel[i_a] - zrel[maxi(i_a - 1, 0)])
 	Lwl = minf(Lwl, Loa)
 	var Bwl := 2.0 * bw
 	var d := -(y_keel - wl_y)
 	# 水線面: 各ステーションの半幅 y から A = ∫2y dx, I_T = ∫(2/3) y³ dx (台形則)
 	var awp := 0.0
 	var it_ := 0.0
-	for i in STATIONS:
+	for i in range(i_first, i_last + 1):
 		var h: float = h_at.call(i, wl_y) if keel[i] < wl_y else 0.0
-		var w := dz * (0.5 if i == 0 or i == STATIONS - 1 else 1.0)
+		var w := 0.5 * (zrel[mini(i + 1, i_last)] - zrel[maxi(i - 1, i_first)])
 		awp += 2.0 * h * w
 		it_ += 2.0 / 3.0 * h * h * h * w
 	spec.volume = V
@@ -468,6 +654,113 @@ func analyze(threaded := true) -> HullSpec:
 	# ---- 風を受ける面積 (船室・マストなども含めたモデル全体の影) ----
 	spec.wind = WindLoad.from_triangles(spec.model_transform * raw_tris, 0.0, 0.0)
 	return spec
+
+
+## 船体ではない小さな部品 (スクリュー・舵・軸と軸の覆い・安定ひれ・救命艇・マストなど) の三角形に 1 を立てる。
+## 部品が別のメッシュになっていれば、断面で船体とくっついて見えても外せる。
+## 「船の長さの 15% より短く、かつ (中心線をまたがない、または幅が船の 8% より薄い)」部品。
+## 球状船首が別の部品でも、中心線をまたいで幅があるので残る。外す部品の面積が全体の 25% を超えるときは
+## (船体を細かい部品に分けて作ったモデル) 何も外さない。
+static func _appendage_parts(tris: PackedVector3Array, starts: PackedInt32Array, center: Vector3, loa: float, width: float) -> PackedByteArray:
+	var out := PackedByteArray()
+	if starts.size() < 2:
+		return out
+	var n := tris.size() / 3
+	out.resize(n)
+	var total := 0.0
+	var removed := 0.0
+	for p in starts.size():
+		var t0 := starts[p] / 3
+		var t1 := (starts[p + 1] if p + 1 < starts.size() else tris.size()) / 3
+		if t1 <= t0:
+			continue
+		var lo := tris[t0 * 3] - center
+		var hi := lo
+		var area := 0.0
+		for t in range(t0, t1):
+			var a := tris[t * 3] - center
+			var b := tris[t * 3 + 1] - center
+			var c := tris[t * 3 + 2] - center
+			lo = lo.min(a).min(b).min(c)
+			hi = hi.max(a).max(b).max(c)
+			area += 0.5 * (b - a).cross(c - a).length()
+		total += area
+		var tol := 0.02 * width
+		var straddle := lo.x < -tol and hi.x > tol
+		var thin := hi.x - lo.x < 0.08 * width
+		if hi.z - lo.z < 0.15 * loa and (not straddle or thin):
+			removed += area
+			for t in range(t0, t1):
+				out[t] = 1
+	if removed > 0.25 * total:
+		return PackedByteArray()
+	return out
+
+
+## 物理の船体に使う断面を細かい断面 [i_first, i_last] から選ぶ (前から順の番号)。
+## 端の 2 枚と、ほぼ等間隔の UNIFORM_STATIONS 枚 (波の力を船の長さに沿って偏りなく受けるため) に、
+## 両隣から直線で補ったときの形のずれ (水面下を重く) が一番大きい断面を順に足して STATIONS 枚にする。
+static func _select_stations(half: PackedFloat32Array, keel: PackedFloat32Array, zrel: PackedFloat32Array, NL: int, i_first: int, i_last: int,
+		ybase: float, dy: float, y_keel: float, y_deck: float, wl: float) -> PackedInt32Array:
+	const M := 40
+	var n := i_last - i_first + 1
+	var prof := PackedFloat32Array()
+	prof.resize(n * (M + 1))
+	var w := PackedFloat32Array()
+	w.resize(M + 1)
+	var D := maxf(y_deck - y_keel, 1.0e-6)
+	for m in M:
+		var y := lerpf(y_keel, y_deck, (m + 0.5) / M)
+		# 喫水線より下 (と少し上) の形が浮力・造波・引き波に効く。甲板に近い所 (船楼・船室の段差) は軽く
+		w[m] = 1.0 if y <= wl + 0.1 * D else (0.15 if y <= wl + 0.3 * (y_deck - wl) else 0.04)
+	w[M] = 1.0
+	for j in n:
+		var i := i_first + j
+		for m in M:
+			var y := lerpf(y_keel, y_deck, (m + 0.5) / M)
+			var f := (y - ybase) / dy
+			var lo := clampi(int(floor(f)), 0, NL - 1)
+			var hi := mini(lo + 1, NL - 1)
+			prof[j * (M + 1) + m] = lerpf(half[i * NL + lo], half[i * NL + hi], clampf(f - lo, 0.0, 1.0))
+		prof[j * (M + 1) + M] = clampf(keel[i], y_keel, y_deck) - y_keel
+	var chosen := PackedByteArray()
+	chosen.resize(n)
+	var count := 0
+	for u in UNIFORM_STATIONS:
+		var zu := lerpf(zrel[i_first], zrel[i_last], float(u) / (UNIFORM_STATIONS - 1))
+		var j := clampi(zrel.bsearch(zu), 0, i_last) - i_first
+		if j > 0 and zu - zrel[i_first + j - 1] < zrel[i_first + j] - zu:
+			j -= 1
+		j = clampi(j, 0, n - 1)
+		if chosen[j] == 0:
+			chosen[j] = 1
+			count += 1
+	while count < mini(STATIONS, n):
+		var best_j := -1
+		var best_e := 0.0
+		var a := 0
+		for b in range(1, n):
+			if chosen[b] == 0:
+				continue
+			for j in range(a + 1, b):
+				var t := (zrel[i_first + j] - zrel[i_first + a]) / (zrel[i_first + b] - zrel[i_first + a])
+				var e := 0.0
+				for m in M + 1:
+					var d := absf(prof[j * (M + 1) + m] - lerpf(prof[a * (M + 1) + m], prof[b * (M + 1) + m], t))
+					e = maxf(e, w[m] * d)
+				if e > best_e:
+					best_e = e
+					best_j = j
+			a = b
+		if best_j < 0 or best_e < 1.0e-4 * D:
+			break
+		chosen[best_j] = 1
+		count += 1
+	var out := PackedInt32Array()
+	for j in n:
+		if chosen[j] == 1:
+			out.append(i_first + j)
+	return out
 
 
 ## 面積の分布がいちばん鏡映しに近い軸 (左右の向き)。はっきりしなければ -1
@@ -555,15 +848,16 @@ static func _triangulate(sections: Array[PackedVector3Array]) -> PackedVector3Ar
 			else:
 				_tri(out, A[k], A[k1], B[k])
 				_tri(out, A[k1], B[k1], B[k])
-	# 向きの確認: 左舷の真ん中あたりの面は -X を向くはず
-	var probe := (half / 2) * 6
-	if out.size() > probe + 2:
-		var nrm := (out[probe + 1] - out[probe]).cross(out[probe + 2] - out[probe])
-		if nrm.x > 0.0:
-			for t in range(0, out.size(), 3):
-				var tmp := out[t + 1]
-				out[t + 1] = out[t + 2]
-				out[t + 2] = tmp
+	# 向きの確認: 舷側の面は外 (左舷は -X、右舷は +X) を向くはず
+	var outward := 0.0
+	for t in range(0, out.size(), 3):
+		var cx := out[t].x + out[t + 1].x + out[t + 2].x
+		outward += signf(cx) * (out[t + 1] - out[t]).cross(out[t + 2] - out[t]).x
+	if outward < 0.0:
+		for t in range(0, out.size(), 3):
+			var tmp := out[t + 1]
+			out[t + 1] = out[t + 2]
+			out[t + 2] = tmp
 	# 船首と船尾の面
 	_cap(out, sections[0], -1.0)
 	_cap(out, sections[sections.size() - 1], 1.0)
@@ -573,24 +867,37 @@ static func _triangulate(sections: Array[PackedVector3Array]) -> PackedVector3Ar
 static func _tri(out: PackedVector3Array, a: Vector3, b: Vector3, c: Vector3) -> void:
 	if (b - a).cross(c - a).length_squared() < 1.0e-14:
 		return
+	# 幅 0 にくびれた所どうしをつなぐ面は中心面の上に左右 2 枚重なるだけ (体積は打ち消し合う)。
+	# 残すと船首材の前などに厚さ 0 のひれができて、喫水線・濡れ面積・波の出どころを狂わせる
+	if absf(a.x) < 1.0e-5 and absf(b.x) < 1.0e-5 and absf(c.x) < 1.0e-5:
+		return
 	out.append(a); out.append(b); out.append(c)
 
 
 static func _cap(out: PackedVector3Array, sec: PackedVector3Array, dir: float) -> void:
-	var mid := Vector3.ZERO
-	for p in sec:
-		mid += p
-	mid /= sec.size()
-	for k in sec.size():
-		var a := sec[k]
-		var b := sec[(k + 1) % sec.size()]
-		var nz := (a - mid).cross(b - mid).z
-		if absf(nz) < 1.0e-12:
-			continue
-		if nz * dir > 0.0:
-			out.append(mid); out.append(a); out.append(b)
-		else:
-			out.append(mid); out.append(b); out.append(a)
+	# 断面は 左舷 (甲板→竜骨) → 竜骨 → 右舷 (竜骨→甲板)。同じ高さの左舷と右舷の点を結んだ帯で張る
+	# (中心から扇で張ると、幅 0 にくびれた所 = 球状船首と船首材の間の水 にまで面ができてしまう)
+	var n := sec.size()
+	var half := (n - 1) / 2
+	for m in half:
+		var a := sec[m]
+		var b := sec[m + 1]
+		var c := sec[n - 2 - m]
+		var d := sec[n - 1 - m]
+		_cap_tri(out, a, b, c, dir)
+		if m < half - 1:
+			_cap_tri(out, a, c, d, dir)
+	# 甲板の縁どうし (最初と最後の点) は同じ高さなので面は要らない
+
+
+static func _cap_tri(out: PackedVector3Array, a: Vector3, b: Vector3, c: Vector3, dir: float) -> void:
+	var nz := (b - a).cross(c - a).z
+	if absf(nz) < 1.0e-12:
+		return
+	if nz * dir > 0.0:
+		out.append(a); out.append(b); out.append(c)
+	else:
+		out.append(a); out.append(c); out.append(b)
 
 
 ## 喫水線の輪 (表示用): 各ステーションの y = 0 での半幅を結ぶ線
