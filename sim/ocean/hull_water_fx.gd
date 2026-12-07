@@ -36,6 +36,8 @@ var _frame := 0
 var _settle := 0.0   # 船を置いた直後 (落ちて揺れている間) は甲板の水を出さない
 var _dt_acc := 0.0
 var _draft := 1.0   # 喫水 [m] (船首波の高さの式で使う)
+var _zb := -6.0     # 喫水線の前後の端 (船体の座標の z。前 = -Z)
+var _za := 6.0
 
 
 func _ready() -> void:
@@ -62,13 +64,34 @@ func _setup() -> void:
 	_pos.resize(_bins)
 	_nrm.resize(_bins)
 	spray.set_capacity([120, 300, 600][q])
+	# 喫水線の前後の端
+	_zb = 1.0e9
+	_za = -1.0e9
+	var wl := ship.design_waterline
+	var t := ship.hull_tris
+	for i in range(0, t.size(), 3):
+		for e in 3:
+			var pa := t[i + e]
+			var pb := t[i + (e + 1) % 3]
+			if (pa.y - wl) * (pb.y - wl) <= 0.0 and absf(pa.y - pb.y) > 1.0e-6:
+				var z := lerpf(pa.z, pb.z, (wl - pa.y) / (pb.y - pa.y))
+				_zb = minf(_zb, z)
+				_za = maxf(_za, z)
+	if _zb >= _za:
+		_zb = -0.5 * ship.hull_length
+		_za = 0.5 * ship.hull_length
 	_build_deck()
 
 
+## 喫水線の区間: 左舷・右舷に半分ずつ、前後の位置で区切る (船首ほど細かい)。
+## 前は「船の中心から見た角度」で区切っていたが、細長い船では船首側の 3 分の 1 ほどが
+## 左右 1 つずつの区間にまとまり、波の山と飛沫が船首から少し後ろの 1 か所に集まって、
+## 山が船体に沿って船首より前へはみ出していた
 func _bin_of(lp: Vector3) -> int:
-	# 船首 (-Z) を 0 とした角度
-	var a := atan2(lp.x, -lp.z)
-	return int(floor((a + PI) / TAU * _bins)) % _bins
+	var half := _bins / 2
+	var s := clampf((lp.z - _zb) / maxf(_za - _zb, 1.0e-3), 0.0, 1.0)
+	var i := mini(int(pow(s, 0.65) * half), half - 1)
+	return i if lp.x < 0.0 else _bins - 1 - i
 
 
 ## 甲板の縁: 区間ごとに、船体のいちばん高い所のうち中心から一番遠い点
@@ -92,10 +115,10 @@ func _build_deck() -> void:
 	rmax.fill(0.0)
 	for p in tris:
 		var b := _bin_of(p)
-		rmax[b] = maxf(rmax[b], Vector2(p.x, p.z).length())
+		rmax[b] = maxf(rmax[b], absf(p.x))
 	for p in tris:
 		var b := _bin_of(p)
-		if Vector2(p.x, p.z).length() < 0.9 * rmax[b]:
+		if absf(p.x) < 0.9 * rmax[b]:
 			continue
 		if _deck_ok[b] == 0 or p.y > _deck_local[b].y:
 			_deck_local[b] = p
@@ -150,6 +173,17 @@ func _process(delta: float) -> void:
 	acc_p.fill(Vector3.ZERO)
 	acc_n.fill(Vector3.ZERO)
 	acc_l.fill(0.0)
+	# 区間の喫水線の前と後ろの端 (飛沫を区間の中のばらばらな所から出すため)
+	var lo_p := PackedVector3Array()
+	var hi_p := PackedVector3Array()
+	var lo_z := PackedFloat32Array()
+	var hi_z := PackedFloat32Array()
+	lo_p.resize(_bins)
+	hi_p.resize(_bins)
+	lo_z.resize(_bins)
+	hi_z.resize(_bins)
+	lo_z.fill(1.0e9)
+	hi_z.fill(-1.0e9)
 	var tris := ship.hull_tris
 	# 水面の高さは、浮力の計算 (物理の 1 ステップごと) が頂点ごとに求めた値を使い回す。
 	# ここで三角形の角ごとに求め直すと、古い PC では 1 回 40 ms ほどかかっていた
@@ -205,7 +239,14 @@ func _process(delta: float) -> void:
 		var n := (b - a).cross(c - a)
 		if n.length_squared() < 1e-12:
 			continue
-		var k := _bin_of(inv * mid)
+		var lm := inv * mid
+		var k := _bin_of(lm)
+		if lm.z < lo_z[k]:
+			lo_z[k] = lm.z
+			lo_p[k] = mid
+		if lm.z > hi_z[k]:
+			hi_z[k] = lm.z
+			hi_p[k] = mid
 		acc_p[k] += mid * l
 		acc_n[k] += n.normalized() * l
 		acc_l[k] += l
@@ -231,6 +272,21 @@ func _process(delta: float) -> void:
 			var vrel := v + w.cross(p - com) - ocean.water_velocity_at(p)
 			var vn := vrel.dot(n3)
 			var vt := (vrel - n3 * vn).length()
+			# 船首の細い所 (刃のような船首材) は面がほとんど真横を向くので、面の向きだけでは水を押す
+			# 速さが小さく出る。区間の喫水線の前の端から後ろの端へ広がる角 (入射角) からも求め、大きい方にする
+			var a_lo := inv * lo_p[k]
+			var a_hi := inv * hi_p[k]
+			var dzl := a_hi.z - a_lo.z
+			var fwd_part := 0.0
+			if dzl > 1.0e-3 and absf(a_hi.x) > absf(a_lo.x):
+				var sn := (absf(a_hi.x) - absf(a_lo.x)) / Vector2(absf(a_hi.x) - absf(a_lo.x), dzl).length()
+				var vf := -(inv.basis * vrel).z   # 船の前向きの水の速さ
+				if vf > 0.0 and vf * sn > vn:
+					vt = sqrt(maxf(vt * vt + vn * vn - vf * vf * sn * sn, 0.0))
+					vn = vf * sn
+			# 船首側 (喫水線の前 15%) は水がよどむ所で、船側を流れる速い水による水面の下がりはまだ無い
+			var sfrac := clampf(((inv * p).z - _zb) / maxf(_za - _zb, 1.0e-3), 0.0, 1.0)
+			fwd_part = 1.0 - smoothstep(0.08, 0.2, sfrac)
 			var head := vn * vn / (2.0 * GRAVITY)
 			# 船首波の高さ: よどみ点の水頭 v_n²/2g だけだと、大きな船の細い船首 (v_n が船速の 2 割ほど) では
 			# 数十 cm にしかならない。実際の船首波は Noblesse ら (2008, JFM 600) の関係
@@ -240,7 +296,7 @@ func _process(delta: float) -> void:
 			var bow := 2.2 * uf * vn / GRAVITY / (1.0 + uf / sqrt(GRAVITY * _draft)) if vn > 0.0 else 0.0
 			eta_t = minf(maxf(1.2 * head, bow), minf(0.25 * L, 0.6 * uf * uf / GRAVITY)) if vn > 0.0 else -0.5 * head
 			# 船側を流れる水は速いぶん水面が下がる (ベルヌーイ)
-			eta_t -= 0.12 * vt * vt / (2.0 * GRAVITY)
+			eta_t -= 0.12 * vt * vt / (2.0 * GRAVITY) * (1.0 - fwd_part)
 			# 山の広がり: 区間の長さより狭いと粒が並んだように見えるので、それ以上。速いほど波長 (U²/g) に比例して広い
 			# 船体から外へ向かう広がり: 速いほど波長 (U²/g) に比例して広く、船首波の山は高さの 2.5 倍ほど
 			# (船体の横を流れる乱れた水の帯は、大きな船ほど幅が広い: 船の長さの 1.5% ほど)
@@ -254,7 +310,7 @@ func _process(delta: float) -> void:
 				+ smoothstep(0.6, 2.0, eta_t), 0.0, 1.0)
 			_pos[k] = p
 			_nrm[k] = nh
-			_emit_spray(k, p, nh, vrel, vn, acc_l[k], v + w.cross(p - com), dt, maxf(eta_t, 0.0))
+			_emit_spray(k, lo_p[k], hi_p[k], nh, vrel, vn, acc_l[k], v + w.cross(p - com), dt, maxf(eta_t, 0.0))
 		_eta[k] += (eta_t - _eta[k]) * k_s
 		_foam[k] += (foam_t - _foam[k]) * k_s
 		_ell[k] += (ell_t - _ell[k]) * k_s
@@ -274,7 +330,7 @@ func _process(delta: float) -> void:
 ## 船首が水を強く押す所から飛沫を出す。数は押す速さの 2 乗と喫水線の長さに比例。
 ## 船首波が高い (大きな船) ほど、しぶきのかたまりは大きく、高く上がる。
 ## かたまりを大きくした分だけ数を減らす (水の量はほぼ同じ、CPU の仕事は増やさない)
-func _emit_spray(k: int, p: Vector3, nh: Vector2, vrel: Vector3, vn: float, len: float, v_hull: Vector3, dt: float, eta: float) -> void:
+func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, vn: float, len: float, v_hull: Vector3, dt: float, eta: float) -> void:
 	# 波の頂が崩れるほど高い船首波 (大きな船) は、押す速さが小さくても砕けて飛沫を上げる
 	var push := maxf(vn - 1.4, 0.0) + 0.6 * maxf(eta - 0.5, 0.0)
 	if push <= 0.0:
@@ -284,18 +340,21 @@ func _emit_spray(k: int, p: Vector3, nh: Vector2, vrel: Vector3, vn: float, len:
 	var rate: float = 35.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / sc
 	rate = minf(rate, [60.0, 150.0, 300.0][ocean.quality] / float(_bins) * 6.0)
 	_emit_acc[k] += rate * dt
-	var floor_y := p.y - 0.2 * sc
+	var floor_y := minf(p0.y, p1.y) - 0.2 * sc
 	# 船首波の頂まで上がる速さ √(2 g η)
 	var up := maxf(vn, sqrt(2.0 * GRAVITY * eta))
 	while _emit_acc[k] >= 1.0:
 		_emit_acc[k] -= 1.0
 		var out := Vector3(nh.x, 0.0, nh.y)
+		# 区間の喫水線の上のばらばらな所から (区間の真ん中 1 点に集まらないように)
+		var p := p0.lerp(p1, randf())
 		# 船体に沿って上へめくれ上がり、外へ飛ぶ
 		var vel := v_hull * 0.85 + out * up * randf_range(0.3, 1.0) + Vector3.UP * up * randf_range(0.6, 1.5)
 		spray.emit(p + out * 0.45 * sc + Vector3.UP * 0.15 * sc, vel, randf_range(0.2, 0.5) * clampf(vn / 3.0, 0.7, 2.5) * sc,
 			randf_range(0.7, 1.5) * sqrt(sc), floor_y)
 		# 強く押すときは、細かい霧になった大きな飛沫も
 		if up > 2.5 and randf() < 0.45:
+			p = p0.lerp(p1, randf())
 			spray.emit(p + out * 0.6 * sc + Vector3.UP * 0.3 * sc, vel * 0.7, randf_range(0.8, 1.5) * sc, randf_range(0.8, 1.4) * sqrt(sc), floor_y)
 
 
