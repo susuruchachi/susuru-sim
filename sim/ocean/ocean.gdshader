@@ -155,7 +155,10 @@ vec4 hullfx(vec2 p) {
 		float elln = b.w;
 		vec2 n = b.xy;
 		vec2 t = vec2(-n.y, n.x);
-		vec2 r = p - (a.xy + n * (0.4 * elln));
+		// 山の中心は船体から外へ少しずらす (前へはずらさない: 船首の山が船首より前へ出ないように)
+		vec2 ofs = n * (0.4 * elln);
+		ofs -= fd * max(dot(ofs, fd), 0.0);
+		vec2 r = p - (a.xy + ofs);
 		// 後ろ側は、速いほど長く伸びる (伸ばすのは船の長さの半分ほどまで)。
 		// 前を向いた所 (船首) の山は、船首波としてケルビン角 (tan = 0.354) で斜め外へ広がる
 		vec2 pf = vec2(-fd.y, fd.x);
@@ -166,6 +169,11 @@ vec4 hullfx(vec2 p) {
 		if (al < 0.0) {
 			float st = (1.0 - 1.0 / (1.0 + 0.6 * spd)) * min(1.0, 0.5 * u_ship_size.y / max(-al, 1.0));
 			rr = r - sd * al * st;
+		} else if (spd > 0.05) {
+			// 前側は短く: 船首の前で水が盛り上がり始めるのは、波長 (2πU²/g) のごく一部の所から
+			float lf = 0.5 + 0.15 * spd * spd / 9.81;
+			float c = max(1.0, max(ell, elln) / lf);
+			rr = r + sd * al * (c - 1.0);
 		}
 		float rn = dot(rr, n);
 		float rt = dot(rr, t);

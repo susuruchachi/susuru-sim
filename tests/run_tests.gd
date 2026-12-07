@@ -172,18 +172,22 @@ func _run() -> void:
 	fx._process(0.2)
 	fx._process(0.2)
 	var nb := fx._bins
-	var bow_local := fship.global_transform.affine_inverse() * fx._pos[nb / 2]
-	var side_local := fship.global_transform.affine_inverse() * fx._pos[nb / 4]
+	# 区間は左舷・右舷に分かれ、前後の位置で区切られる (0 = 左舷の船首、nb - 1 = 右舷の船首)
+	var b_bow := fx._bin_of(Vector3(-0.01, 0.0, fx._zb))
+	var b_side := fx._bin_of(Vector3(-0.5 * fship.hull_beam, 0.0, 0.5 * (fx._zb + fx._za)))
+	var bow_local := fship.global_transform.affine_inverse() * fx._pos[b_bow]
+	var side_local := fship.global_transform.affine_inverse() * fx._pos[b_side]
 	check("船首の波の源が船首の細い所にある (箱の角ではない)", absf(bow_local.x) < 0.2 * fship.hull_beam and bow_local.z < -0.35 * fship.hull_length,
 		"x %.2f m, z %.2f m" % [bow_local.x, bow_local.z])
 	check("船側の波の源が船側の喫水線にある", absf(absf(side_local.x) - 0.5 * fship.hull_beam) < 0.3 * fship.hull_beam,
 		"x %.2f m (幅の半分 %.2f m)" % [side_local.x, 0.5 * fship.hull_beam])
-	check("進むと船首で水が盛り上がる", fx._eta[nb / 2] > 0.05, "%.2f m" % fx._eta[nb / 2])
+	check("進むと船首で水が盛り上がる", fx._eta[b_bow] > 0.05, "%.2f m" % fx._eta[b_bow])
 	# 船首を下げて甲板の縁を水面より下へ
 	fship.freeze = true
 	fship.global_transform = Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-25.0)), Vector3(0, -0.5, 0))
 	fx._process(0.05)
-	check("船首が沈むと甲板に水が乗る", fx._deck_d[nb / 2] > 0.05 or fx._deck_d[nb / 2 - 1] > 0.05, "%.2f m" % maxf(fx._deck_d[nb / 2], fx._deck_d[nb / 2 - 1]))
+	var deck_bow := maxf(maxf(fx._deck_d[0], fx._deck_d[1]), maxf(fx._deck_d[nb - 1], fx._deck_d[nb - 2]))
+	check("船首が沈むと甲板に水が乗る", deck_bow > 0.05, "%.2f m" % deck_bow)
 	fw[0].queue_free()
 	await steps(2)
 
