@@ -76,9 +76,9 @@ func _ready() -> void:
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.custom_minimum_size = Vector2(290, 0)
 	_status.add_theme_font_size_override("font_size", 13)
-	_status.text = "glb / gltf / fbx / obj / stl / ply を読めます。" + (
+	_status.text = "glb / gltf / fbx / dae (SketchUp の書き出し) / obj / stl / ply と、それを画像ごとまとめた .zip を読めます。" + (
 		"" if OS.has_feature("mobile") or OS.has_feature("web") else
-		"blend / dae / 3ds / usd / abc / x3d などは Blender が入っていれば自動で変換します。")
+		"blend / 3ds / usd / abc / x3d などは Blender が入っていれば自動で変換します。")
 	vb.add_child(_status)
 
 	var grid := GridContainer.new()
@@ -285,12 +285,15 @@ func _open_file_ios() -> bool:
 func _on_ios_files_picked(paths: PackedStringArray) -> void:
 	var path := pick_model_file(paths)
 	if path == "":
-		_status.text = "3D モデルのファイルが選ばれていません (glb / gltf / fbx / obj / stl / ply)"
+		_status.text = "3D モデルのファイルが選ばれていません (glb / gltf / fbx / dae / zip / obj / stl / ply)"
 		return
 	_load_path(path)
 
 
 ## いっしょに選ばれた .mtl や画像の中から、モデル本体を選ぶ (glb を一番に)。
+var _info := ""
+
+
 static func pick_model_file(paths: PackedStringArray) -> String:
 	for e: String in ModelLoader.NATIVE:
 		for p in paths:
@@ -392,6 +395,13 @@ static func _guess_ext(bytes: PackedByteArray) -> String:
 		return "ply"
 	if bytes.size() >= 18 and bytes.slice(0, 18).get_string_from_ascii() == "Kaydara FBX Binary":
 		return "fbx"
+	if bytes.size() >= 4 and bytes[0] == 0x50 and bytes[1] == 0x4B and bytes[2] == 3 and bytes[3] == 4:
+		return "zip"
+	if bytes.size() >= 4 and bytes[0] == 0xFF and bytes[1] == 0xFE and bytes[2] == 0xFF:
+		return "skp"
+	var head0 := bytes.slice(0, mini(bytes.size(), 2048)).get_string_from_ascii()
+	if head0.contains("<COLLADA"):
+		return "dae"
 	var head := bytes.slice(0, mini(bytes.size(), 512)).get_string_from_ascii()
 	if head.begins_with("solid") or bytes.size() >= 84 and 84 + bytes.decode_u32(80) * 50 == bytes.size():
 		return "stl"
@@ -403,6 +413,7 @@ func _model_loaded(m: Node3D) -> void:
 		_status.text = "読み込めませんでした: " + ModelLoader.last_error
 		return
 	model = m
+	_info = ModelLoader.last_info
 	analyzer = HullAnalyzer.from_model(m)
 	_weight_mode = ""
 	_kg.set_meta("user", false)
@@ -461,7 +472,7 @@ func _finished() -> void:
 	_mass.set_value_no_signal(s.mass / 1000.0)
 	_kg.set_value_no_signal(s.kg)
 	_speed.set_value_no_signal(s.design_speed * 1.943844)
-	_status.text = _file_name
+	_status.text = _file_name + (("\n" + _info) if _info != "" else "")
 	_result.text = describe(s)
 	ship_requested.emit(s, model)
 

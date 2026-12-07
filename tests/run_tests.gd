@@ -332,6 +332,7 @@ func _run() -> void:
 
 	test_ios_pick_model_file()
 	test_model_bulb_and_appendages()
+	test_collada()
 	await test_restricted_water()
 	await test_wind()
 	await test_model_import()
@@ -634,6 +635,81 @@ func test_model_bulb_and_appendages() -> void:
 	check("スクリュー・舵: 物理の船体に入らない (排水量・幅・水線長が同じ)",
 		absf(nob.volume - plain.volume) / plain.volume < 0.005 and absf(nob.beam - plain.beam) < 0.05 and absf(nob.length - plain.length) < 0.5,
 		"V %.1f / %.1f m³ B %.2f / %.2f m" % [nob.volume, plain.volume, nob.beam, plain.beam])
+
+
+## SketchUp 風の .dae: inch・Z 上、反転したグループ (並びを書き出し側で逆にしてある) と
+## 反転したコンポーネント (逆にしていない)、船を覆う大きな海面の板
+func test_collada() -> void:
+	var tri_geo := func(id: String, rev: bool) -> String:
+		var p := "0 1 2" if not rev else "0 2 1"
+		return """<geometry id="%s"><mesh>
+<source id="%s-p"><float_array id="%s-pa" count="9">0 0 0 10 0 0 0 10 0</float_array>
+<technique_common><accessor count="3" source="#%s-pa" stride="3"/></technique_common></source>
+<source id="%s-n"><float_array id="%s-na" count="9">0 0 1 0 0 1 0 0 1</float_array>
+<technique_common><accessor count="3" source="#%s-na" stride="3"/></technique_common></source>
+<vertices id="%s-v"><input semantic="POSITION" source="#%s-p"/><input semantic="NORMAL" source="#%s-n"/></vertices>
+<triangles count="1" material="M"><input offset="0" semantic="VERTEX" source="#%s-v"/><p>%s</p></triangles>
+<lines count="1" material="M"><input offset="0" semantic="VERTEX" source="#%s-v"/><p>0 1</p></lines>
+</mesh></geometry>""" % [id, id, id, id, id, id, id, id, id, id, id, p, id]
+	var box_geo := """<geometry id="box"><mesh>
+<source id="bp"><float_array id="bpa" count="24">-50 -20 -10 50 -20 -10 50 20 -10 -50 20 -10 -50 -20 30 50 -20 30 50 20 30 -50 20 30</float_array>
+<technique_common><accessor count="8" source="#bpa" stride="3"/></technique_common></source>
+<vertices id="bv"><input semantic="POSITION" source="#bp"/></vertices>
+<triangles count="2" material="M"><input offset="0" semantic="VERTEX" source="#bv"/><p>0 2 1 0 3 2</p></triangles>
+<polylist count="1" material="M"><input offset="0" semantic="VERTEX" source="#bv"/><vcount>4</vcount><p>4 5 6 7</p></polylist>
+</mesh></geometry>"""
+	var sea_geo := """<geometry id="sea"><mesh>
+<source id="sp"><float_array id="spa" count="12">-500 -300 0 500 -300 0 500 300 0 -500 300 0</float_array>
+<technique_common><accessor count="4" source="#spa" stride="3"/></technique_common></source>
+<vertices id="sv"><input semantic="POSITION" source="#sp"/></vertices>
+<triangles count="2" material="W"><input offset="0" semantic="VERTEX" source="#sv"/><p>0 1 2 0 2 3</p></triangles>
+</mesh></geometry>"""
+	var mat_lib := """<library_effects><effect id="e1"><profile_COMMON><technique sid="c"><lambert><diffuse><color>0.1 0.1 0.1 1</color></diffuse></lambert></technique></profile_COMMON></effect>
+<effect id="e2"><profile_COMMON><technique sid="c"><lambert><diffuse><color>0 0.2 0.6 1</color></diffuse>
+<transparent opaque="A_ONE"><color>1 1 1 0.5</color></transparent><transparency><float>1</float></transparency></lambert></technique></profile_COMMON></effect></library_effects>
+<library_materials><material id="black" name="Black"><instance_effect url="#e1"/></material><material id="water" name="Water"><instance_effect url="#e2"/></material></library_materials>"""
+	var bind := "<bind_material><technique_common><instance_material symbol=\"M\" target=\"#black\"/><instance_material symbol=\"W\" target=\"#water\"/></technique_common></bind_material>"
+	var dae := """<?xml version="1.0"?><COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+<asset><unit meter="0.0254" name="inch"/><up_axis>Z_UP</up_axis></asset>%s
+<library_geometries>%s%s%s%s%s</library_geometries>
+<library_nodes><node id="comp"><instance_geometry url="#triA">%s</instance_geometry></node></library_nodes>
+<library_visual_scenes><visual_scene id="s"><node name="SketchUp">
+<instance_geometry url="#sea">%s</instance_geometry>
+<node name="g0"><instance_geometry url="#box">%s</instance_geometry><instance_geometry url="#triA">%s</instance_geometry></node>
+<node name="g1"><matrix>1 0 0 0 0 -1 0 0 0 0 1 0 0 0 0 1</matrix><instance_geometry url="#triB">%s</instance_geometry>
+<node name="c1"><matrix>1 0 0 0 0 -1 0 0 0 0 1 0 0 0 0 1</matrix><instance_node url="#comp"/></node></node>
+</node></visual_scene></library_visual_scenes><scene><instance_visual_scene url="#s"/></scene></COLLADA>""" % [
+			mat_lib, tri_geo.call("triA", false), tri_geo.call("triB", true), "", box_geo, sea_geo,
+			bind, bind, bind, bind, bind]
+	var m := ModelLoader.load_from_buffer(dae.to_utf8_buffer(), "t.dae")
+	check("COLLADA: 読める", m != null, ModelLoader.last_error)
+	if m == null:
+		return
+	var mesh: ArrayMesh = (m.get_child(0) as MeshInstance3D).mesh
+	var bad := 0
+	var n := 0
+	var lo := Vector3.INF
+	var hi := -Vector3.INF
+	var has_water := false
+	for s in mesh.get_surface_count():
+		if mesh.surface_get_name(s).begins_with("Water"):
+			has_water = true
+		var arr := mesh.surface_get_arrays(s)
+		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var nr: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+		for i in range(0, v.size(), 3):
+			n += 1
+			# Godot の表 (時計回り) の向きと法線が同じ向き
+			if (v[i + 2] - v[i]).cross(v[i + 1] - v[i]).dot(nr[i]) <= 0.0:
+				bad += 1
+			for j in 3:
+				lo = lo.min(v[i + j]); hi = hi.max(v[i + j])
+	# 箱 2 + 4 角形 2 + 三角形 3 (海面の 2 は取り除く)
+	check("COLLADA: 海面の板を取り除き、線は読まない", n == 7 and not has_water, "三角形 %d" % n)
+	check("COLLADA: 反転したグループ・コンポーネントも表が法線の向き", bad == 0, "裏向き %d / %d" % [bad, n])
+	check("COLLADA: inch→m・Z 上→Y 上", absf(hi.y - 30 * 0.0254) < 1e-4 and absf(lo.y + 10 * 0.0254) < 1e-4 and absf(hi.x - 50 * 0.0254) < 1e-4,
+		"%s .. %s" % [lo, hi])
+	m.free()
 
 
 func test_model_import() -> void:

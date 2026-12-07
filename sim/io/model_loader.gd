@@ -4,15 +4,22 @@ extends RefCounted
 ## - .glb / .gltf : Godot 標準の GLTFDocument
 ## - .fbx         : Godot 4.3 以降の FBXDocument (ufbx)
 ## - .obj .stl .ply: ここにある小さな読み込み器 (スマホ・Web でも読める)
-## - それ以外 (.dae .3ds .blend .usd .abc .x3d ...): PC に Blender があれば
+## - .dae (COLLADA, SketchUp の書き出しなど): collada_loader.gd (スマホ・Web でも読める)
+## - .zip: 中身を user:// に展開して、中のモデル (.dae + 画像、.gltf + .bin など) を読む
+## - .skp: SketchUp 独自の形式で、無料で読める部品がないので読めない (.dae で書き出してもらう)
+## - それ以外 (.3ds .blend .usd .abc .x3d ...): PC に Blender があれば
 ##   tools/convert_with_blender.py で自動的に .glb に変換してから読み込む。
 ##   Blender の場所は環境変数 BLENDER か、よくあるインストール先から探す。
 
-const NATIVE := ["glb", "gltf", "fbx", "obj", "stl", "ply"]
-const VIA_BLENDER := ["blend", "dae", "3ds", "abc", "usd", "usda", "usdc", "usdz", "x3d", "wrl", "svg"]
+const NATIVE := ["glb", "gltf", "fbx", "dae", "obj", "stl", "ply", "zip"]
+const VIA_BLENDER := ["blend", "3ds", "abc", "usd", "usda", "usdc", "usdz", "x3d", "wrl", "svg"]
 
 ## 最後のエラー (画面に出す用)
 static var last_error := ""
+## 読み込めたときの補足 (海面を取り除いた、など。画面に出す用)
+static var last_info := ""
+
+const SKP_MESSAGE := "SketchUp (.skp) は SketchUp 独自の形式で、まだ直接は読めません。SketchUp の「ファイル › エクスポート › 3D モデル」で COLLADA (.dae) にして、画像のフォルダごと .zip にまとめて読み込んでください"
 
 
 static func supported_extensions() -> PackedStringArray:
@@ -24,8 +31,20 @@ static func supported_extensions() -> PackedStringArray:
 
 static func load_model(path: String) -> Node3D:
 	last_error = ""
+	last_info = ""
 	var ext := path.get_extension().to_lower()
 	match ext:
+		"dae":
+			var bytes := FileAccess.get_file_as_bytes(path)
+			if bytes.is_empty():
+				last_error = "ファイルを読めません: %s" % path
+				return null
+			return _dae(bytes, path.get_file(), path.get_base_dir())
+		"zip":
+			return _zip(path)
+		"skp":
+			last_error = SKP_MESSAGE
+			return null
 		"glb", "gltf":
 			return _gltf(GLTFDocument.new(), GLTFState.new(), path, PackedByteArray())
 		"fbx":
@@ -46,9 +65,27 @@ static func load_model(path: String) -> Node3D:
 ## .gltf で外部ファイル (.bin, 画像) を参照しているものは読めないので .glb を使う。
 static func load_from_buffer(bytes: PackedByteArray, file_name: String, base_dir := "") -> Node3D:
 	last_error = ""
+	last_info = ""
 	var ext := file_name.get_extension().to_lower()
 	var mesh: ArrayMesh
 	match ext:
+		"dae":
+			return _dae(bytes, file_name, base_dir)
+		"zip":
+			# 一度 user:// に書いてから開く (ZIPReader はファイルからしか読めない)
+			var tmp := "user://import_tmp.zip"
+			var f := FileAccess.open(tmp, FileAccess.WRITE)
+			if f == null:
+				last_error = "一時ファイルを書けません"
+				return null
+			f.store_buffer(bytes)
+			f.close()
+			var m := _zip(tmp, file_name.get_basename())
+			DirAccess.remove_absolute(tmp)
+			return m
+		"skp":
+			last_error = SKP_MESSAGE
+			return null
 		"glb", "gltf":
 			return _gltf(GLTFDocument.new(), GLTFState.new(), "", bytes, base_dir)
 		"fbx":
@@ -60,7 +97,7 @@ static func load_from_buffer(bytes: PackedByteArray, file_name: String, base_dir
 		"ply":
 			mesh = parse_ply(bytes)
 		_:
-			last_error = "この画面では .%s は読めません (.glb / .obj / .stl / .ply / .fbx にしてください)" % ext
+			last_error = "この画面では .%s は読めません (.glb / .dae / .zip / .obj / .stl / .ply / .fbx にしてください)" % ext
 			return null
 	if mesh == null or mesh.get_surface_count() == 0:
 		if last_error == "":
@@ -73,6 +110,80 @@ static func load_from_buffer(bytes: PackedByteArray, file_name: String, base_dir
 	root.add_child(mi)
 	root.set_meta("source_format", ext)
 	return root
+
+
+static func _dae(bytes: PackedByteArray, file_name: String, base_dir: String) -> Node3D:
+	var read := func(rel: String) -> PackedByteArray:
+		if base_dir == "" or rel.is_absolute_path() and not FileAccess.file_exists(rel):
+			return PackedByteArray()
+		var p := rel if rel.is_absolute_path() else base_dir.path_join(rel)
+		return FileAccess.get_file_as_bytes(p) if FileAccess.file_exists(p) else PackedByteArray()
+	var m := ColladaLoader.load_dae(bytes, file_name.get_basename(), read)
+	last_error = ColladaLoader.last_error
+	last_info = ColladaLoader.last_info
+	return m
+
+
+## .zip: 中身を user://imported/<名前>/ に展開して、中のモデルを読む。
+## 中のモデルは glb > gltf > fbx > dae > obj > stl > ply の順に、いちばん浅い所のものを選ぶ
+static func _zip(path: String, name := "") -> Node3D:
+	var zr := ZIPReader.new()
+	if zr.open(path) != OK:
+		last_error = ".zip を開けません"
+		return null
+	var files := zr.get_files()
+	if name == "":
+		name = path.get_file().get_basename()
+	var safe := ""
+	for ch in name:
+		safe += ch if ch.is_valid_identifier() or ch in "-_" or ch.unicode_at(0) > 127 else "_"
+	var dest := "user://imported".path_join(safe if safe != "" else "model")
+	_remove_dir(dest)
+	DirAccess.make_dir_recursive_absolute(dest)
+	var total := 0
+	var best := ""
+	var best_rank := 999
+	for f in files:
+		if f.ends_with("/") or f.contains("..") or f.begins_with("/") or f.contains(":") or f.begins_with("__MACOSX"):
+			continue
+		var data := zr.read_file(f)
+		total += data.size()
+		if total > 2_000_000_000:
+			last_error = ".zip の中身が大きすぎます"
+			zr.close()
+			return null
+		var out := dest.path_join(f)
+		DirAccess.make_dir_recursive_absolute(out.get_base_dir())
+		var fa := FileAccess.open(out, FileAccess.WRITE)
+		if fa == null:
+			continue
+		fa.store_buffer(data)
+		fa.close()
+		var ext := f.get_extension().to_lower()
+		var r := ["glb", "gltf", "fbx", "dae", "obj", "stl", "ply"].find(ext)
+		if r >= 0:
+			r = r * 100 + f.count("/")
+			if r < best_rank:
+				best_rank = r
+				best = out
+		elif ext == "skp" and best == "":
+			best = out
+	zr.close()
+	if best == "":
+		last_error = ".zip の中に 3D モデル (glb / gltf / fbx / dae / obj / stl / ply) がありません"
+		return null
+	return load_model(best)
+
+
+static func _remove_dir(p: String) -> void:
+	var d := DirAccess.open(p)
+	if d == null:
+		return
+	for f in d.get_files():
+		d.remove(f)
+	for sub in d.get_directories():
+		_remove_dir(p.path_join(sub))
+	DirAccess.remove_absolute(p)
 
 
 static func _gltf(doc: GLTFDocument, state: GLTFState, path: String, bytes: PackedByteArray, base_dir := "") -> Node3D:
@@ -91,7 +202,39 @@ static func _gltf(doc: GLTFDocument, state: GLTFState, path: String, bytes: Pack
 	var scene := doc.generate_scene(state) as Node3D
 	if scene:
 		scene.set_meta("source_format", "gltf")
+		_ensure_mipmaps(scene)
 	return scene
+
+
+## 実行中に読んだ glb の画像には縮小版 (ミップマップ) が無く、遠くの甲板の板目などがザラザラにちらつく。
+## 縮小版を作って、なめらかに縮む読み方にする
+static func _ensure_mipmaps(scene: Node) -> void:
+	var done := {}
+	for mi: MeshInstance3D in scene.find_children("*", "MeshInstance3D", true, false):
+		if mi.mesh == null:
+			continue
+		for s in mi.mesh.get_surface_count():
+			var m := mi.get_surface_override_material(s)
+			if m == null:
+				m = mi.mesh.surface_get_material(s)
+			if not m is BaseMaterial3D or done.has(m):
+				continue
+			done[m] = true
+			var bm := m as BaseMaterial3D
+			var any := false
+			for slot in [BaseMaterial3D.TEXTURE_ALBEDO, BaseMaterial3D.TEXTURE_NORMAL, BaseMaterial3D.TEXTURE_ORM,
+					BaseMaterial3D.TEXTURE_ROUGHNESS, BaseMaterial3D.TEXTURE_METALLIC, BaseMaterial3D.TEXTURE_EMISSION]:
+				var t := bm.get_texture(slot)
+				if t is ImageTexture and not done.has(t):
+					done[t] = true
+					var img := (t as ImageTexture).get_image()
+					if img and not img.has_mipmaps() and not img.is_compressed():
+						img.generate_mipmaps()
+						(t as ImageTexture).set_image(img)
+				if t:
+					any = true
+			if any:
+				bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
 
 ## .glb / .gltf の extensionsRequired (読むのに必須の拡張) を返す
@@ -379,7 +522,23 @@ static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_ro
 	var t := xf
 	if node is Node3D and not is_root:
 		t = xf * (node as Node3D).transform
-	if node is MeshInstance3D and (node as MeshInstance3D).mesh:
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh and (node as MeshInstance3D).mesh.has_meta("part_ranges"):
+		# .dae から作った面: 材質ごとの面の中に部品が並んでいるので、部品ごとに集め直す
+		var mesh := (node as MeshInstance3D).mesh
+		var pr: PackedInt32Array = mesh.get_meta("part_ranges")
+		var verts: Array = []
+		for s in mesh.get_surface_count():
+			verts.append(t * (mesh.surface_get_arrays(s)[Mesh.ARRAY_VERTEX] as PackedVector3Array))
+		var order := range(pr.size() / 4)
+		order.sort_custom(func(a, b): return pr[a * 4] < pr[b * 4])
+		var last := -1
+		for k: int in order:
+			if pr[k * 4] != last:
+				last = pr[k * 4]
+				part_starts.append(out.size())
+			var v: PackedVector3Array = verts[pr[k * 4 + 1]]
+			out.append_array(v.slice(pr[k * 4 + 2], pr[k * 4 + 2] + pr[k * 4 + 3]))
+	elif node is MeshInstance3D and (node as MeshInstance3D).mesh:
 		var mesh := (node as MeshInstance3D).mesh
 		for s in mesh.get_surface_count():
 			if mesh is ArrayMesh and (mesh as ArrayMesh).surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
