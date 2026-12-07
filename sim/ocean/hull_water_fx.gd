@@ -265,7 +265,7 @@ func _process(delta: float) -> void:
 		A[n_out] = Vector4(p2.x, p2.z, _eta[k], maxf(_ell[k], 0.3))
 		B[n_out] = Vector4(_nrm[k].x, _nrm[k].y, _foam[k], maxf(_elln[k], 0.3))
 		n_out += 1
-	ocean.set_hull_sources(A, B, n_out, Vector2(v.x, v.z))
+	ocean.set_hull_sources(A, B, n_out, Vector2(v.x, v.z), w.y, Vector2(com.x, com.z))
 
 	# 3) 甲板に乗り上げる水
 	_update_deck(xf, com, v, w, dt)

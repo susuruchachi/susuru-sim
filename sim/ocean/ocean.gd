@@ -56,7 +56,9 @@ var _h_cache_time := -1.0
 # 航跡
 var _wake_ship: Node3D
 var _wake_size := Vector2(4.0, 12.0)
-var _trail: Array[Vector4] = []   # 新しい順 (x, z, 時刻, 速さ)
+var _trail: Array[Vector4] = []   # 新しい順 (x, z, 時刻, 速さ)。x, z は船体が掃いた帯の中心
+## 点ごとの帯の形 (半幅, 帯の中心から見た船尾の横位置, 0, 0) [m]。横は進む向きの右が正
+var _trail_band: Array[Vector2] = []
 ## 航跡の泡が消えきるまでの時間 [s] (シェーダーの u_wake_life と同じ)
 const WAKE_LIFE := 75.0
 var _last_trail_time := -1.0e9
@@ -127,9 +129,13 @@ func set_near_target(node: Node3D, extent: float) -> void:
 
 ## 船体から出る波の源 (HullWaterFx が毎フレーム計算する)。
 ## a[i] = (x, z, 盛り上がり[m], 広がり[m]), b[i] = (外向きの水平な向き x, z, 泡の強さ, 0)、flow = 船の水平速度
-func set_hull_sources(a: PackedVector4Array, b: PackedVector4Array, n: int, flow: Vector2) -> void:
+## spin = 船の回頭の角速度 (上向き軸まわり [rad/s])、center = 回る中心 (重心) の x, z。
+## 旋回中は船首と船尾で水に対する速さの向きが違う (船尾は外へ滑る) ので、山を引き伸ばす向きを源ごとに変える
+func set_hull_sources(a: PackedVector4Array, b: PackedVector4Array, n: int, flow: Vector2, spin := 0.0, center := Vector2.ZERO) -> void:
 	if _near_material == null:
 		return
+	_near_material.set_shader_parameter("u_spin", spin)
+	_near_material.set_shader_parameter("u_spin_center", center)
 	_near_material.set_shader_parameter("u_src_a", a)
 	_near_material.set_shader_parameter("u_src_b", b)
 	_near_material.set_shader_parameter("u_src_n", n)
@@ -233,6 +239,7 @@ func track_wake(ship: Node3D, beam: float, length: float) -> void:
 	_wake_ship = ship
 	_wake_size = Vector2(beam, length)
 	_trail.clear()
+	_trail_band.clear()
 
 
 ## 太陽の向きと、海面に届く太陽光の色 (強さ込み)
@@ -364,28 +371,52 @@ func _physics_process(delta: float) -> void:
 func _update_trail() -> void:
 	var p := _wake_ship.global_position
 	var spd := 0.0
+	var vel := Vector2.ZERO
 	if _wake_ship is RigidBody3D:
 		var v: Vector3 = (_wake_ship as RigidBody3D).linear_velocity
-		spd = Vector2(v.x, v.z).length()
+		vel = Vector2(v.x, v.z)
+		spd = vel.length()
 	var cap: int = [16, 32, 48][quality]
-	var head := Vector4(p.x, p.z, time, spd)
+	# 船体が水を掃く幅: 旋回中の船は横滑り (斜航) するので、船首は円の内側、船尾は外側を通り、
+	# その間の水を船体が横に押しのけて進む。進む向きに直角な線へ船首・船尾を映した範囲に
+	# 船の幅を足したものが航跡の幅になる (直進なら船の幅)。帯の中心を航跡の点にし、
+	# 船尾 (プロペラの乱れ) がどちら寄りかも残す
+	var fwd3 := -_wake_ship.global_transform.basis.z
+	var fwd := Vector2(fwd3.x, fwd3.z)
+	fwd = fwd.normalized() if fwd.length_squared() > 1e-6 else Vector2(0, -1)
+	var vd := vel / spd if spd > 0.3 else fwd
+	var side := Vector2(-vd.y, vd.x)   # 進む向きの右
+	var half_l := 0.5 * _wake_size.y
+	var ob := fwd.dot(side) * half_l    # 船首の横位置
+	var os := -ob                       # 船尾の横位置
+	var beam_w := 0.5 * _wake_size.x * absf(fwd.dot(vd))
+	var lo := minf(ob, os) - beam_w
+	var hi := maxf(ob, os) + beam_w
+	var mid := 0.5 * (lo + hi)
+	var band := Vector2(maxf(0.5 * (hi - lo), 0.5 * _wake_size.x), os - mid)
+	var c := Vector2(p.x, p.z) + side * mid
+	var head := Vector4(c.x, c.y, time, spd)
 	# 点の間隔は、点の数 (cap) で泡が消えきるまでの長さ (WAKE_LIFE 秒分) をおおえるように広げる。
 	# 数が足りずに古い点を捨てると、まだ見えている泡の端が一区間ずつ消えてカクカクするため
 	var spacing := maxf(maxf(1.5, _wake_size.y * 0.3), spd * WAKE_LIFE / float(cap - 2))
 	var interval := WAKE_LIFE / float(cap - 2)
-	if _trail.size() < 2:
+	if _trail.size() < 2 or _trail_band.size() != _trail.size():
 		_trail = [head, head]
+		_trail_band = [band, band]
 		_last_trail_time = time
 		return
 	# 先頭はいつも今の位置。一つ前の点から十分離れたか、時間が経ったら新しい点を残す
 	var prev := _trail[1]
-	if Vector2(p.x - prev.x, p.z - prev.y).length() > spacing or time - _last_trail_time > interval:
+	if Vector2(c.x - prev.x, c.y - prev.y).length() > spacing or time - _last_trail_time > interval:
 		_trail.insert(1, head)
+		_trail_band.insert(1, band)
 		_last_trail_time = time
 	# 古い点は、泡が消えきってから (WAKE_LIFE 秒を過ぎてから) 捨てる
 	while _trail.size() > 2 and (time - _trail[_trail.size() - 2].z > WAKE_LIFE or _trail.size() > cap):
 		_trail.pop_back()
+		_trail_band.pop_back()
 	_trail[0] = head
+	_trail_band[0] = band
 
 
 func _process(_delta: float) -> void:
@@ -416,17 +447,22 @@ func _push_trail() -> void:
 	var n := _trail.size()
 	var arr := PackedVector4Array()
 	arr.resize([16, 32, 48][quality])
+	var arr_b := PackedVector2Array()
+	arr_b.resize(arr.size())
 	var lo := Vector2(1e9, 1e9)
 	var hi := Vector2(-1e9, -1e9)
 	for i in mini(n, arr.size()):
 		var t := _trail[i]
 		arr[i] = t
+		var bd := _trail_band[i] if i < _trail_band.size() else Vector2(0.5 * _wake_size.x, 0.0)
+		arr_b[i] = bd
 		# 泡が見えなくなるまでの広がり (船首波の泡の線は 19.47° で広がる) を見込んだ範囲
 		var age := time - t.z
-		var r := _wake_size.x + (t.w * minf(age, 40.0) + _wake_size.y) * 0.4 + 4.0
+		var r := bd.x + 0.5 * _wake_size.x + (t.w * minf(age, 40.0) + _wake_size.y) * 0.4 + 4.0
 		lo = Vector2(minf(lo.x, t.x - r), minf(lo.y, t.y - r))
 		hi = Vector2(maxf(hi.x, t.x + r), maxf(hi.y, t.y + r))
 	_param("u_trail", arr)
+	_param("u_trail_band", arr_b)
 	_param("u_trail_n", mini(n, arr.size()))
 	_param("u_wake_life", WAKE_LIFE)
 	_param("u_wake_box", Vector4(lo.x, lo.y, hi.x, hi.y))
