@@ -279,7 +279,9 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	// 船尾の乱流の跡: 船体が掃いた幅 (直進なら船の幅) から、ゆっくり (距離の平方根で) 広がる。泡は数十秒残る。
 	// 旋回中の太い帯のうち、プロペラと舵の乱れが通った船尾側がいちばん濃く、船首側 (船体が横に
 	// 押しのけた水) は少し薄い
-	float spread = 0.25 * beam * sqrt(max(behind, 0.0) / beam);
+	// 乱流の航跡の幅は船の後ろの距離の 1/4〜1/5 乗くらいで広がる (遠方では x^(1/5): 船の航跡の
+	// 観測・理論。平方根で広げると数 L 後ろで実物より 1.5 倍ほど太かった)
+	float spread = 0.5 * beam * (pow(max(behind / beam, 1.0), 0.25) - 1.0);
 	float wt = band.x + spread;
 	float near_stern = 1.0 - smoothstep(0.5 * beam + spread, beam + 2.0 * spread, abs(lat - band.y));
 	float turb = (1.0 - smoothstep(wt - 0.45 * (0.5 * beam + spread), wt, best)) * exp(-age / 40.0) * moving

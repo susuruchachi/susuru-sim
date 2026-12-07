@@ -337,7 +337,7 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 		return
 	# かたまりの大きさ: 船首波の高さに比例 (船の長さ 25 m ごとに 1 倍まで。小さな船は今までどおり)
 	var sc := clampf(minf(eta / 0.35, ship.hull_length / 25.0), 1.0, 8.0)
-	var rate: float = 35.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / sc
+	var rate: float = 35.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / minf(sc, 3.0)
 	rate = minf(rate, [60.0, 150.0, 300.0][ocean.quality] / float(_bins) * 6.0)
 	_emit_acc[k] += rate * dt
 	var floor_y := minf(p0.y, p1.y) - 0.2 * sc
@@ -350,12 +350,14 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 		var p := p0.lerp(p1, randf())
 		# 船体に沿って上へめくれ上がり、外へ飛ぶ
 		var vel := v_hull * 0.85 + out * up * randf_range(0.3, 1.0) + Vector3.UP * up * randf_range(0.6, 1.5)
-		spray.emit(p + out * 0.45 * sc + Vector3.UP * 0.15 * sc, vel, randf_range(0.2, 0.5) * clampf(vn / 3.0, 0.7, 2.5) * sc,
+		# 1 つのかたまりの大きさは大きな船でも数 m まで (それより大きな飛沫は、かたまりの数で表す)
+		var bs := minf(sc, 3.0)
+		spray.emit(p + out * 0.45 * sc + Vector3.UP * 0.15 * sc, vel, randf_range(0.2, 0.5) * clampf(vn / 3.0, 0.7, 2.0) * bs,
 			randf_range(0.7, 1.5) * sqrt(sc), floor_y)
 		# 強く押すときは、細かい霧になった大きな飛沫も
 		if up > 2.5 and randf() < 0.45:
 			p = p0.lerp(p1, randf())
-			spray.emit(p + out * 0.6 * sc + Vector3.UP * 0.3 * sc, vel * 0.7, randf_range(0.8, 1.5) * sc, randf_range(0.8, 1.4) * sqrt(sc), floor_y)
+			spray.emit(p + out * 0.6 * sc + Vector3.UP * 0.3 * sc, vel * 0.7, randf_range(0.6, 1.1) * bs, randf_range(0.8, 1.4) * sqrt(sc), floor_y)
 
 
 func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: float) -> void:
