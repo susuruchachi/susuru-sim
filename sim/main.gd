@@ -196,6 +196,7 @@ func _next_time() -> void:
 
 
 func _process(delta: float) -> void:
+	_perf_log(delta)
 	if not _auto_quality:
 		return
 	# 読み込み直後のもたつきは数えない。5 秒の平均が 1 秒 28 コマ未満なら 1 段下げる
@@ -226,3 +227,43 @@ func _next_quality() -> void:
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	hud.set_quality_name(GraphicsQuality.NAMES[quality])
+
+
+# 重さの記録: Web は URL に ?perf、PC は -- --perf で、3 秒ごとにコンソールへ出す
+var _perf_on := -1
+var _perf_t := 0.0
+var _perf_n := 0
+var _perf_proc := 0.0
+var _perf_phys := 0.0
+var _perf_rcpu := 0.0
+var _perf_gpu := 0.0
+
+
+func _perf_log(delta: float) -> void:
+	if _perf_on < 0:
+		_perf_on = 1 if "--perf" in OS.get_cmdline_user_args() else 0
+		if OS.has_feature("web"):
+			var q = JavaScriptBridge.eval("location.search", true)
+			if q is String and "perf" in q:
+				_perf_on = 1
+	if _perf_on == 0:
+		return
+	var vp := get_viewport().get_viewport_rid()
+	_perf_t += delta
+	_perf_n += 1
+	_perf_proc += Performance.get_monitor(Performance.TIME_PROCESS)
+	_perf_phys += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+	_perf_rcpu += RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
+	_perf_gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp)
+	if _perf_t < 3.0:
+		return
+	var n := float(_perf_n)
+	print("PERF fps %.1f  process %.2f ms  physics %.2f ms  render_cpu %.2f ms  gpu %.2f ms  q %d  3D %s" % [
+		n / _perf_t, _perf_proc / n * 1000.0, _perf_phys / n * 1000.0, _perf_rcpu / n, _perf_gpu / n,
+		quality, GraphicsQuality.render_size(get_viewport())])
+	_perf_t = 0.0
+	_perf_n = 0
+	_perf_proc = 0.0
+	_perf_phys = 0.0
+	_perf_rcpu = 0.0
+	_perf_gpu = 0.0

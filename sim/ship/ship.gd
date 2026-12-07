@@ -38,6 +38,11 @@ var rudder := 0.0     # -1 〜 1 (正 = 右へ曲がる)
 ## 舵取機の速さ [度/秒]
 @export var steering_gear_deg_s := 20.0
 var hydro := HullHydrodynamics.new()
+## 三角形ごとの水の力 (一番重い計算) を何ステップに 1 回計算するか。間のステップは前の力を使う。
+## ブラウザ版は計算が PC の約 3 倍遅いので 2 (= 1 秒 30 回。30 回でも全テストが合格)。
+static var hydro_every := 1
+var _hydro_phase := 0
+var _hydro_fresh := false
 ## 水平面の操縦運動 (MMG)。_ready で船体の寸法から係数を推定する。
 var maneuver: ShipManeuvering
 var hull_tris: PackedVector3Array
@@ -307,7 +312,10 @@ func _apply_water_forces() -> void:
 	_r = r
 
 	# 1) 三角形ごとの力 (横流れと回頭の分は除く)
-	hydro.compute(self, ocean, lv - up * lv.dot(up), w.dot(up))
+	_hydro_phase = (_hydro_phase + 1) % maxi(hydro_every, 1)
+	if _hydro_phase == 0 or not _hydro_fresh:
+		hydro.compute(self, ocean, lv - up * lv.dot(up), w.dot(up))
+		_hydro_fresh = true
 	var fp := hydro.last_force
 	var tp := hydro.last_torque
 
