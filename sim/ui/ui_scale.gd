@@ -31,7 +31,9 @@ static func density() -> float:
 			return clampf(a.substr(13).to_float(), 0.75, 4.0)
 	var d := 1.0
 	match OS.get_name():
-		"iOS", "macOS", "Web":
+		"Web":
+			d = _web_density()
+		"iOS", "macOS":
 			d = DisplayServer.screen_get_scale()
 		"Android":
 			d = DisplayServer.screen_get_dpi() / 160.0
@@ -52,7 +54,7 @@ static func kind(win_px: Vector2, dens: float) -> Kind:
 		short_dp = maxf(short_dp, minf(scr.x, scr.y) / dens)
 	if short_dp < 480.0:
 		return Kind.PHONE
-	if DisplayServer.is_touchscreen_available() and OS.get_name() in ["Android", "iOS", "Web"]:
+	if _has_touch() and OS.get_name() in ["Android", "iOS", "Web"]:
 		return Kind.TABLET
 	return Kind.DESKTOP
 
@@ -73,3 +75,22 @@ static func current(win: Window) -> Dictionary:
 	var px := Vector2(win.size)
 	var d := density()
 	return compute(px, d, kind(px, d))
+
+
+## ブラウザ: 描いている画素数 ÷ CSS px。devicePixelRatio だけだと、ページの拡大・
+## hidpi なしの描画・iPad の「デスクトップ用サイト」で合わないことがあるので実際の大きさで測る
+static func _web_density() -> float:
+	var css_w := float(str(JavaScriptBridge.eval("window.innerWidth||0", true)).to_float())
+	var px_w := float(DisplayServer.window_get_size().x)
+	if css_w > 10.0 and px_w > 10.0:
+		return px_w / css_w
+	return DisplayServer.screen_get_scale()
+
+
+## iPad の Safari は Mac のふりをするので、ブラウザでは指で触れる点の数も見る
+static func _has_touch() -> bool:
+	if DisplayServer.is_touchscreen_available():
+		return true
+	if OS.get_name() == "Web":
+		return float(str(JavaScriptBridge.eval("navigator.maxTouchPoints||0", true)).to_float()) > 0.0
+	return false
