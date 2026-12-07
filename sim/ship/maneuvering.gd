@@ -81,6 +81,13 @@ var f_alpha_given := -1.0  ## 揚力傾斜が実測で分かっている場合 (
 # ---- 大きな横流れ・低速用 ----
 var crossflow_cd := 0.8   ## 船体断面の横流れ抗力係数 (丸いビルジの船で 0.6〜1.0)
 
+# ---- 浅い水 (RestrictedWater) ----
+## 水深 [m] (INF = 深い)。set_water_depth で変える。
+var water_depth := INF
+var cb := 0.6           ## 方形係数 (浅水の補正に使う)
+var _deep := {}         ## 深い水での係数 (補正の元)
+var _factors := {}
+
 # ---- 直近の結果 (表示・テスト用) ----
 var last_thrust := 0.0     ## プロペラ推力 T [N] (推力減少前)
 var last_X_P := 0.0
@@ -168,8 +175,57 @@ func hull_forces(u: float, v: float, r: float) -> Vector3:
 	if w > 0.0:
 		f += w * _crossflow(u, v, r)
 	if resistance:
-		f.x -= signf(u) * resistance.total(u)
+		f.x -= signf(u) * resistance.total(_shallow_speed(u))
+	elif is_finite(water_depth) and U > 1.0e-6:
+		# 抵抗の表が無いとき: 同じ抵抗係数で速さを上げた分 (抵抗 ∝ 速さ²)
+		var k := 1.0 / (1.0 - RestrictedWater.lackenby_speed_loss(midship_area(), water_depth, absf(u)))
+		f.x -= 0.5 * RHO * L * d * R0 * u * absf(u) * (k * k - 1.0) * (1.0 - w)
 	return f
+
+
+## 中央横断面積 A_M [m²] (中央横断面係数 0.95 とみなす)
+func midship_area() -> float:
+	return 0.95 * B * d
+
+
+## 浅い水での抵抗は、深い水でこの速さのときの抵抗 (Lackenby の速力低下)
+func _shallow_speed(u: float) -> float:
+	if not is_finite(water_depth):
+		return u
+	return u / (1.0 - RestrictedWater.lackenby_speed_loss(midship_area(), water_depth, absf(u)))
+
+
+## 水深を変える。船体の微係数と付加質量を深い水の値から補正し直す (水深が 2% 以上変わったときだけ)。
+func set_water_depth(h: float) -> void:
+	if not is_finite(h) and not is_finite(water_depth):
+		return
+	if is_finite(h) and is_finite(water_depth) and absf(h - water_depth) < 0.02 * water_depth:
+		return
+	if _deep.is_empty():
+		for k in DEPTH_KEYS:
+			_deep[k] = get(k)
+	water_depth = h
+	var b1 := cb * B * pow(1.0 + B / L, 2.0)
+	var f := RestrictedWater.shallow_factors(h / d if is_finite(h) else INF, b1 / d, B / d, L / d, cb)
+	_factors = f
+	for k in DEPTH_KEYS:
+		set(k, _deep[k] * f[DEPTH_KEYS[k]])
+
+
+## 浅水の補正: 係数の名前 → どの倍率を掛けるか
+const DEPTH_KEYS := {
+	"Y_v": "gv", "Y_r": "gv", "N_v": "gv", "N_r": "gnr",
+	"Y_vvv": "gv", "Y_vvr": "gv", "Y_vrr": "gv", "Y_rrr": "gnr",
+	"N_vvv": "gv", "N_vvr": "gv", "N_vrr": "gnr", "N_rrr": "gnr",
+	"X_vv": "gv", "X_vr": "gv", "X_rr": "gnr",
+	"mx_nd": "m11", "my_nd": "m22", "jz_nd": "m66",
+	"crossflow_cd": "gv",
+}
+
+
+## 今の浅水の補正の倍率 (表示・テスト用)。深い水なら空
+func shallow_factor(key: String) -> float:
+	return _factors.get(key, 1.0)
 
 
 ## 横流れ抵抗 (船体を細片に分けて積分) + Munk モーメント。低速・大横流れ・後進用。
@@ -331,6 +387,7 @@ static func estimate_small_vessel(p_L: float, p_B: float, p_d: float, cb: float,
 	s.B = p_B
 	s.d = p_d
 	s.mass = p_mass
+	s.cb = cb
 	var m_nd := p_mass / (0.5 * RHO * p_L * p_L * p_d)
 	var lb := clampf(p_L / p_B, 2.6, 5.2)
 	var db := clampf(p_d / p_B, 0.37, 0.46)
@@ -410,6 +467,7 @@ static func kvlcc2_model() -> ShipManeuvering:
 	s.B = 1.27
 	s.d = 0.46
 	s.mass = 3.27 * RHO
+	s.cb = 0.810
 	s.x_G = 0.25
 	s.I_zG = s.mass * pow(0.25 * s.L, 2.0)
 	s.mx_nd = 0.022

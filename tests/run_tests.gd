@@ -21,6 +21,8 @@ func make_world(sea: int) -> Array:
 	root.add_child(world)
 	var ocean := Ocean.new()
 	ocean.set_sea_state(sea)
+	# 風の試験以外は無風 (凪でも弱い風が吹いている)
+	ocean.wind_override = 0.0
 	world.add_child(ocean)
 	var ship := Ship.new()
 	ship.ocean = ocean
@@ -321,10 +323,207 @@ func _run() -> void:
 		"力 %.3f%% モーメント %.4f%% / 時間 %.2f ms (素直 %.2f ms)" % [worst_f * 100.0, worst_t * 100.0, t_fast / 20000.0, t_ref / 20000.0])
 
 	test_ios_pick_model_file()
+	await test_restricted_water()
+	await test_wind()
 	await test_model_import()
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+# ======================================================================
+# 浅い水・岸壁
+# ======================================================================
+
+## まっすぐ全速で走らせて、釣り合った速さと平均の高さを返す
+func _straight_run(depth_ratio: float, throttle := 1.0) -> Dictionary:
+	var hz := Engine.physics_ticks_per_second
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	var ww := Waterway.new()
+	w[0].add_child(ww)
+	ship.waterway = ww
+	await steps(2)
+	var draft := ship.hull_depth + ship.design_waterline
+	ww.set_depth(depth_ratio * draft if is_finite(depth_ratio) else INF)
+	while not ship.maneuver.resistance.is_ready:
+		await physics_frame
+	ship.throttle_cmd = throttle
+	ship.throttle = throttle
+	await steps(hz * 50)
+	var y := 0.0
+	var sp := 0.0
+	for i in hz * 4:
+		await physics_frame
+		y += ship.global_position.y
+		sp += ship.linear_velocity.length()
+	var out := {"y": y / (hz * 4), "u": sp / (hz * 4), "squat": ship._squat, "ship": ship, "world": w}
+	return out
+
+
+func test_restricted_water() -> void:
+	var hz := Engine.physics_ticks_per_second
+	# a) 浅水の補正の倍率: 深い水では 1、h/T 1.2 で横流れの抵抗が 2〜4 倍 (Clarke・Ankudinov の値の範囲)
+	var f12 := RestrictedWater.shallow_factors(1.2, 3.1, 2.8, 15.4, 0.81)
+	var f6 := RestrictedWater.shallow_factors(6.0, 3.1, 2.8, 15.4, 0.81)
+	var f3 := RestrictedWater.shallow_factors(3.0, 3.1, 2.8, 15.4, 0.81)
+	check("浅水の補正: 深い水 (h/T 6) では 1", is_equal_approx(f6.gv, 1.0) and is_equal_approx(f6.gnr, 1.0))
+	check("浅水の補正: h/T 1.2 で Y'v が 2〜4 倍", f12.gv > 2.0 and f12.gv < 4.0, "%.2f 倍 (h/T 3 で %.2f 倍)" % [f12.gv, f3.gv])
+	check("浅水の補正: 浅いほど大きい", f12.gv > f3.gv and f3.gv >= 1.0 and f12.gnr > f3.gnr)
+
+	# b) KVLCC2 の 35° 旋回: 浅い水 (h/T 1.2) では旋回径が大きくなる。
+	# SIMMAN 2014 の KVLCC2 浅水の自由航走試験 (7 ノット相当) では深い水の 1.5〜2 倍ほど。
+	var kv := ShipManeuvering.kvlcc2_model()
+	var u_app := 0.53  # 実船 7 kn
+	var n_sp := _self_prop(kv, u_app)
+	var deep := mmg_turn(kv, u_app, n_sp, 2.32 * sqrt(45.7), 35.0)
+	kv.set_water_depth(1.2 * kv.d)
+	var n_sh := _self_prop(kv, u_app)
+	var shal := mmg_turn(kv, u_app, n_sh, 2.32 * sqrt(45.7), 35.0)
+	var ratio: float = shal.tactical / deep.tactical
+	check("浅い水 (h/T 1.2) では旋回径が大きい (深い水の 1.3〜3 倍)", ratio > 1.3 and ratio < 3.0,
+		"深い %.2f L → 浅い %.2f L (%.2f 倍)" % [deep.tactical / kv.L, shal.tactical / kv.L, ratio])
+	kv.set_water_depth(INF)
+	check("深い水へ戻すと係数が元に戻る", is_equal_approx(kv.Y_v, -0.315) and is_equal_approx(kv.N_r, -0.049))
+
+	# c) 浅い水では同じ機関出力で遅くなり (抵抗が増える)、船体が沈み込む (スクワット)
+	# 半速・h/T 2 (水深の限界速度より十分遅い所。Lackenby の式の範囲)
+	var hd := await _straight_run(INF, 0.5)
+	var hs := await _straight_run(2.0, 0.5)
+	check("浅い水 (h/T 2) では同じ出力で遅くなる (深い水の 80〜98%)", hs.u / hd.u > 0.8 and hs.u / hd.u < 0.98,
+		"%.2f → %.2f m/s (%.0f%%)" % [hd.u, hs.u, 100.0 * hs.u / hd.u])
+	hd.world[0].queue_free()
+	hs.world[0].queue_free()
+	await steps(2)
+	var rd := await _straight_run(INF)
+	var rs := await _straight_run(1.5)
+	var ship: Ship = rs.ship
+	var drop: float = rd.y - rs.y
+	print("  全速 h/T 1.5: %.2f → %.2f m/s (水深の限界速度 √(gh) = %.2f m/s を超える速さ)" % [rd.u, rs.u, sqrt(9.81 * 1.5 * 1.2)])
+	check("浅い水で速く走ると沈み込む (ICORELS の値の ±50%)", rs.squat > 0.01 and absf(drop - rs.squat) < 0.5 * rs.squat,
+		"沈下 %.3f m / 式 %.3f m" % [drop, rs.squat])
+	rd.world[0].queue_free()
+	rs.world[0].queue_free()
+	await steps(2)
+
+	# d) 岸壁: 右舷側に岸壁があると船尾が吸い寄せられ、船首は岸壁から離れる (左へ回る)
+	var bf := RestrictedWater.bank_force(1.0, 4.0, 4.0, 12.0, 4.0, 1.2, INF, 1.0)
+	check("岸壁 (右舷) の力: 右舷へ吸い寄せ、船首は左へ", bf.x > 0.0 and bf.y < 0.0, "Y %.1f kN, N %.1f kN·m" % [bf.x / 1000.0, bf.y / 1000.0])
+	var bf_sh := RestrictedWater.bank_force(1.0, 4.0, 4.0, 12.0, 4.0, 1.2, 1.2 * 1.2, 1.0)
+	check("岸壁の力は浅いほど強い", bf_sh.x > 2.0 * bf.x, "%.1f → %.1f kN" % [bf.x / 1000.0, bf_sh.x / 1000.0])
+	var w := make_world(0)
+	ship = w[2]
+	var ww := Waterway.new()
+	w[0].add_child(ww)
+	ship.waterway = ww
+	await steps(2)
+	ww.set_depth(1.5 * (ship.hull_depth + ship.design_waterline))
+	ship.throttle_cmd = 1.0
+	ship.throttle = 1.0
+	await steps(hz * 20)
+	var h0: float = ship.info().heading_deg
+	ww.place_wall_beside(ship, ship.hull_beam, ship.hull_length, 1.0, ship.hull_beam)
+	var max_bank := 0.0
+	for i in hz * 6:
+		await physics_frame
+		max_bank = maxf(max_bank, ship.info().bank_kN)
+	var dh := wrapf(ship.info().heading_deg - h0, -180.0, 180.0)
+	# 舵の力と比べる (舵いっぱい・同じ速さの直圧力)
+	var rud := ship.maneuver.rudder_forces(ship._u, 0.0, 0.0, deg_to_rad(ship.max_rudder_deg), ship._rps)
+	check("岸壁に沿って走ると船首が岸壁から離れる (左へ回る)", dh < -1.0, "6 秒で %+.1f°" % dh)
+	check("岸壁の吸い寄せの強さが舵いっぱいの力の 10〜80%", max_bank * 1000.0 > 0.1 * absf(rud.y) and max_bank * 1000.0 < 0.8 * absf(rud.y),
+		"%.1f kN / 舵 %.1f kN" % [max_bank, absf(rud.y) / 1000.0])
+	w[0].queue_free()
+	await steps(2)
+
+	# e) 浅すぎると水底に当たって止まる (座礁)
+	w = make_world(0)
+	ship = w[2]
+	ww = Waterway.new()
+	w[0].add_child(ww)
+	ship.waterway = ww
+	await steps(2)
+	ww.set_depth(0.7 * (ship.hull_depth + ship.design_waterline))
+	await steps(hz * 6)
+	# 船体の原点から竜骨まで hull_depth
+	var keel_y := ship.global_position.y - ship.hull_depth
+	check("喫水より浅いと水底に乗って沈まない (竜骨が水底の上)", absf(keel_y + ww.depth) < 0.1 and absf(ship.linear_velocity.y) < 0.05,
+		"竜骨 %.2f m / 水底 %.2f m" % [keel_y, -ww.depth])
+	w[0].queue_free()
+	await steps(2)
+
+
+## その速さで直進の釣り合うプロペラ回転 (自航点)
+func _self_prop(m: ShipManeuvering, u: float) -> float:
+	var lo := 0.5
+	var hi := 60.0
+	for i in 50:
+		var mid := 0.5 * (lo + hi)
+		if m.forces(u, 0.0, 0.0, 0.0, mid).x > 0.0:
+			hi = mid
+		else:
+			lo = mid
+	return lo
+
+
+# ======================================================================
+# 風
+# ======================================================================
+
+func test_wind() -> void:
+	var hz := Engine.physics_ticks_per_second
+	# a) 面積: 水面より上が 長さ 10 × 高さ 2 × 幅 4 の箱 → 横 20 m², 正面 8 m², 中心の高さ 1 m
+	var box := Ship._box_tris(Vector3(4.0, 3.0, 10.0), Vector3(0.0, 0.5, 2.0))
+	var wl := WindLoad.from_triangles(box, 0.0, 0.0)
+	check("風の面積: 横から見た面積", absf(wl.area_lateral - 20.0) < 1.0, "%.1f m² (正しくは 20)" % wl.area_lateral)
+	check("風の面積: 正面から見た面積", absf(wl.area_front - 8.0) < 0.5, "%.1f m² (正しくは 8)" % wl.area_front)
+	check("風の面積: 影の中心 (高さ 1 m、船体中央より 2 m 後ろ)", absf(wl.s_H - 1.0) < 0.1 and absf(wl.s_L + 2.0) < 0.2,
+		"高さ %.2f m, 前後 %+.2f m" % [wl.s_H, wl.s_L])
+	# b) 向き: 向かい風は後ろへ、右舷からの風は左舷へ押す。後ろの船室が押されると船首は風上へ
+	var head := wl.forces(10.0, 0.0)
+	var beam := wl.forces(0.0, 10.0)   # 風が右舷から (船から見て空気が左へ流れる → v_rw = v - v_w > 0)
+	check("向かい風は船を後ろへ押す", head.x < 0.0 and absf(head.y) < 1.0e-6 * absf(head.x) + 1.0e-6)
+	check("右舷からの風は左舷へ押し、船首を風上 (右) へ向ける (船室が後ろ)", beam.y < 0.0 and beam.z > 0.0,
+		"Y %.0f N, N %.0f N·m" % [beam.y, beam.z])
+
+	# c) 止まった船は真横からの風で風下へ流される。速さは風速の 2〜8% ほど (小型船の目安)
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	var ocean: Ocean = w[1]
+	await steps(hz * 3)
+	ocean.wind_override = 15.0
+	# 船首は北 (-Z)。風は東から西へ (= 東の風): Ocean の角度で 180° (-X へ)
+	ocean.wind_dir_deg = 180.0
+	var p0 := ship.global_position
+	var h0: float = ship.info().heading_deg
+	await steps(hz * 60)
+	var drift_v := ship.linear_velocity.x
+	var ratio := -drift_v / 15.0
+	check("横風で風下 (西) へ流される (風速の 2〜8%)", ratio > 0.02 and ratio < 0.08,
+		"%.2f m/s (風速の %.1f%%)" % [-drift_v, ratio * 100.0])
+	var heel: float = ship.info().roll_deg
+	check("横風で風下へ傾く", heel > 0.05, "%.2f°" % heel)
+	print("  風見: 60 秒で方位 %+.1f° (風上 = 東 = +)" % wrapf(ship.info().heading_deg - h0, -180, 180))
+	w[0].queue_free()
+	await steps(2)
+
+	# d) 軽さ: 風・浅水・岸壁の計算を足しても 1 ステップの増えは 0.1 ms 未満
+	w = make_world(0)
+	ship = w[2]
+	var ww := Waterway.new()
+	w[0].add_child(ww)
+	ship.waterway = ww
+	await steps(2)
+	ww.set_depth(2.0)
+	ww.place_wall_beside(ship, ship.hull_beam, ship.hull_length, 1.0, 4.0)
+	var xf := ship.global_transform
+	var t0 := Time.get_ticks_usec()
+	for i in 2000:
+		ship._environment_forces(xf, xf.origin, 3.0, 0.2, ship.maneuver)
+	var us := float(Time.get_ticks_usec() - t0) / 2000.0
+	check("風・浅水・岸壁の計算が軽い (1 ステップ 100 μs 未満)", us < 100.0, "%.1f μs" % us)
+	w[0].queue_free()
+	await steps(2)
 
 
 # ======================================================================

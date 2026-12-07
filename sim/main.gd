@@ -11,6 +11,8 @@ var model_panel: ModelPanel
 var sky: SkyTime
 var quality := 1
 var water_fx: HullWaterFx
+var waterway: Waterway
+var env_panel: EnvPanel
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -33,9 +35,14 @@ func _ready() -> void:
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	get_viewport().size_changed.connect(func(): GraphicsQuality.apply_resolution(quality, get_viewport()))
 
+	waterway = Waterway.new()
+	waterway.name = "Waterway"
+	add_child(waterway)
+
 	ship = Ship.new()
 	ship.name = "Ship"
 	ship.ocean = ocean
+	ship.waterway = waterway
 	ship.position = Vector3(0, 0.5, 0)
 	add_child(ship)
 	ocean.track_wake(ship, ship.hull_beam, ship.hull_length)
@@ -66,6 +73,7 @@ func _ready() -> void:
 	_auto_quality = not GraphicsQuality.has_saved() and not OS.has_feature("editor")
 
 	_make_model_panel()
+	_make_env_panel()
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	_apply_debug_args()
 	for arg in OS.get_cmdline_user_args():
@@ -101,11 +109,29 @@ func _make_model_panel() -> void:
 	model_panel.size = Vector2(340, 0)
 	hud.add_child(model_panel)
 	var b := hud.add_top_button("船のモデル", Color(0.55, 0.85, 1.0))
-	b.pressed.connect(func(): model_panel.visible = not model_panel.visible)
+	b.pressed.connect(func():
+		model_panel.visible = not model_panel.visible
+		if model_panel.visible and env_panel:
+			env_panel.visible = false)
 	model_panel.ship_requested.connect(replace_ship)
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
 	get_viewport().size_changed.connect(_fit_model_panel)
 	_fit_model_panel()
+
+
+func _make_env_panel() -> void:
+	env_panel = EnvPanel.new()
+	env_panel.ocean = ocean
+	env_panel.waterway = waterway
+	env_panel.get_ship = func(): return ship
+	env_panel.visible = false
+	env_panel.position = Vector2(10, 62)
+	hud.add_child(env_panel)
+	var b := hud.add_top_button("風・水深", Color(0.6, 0.95, 0.75))
+	b.pressed.connect(func():
+		env_panel.visible = not env_panel.visible
+		if env_panel.visible:
+			model_panel.visible = false)
 
 
 func _fit_model_panel() -> void:
@@ -121,6 +147,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.name = "Ship"
 	s.ocean = ocean
 	s.spec = spec
+	s.waterway = waterway
 	if spec and model:
 		if model.get_parent():
 			model.get_parent().remove_child(model)
@@ -146,6 +173,8 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	cam.target = s
 	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
 	hud.set_ship(s)
+	# 水深は喫水の何倍かで決めているので、新しい船の喫水に合わせ直す
+	env_panel.apply_depth()
 	if model_panel and model_panel._debug.button_pressed:
 		s.show_hull_debug(true)
 
@@ -158,6 +187,7 @@ static func is_mobile() -> bool:
 func _set_sea_state(level: int) -> void:
 	ocean.set_sea_state(level)
 	hud.set_sea_level(level)
+	env_panel.refresh()
 
 
 func _next_time() -> void:

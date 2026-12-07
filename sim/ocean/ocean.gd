@@ -24,6 +24,12 @@ var waves: Array[Vector4] = []
 var time := 0.0
 ## 海況から決まる風速 [m/s] (海面上 19.5 m、十分発達した海)
 var wind_speed := 0.0
+## 風の吹いて行く向き [度] (波の進む向きと同じ角度の取り方: 0 = +X へ、90 = +Z へ)。
+## 波もこの向きを中心に進む。set_wind_dir で変える。
+var wind_dir_deg := 0.0
+## 風速を海況と別に決める [m/s, 海面上 10 m] (負 = 海況なりの風)
+var wind_override := -1.0
+var sea_level := 2
 ## 白波の面積の割合 (Monahan & O'Muircheartaigh 1980)
 var whitecap_fraction := 0.0
 ## 画質 (0: 低, 1: 中, 2: 高)
@@ -248,6 +254,7 @@ func set_lighting(sun_dir: Vector3, sun_color: Color) -> void:
 const SEA_HS: Array[float] = [0.0, 0.3, 0.9, 1.8, 3.0]
 
 func set_sea_state(level: int) -> void:
+	sea_level = level
 	waves = []
 	var hs: float = SEA_HS[clampi(level, 0, SEA_HS.size() - 1)]
 	# 十分発達した海の風速: Hs = 0.21·U²/g (Pierson & Moskowitz 1964)。凪でも弱い風 1.5 m/s
@@ -265,10 +272,34 @@ func set_sea_state(level: int) -> void:
 			sum_sq += x * x
 		var scale := (hs / 4.0) * sqrt(2.0 / sum_sq)
 		for i in MAX_WAVES:
-			waves.append(Vector4(dirs[i], peak_len * len_f[i], weight[i] * scale, float(i) * 1.7))
+			waves.append(Vector4(dirs[i] + wind_dir_deg, peak_len * len_f[i], weight[i] * scale, float(i) * 1.7))
 	_rebuild_tables()
 	_foam_j = _calibrate_foam()
 	_push_params()
+
+
+## 風の向きを変える (波も同じ向きに作り直す)
+func set_wind_dir(deg: float) -> void:
+	wind_dir_deg = fposmod(deg, 360.0)
+	set_sea_state(sea_level)
+
+
+## 海面上 10 m の平均の風速 [m/s]。海況なりなら 19.5 m の風速を 1/7 乗則で 10 m へ直す。
+func wind_speed_10m() -> float:
+	if wind_override >= 0.0:
+		return wind_override
+	return wind_speed * pow(10.0 / 19.5, 1.0 / 7.0)
+
+
+## 今の風の速度 (水平, ワールド座標) [m/s]。息 (突風) として、周期 5〜50 秒の揺らぎを
+## 平均の ±15% ほど重ねる (海上の乱れの強さ 10% 前後)。
+func wind_velocity() -> Vector3:
+	var u := wind_speed_10m()
+	if u <= 0.0:
+		return Vector3.ZERO
+	var g := 1.0 + 0.08 * sin(0.13 * time) + 0.05 * sin(0.47 * time + 1.3) + 0.03 * sin(1.21 * time + 2.1)
+	var a := deg_to_rad(wind_dir_deg + 6.0 * sin(0.09 * time + 0.7))
+	return Vector3(cos(a), 0.0, sin(a)) * u * g
 
 
 func _rebuild_tables() -> void:
