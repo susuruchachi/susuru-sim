@@ -1,6 +1,8 @@
 class_name ModelPanel
 extends PanelContainer
-## 「船のモデル」画面: 3D モデルのファイルを選び、全長・向き・喫水・重さ・重心を決めて浮かべる。
+## 「乗り物の設定」ページ: 3D モデルのファイルを選び、全長・向き・喫水・重さ・重心を決めて浮かべる。
+## 決めたものは名前をつけて保存できる (VehicleLibrary)。タブ: モデル / 重さ・寸法 / 推進・舵 / 保存した乗り物。
+## いまは船だけ。飛行機などは種類を選んで同じページで設定する (種類ごとの設定は記録の kind ごとに持つ)。
 ## 形から計算した値 (排水量、方形係数、GM、横揺れの周期、機関の大きさ) をここに出す。
 ## PC はファイル選択の窓、Android は OS のファイル選択、iPad/iPhone はファイル App の選択画面、Web はブラウザのファイル選択。
 
@@ -30,6 +32,26 @@ var _pending: HullSpec
 var _weight_mode := ""
 var _file_name := ""
 var _js_callback: JavaScriptObject
+## 次の計算で使う設定。計算中に押されたボタンもここに積み、終わったらもう一度計算する
+## (計算中の analyzer を直接書き換えると、前後反転などが取りこぼされていた)
+var _want := {}
+var _rerun := false
+## いま設定している乗り物の記録 (VehicleLibrary の形)。rev > 0 なら保存済みで、計算のたびに上書きする
+var _record := VehicleLibrary.new_record()
+## 保存した乗り物を開いたとき、モデルを読み込んだあとに使う設定
+var _cfg_pending := {}
+var _src_path := ""
+var _src_bytes := PackedByteArray()
+var _name: LineEdit
+var _kind: OptionButton
+var _parts: Label
+var _list: VBoxContainer
+var _save_status: Label
+var _autoload: CheckBox
+var sync: VehicleSync
+var _sync_status: Label
+var _sync_fields := {}
+const SETTINGS := "user://settings.cfg"
 
 
 func _ready() -> void:
@@ -40,20 +62,32 @@ func _ready() -> void:
 	sb.set_corner_radius_all(6)
 	sb.set_content_margin_all(10)
 	add_theme_stylebox_override("panel", sb)
-	var scroll := ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.custom_minimum_size = Vector2(320, 0)
-	add_child(scroll)
-	var vb := VBoxContainer.new()
-	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vb.add_theme_constant_override("separation", 6)
-	scroll.add_child(vb)
+	var tabs := TabContainer.new()
+	tabs.custom_minimum_size = Vector2(320, 0)
+	add_child(tabs)
+	var vb := _tab(tabs, "モデル")
 
 	var title := Label.new()
-	title.text = "船のモデル"
+	title.text = "乗り物の設定"
 	title.add_theme_color_override("font_color", ACCENT)
 	title.add_theme_font_size_override("font_size", 18)
 	vb.add_child(title)
+	var nrow := HBoxContainer.new()
+	vb.add_child(nrow)
+	_name = LineEdit.new()
+	_name.placeholder_text = "名前"
+	_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_name.custom_minimum_size = Vector2(0, 36)
+	_name.text_changed.connect(func(t): _record["name"] = t)
+	nrow.add_child(_name)
+	if OS.has_feature("web"):
+		_web_number_input(_name, "名前")
+	_kind = OptionButton.new()
+	_kind.focus_mode = Control.FOCUS_NONE
+	for k in VehicleLibrary.KINDS:
+		_kind.add_item(VehicleLibrary.KINDS[k])
+		_kind.set_item_disabled(_kind.item_count - 1, k != "ship")  # 船以外は準備中
+	nrow.add_child(_kind)
 
 	var row := HBoxContainer.new()
 	vb.add_child(row)
@@ -71,6 +105,12 @@ func _ready() -> void:
 		_result.text = ""
 		ship_requested.emit(null, null))
 	row.add_child(back)
+	var newb := _button("新しく作る")
+	newb.pressed.connect(func():
+		_record = VehicleLibrary.new_record()
+		_name.text = ""
+		_save_status.text = "新しい乗り物です。モデルを開いて設定し、保存してください。")
+	row.add_child(newb)
 
 	_status = Label.new()
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -81,6 +121,9 @@ func _ready() -> void:
 		"blend / 3ds / usd / abc / x3d などは Blender が入っていれば自動で変換します。")
 	vb.add_child(_status)
 
+	var rot := HBoxContainer.new()
+	vb.add_child(rot)
+	vb = _tab(tabs, "重さ・寸法")
 	var grid := GridContainer.new()
 	grid.columns = 2
 	vb.add_child(grid)
@@ -99,21 +142,14 @@ func _ready() -> void:
 	_speed.set_meta("user", false)
 	_speed.value_changed.connect(func(_v): _speed.set_meta("user", true))
 
-	var rot := HBoxContainer.new()
-	vb.add_child(rot)
 	for item in [["上下を回す", Basis(Vector3.RIGHT, PI * 0.5)], ["横に90°", Basis(Vector3.UP, PI * 0.5)],
 			["前後反転", Basis(Vector3.UP, PI)]]:
 		var b := _button(item[0])
 		var r: Basis = item[1]
 		b.pressed.connect(func():
 			if analyzer:
-				analyzer.extra_rotation = r * analyzer.extra_rotation
 				# 向きが変わると長さ・喫水の意味が変わるので自動に戻す
-				analyzer.length_overall = 0.0
-				analyzer.draft = 0.0
-				analyzer.mass_t = 0.0
-				analyzer.kg = 0.0
-				analyzer.max_speed_kn = 0.0
+				_want = _auto_want(r * _want.get("rot", Basis.IDENTITY))
 				_weight_mode = ""
 				_kg.set_meta("user", false)
 				_speed.set_meta("user", false)
@@ -136,7 +172,260 @@ func _ready() -> void:
 	_result.add_theme_font_size_override("font_size", 13)
 	_result.add_theme_color_override("font_color", Color(0.85, 0.93, 1.0))
 	vb.add_child(_result)
+
+	vb = _tab(tabs, "推進・舵")
+	_parts = _note(vb, "モデルを開くと、形から決めたスクリューと舵がここに出ます。\n"
+		+ "（数・位置・大きさをここで変えられるようにする予定です）")
+
+	vb = _tab(tabs, "保存")
+	var srow := HBoxContainer.new()
+	vb.add_child(srow)
+	var save := _button("保存")
+	save.pressed.connect(func(): _save(false))
+	srow.add_child(save)
+	var save_as := _button("別の名前で保存")
+	save_as.pressed.connect(func(): _save(true))
+	srow.add_child(save_as)
+	_save_status = _note(vb, "保存した乗り物は、開くたびに設定がそのまま戻ります。保存したあとの変更は自動で上書きします。")
+	_autoload = CheckBox.new()
+	_autoload.text = "起動したときに前回の乗り物を開く"
+	_autoload.focus_mode = Control.FOCUS_NONE
+	var cf := ConfigFile.new()
+	cf.load(SETTINGS)
+	_autoload.button_pressed = cf.get_value("vehicle", "autoload", false)
+	_autoload.toggled.connect(func(on): _set_setting("autoload", on))
+	vb.add_child(_autoload)
+	_list = VBoxContainer.new()
+	vb.add_child(_list)
+	_make_sync_ui(vb)
+	_refresh_list()
 	_set_inputs_enabled(false)
+
+
+func _tab(tabs: TabContainer, title: String) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.name = title
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(scroll)
+	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 6)
+	scroll.add_child(vb)
+	return vb
+
+
+func _note(vb: VBoxContainer, text: String) -> Label:
+	var l := Label.new()
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(290, 0)
+	l.add_theme_font_size_override("font_size", 13)
+	l.text = text
+	vb.add_child(l)
+	return l
+
+
+## デバイス間の同期 (Supabase)。ログインは 1 度だけ (覚えておく)。
+func _make_sync_ui(vb: VBoxContainer) -> void:
+	sync = VehicleSync.new()
+	add_child(sync)
+	var t := Label.new()
+	t.text = "デバイス間の同期"
+	t.add_theme_color_override("font_color", ACCENT)
+	vb.add_child(t)
+	_sync_status = _note(vb, "")
+	sync.status_changed.connect(func(x): if x != "": _sync_status.text = x)
+	sync.library_changed.connect(_refresh_list)
+	var c := sync.client
+	for item in [["url", "Supabase の URL", c.url, SupabaseClient.BUILTIN_URL == ""],
+			["key", "公開キー (anon / publishable)", c.key, SupabaseClient.BUILTIN_KEY == ""],
+			["email", "メール", c.email, true], ["password", "パスワード", "", true]]:
+		if not item[3]:
+			continue
+		var le := LineEdit.new()
+		le.placeholder_text = item[1]
+		le.text = item[2]
+		le.secret = item[0] == "password"
+		le.custom_minimum_size = Vector2(0, 36)
+		vb.add_child(le)
+		if OS.has_feature("web"):
+			_web_number_input(le, item[1])
+		_sync_fields[item[0]] = le
+	var row := HBoxContainer.new()
+	vb.add_child(row)
+	for b in [["ログイン", false], ["新規登録", true]]:
+		var btn := _button(b[0])
+		var up: bool = b[1]
+		btn.pressed.connect(func(): _login(up))
+		row.add_child(btn)
+	var now := _button("今すぐ同期")
+	now.pressed.connect(sync.sync)
+	row.add_child(now)
+	_update_sync_label()
+	sync.sync.call_deferred()
+
+
+func _update_sync_label() -> void:
+	var c := sync.client
+	if not c.configured():
+		_sync_status.text = "Supabase の URL と公開キーを入れ、メールとパスワードで登録すると、ほかのデバイスと保存した乗り物が同じになります。"
+	elif c.logged_in():
+		_sync_status.text = "%s でログイン中。保存すると自動で同期します。" % c.email
+	else:
+		_sync_status.text = "メールとパスワードでログイン (初めてなら新規登録) してください。"
+
+
+func _login(sign_up: bool) -> void:
+	var c := sync.client
+	if _sync_fields.has("url"):
+		c.url = _sync_fields["url"].text.strip_edges().trim_suffix("/")
+	if _sync_fields.has("key"):
+		c.key = _sync_fields["key"].text.strip_edges()
+	c.save_settings()
+	if not c.configured():
+		_update_sync_label()
+		return
+	_sync_status.text = "ログイン中…"
+	var err := await c.login(_sync_fields["email"].text.strip_edges(), _sync_fields["password"].text, sign_up)
+	_sync_fields["password"].text = ""
+	if err != "":
+		_sync_status.text = err
+		return
+	_update_sync_label()
+	sync.sync()
+
+
+static func _auto_want(rot := Basis.IDENTITY) -> Dictionary:
+	return {"rot": rot, "length": 0.0, "draft": 0.0, "mass_t": 0.0, "kg": 0.0, "speed_kn": 0.0}
+
+
+# ======================================================================
+# 保存した乗り物
+# ======================================================================
+
+static func _basis_to_array(b: Basis) -> Array:
+	return [b.x.x, b.x.y, b.x.z, b.y.x, b.y.y, b.y.z, b.z.x, b.z.y, b.z.z]
+
+
+static func _array_to_basis(a) -> Basis:
+	if not (a is Array) or a.size() != 9:
+		return Basis.IDENTITY
+	return Basis(Vector3(a[0], a[1], a[2]), Vector3(a[3], a[4], a[5]), Vector3(a[6], a[7], a[8]))
+
+
+## 画面の設定を記録の形に (自動のものは 0 = 自動のまま残す)
+func _ship_settings() -> Dictionary:
+	var w := _want if not _want.is_empty() else _auto_want()
+	return {"rotation": _basis_to_array(w["rot"]), "length_m": w["length"], "draft_m": w["draft"],
+		"mass_t": w["mass_t"], "kg_m": w["kg"], "max_speed_kn": w["speed_kn"], "weight_mode": _weight_mode}
+
+
+static func want_from_record(r: Dictionary) -> Dictionary:
+	var s: Dictionary = r.get("ship", {})
+	return {"rot": _array_to_basis(s.get("rotation")), "length": float(s.get("length_m", 0.0)),
+		"draft": float(s.get("draft_m", 0.0)), "mass_t": float(s.get("mass_t", 0.0)),
+		"kg": float(s.get("kg_m", 0.0)), "speed_kn": float(s.get("max_speed_kn", 0.0))}
+
+
+func _save(as_new: bool) -> void:
+	if model == null or spec == null:
+		_save_status.text = "先にモデルを開いて浮かべてください。"
+		return
+	if as_new:
+		var old := _record
+		_record = VehicleLibrary.new_record(old.get("kind", "ship"))
+		_record["model"] = old.get("model", {})
+		if _name.text.strip_edges() == old.get("name", ""):
+			_name.text = old.get("name", "") + " (2)"
+	if _name.text.strip_edges() == "":
+		_name.text = _file_name.get_basename()
+	_store_record()
+	_save_status.text = "「%s」を保存しました。" % _record["name"] if _record["rev"] > 0 else "保存できませんでした。"
+	_refresh_list()
+
+
+func _store_record() -> void:
+	_record["name"] = _name.text.strip_edges()
+	_record["kind"] = VehicleLibrary.KINDS.keys()[_kind.selected]
+	if String(_record.get("model", {}).get("sha256", "")) == "":
+		_record["model"] = VehicleLibrary.store_model(_file_name, _src_path, _src_bytes)
+	_record["ship"] = _ship_settings()
+	_record["parts"] = [
+		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
+		{"type": "rudder", "auto": true, "area_m2": spec.rudder_area},
+	]
+	if VehicleLibrary.save_record(_record):
+		_set_setting("last", _record["id"])
+		if sync:
+			sync.sync()
+
+
+func _set_setting(key: String, v) -> void:
+	var cf := ConfigFile.new()
+	cf.load(SETTINGS)
+	cf.set_value("vehicle", key, v)
+	cf.save(SETTINGS)
+
+
+func _refresh_list() -> void:
+	for c in _list.get_children():
+		c.queue_free()
+	var recs := VehicleLibrary.list()
+	if recs.is_empty():
+		_note(_list, "保存した乗り物はまだありません。")
+	for r in recs:
+		var row := HBoxContainer.new()
+		_list.add_child(row)
+		var b := _button("%s（%s）" % [r.get("name", "?"), VehicleLibrary.KINDS.get(r.get("kind", ""), "?")])
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		b.pressed.connect(open_record.bind(r))
+		row.add_child(b)
+		var del := Button.new()
+		del.text = "削除"
+		del.focus_mode = Control.FOCUS_NONE
+		del.custom_minimum_size = Vector2(56, 40)
+		var armed := [false]
+		del.pressed.connect(func():
+			if not armed[0]:  # 押し間違い防止: 2 回押して消す
+				armed[0] = true
+				del.text = "本当に?"
+				return
+			VehicleLibrary.delete_record(r["id"])
+			sync.sync()
+			if _record.get("id") == r["id"]:
+				_record["rev"] = 0  # 画面の内容は残すが、もう上書きしない
+			_refresh_list())
+		row.add_child(del)
+
+
+## 保存した乗り物を開く (モデルが見つからなければ、同じファイルを開いてもらう)
+func open_record(r: Dictionary) -> void:
+	_record = r.duplicate(true)
+	_name.text = r.get("name", "")
+	_cfg_pending = _record
+	var m: Dictionary = r.get("model", {})
+	var p := VehicleLibrary.model_path(m)
+	if p == "" and sync:
+		p = await sync.download_model(m)
+		if p != "":
+			_record["model"]["copy"] = p
+	if p == "":
+		_save_status.text = "「%s」のモデル %s がこのデバイスに見つかりません。同じファイルを開くと、保存した設定で浮かべます。" % [r.get("name", ""), m.get("name", "")]
+		_status.text = _save_status.text
+		return
+	_save_status.text = "「%s」を開いています…" % r.get("name", "")
+	_load_path(p, String(m.get("name", p.get_file())))
+
+
+## 起動時: 前回の乗り物を開く設定なら開く
+func autoload_last() -> void:
+	if not _autoload.button_pressed:
+		return
+	var cf := ConfigFile.new()
+	cf.load(SETTINGS)
+	var r := VehicleLibrary.load_record(String(cf.get_value("vehicle", "last", "")))
+	if not r.is_empty():
+		open_record(r)
 
 
 func _button(text: String) -> Button:
@@ -167,16 +456,21 @@ func _spin(grid: GridContainer, label: String, lo: float, hi: float, step: float
 
 ## Web 版 (とくに iPad) では Godot の入力欄にキーボードが出ないので、数字の所を触ると
 ## ブラウザの入力窓 (prompt) を出す。ファイル選択と同じく、指を離した瞬間にブラウザ側で開く。
-var _web_spins: Array[SpinBox] = []
+var _web_spins: Array[Control] = []
 var _js_prompt_cb: JavaScriptObject
 
 
-func _web_number_input(s: SpinBox, label: String) -> void:
+func _web_number_input(s: Control, label: String) -> void:
 	if _js_prompt_cb == null:
 		_js_prompt_cb = JavaScriptBridge.create_callback(func(args):
 			var idx := int(args[0])
 			var text = args[1]
 			if text == null or idx < 0 or idx >= _web_spins.size():
+				return
+			var c := _web_spins[idx]
+			if c is LineEdit:
+				c.text = str(text)
+				c.text_changed.emit(c.text)
 				return
 			var t := str(text).strip_edges().replace(",", ".").replace("，", ".")
 			if t.is_valid_float():
@@ -206,14 +500,15 @@ func _web_number_input(s: SpinBox, label: String) -> void:
 		""", true)
 	var idx := _web_spins.size()
 	_web_spins.append(s)
-	var le := s.get_line_edit()
+	var le: LineEdit = s if s is LineEdit else s.get_line_edit()
 	le.editable = false
 	le.mouse_filter = Control.MOUSE_FILTER_STOP
 	le.gui_input.connect(func(ev: InputEvent):
 		var down: bool = (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) \
 			or (ev is InputEventScreenTouch and ev.pressed)
-		if down and s.editable:
-			JavaScriptBridge.eval("window.susuruPromptArm(%d, %s, %s);" % [idx, JSON.stringify(label), JSON.stringify(str(s.value))], true))
+		if down and (s is LineEdit or s.editable):
+			var v: String = s.text if s is LineEdit else str(s.value)
+			JavaScriptBridge.eval("window.susuruPromptArm(%d, %s, %s);" % [idx, JSON.stringify(label), JSON.stringify(v)], true))
 
 
 func _set_inputs_enabled(on: bool) -> void:
@@ -364,8 +659,10 @@ func _open_file_web() -> void:
 	JavaScriptBridge.eval("if (window.susuruWantFile) window.susuruOpenPicker();", true)
 
 
-func _load_path(path: String) -> void:
-	_file_name = path.get_file()
+func _load_path(path: String, display := "") -> void:
+	_file_name = display if display != "" else path.get_file()
+	_src_path = path
+	_src_bytes = PackedByteArray()
 	_status.text = "読み込み中… " + _file_name
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -374,7 +671,7 @@ func _load_path(path: String) -> void:
 		# スマホの content:// などはパスでは開けないことがあるので、中身を読んで試す
 		var bytes := FileAccess.get_file_as_bytes(path)
 		if not bytes.is_empty():
-			var name := path.get_file()
+			var name := _file_name
 			if name.get_extension() == "":
 				name += "." + _guess_ext(bytes)
 			m = ModelLoader.load_from_buffer(bytes, name, path.get_base_dir())
@@ -383,6 +680,8 @@ func _load_path(path: String) -> void:
 
 func _load_bytes(bytes: PackedByteArray, name: String) -> void:
 	_file_name = name
+	_src_path = ""
+	_src_bytes = bytes
 	_status.text = "読み込み中… " + name
 	await get_tree().process_frame
 	_model_loaded(ModelLoader.load_from_buffer(bytes, name))
@@ -416,8 +715,21 @@ func _model_loaded(m: Node3D) -> void:
 	_info = ModelLoader.last_info
 	analyzer = HullAnalyzer.from_model(m)
 	_weight_mode = ""
-	_kg.set_meta("user", false)
-	_speed.set_meta("user", false)
+	if not _cfg_pending.is_empty():
+		_want = want_from_record(_cfg_pending)
+		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
+		var m0: Dictionary = _record.get("model", {})
+		if _src_bytes.is_empty() and m0.get("sha256", "") != "" and FileAccess.file_exists(_src_path) \
+				and VehicleLibrary.model_path(m0) == "":
+			_record["model"] = {}  # 見つからなかったモデルを開き直した: 記録し直す
+		_cfg_pending = {}
+	else:
+		_want = _auto_want()
+		if _record.get("rev", 0) > 0 or String(_record.get("model", {}).get("sha256", "")) != "":
+			_record = VehicleLibrary.new_record()  # 別のモデル = 別の乗り物
+			_name.text = ""
+	_kg.set_meta("user", _want["kg"] > 0.0)
+	_speed.set_meta("user", _want["speed_kn"] > 0.0)
 	_status.text = "%s (%d 三角形) の形を計算中…" % [_file_name, analyzer.raw_tris.size() / 3]
 	_run()
 
@@ -429,28 +741,36 @@ func _model_loaded(m: Node3D) -> void:
 func _apply_settings() -> void:
 	if analyzer == null:
 		return
-	analyzer.length_overall = _len.value
-	analyzer.draft = 0.0
-	analyzer.mass_t = 0.0
+	var w := _auto_want(_want.get("rot", Basis.IDENTITY))
+	w["length"] = _len.value
 	if _weight_mode == "draft":
-		analyzer.draft = _draft.value
+		w["draft"] = _draft.value
 	elif _weight_mode == "mass":
-		analyzer.mass_t = _mass.value
+		w["mass_t"] = _mass.value
 	elif spec:
-		analyzer.draft = spec.draft  # 自動で決めた喫水のまま、長さだけ変える
+		w["draft"] = spec.draft  # 自動で決めた喫水のまま、長さだけ変える
 		if absf(_len.value - spec.length_overall) > 1.0e-3:
-			analyzer.draft = spec.draft * _len.value / spec.length_overall
-	analyzer.kg = _kg.value if _kg.get_meta("user") else 0.0
-	analyzer.max_speed_kn = _speed.value if _speed.get_meta("user") else 0.0
+			w["draft"] = spec.draft * _len.value / spec.length_overall
+	w["kg"] = _kg.value if _kg.get_meta("user") else 0.0
+	w["speed_kn"] = _speed.value if _speed.get_meta("user") else 0.0
+	_want = w
 	_run()
 
 
 func _run() -> void:
 	if _task >= 0:
+		_rerun = true  # 計算が終わったら、いまの設定でもう一度
 		return
 	_set_inputs_enabled(false)
 	_status.text = "%s の形を計算中…" % _file_name
 	var a := analyzer
+	var w := _want if not _want.is_empty() else _auto_want()
+	a.extra_rotation = w["rot"]
+	a.length_overall = w["length"]
+	a.draft = w["draft"]
+	a.mass_t = w["mass_t"]
+	a.kg = w["kg"]
+	a.max_speed_kn = w["speed_kn"]
 	_task = WorkerThreadPool.add_task(func():
 		_pending = a.analyze()
 		_finished.call_deferred(), false, "船体の形の計算")
@@ -459,6 +779,11 @@ func _run() -> void:
 func _finished() -> void:
 	WorkerThreadPool.wait_for_task_completion(_task)
 	_task = -1
+	if _rerun:
+		_rerun = false
+		_pending = null
+		_run()
+		return
 	_set_inputs_enabled(true)
 	_apply.text = "この設定で浮かべる"
 	var s := _pending
@@ -474,6 +799,11 @@ func _finished() -> void:
 	_speed.set_value_no_signal(s.design_speed * 1.943844)
 	_status.text = _file_name + (("\n" + _info) if _info != "" else "")
 	_result.text = describe(s)
+	_parts.text = "スクリュー: 直径 %.2f m（形と速さから自動）\n舵: 面積 %.2f m²（自動）\n\n数・位置・大きさをここで変えられるようにする予定です。" % [s.propeller_diameter, s.rudder_area]
+	if int(_record.get("rev", 0)) > 0:
+		_store_record()  # 保存済みの乗り物は、変えた設定をすぐ上書き
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+		_refresh_list()
 	ship_requested.emit(s, model)
 
 

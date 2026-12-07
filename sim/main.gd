@@ -113,7 +113,7 @@ func _make_model_panel() -> void:
 	model_panel.position = Vector2(10, 62)
 	model_panel.size = Vector2(340, 0)
 	hud.add_child(model_panel)
-	var b := hud.add_top_button("船のモデル", Color(0.55, 0.85, 1.0))
+	var b := hud.add_top_button("乗り物", Color(0.55, 0.85, 1.0))
 	b.pressed.connect(func():
 		model_panel.visible = not model_panel.visible
 		if model_panel.visible and env_panel:
@@ -122,6 +122,7 @@ func _make_model_panel() -> void:
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
 	get_viewport().size_changed.connect(_fit_model_panel)
 	_fit_model_panel()
+	model_panel.autoload_last.call_deferred()
 
 
 func _make_env_panel() -> void:
@@ -141,8 +142,9 @@ func _make_env_panel() -> void:
 
 func _fit_model_panel() -> void:
 	var h := get_viewport().get_visible_rect().size.y
-	model_panel.custom_minimum_size = Vector2(340, 0)
-	model_panel.size = Vector2(340, minf(h - 72.0, 640.0))
+	var w := clampf(get_viewport().get_visible_rect().size.x - 20.0, 340.0, 440.0)
+	model_panel.custom_minimum_size = Vector2(w, 0)
+	model_panel.size = Vector2(w, minf(h - 72.0, 720.0))
 
 
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
