@@ -317,10 +317,16 @@ func _process(delta: float) -> void:
 		_depth_text(i),
 		"%d  (3D %dx%d)" % [Engine.get_frames_per_second(), GraphicsQuality.render_size(get_viewport()).x, GraphicsQuality.render_size(get_viewport()).y],
 		"処理 %.1f  物理 %.1f" % [Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0],
-		"CPU %.1f  GPU %.1f  %s" % [RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid()) + RenderingServer.get_frame_setup_time_cpu(),
-			RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid()),
-			"GL" if GraphicsQuality.is_compat() else "VK"],
+		"CPU %.1f  GPU %s  %s" % [RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid()) + RenderingServer.get_frame_setup_time_cpu(),
+			_gpu_text(), "GL" if GraphicsQuality.is_compat() else "VK"],
 		("%d" % BuildInfo.BUILD) if BuildInfo.BUILD > 0 else "手元の版",
 	]
 	for n in vals.size():
 		_values[n].text = vals[n]
+
+
+## GPU の時間。Web・Windows の GL 版や iPad では Godot が GPU の時間を測れず 0 が返る
+## (描画は GPU でしているが、時間が分からない) ので「—」と出す
+func _gpu_text() -> String:
+	var g := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	return "—" if g <= 0.0 else "%.1f" % g

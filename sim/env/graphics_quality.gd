@@ -70,13 +70,27 @@ static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> voi
 static func apply_resolution(q: int, viewport: Viewport) -> void:
 	var mobile := is_mobile()
 	var target: float = ([540.0, 810.0, 1080.0] if mobile else [720.0, 1080.0, 1.0e9])[q]
+	# FPS に余裕があるときに上げてよい上限 (スマホ・タブレットの「中」「高」は画面そのまま)
+	var top: float = ([1080.0, 1.0e9, 1.0e9] if mobile else [1080.0, 1.0e9, 1.0e9])[q]
 	var h := float(DisplayServer.window_get_size().y)
 	var w := float(DisplayServer.window_get_size().x)
 	# 縦長の画面では短い辺で比べる
 	var short_side := maxf(minf(h, w), 1.0)
-	var scale := clampf(target / short_side, 0.25, 1.0)
+	var lo := clampf(target / short_side, 0.25, 1.0)
+	var hi := clampf(top / short_side, lo, 1.0)
 	viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	viewport.scaling_3d_scale = scale
+	if dyn == null or not is_instance_valid(dyn):
+		viewport.scaling_3d_scale = lo
+		return
+	var first := dyn.viewport == null
+	dyn.viewport = viewport
+	dyn.set_range(lo, hi)
+	# 初めは下限から (余裕があれば数秒ごとに上がる)
+	viewport.scaling_3d_scale = lo if first else clampf(viewport.scaling_3d_scale, lo, hi)
+
+
+## FPS に合わせて解像度を動かすもの (main が作る)
+static var dyn: DynamicResolution
 
 
 ## 3D を描いている解像度 (表示用)
