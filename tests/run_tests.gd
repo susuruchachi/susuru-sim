@@ -331,6 +331,7 @@ func _run() -> void:
 		"力 %.3f%% モーメント %.4f%% / 時間 %.2f ms (素直 %.2f ms)" % [worst_f * 100.0, worst_t * 100.0, t_fast / 20000.0, t_ref / 20000.0])
 
 	test_ios_pick_model_file()
+	test_vehicle_library()
 	test_model_bulb_and_appendages()
 	test_collada()
 	await test_restricted_water()
@@ -563,6 +564,29 @@ func test_ios_pick_model_file() -> void:
 	check("iPad: いっしょに選んだファイルからモデル本体を選ぶ", got == "/t/ship.OBJ", got)
 	check("iPad: glb を優先", ModelPanel.pick_model_file(PackedStringArray(["/t/a.obj", "/t/b.glb"])) == "/t/b.glb")
 	check("iPad: モデルが無ければ空", ModelPanel.pick_model_file(PackedStringArray(["/t/a.png"])) == "")
+
+
+func test_vehicle_library() -> void:
+	VehicleLibrary.dir_override = "user://test_vehicles"
+	for f in DirAccess.get_files_at("user://test_vehicles"):
+		DirAccess.remove_absolute("user://test_vehicles/" + f)
+	var r := VehicleLibrary.new_record()
+	r["name"] = "テスト船"
+	r["model"] = VehicleLibrary.store_model("a.stl", "", "solid x\nendsolid x\n".to_utf8_buffer())
+	var rot := Basis(Vector3.UP, PI) * Basis(Vector3.RIGHT, PI * 0.5)
+	r["ship"] = {"rotation": ModelPanel._basis_to_array(rot), "length_m": 12.5, "mass_t": 3.0}
+	check("乗り物: 保存できる", VehicleLibrary.save_record(r))
+	VehicleLibrary.save_record(r)
+	var back := VehicleLibrary.load_record(r["id"])
+	var w := ModelPanel.want_from_record(back)
+	check("乗り物: 名前・向き・寸法が戻る", back.get("name") == "テスト船" and int(back.get("rev")) == 2
+		and (w["rot"] as Basis).is_equal_approx(rot) and is_equal_approx(w["length"], 12.5) and w["draft"] == 0.0, str(back))
+	check("乗り物: モデルのコピーから開ける", VehicleLibrary.model_path(back["model"]).ends_with(".stl"))
+	check("乗り物: 一覧に出る", VehicleLibrary.list().size() == 1)
+	VehicleLibrary.delete_record(r["id"])
+	check("乗り物: 消すとモデルのコピーも消える", VehicleLibrary.list().is_empty()
+		and DirAccess.get_files_at("user://test_vehicles/models").is_empty())
+	VehicleLibrary.dir_override = ""
 
 
 func _mesh_part(n: Node3D, tris: PackedVector3Array) -> void:
