@@ -31,6 +31,9 @@ func _ready() -> void:
 	add_child(ocean)
 	sky.changed.connect(func(): ocean.set_lighting(sky.sun_dir, sky.sun_color))
 	ocean.set_lighting(sky.sun_dir, sky.sun_color)
+	GraphicsQuality.dyn = DynamicResolution.new()
+	GraphicsQuality.dyn.name = "DynamicResolution"
+	add_child(GraphicsQuality.dyn)
 	quality = GraphicsQuality.initial()
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	get_viewport().size_changed.connect(func(): GraphicsQuality.apply_resolution(quality, get_viewport()))
