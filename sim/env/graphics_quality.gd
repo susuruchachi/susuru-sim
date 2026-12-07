@@ -57,8 +57,9 @@ static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> voi
 	# 物理だけで 1 コマの時間を使い切り、FPS が 13 → 35 と大きく変わった)。それ以外は 120 回
 	Engine.physics_ticks_per_second = 60 if (q == 0 or mobile) else 120
 	Engine.max_physics_steps_per_frame = 4 if (q == 0 or mobile) else 6
-	# ブラウザ (WebAssembly) では船体の水の力の計算が PC の約 3 倍遅い (1 回約 5 ms) ので 2 ステップに 1 回
-	Ship.hydro_every = 2 if (OS.has_feature("web") or "--web" in OS.get_cmdline_user_args()) else 1
+	# ブラウザ (WebAssembly) では船体の水の力の計算が PC の約 3 倍遅い (1 回約 5 ms、iPad では約 10 ms) ので、
+	# 三角形を 3 組に分けて 1 ステップに 1 組ずつ計算する
+	Ship.hydro_every = 3 if (OS.has_feature("web") or "--web" in OS.get_cmdline_user_args()) else 1
 	apply_resolution(q, viewport)
 
 

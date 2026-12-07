@@ -48,6 +48,7 @@ var _x0 := PackedVector2Array()      # 真上の水の粒子の元の位置 (次
 var _x0_valid := PackedByteArray()
 var _need := PackedByteArray()
 var _vneed := PackedByteArray()
+var _known := PackedByteArray()
 var _eta := PackedFloat64Array()     # 水面の高さ
 var _wv := PackedVector3Array()      # 水の粒子の速度
 var _prev_pos := Vector3.INF
@@ -75,9 +76,13 @@ func set_mesh_triangles(tris: PackedVector3Array) -> void:
 	_x0_valid.fill(0)
 	_need.resize(nv)
 	_vneed.resize(nv)
+	_known.resize(nv)
+	_known.fill(0)
 	_eta.resize(nv)
 	_wv.resize(nv)
 	_prev_pos = Vector3.INF
+	_groups = 0
+	_step = 0
 
 
 ## 1ステップ分の力を計算して last_force / last_torque に入れる (加えるのは呼び出し側)。
@@ -88,7 +93,63 @@ func set_mesh_triangles(tris: PackedVector3Array) -> void:
 ## - 波の最も高い所より上にある三角形 (甲板・上の舷側) は水面を求めずに飛ばす
 ## - 水の粒子の元の位置 (ゲルストナー波の逆算) は前のステップの答えから始め、反復 1 回で済ませる
 ## - 小さい三角形の中では水の粒子の速度は直線的に変わるとみなし、頂点の値を内挿する
-func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw_rate := 0.0) -> void:
+##
+## groups > 1 (ブラウザ版など計算の遅いとき): 三角形を groups 組に交互に分け、1 回の呼び出しでは
+## group 番目の組だけ計算し直す。合力は各組の最新の値の和。どの三角形も groups ステップに 1 回
+## 計算されるが、重さは毎ステップ均等になる (全部を数ステップに 1 回まとめて計算すると、
+## そのコマだけ重くなってカクつく)。
+func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw_rate := 0.0,
+		group := 0, groups := 1) -> void:
+	if groups != _groups:
+		_groups = groups
+		_gsum.resize(groups)
+		for g in groups:
+			_gsum[g] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, 0.0]
+		# 組は船の前後方向の区切り (船首・中央・船尾…)。隣り合う三角形は頂点を共有するので、
+		# 同じ組にまとめると水面を求める頂点も組ごとにほぼ分かれる
+		var order := []
+		for t in range(0, _idx.size(), 3):
+			order.append([_pv[_idx[t]].z + _pv[_idx[t + 1]].z + _pv[_idx[t + 2]].z, t])
+		order.sort_custom(func(x, y): return x[0] < y[0])
+		_gtris.resize(groups)
+		for g in groups:
+			var lst := PackedInt32Array()
+			for k in range(order.size() * g / groups, order.size() * (g + 1) / groups):
+				lst.append(order[k][1])
+			_gtris[g] = lst
+		# 初めは全部の組を計算する
+		for g in groups:
+			_compute_group(body, ocean, sway_velocity, yaw_rate, g, groups)
+	else:
+		_compute_group(body, ocean, sway_velocity, yaw_rate, group % groups, groups)
+	var f := Vector3.ZERO
+	var t := Vector3.ZERO
+	var b := Vector3.ZERO
+	var d := Vector3.ZERO
+	var a := 0.0
+	for e in _gsum:
+		f += e[0]
+		t += e[1]
+		b += e[2]
+		d += e[3]
+		a += e[4]
+	last_force = f
+	last_torque = t
+	last_buoyancy = b
+	last_drag = d
+	last_submerged_area = a
+	last_wetted_ratio = a / maxf(_total_area, 1.0e-6)
+
+
+var _groups := 0
+var _gsum: Array = []
+var _gtris: Array[PackedInt32Array] = []
+var _step := 0
+var _prev_xf := Transform3D()
+
+
+func _compute_group(body: RigidBody3D, ocean: Ocean, sway_velocity: Vector3, yaw_rate: float,
+		group: int, groups: int) -> void:
 	var rho := ocean.water_density
 	var xf := body.global_transform
 	var com := xf * body.center_of_mass
@@ -105,18 +166,27 @@ func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw
 	# 頂点を世界座標へ。波の最も高い所より下にある頂点を含む三角形だけ水面を求める
 	var top := ocean.max_height() + 1.0e-3
 	# 出発点: 前のステップの元の位置 + その頂点が動いた分 (大きく飛んだら最初から)
+	# (同じステップで複数の組を計算するときは頂点は一度だけ動かす)
 	var jumped := (xf.origin - _prev_pos).length_squared() > 1.0
-	_prev_pos = xf.origin
-	if jumped:
-		_x0_valid.fill(0)
-	for i in nv:
-		var q := xf * _pv[i]
-		if not jumped:
-			_x0[i] += Vector2(q.x - _wp[i].x, q.z - _wp[i].z)
-		_wp[i] = q
+	if not xf.is_equal_approx(_prev_xf) or _step == 0:
+		_step += 1
+		_prev_xf = xf
+		_prev_pos = xf.origin
+		if jumped:
+			_x0_valid.fill(0)
+			_known.fill(0)
+		for i in nv:
+			var q := xf * _pv[i]
+			if not jumped:
+				_x0[i] += Vector2(q.x - _wp[i].x, q.z - _wp[i].z)
+			_wp[i] = q
+			# しばらく求めていない頂点は出発点が古いので最初から
+			if _x0_valid[i] > 0:
+				_x0_valid[i] = 0 if _x0_valid[i] > 2 * groups + 2 else _x0_valid[i] + 1
 	_need.fill(0)
 	var any := false
-	for i in range(0, _idx.size(), 3):
+	var tris: PackedInt32Array = _gtris[group]
+	for i in tris:
 		var ia := _idx[i]
 		var ib := _idx[i + 1]
 		var ic := _idx[i + 2]
@@ -125,13 +195,20 @@ func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw
 			_need[ib] = 1
 			_need[ic] = 1
 			any = true
+	# _known: 水面の高さを (この組か、ほかの組の最近のステップで) 求めてある頂点。船体まわりの波の見た目が使う
+	for i in tris:
+		_known[_idx[i]] = _need[_idx[i]]
+		_known[_idx[i + 1]] = _need[_idx[i + 1]]
+		_known[_idx[i + 2]] = _need[_idx[i + 2]]
 	if any:
 		ocean.sample_heights(_wp, _need, _x0, _x0_valid, _eta)
-		# 求めた頂点だけ、次のステップの出発点に使える
-		_x0_valid = _need.duplicate()
+		# 求めた頂点は、次のステップの出発点に使える (値は求めてからのステップ数 + 1)
+		for i in nv:
+			if _need[i] == 1:
+				_x0_valid[i] = 1
 		# 水の速度は、水に入っている三角形の頂点だけ
 		_vneed.fill(0)
-		for i in range(0, _idx.size(), 3):
+		for i in tris:
 			var ia := _idx[i]
 			var ib := _idx[i + 1]
 			var ic := _idx[i + 2]
@@ -142,8 +219,6 @@ func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw
 				_vneed[ib] = 1
 				_vneed[ic] = 1
 		ocean.sample_velocities(_wp, _vneed, _x0, _eta, _wv)
-	else:
-		_x0_valid.fill(0)
 
 	var total_force := Vector3.ZERO
 	var total_torque := Vector3.ZERO
@@ -155,7 +230,7 @@ func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw
 	var hs: Array[float] = []
 	var vw: Array[Vector3] = []
 	if any:
-		for i in range(0, _idx.size(), 3):
+		for i in tris:
 			var ia := _idx[i]
 			var ib := _idx[i + 1]
 			var ic := _idx[i + 2]
@@ -223,12 +298,7 @@ func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw
 				drag += f_d
 				wet_area += area
 
-	last_force = total_force
-	last_torque = total_torque
-	last_buoyancy = buoy
-	last_drag = drag
-	last_submerged_area = wet_area
-	last_wetted_ratio = wet_area / maxf(_total_area, 1.0e-6)
+	_gsum[group] = [total_force, total_torque, buoy, drag, wet_area]
 
 
 static func _clip_edge_v(p: Vector3, hp: float, vp: Vector3, q: Vector3, hq: float, vq: Vector3,
