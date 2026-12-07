@@ -13,6 +13,8 @@ create table if not exists public.vehicles (
   data jsonb not null
 );
 alter table public.vehicles enable row level security;
+-- 新しいプロジェクトは表の権限が自動で付かないことがあるので、ログインした人に付ける (中身は下の RLS で本人のものだけ)
+grant select, insert, update, delete on public.vehicles to authenticated;
 drop policy if exists "own vehicles" on public.vehicles;
 create policy "own vehicles" on public.vehicles for all to authenticated
   using (owner = auth.uid()) with check (owner = auth.uid());
