@@ -47,6 +47,8 @@ const int TRAIL_MAX = 32;
 const int TRAIL_MAX = 48;
 #endif
 uniform vec4 u_trail[TRAIL_MAX];
+// 点ごとの航跡の帯: x = 半幅 [m] (旋回中は船体が掃いた幅), y = 帯の中心から見た船尾の横位置 [m] (進む向きの右が正)
+uniform vec2 u_trail_band[TRAIL_MAX];
 uniform int u_trail_n = 0;
 uniform vec4 u_wake_box = vec4(0.0);   // 航跡のある範囲 (min x, min z, max x, max z)
 uniform vec2 u_ship_size = vec2(4.0, 12.0); // 船の幅・長さ [m]
@@ -69,6 +71,8 @@ uniform vec4 u_src_a[SRC_MAX];
 uniform vec4 u_src_b[SRC_MAX];
 uniform int u_src_n = 0;
 uniform vec2 u_flow = vec2(0.0);   // 船の水平速度 [m/s]
+uniform float u_spin = 0.0;        // 船の回頭の角速度 (上向き軸まわり) [rad/s]
+uniform vec2 u_spin_center = vec2(0.0);   // 回る中心 (重心) の x, z
 
 varying vec2 v_x0;
 varying float v_fade;
@@ -136,12 +140,16 @@ vec4 hullfx(vec2 p) {
 	float h = 0.0;
 	vec2 g = vec2(0.0);
 	float f = 0.0;
-	float spd = length(u_flow);
-	vec2 fd = spd > 0.05 ? u_flow / spd : vec2(0.0);
 	for (int i = 0; i < SRC_MAX; i++) {
 		if (i >= u_src_n) break;
 		vec4 a = u_src_a[i];
 		vec4 b = u_src_b[i];
+		// 源の所で船体が水に対して動く速さ (船の速さ + 回頭の分)。旋回中の船尾は外へ滑るので、
+		// 船尾の泡は船尾の通り道に沿って伸びる (船の中心の速さで伸ばすと、船尾から真後ろへ別の筋ができる)
+		vec2 rc = a.xy - u_spin_center;
+		vec2 lv = u_flow + u_spin * vec2(rc.y, -rc.x);
+		float spd = length(lv);
+		vec2 fd = spd > 0.05 ? lv / spd : vec2(0.0);
 		// 山は船体に沿って a.w、船体から外へ b.w の広がりを持つ楕円
 		float ell = a.w;
 		float elln = b.w;
@@ -230,6 +238,8 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	float age = 0.0;
 	float spd = 0.0;
 	float ahead = 0.0;   // 船の中心より前にある距離 [m] (前は泡が無い)
+	float lat = 0.0;     // 帯の中心からの横位置 (進む向きの右が正)
+	vec2 band = vec2(0.5 * u_ship_size.x, 0.0);
 	for (int i = 0; i < TRAIL_MAX - 1; i++) {
 		if (i >= u_trail_n - 1) break;
 		vec4 a = u_trail[i];
@@ -245,8 +255,11 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 			spd = mix(a.w, b.w, s);
 			ahead = i == 0 ? max(-sr, 0.0) * sqrt(l2) : 0.0;
 			wdir = ab / sqrt(l2);
+			// ab は新しい点から古い点 (後ろ) へ向くので、進む向きの右は (ab.y, -ab.x)
+			lat = dot(p - a.xy, vec2(ab.y, -ab.x)) / sqrt(l2);
+			band = mix(u_trail_band[i], u_trail_band[i + 1], s);
 			if (i == 0 && sr < 0.0) {
-				best = abs(dot(p - a.xy, vec2(-ab.y, ab.x))) / sqrt(l2);
+				best = abs(lat);
 			}
 		}
 	}
@@ -255,17 +268,22 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	float behind = spd * age - ahead;   // 船の中心から後ろへの距離 (前なら負)
 	// 古くなるにつれてなめらかに 0 へ (点を捨てる前に必ず消えきる)
 	float moving = smoothstep(0.4, 2.0, spd) * (1.0 - smoothstep(0.45 * u_wake_life, 0.95 * u_wake_life, age));
-	// 船尾の乱流の跡: 船の幅から、ゆっくり (距離の平方根で) 広がる。泡は数十秒残る
-	float wt = 0.5 * beam * (1.0 + 0.5 * sqrt(max(behind, 0.0) / beam));
-	float turb = (1.0 - smoothstep(0.55 * wt, wt, best)) * exp(-age / 40.0) * moving
-		* smoothstep(0.2 * len, 0.5 * len, behind);
+	// 船尾の乱流の跡: 船体が掃いた幅 (直進なら船の幅) から、ゆっくり (距離の平方根で) 広がる。泡は数十秒残る。
+	// 旋回中の太い帯のうち、プロペラと舵の乱れが通った船尾側がいちばん濃く、船首側 (船体が横に
+	// 押しのけた水) は少し薄い
+	float spread = 0.25 * beam * sqrt(max(behind, 0.0) / beam);
+	float wt = band.x + spread;
+	float near_stern = 1.0 - smoothstep(0.5 * beam + spread, beam + 2.0 * spread, abs(lat - band.y));
+	float turb = (1.0 - smoothstep(wt - 0.45 * (0.5 * beam + spread), wt, best)) * exp(-age / 40.0) * moving
+		* smoothstep(0.2 * len, 0.5 * len, behind) * (0.6 + 0.4 * near_stern);
 	// 船首波の砕けた泡: ケルビン角 19.47° (tan = 0.354) の線に沿って広がる。フルード数が大きいほど強い
 	float fn = spd / sqrt(GRAVITY * len);
 	// 船体の横の泡は船体の形から (hullfx)。ここでは船尾より後ろだけ
 	float from_bow = behind + 0.5 * len;
 	float yk = from_bow * 0.354 + 0.3;
 	float wk = 0.1 * beam + 0.05 * max(behind, 0.0);
-	float arm = exp(-pow((best - yk) / wk, 2.0)) * exp(-age / 9.0) * smoothstep(0.12, 0.35, fn) * moving
+	// (帯が船の幅より太いときは、帯の縁から測る)
+	float arm = exp(-pow((best - (band.x - 0.5 * beam) - yk) / wk, 2.0)) * exp(-age / 9.0) * smoothstep(0.12, 0.35, fn) * moving
 		* smoothstep(0.3 * len, 0.7 * len, behind);
 	slick = (1.0 - smoothstep(wt, 1.8 * wt, best)) * exp(-age / 150.0) * moving * smoothstep(0.0, 0.5 * len, behind);
 	return max(turb, 0.85 * arm);
