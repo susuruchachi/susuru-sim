@@ -6,8 +6,8 @@ extends Node
 
 ## アプリに組み込む接続先 (空なら画面で入れたものを使う)。anon / publishable キーは公開してよい鍵
 ## (データは行ごとの権限 RLS で本人のものだけ読める)。
-const BUILTIN_URL := ""
-const BUILTIN_KEY := ""
+const BUILTIN_URL := "https://gfglrgqbuqomnombqula.supabase.co"
+const BUILTIN_KEY := "sb_publishable_q5dom-zgbTPSdC3XzuJW2g_I2WJEpVT"
 const SETTINGS := "user://settings.cfg"
 
 var url := ""
@@ -24,6 +24,9 @@ func _init() -> void:
 	cf.load(SETTINGS)
 	url = String(cf.get_value("sync", "url", BUILTIN_URL)).strip_edges().trim_suffix("/")
 	key = String(cf.get_value("sync", "key", BUILTIN_KEY)).strip_edges()
+	if BUILTIN_URL != "":
+		url = BUILTIN_URL  # 組み込みの接続先を使う (前の版で空のまま保存されていても)
+		key = BUILTIN_KEY
 	refresh_token = cf.get_value("sync", "refresh_token", "")
 	email = cf.get_value("sync", "email", "")
 
