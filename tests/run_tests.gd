@@ -587,6 +587,11 @@ func test_vehicle_library() -> void:
 	check("乗り物: 消すとモデルのコピーも消える", VehicleLibrary.list().is_empty()
 		and DirAccess.get_files_at("user://test_vehicles/models").is_empty())
 	VehicleLibrary.dir_override = ""
+	var raw := PackedByteArray()
+	for i in 100000:
+		raw.append(i % 251 if i % 3 else 7)
+	var packed := VehicleSync.pack(raw)
+	check("同期: モデルを縮めて戻せる", packed.size() < raw.size() and VehicleSync.unpack(packed) == raw, "%d -> %d" % [raw.size(), packed.size()])
 
 
 func _mesh_part(n: Node3D, tris: PackedVector3Array) -> void:
