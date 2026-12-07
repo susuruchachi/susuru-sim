@@ -23,6 +23,7 @@ extends RefCounted
 ## 7) 機関: 船長で決まる速さ (フルード数 0.35) で、抵抗の 15% 増し (航海の余裕) に
 ##    釣り合うプロペラ推力を、船体の形から計算した抵抗 (HullResistance) から逆算する。
 ##    最高速力を指定したら、静かな海でその速さで抵抗と推力が釣り合う大きさにする。
+## 8) 風: モデル全体を横と正面から見た水面より上の影の面積と中心 (WindLoad)。
 
 const RHO := 1025.0
 const G := 9.81
@@ -463,6 +464,9 @@ func analyze(threaded := true) -> HullSpec:
 		else:
 			n_hi = n
 	spec.max_thrust = RHO * n_hi * n_hi * pow(Dp, 4.0) * mm.k0
+
+	# ---- 風を受ける面積 (船室・マストなども含めたモデル全体の影) ----
+	spec.wind = WindLoad.from_triangles(spec.model_transform * raw_tris, 0.0, 0.0)
 	return spec
 
 

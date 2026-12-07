@@ -23,6 +23,10 @@ extends RigidBody3D
 @export var max_rudder_deg := 35.0
 
 var ocean: Ocean
+## 水深と岸壁 (null なら深い海で岸壁なし)
+var waterway: Waterway
+## 風を受ける面積と係数 (_ready で船の形から決める)
+var wind: WindLoad
 ## 機関への指令 (-0.5 〜 1) と、舵輪の指示 (-1 〜 1, 正 = 右へ曲がる)
 var throttle_cmd := 0.0
 var rudder_cmd := 0.0
@@ -50,6 +54,11 @@ var _rps := 0.0
 var _u := 0.0
 var _v := 0.0
 var _r := 0.0
+var _volume := 0.0
+var _awp := 0.0
+var _depth := INF
+var _squat := 0.0
+var _bank := Vector2.ZERO
 
 
 func _init() -> void:
@@ -110,6 +119,18 @@ func _ready() -> void:
 		_prop_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.04 * hull_length)
 		_rudder_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.005 * hull_length)
 	_setup_maneuvering(disp[0])
+	_volume = disp[0]
+	# 水線面積 = 喫水線の上下で排水容積が変わる割合
+	_awp = (HullHydrodynamics.displaced_volume(hull_tris, design_waterline + 0.02)
+		- HullHydrodynamics.displaced_volume(hull_tris, design_waterline - 0.02)) / 0.04
+	if spec and spec.wind:
+		wind = spec.wind
+	else:
+		# 内蔵の船: 船体の水面より上と船室の箱
+		var t := hull_tris.duplicate()
+		t.append_array(_box_tris(Vector3(hull_beam * 0.6, 1.6, hull_length * 0.25),
+			Vector3(0.0, hull_freeboard + 0.8, hull_length * 0.1)))
+		wind = WindLoad.from_triangles(t, design_waterline, 0.0)
 
 
 ## 船体の寸法・排水量から MMG の係数を推定する (小型船の推定式)
@@ -209,6 +230,19 @@ func show_hull_debug(on: bool) -> void:
 	add_child(root)
 
 
+## 箱の三角形 (風の面積を測るため)
+static func _box_tris(size: Vector3, center: Vector3) -> PackedVector3Array:
+	var bm := BoxMesh.new()
+	bm.size = size
+	var arr := bm.get_mesh_arrays()
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+	var out := PackedVector3Array()
+	for i in idx:
+		out.append(v[i] + center)
+	return out
+
+
 func _make_default_visual() -> Node3D:
 	var root := Node3D.new()
 	var hull := MeshInstance3D.new()
@@ -293,9 +327,13 @@ func _apply_water_forces() -> void:
 		rud = m.rudder_forces(u, v, r, delta, n)
 
 	# 船体中央まわり → 重心まわり (x_G = 重心の前方へのずれ)
-	var X := hull.x + rud.x + x_p + fp.dot(fwd)
-	var Y := hull.y + rud.y + fp.dot(right)
-	var N := hull.z + rud.z - m.x_G * (hull.y + rud.y) - tp.dot(up)
+	# 4) 浅い水・岸壁・風
+	var env := _environment_forces(xf, mid, u, v, m)
+	var wnd: Vector3 = env[0]
+	var bank: Vector2 = env[1]
+	var X := hull.x + rud.x + x_p + fp.dot(fwd) + wnd.x
+	var Y := hull.y + rud.y + fp.dot(right) + wnd.y + bank.x
+	var N := hull.z + rud.z - m.x_G * (hull.y + rud.y + wnd.y + bank.x) - tp.dot(up) + wnd.z + bank.y
 
 	# 3) 付加質量を含めた水平面の運動方程式を剛体の力へ
 	var M := mass
@@ -306,7 +344,8 @@ func _apply_water_forces() -> void:
 	var Iz := inertia.y
 	var Nz := N * Iz / (Iz + m.J_z())
 
-	var force := fwd * Fx + right * Fy + up * fp.dot(up)
+	# スクワット: 浅い水で速く走ると船体のまわりの流れが速くなって水圧が下がり、沈み込む
+	var force := fwd * Fx + right * Fy + up * (fp.dot(up) - maneuver.RHO * 9.81 * _awp * _squat)
 	var torque := -up * Nz + (tp - up * tp.dot(up))
 	# 力の高さによる横揺れ・縦揺れのモーメント (旋回中に外側へ傾く、推力で船首が上がる)
 	var body_up := xf.basis.y
@@ -315,9 +354,51 @@ func _apply_water_forces() -> void:
 	lever += (body_up * (z_hull - center_of_mass.y)).cross(right * hull.y)
 	lever += (body_up * (_rudder_pos.y - center_of_mass.y)).cross(right * rud.y + fwd * rud.x)
 	lever += (body_up * (_prop_pos.y - center_of_mass.y)).cross(fwd * x_p)
+	# 風は水面より上の影の中心のあたりを押す (風下へ傾く)
+	lever += (body_up * (design_waterline + wind.heel_lever() - center_of_mass.y)).cross(right * wnd.y + fwd * wnd.x)
 	torque += lever - up * lever.dot(up)
 	apply_central_force(force)
 	apply_torque(torque)
+
+
+## 風 [X, Y, N] と岸壁の力 [Y, N] (MMG の座標、船体中央まわり)。浅水の係数もここで切り替える。
+func _environment_forces(xf: Transform3D, mid: Vector3, u: float, v: float, m: ShipManeuvering) -> Array:
+	var fwd := -xf.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	var right := fwd.cross(Vector3.UP)
+	# 風: 船から見た風 (相対風)。u_rw = 船の速度 - 風の速度 (船の座標)
+	var wv := ocean.wind_velocity()
+	var wnd := wind.forces(u - wv.dot(fwd), v - wv.dot(right))
+	# 水深
+	_depth = waterway.depth_at(mid) if waterway else INF
+	m.set_water_depth(_depth)
+	_squat = RestrictedWater.squat(_volume, hull_length, sqrt(u * u + v * v), _depth) if is_finite(_depth) else 0.0
+	# 岸壁
+	var bank := Vector2.ZERO
+	if waterway:
+		var p := Vector2(mid.x, mid.z)
+		var f2 := Vector2(fwd.x, fwd.z)
+		var r2 := Vector2(right.x, right.z)
+		for w in waterway.walls:
+			var a: Vector2 = w.a
+			var b: Vector2 = w.b
+			var n: Vector2 = w.n
+			var dist := (p - a).dot(n)
+			if dist <= 0.0:
+				continue
+			var span := a.distance_to(b)
+			var dir := (b - a) / span
+			var along := (p - a).dot(dir)
+			# 岸壁の端から先は船長の半分で弱まる
+			var outside := maxf(maxf(-along, along - span), 0.0)
+			var weight := clampf(1.0 - outside / (0.5 * hull_length), 0.0, 1.0)
+			var align := f2.dot(dir)
+			weight *= align * align
+			var side := signf(r2.dot(-n))
+			bank += RestrictedWater.bank_force(side, dist - 0.5 * hull_beam, u, hull_length, hull_beam, m.d, _depth, weight)
+	_bank = bank
+	return [wnd, bank]
 
 
 func speed_knots() -> float:
@@ -341,4 +422,11 @@ func info() -> Dictionary:
 		"rot_deg_min": rad_to_deg(_r) * 60.0,
 		"mass_t": mass / 1000.0,
 		"wetted": hydro.last_wetted_ratio,
+		"depth": _depth,
+		"ukc": _depth - (hull_depth + design_waterline) - _squat,
+		"squat": _squat,
+		"wind_rel_kn": wind.last_speed * 1.943844 if wind else 0.0,
+		"wind_rel_deg": -rad_to_deg(wind.last_gamma) if wind else 0.0,
+		"wind_kN": Vector2(wind.last.x, wind.last.y).length() / 1000.0 if wind else 0.0,
+		"bank_kN": _bank.x / 1000.0,
 	}
