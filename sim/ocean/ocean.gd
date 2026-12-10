@@ -68,6 +68,9 @@ var _trail_band: Array[Vector2] = []
 ## 航跡の泡が消えきるまでの時間 [s] (シェーダーの u_wake_life と同じ)
 const WAKE_LIFE := 75.0
 var _last_trail_time := -1.0e9
+## 今の船の位置と向き (x, z, 船首の向き x, z) と進む向き。航跡の帯の始まりを船体の線に合わせる
+var _ship_pose := Vector4(0, 0, 0, -1)
+var _ship_vd := Vector2(0, -1)
 
 
 func _init() -> void:
@@ -417,6 +420,8 @@ func _update_trail() -> void:
 	fwd = fwd.normalized() if fwd.length_squared() > 1e-6 else Vector2(0, -1)
 	var vd := vel / spd if spd > 0.3 else fwd
 	var side := Vector2(-vd.y, vd.x)   # 進む向きの右
+	_ship_pose = Vector4(p.x, p.z, fwd.x, fwd.y)
+	_ship_vd = vd
 	var half_l := 0.5 * _wake_size.y
 	var ob := fwd.dot(side) * half_l    # 船首の横位置
 	var os := -ob                       # 船尾の横位置
@@ -498,6 +503,8 @@ func _push_trail() -> void:
 	_param("u_wake_life", WAKE_LIFE)
 	_param("u_wake_box", Vector4(lo.x, lo.y, hi.x, hi.y))
 	_param("u_ship_size", _wake_size)
+	_param("u_ship_pose", _ship_pose)
+	_param("u_ship_vd", _ship_vd)
 
 
 func _push_params() -> void:

@@ -52,6 +52,8 @@ uniform vec2 u_trail_band[TRAIL_MAX];
 uniform int u_trail_n = 0;
 uniform vec4 u_wake_box = vec4(0.0);   // 航跡のある範囲 (min x, min z, max x, max z)
 uniform vec2 u_ship_size = vec2(4.0, 12.0); // 船の幅・長さ [m]
+uniform vec4 u_ship_pose = vec4(0.0, 0.0, 0.0, -1.0); // 今の船の x, z と船首の向き x, z
+uniform vec2 u_ship_vd = vec2(0.0, -1.0);  // 今の船の進む向き
 uniform float u_wake_life = 75.0;   // 航跡の泡が消えきるまでの時間 [s]
 
 // 船のまわりの細かい海面 (u_is_near = true) と、広い海面が描かない四角
@@ -283,11 +285,26 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	// 押しのけた水) は少し薄い
 	// 乱流の航跡の幅は船の後ろの距離の 1/4〜1/5 乗くらいで広がる (遠方では x^(1/5): 船の航跡の
 	// 観測・理論。平方根で広げると数 L 後ろで実物より 1.5 倍ほど太かった)
+	// 船体のすぐ後ろでは、帯の始まりを今の船体の線 (斜航中は斜め) に合わせる。
+	// 帯の点の時刻から測ると、始まりが進む向きに直角な切り口になり、船体の角度に沿わず途切れて見えた。
+	// 帯の横位置 lat で船体が掃く範囲 (幅 ± 船幅/2) のうち、いちばん後ろの船体の点から後ろへ測る
+	vec2 rel = p - u_ship_pose.xy;
+	vec2 vside = vec2(-u_ship_vd.y, u_ship_vd.x);
+	float r_al = dot(rel, u_ship_vd);
+	float r_lat = dot(rel, vside);
+	float hk = dot(u_ship_pose.zw, vside);
+	hk = abs(hk) < 1e-3 ? (hk < 0.0 ? -1e-3 : 1e-3) : hk;
+	float ha = dot(u_ship_pose.zw, u_ship_vd);
+	float hw = 0.5 * beam * max(abs(ha), 0.3);
+	float s1 = clamp((r_lat - hw) / hk, -0.5 * len, 0.5 * len);
+	float s2 = clamp((r_lat + hw) / hk, -0.5 * len, 0.5 * len);
+	float behind_hull = min(s1 * ha, s2 * ha) - r_al;
+	float start = max(smoothstep(0.0, 0.15 * len, behind_hull), smoothstep(1.0 * len, 1.5 * len, behind));
 	float spread = 0.3 * beam * (pow(max(behind / beam, 1.0), 0.25) - 1.0);
 	float wt = band.x + spread;
 	float near_stern = 1.0 - smoothstep(0.5 * beam + spread, beam + 2.0 * spread, abs(lat - band.y));
 	float turb = (1.0 - smoothstep(wt - 0.45 * (0.5 * beam + spread), wt, best)) * exp(-age / 40.0) * moving
-		* smoothstep(0.2 * len, 0.5 * len, behind) * (0.6 + 0.4 * near_stern);
+		* start * (0.75 + 0.25 * near_stern);
 	// 船首波の砕けた泡: ケルビン角 19.47° (tan = 0.354) の線に沿って広がる。フルード数が大きいほど強い
 	float fn = spd / sqrt(GRAVITY * len);
 	// 船体の横の泡は船体の形から (hullfx)。ここでは船尾より後ろだけ
@@ -297,7 +314,7 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	// (帯が船の幅より太いときは、帯の縁から測る)
 	float arm = exp(-pow((best - (band.x - 0.5 * beam) - yk) / wk, 2.0)) * exp(-age / 9.0) * smoothstep(0.12, 0.35, fn) * moving
 		* smoothstep(0.3 * len, 0.7 * len, behind);
-	slick = (1.0 - smoothstep(wt, 1.8 * wt, best)) * exp(-age / 150.0) * moving * smoothstep(0.0, 0.5 * len, behind);
+	slick = (1.0 - smoothstep(wt, 1.8 * wt, best)) * exp(-age / 150.0) * moving * start;
 	return max(turb, 0.85 * arm);
 }
 
