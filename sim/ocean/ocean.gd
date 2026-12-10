@@ -71,6 +71,7 @@ var _last_trail_time := -1.0e9
 ## 今の船の位置と向き (x, z, 船首の向き x, z) と進む向き。航跡の帯の始まりを船体の線に合わせる
 var _ship_pose := Vector4(0, 0, 0, -1)
 var _ship_vd := Vector2(0, -1)
+var _vd_smooth := Vector2(0, -1)
 
 
 func _init() -> void:
@@ -422,6 +423,13 @@ func _update_trail() -> void:
 	# 幅で斜めに出ていた。遅いほど船首の向きへ寄せる (速いときの斜航はそのまま残る)
 	var vb := vel + fwd * maxf(0.0, 3.0 - spd)
 	var vd := vb.normalized() if vb.length() > 0.3 else fwd
+	# 波に揺られた横揺れの速度や、動き始めの舵で向きが大きくぶれる。斜航の角度は大型船の旋回でも 20° ほどまでなので
+	# 船首の向きから 20° までに抑え、2 秒ほどでならす (帯の幅と向きが毎フレーム暴れないように)
+	var drift := clampf(fwd.angle_to(vd), -0.35, 0.35)
+	vd = fwd.rotated(drift)
+	var k_vd := minf(1.0, get_physics_process_delta_time() / 2.0)
+	_vd_smooth = (_vd_smooth + (vd - _vd_smooth) * k_vd).normalized() if _vd_smooth.dot(vd) > -0.5 else vd
+	vd = _vd_smooth
 	var side := Vector2(-vd.y, vd.x)   # 進む向きの右
 	_ship_pose = Vector4(p.x, p.z, fwd.x, fwd.y)
 	_ship_vd = vd

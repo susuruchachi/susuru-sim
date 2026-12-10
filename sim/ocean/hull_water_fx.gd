@@ -66,7 +66,7 @@ func _setup() -> void:
 		arr.fill(0.0)
 	_pos.resize(_bins)
 	_nrm.resize(_bins)
-	spray.set_capacity([120, 300, 600][q])
+	spray.set_capacity([180, 450, 900][q])
 	# 喫水線の前後の端
 	_zb = 1.0e9
 	_za = -1.0e9
@@ -359,7 +359,7 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 	# かたまりの大きさ: 船首波の高さに比例 (船の長さ 25 m ごとに 1 倍まで。小さな船は今までどおり)
 	var sc := clampf(minf(eta / 0.35, ship.hull_length / 25.0), 1.0, 8.0)
 	var rate: float = 23.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / minf(sc, 3.0)
-	rate = minf(rate, [60.0, 150.0, 300.0][ocean.quality] / float(_bins) * 6.0)
+	rate = minf(rate, [90.0, 220.0, 450.0][ocean.quality] / float(_bins) * 6.0)
 	_emit_acc[k] += rate * dt
 	var floor_y := minf(p0.y, p1.y) - 0.2 * sc
 	# 船首波の頂まで上がる速さ √(2 g η)
@@ -369,8 +369,9 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 		var out := Vector3(nh.x, 0.0, nh.y)
 		# 区間の喫水線の上のばらばらな所から (区間の真ん中 1 点に集まらないように)
 		var p := p0.lerp(p1, randf())
-		# 船体に沿って上へめくれ上がり、外へ飛ぶ
-		var vel := v_hull * 0.85 + out * up * randf_range(0.3, 1.0) + Vector3.UP * up * randf_range(0.6, 1.5)
+		# 船体に沿って上へめくれ上がり、外へ飛ぶ。しぶきは船首波の水 (ほぼ止まっている) から飛ぶので、
+		# 船の速さはわずかしか持たず、船から見ると船速で後ろへ流れていく
+		var vel := v_hull * 0.25 + out * up * randf_range(0.3, 1.0) + Vector3.UP * up * randf_range(0.4, 1.0)
 		# 1 つのかたまりの大きさは大きな船でも数 m まで (それより大きな飛沫は、かたまりの数で表す)
 		var bs := minf(sc, 3.0)
 		spray.emit(p + out * 0.45 * sc + Vector3.UP * 0.15 * sc, vel, randf_range(0.2, 0.5) * clampf(vn / 3.0, 0.7, 2.0) * bs,
@@ -378,7 +379,7 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 		# 船体と波がぶつかる所 (船首波が船体に当たって駆け上がる線) からも: 船体に沿ってほぼ真上へ。
 		# 船体に貼りつくように少しだけ外、波の頂の高さから出す
 		p = p0.lerp(p1, randf())
-		var vh := v_hull * 0.95 + out * up * randf_range(0.05, 0.3) + Vector3.UP * up * randf_range(0.8, 1.6)
+		var vh := v_hull * 0.3 + out * up * randf_range(0.05, 0.3) + Vector3.UP * up * randf_range(0.5, 1.1)
 		spray.emit(p + out * (0.25 * sc + 0.3) + Vector3.UP * (eta + 0.2 * sc), vh, randf_range(0.15, 0.4) * clampf(vn / 3.0, 0.7, 2.0) * bs,
 			randf_range(0.5, 1.1) * sqrt(sc), floor_y)
 		# 強く押すときは、細かい霧になった大きな飛沫も
