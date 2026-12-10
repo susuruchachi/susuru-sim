@@ -146,9 +146,10 @@ func _ready() -> void:
 	flipb.pressed.connect(func():
 		if analyzer:
 			# 寸法・重さはそのまま、船首と船尾だけ入れ替える
-			if _want.is_empty():
-				_want = _auto_want()
-			_want["flip"] = not _want.get("flip", false)
+			# 画面の全長・喫水などはそのまま (入れただけでまだ浮かべていない値も)
+			var w := _ui_want() if spec else (_want if not _want.is_empty() else _auto_want())
+			w["flip"] = not _want.get("flip", false)
+			_want = w
 			_run())
 	for item in [["上下を回す", Basis(Vector3.RIGHT, PI * 0.5)], ["横に90°", Basis(Vector3.UP, PI * 0.5)]]:
 		var b := _button(item[0])
@@ -881,6 +882,12 @@ func _model_loaded(m: Node3D) -> void:
 func _apply_settings() -> void:
 	if analyzer == null:
 		return
+	_want = _ui_want()
+	_run()
+
+
+## 画面に出ている値 (全長・喫水か重さ・重心・速力) を次の計算の設定にする
+func _ui_want() -> Dictionary:
 	var w := _auto_want(_want.get("rot", Basis.IDENTITY))
 	w["flip"] = _want.get("flip", false)
 	w["length"] = _len.value
@@ -894,8 +901,7 @@ func _apply_settings() -> void:
 			w["draft"] = spec.draft * _len.value / spec.length_overall
 	w["kg"] = _kg.value if _kg.get_meta("user") else 0.0
 	w["speed_kn"] = _speed.value if _speed.get_meta("user") else 0.0
-	_want = w
-	_run()
+	return w
 
 
 func _run() -> void:
