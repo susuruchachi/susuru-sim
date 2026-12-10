@@ -16,6 +16,9 @@ const NS_SKIP := {"lines": true, "linestrips": true, "extra": true, "library_cam
 static var last_error := ""
 ## 読み込んだときの補足 (海面を取り除いた、など)
 static var last_info := ""
+## SketchUp の .skp から読んだ、縮小された部品の置き方 (SkpScale.read の結果)。
+## 古い SketchUp の .dae 書き出しが捨てた縮尺を、同じ行列の <matrix> に掛け直す
+static var scale_fix: Array = []
 
 
 ## bytes: .dae の中身。read_file: 画像の相対パス (String) -> PackedByteArray。読めない場合は空を返す
@@ -29,6 +32,7 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 		return null
 	var L := _Lib.new()
 	L.read_file = read_file
+	L.set_scale_fix(scale_fix)
 	L.index(doc)
 	var scene := L.find_scene(doc)
 	if scene.is_empty():
@@ -61,12 +65,15 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 		last_error = ".dae に形がありません"
 		return null
 
+	if L.fixed > 0:
+		last_info = ".skp の縮尺で %d 個の部品の大きさを直しました" % L.fixed
+
 	# 2) 海面・地面の大きな平らな板を見つけて外す
 	var removed := 0
 	if remove_sea_plane:
 		removed = _drop_sea_planes(L, insts)
 		if removed > 0:
-			last_info = "モデルに入っていた海面 (大きな平らな板) を %d 枚取り除きました" % removed
+			last_info += ("\n" if last_info != "" else "") + "モデルに入っていた海面 (大きな平らな板) を %d 枚取り除きました" % removed
 
 	# 3) 材質ごとに三角形をまとめる
 	var acc := {}  # 材質 id -> {pos, nrm, uv, has_tex}
@@ -318,6 +325,37 @@ class _Lib:
 	var mat_cache := {}
 	var tex_cache := {}
 	var walk_count := 0
+	var fix := {}  # 移動 x (インチ、丸め) -> [[13 個の値], ...]
+	var fixed := 0
+
+	func set_scale_fix(list: Array) -> void:
+		for m in list:
+			if m is Array and m.size() >= 13:
+				var k := roundi(float(m[9]))
+				if not fix.has(k):
+					fix[k] = []
+				fix[k].append(m)
+
+	## .skp で縮小されていた置き方なら、その縮尺を掛ける (.dae の行列は縮尺なしの値で書かれている)
+	func apply_fix(n: Dictionary, local: Transform3D) -> Transform3D:
+		if fix.is_empty() or ColladaLoader._child(n, "matrix").is_empty():
+			return local
+		var b := local.basis
+		var o := local.origin
+		var v := [b.x.x, b.y.x, b.z.x, b.x.y, b.y.y, b.z.y, b.x.z, b.y.z, b.z.z, o.x, o.y, o.z]
+		var k := roundi(o.x)
+		for kk in [k, k - 1, k + 1]:
+			for m: Array in fix.get(kk, []):
+				var same := true
+				for i in 12:
+					if absf(float(m[i]) - v[i]) > 1.0e-4 + 1.0e-6 * absf(v[i]):
+						same = false
+						break
+				if same:
+					var sc := float(m[12])
+					fixed += 1
+					return Transform3D(b * sc, o * sc)
+		return local
 
 	func index(e: Dictionary) -> void:
 		var id: String = e.a.get("id", "")
@@ -353,7 +391,7 @@ class _Lib:
 		walk_count += 1
 		if walk_count > 2000000:
 			return
-		var xf := parent * ColladaLoader._matrix(n)
+		var xf := parent * apply_fix(n, ColladaLoader._matrix(n))
 		for c: Dictionary in n.c:
 			match c.n:
 				"instance_geometry":
