@@ -227,13 +227,18 @@ jobs:
           cat version.json
           gh release upload latest out/android-apk/susuru-sim.apk out/ios-ipa/SusuruSim.ipa out/windows/susuru-sim-win64.zip --clobber
           gh release upload latest version.json --clobber
+          # SideStore 用: ビルドごとに固定名の IPA (ソースの version と必ず一致させる)。古いものは 3 個だけ残す
+          cp out/ios-ipa/SusuruSim.ipa "out/SusuruSim-$GITHUB_RUN_NUMBER.ipa"
+          gh release upload latest "out/SusuruSim-$GITHUB_RUN_NUMBER.ipa" --clobber
+          gh release view latest --json assets --jq '.assets[].name' | grep -E '^SusuruSim-[0-9]+\.ipa$' \
+            | sort -t- -k2 -n | head -n -3 | while read -r a; do gh release delete-asset latest "$a" -y; done
           # Web 版にも同じものを置く (アプリはまずこちらを見る)
           cp version.json out/web/version.json
           # SideStore / AltStore の「ソース」(https://<owner>.github.io/<repo>/sidestore.json)
           ipa=out/ios-ipa/SusuruSim.ipa
           jq -n --arg ver "0.1.$GITHUB_RUN_NUMBER" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg desc "Build $GITHUB_RUN_NUMBER (${GITHUB_SHA::7}): $subject" \
-            --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/SusuruSim.ipa" \
+            --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/SusuruSim-$GITHUB_RUN_NUMBER.ipa" \
             --argjson size "$(stat -c%s "$ipa")" \
             --arg icon "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/ci/sidestore-icon.png" \
             --arg web "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/" '{
