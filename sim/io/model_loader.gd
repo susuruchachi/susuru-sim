@@ -18,6 +18,8 @@ const VIA_BLENDER := ["blend", "3ds", "abc", "usd", "usda", "usdc", "usdz", "x3d
 static var last_error := ""
 ## 読み込めたときの補足 (海面を取り除いた、など。画面に出す用)
 static var last_info := ""
+## 書き出した乗り物の .zip に入っていた設定 (vehicle.json)。無ければ空
+static var last_vehicle := {}
 
 const SKP_MESSAGE := "SketchUp (.skp) は SketchUp 独自の形式で、まだ直接は読めません。SketchUp の「ファイル › エクスポート › 3D モデル」で COLLADA (.dae) にして、画像のフォルダごと .zip にまとめて読み込んでください"
 
@@ -137,6 +139,7 @@ static func _zip(path: String, name := "") -> Node3D:
 	var safe := ""
 	for ch in name:
 		safe += ch if ch.is_valid_identifier() or ch in "-_" or ch.unicode_at(0) > 127 else "_"
+	last_vehicle = {}
 	var dest := "user://imported".path_join(safe if safe != "" else "model")
 	_remove_dir(dest)
 	DirAccess.make_dir_recursive_absolute(dest)
@@ -160,6 +163,10 @@ static func _zip(path: String, name := "") -> Node3D:
 		fa.store_buffer(data)
 		fa.close()
 		var ext := f.get_extension().to_lower()
+		if f.get_file() == "vehicle.json":
+			var v = JSON.parse_string(data.get_string_from_utf8())
+			if v is Dictionary:
+				last_vehicle = v
 		var r := ["glb", "gltf", "fbx", "dae", "obj", "stl", "ply"].find(ext)
 		if r >= 0:
 			r = r * 100 + f.count("/")

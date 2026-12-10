@@ -56,6 +56,8 @@ var source_format := "gltf"
 var length_overall := 0.0
 ## 自動で決めた向きのあとに掛ける回転 (画面のボタン)
 var extra_rotation := Basis.IDENTITY
+## 画面の「前後反転」: 自動で決めた船首の向きを逆にする (向きを回しても船首は形から決め直すので、回転では反転できない)
+var flip_bow := false
 ## 喫水 [m] (0 = 自動)
 var draft := 0.0
 ## 質量 [t] (0 = 喫水から決める)。draft より優先
@@ -437,7 +439,7 @@ func analyze(threaded := true) -> HullSpec:
 		for lv in range(0, maxi(lower, 1)):
 			fore += half[jf * NL + lv]
 			aft += half[ja * NL + lv]
-	_flip = fore > aft * 1.05
+	_flip = (fore > aft * 1.05) != flip_bow
 	if _flip:
 		# 前後を入れ替える (上から見て 180° 回す)
 		var h2 := half.duplicate()

@@ -168,6 +168,18 @@ func _refresh() -> void:
 	wp.material_override = _flat(Color(0.25, 0.55, 1.0, 0.22))
 	_shown.add_child(wp)
 	_shown.add_child(_grid(L, -T))
+	# 船首・船尾の目印 (前 = -Z)
+	for e in [["▲ 船首", -0.62, Color(1.0, 0.45, 0.35)], ["船尾", 0.62, Color(0.75, 0.85, 1.0)]]:
+		var lb := Label3D.new()
+		lb.text = e[0]
+		lb.position = Vector3(0.0, 0.05 * L + 0.2, e[1] * L)
+		lb.pixel_size = maxf(L, 2.0) * 0.0012
+		lb.font_size = 64
+		lb.outline_size = 12
+		lb.modulate = e[2]
+		lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lb.no_depth_test = true
+		_shown.add_child(lb)
 	_pivot.position = Vector3(0.0, 0.0, 0.0)
 	if _cam.distance < 0.8 * L or _cam.distance > 4.0 * L:
 		_cam.distance = 2.2 * L
