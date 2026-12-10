@@ -845,6 +845,10 @@ func _model_loaded(m: Node3D) -> void:
 	var sea := remove_sea_planes(m)  # glb など、どの形式でも海面の板は船の形の計算を狂わせる
 	if sea > 0:
 		_info += ("\n" if _info != "" else "") + "モデルに入っていた海面 (大きな平らな板) を %d 枚取り除きました" % sea
+	# 色の画像から法線マップを作って凹凸を浮き出させる (スマホは画像を小さめに)
+	var nm := ModelLoader.add_auto_normal_maps(m, 512 if OS.has_feature("mobile") or OS.has_feature("web") else 1024)
+	if nm > 0:
+		_info += ("\n" if _info != "" else "") + "色の画像から凹凸 (法線マップ) を %d 個の材質に作りました" % nm
 	analyzer = HullAnalyzer.from_model(m)
 	_weight_mode = ""
 	if _cfg_pending.is_empty() and not ModelLoader.last_vehicle.is_empty():
