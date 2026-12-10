@@ -562,3 +562,88 @@ static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_ro
 					out.append(t * v[idx[i]]); out.append(t * v[idx[i + 1]]); out.append(t * v[idx[i + 2]])
 	for c in node.get_children():
 		_collect(c, t, out, false, part_starts)
+
+
+# ======================================================================
+# 色の画像から法線マップを自動で作る
+# ======================================================================
+
+## 法線マップの無い材質に、色の画像 (アルベド) の明るさを高さとみなした法線マップを作って付ける。
+## 板目・リベット・窓枠などが光の向きで浮き出て見える。
+## 重くしないため画像は max_size 以下に縮め、同じ画像・同じ材質は一度だけ作る。
+## 法線マップには接線 (tangent) が要るので、無いメッシュは作り足す。付けた材質の数を返す
+static func add_auto_normal_maps(scene: Node, max_size := 1024, strength := 4.0) -> int:
+	var cache := {}  # アルベド画像 -> 法線マップ
+	var mats := {}  # 付けた材質
+	var meshes := {}  # 作り直したメッシュ (共有メッシュは一度だけ)
+	for mi: MeshInstance3D in scene.find_children("*", "MeshInstance3D", true, false):
+		var mesh := mi.mesh as ArrayMesh
+		if mesh == null:
+			continue
+		var need := false
+		for s in mesh.get_surface_count():
+			var m := mi.get_surface_override_material(s)
+			if m == null:
+				m = mesh.surface_get_material(s)
+			if not m is BaseMaterial3D:
+				continue
+			var bm := m as BaseMaterial3D
+			if not mats.has(bm):
+				if bm.normal_enabled or bm.get_texture(BaseMaterial3D.TEXTURE_NORMAL) != null:
+					continue
+				var alb := bm.get_texture(BaseMaterial3D.TEXTURE_ALBEDO)
+				if alb == null:
+					continue
+				if not cache.has(alb):
+					cache[alb] = _normal_from_albedo(alb, max_size, strength)
+				if cache[alb] == null:
+					continue
+				bm.normal_enabled = true
+				bm.normal_texture = cache[alb]
+				mats[bm] = true
+			if mesh.surface_get_format(s) & Mesh.ARRAY_FORMAT_TANGENT == 0:
+				need = true
+		if need:
+			if not meshes.has(mesh):
+				meshes[mesh] = _with_tangents(mesh)
+			mi.mesh = meshes[mesh]
+	return mats.size()
+
+
+static func _normal_from_albedo(tex: Texture2D, max_size: int, strength: float) -> ImageTexture:
+	var src := tex.get_image()
+	if src == null or src.is_empty():
+		return null
+	var img := src.duplicate() as Image
+	if img.is_compressed() and img.decompress() != OK:
+		return null
+	img.clear_mipmaps()
+	var w := img.get_width()
+	var h := img.get_height()
+	if w < 8 or h < 8:
+		return null  # 1 色だけの小さな画像は模様が無い
+	var k := minf(1.0, float(max_size) / maxi(w, h))
+	if k < 1.0:
+		img.resize(maxi(8, int(w * k)), maxi(8, int(h * k)), Image.INTERPOLATE_BILINEAR)
+	img.convert(Image.FORMAT_L8)  # 明るさ = 高さ
+	img.bump_map_to_normal_map(strength)
+	img.generate_mipmaps(true)
+	return ImageTexture.create_from_image(img)
+
+
+## 接線の無い面に接線を作り足したメッシュを返す (UV と法線のある三角形の面だけ)
+static func _with_tangents(mesh: ArrayMesh) -> ArrayMesh:
+	var out := ArrayMesh.new()
+	for s in mesh.get_surface_count():
+		var arrays := mesh.surface_get_arrays(s)
+		var fmt := mesh.surface_get_format(s)
+		if fmt & Mesh.ARRAY_FORMAT_TANGENT == 0 and fmt & Mesh.ARRAY_FORMAT_TEX_UV and fmt & Mesh.ARRAY_FORMAT_NORMAL \
+				and mesh.surface_get_primitive_type(s) == Mesh.PRIMITIVE_TRIANGLES:
+			var st := SurfaceTool.new()
+			st.create_from_arrays(arrays)
+			st.generate_tangents()
+			arrays = st.commit_to_arrays()
+		out.add_surface_from_arrays(mesh.surface_get_primitive_type(s), arrays)
+		out.surface_set_material(out.get_surface_count() - 1, mesh.surface_get_material(s))
+		out.surface_set_name(out.get_surface_count() - 1, mesh.surface_get_name(s))
+	return out

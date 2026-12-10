@@ -334,6 +334,7 @@ func _run() -> void:
 	test_vehicle_library()
 	test_model_bulb_and_appendages()
 	test_collada()
+	test_auto_normal_map()
 	await test_restricted_water()
 	await test_wind()
 	await test_model_import()
@@ -916,3 +917,38 @@ func test_model_import() -> void:
 		s3.queue_free()
 	world.queue_free()
 	await steps(2)
+
+
+func test_auto_normal_map() -> void:
+	# 模様のある色の画像 → 法線マップと接線が付く。法線マップのある材質には触らない
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		for x in 64:
+			img.set_pixel(x, y, Color.WHITE if (x / 8 + y / 8) % 2 == 0 else Color.GRAY)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	var mat2 := StandardMaterial3D.new()
+	mat2.albedo_texture = mat.albedo_texture
+	mat2.normal_enabled = true
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for p in [Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0)]:
+		st.set_normal(Vector3.BACK)
+		st.set_uv(Vector2(p.x, p.y))
+		st.add_vertex(p)
+	var mesh := st.commit()
+	mesh.surface_set_material(0, mat)
+	var root := Node3D.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	root.add_child(mi)
+	var mi2 := MeshInstance3D.new()
+	mi2.mesh = mesh
+	mi2.set_surface_override_material(0, mat2)
+	root.add_child(mi2)
+	var n := ModelLoader.add_auto_normal_maps(root, 32)
+	check("法線マップ: 1 個の材質に作る", n == 1, str(n))
+	check("法線マップ: 画像が付く (32 以下に縮む)", mat.normal_enabled and mat.normal_texture != null and mat.normal_texture.get_width() == 32)
+	check("法線マップ: 接線が付く", mi.mesh.surface_get_format(0) & Mesh.ARRAY_FORMAT_TANGENT != 0)
+	check("法線マップ: 元からある材質はそのまま", mat2.normal_texture == null)
+	root.free()
