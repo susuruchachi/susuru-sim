@@ -45,5 +45,7 @@ void fragment() {
 	float a = r < 0.45 ? mix(0.95, 0.6, r / 0.45) : mix(0.6, 0.0, (r - 0.45) / 0.55);
 	ALBEDO = u_tint;
 	ROUGHNESS = 0.6;
+	// 水滴は光を通すので、日の当たらない側 (船体の影の側) から見ても暗い点にならない
+	BACKLIGHT = u_tint * 0.6;
 	ALPHA = clamp(a, 0.0, 1.0) * v_alpha;
 }
