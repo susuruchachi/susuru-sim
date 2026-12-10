@@ -572,7 +572,7 @@ static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_ro
 ## 板目・リベット・窓枠などが光の向きで浮き出て見える。
 ## 重くしないため画像は max_size 以下に縮め、同じ画像・同じ材質は一度だけ作る。
 ## 法線マップには接線 (tangent) が要るので、無いメッシュは作り足す。付けた材質の数を返す
-static func add_auto_normal_maps(scene: Node, max_size := 1024, strength := 12.0) -> int:
+static func add_auto_normal_maps(scene: Node, max_size := 1024, strength := 40.0) -> int:
 	var cache := {}  # アルベド画像 -> 法線マップ
 	var mats := {}  # 付けた材質
 	var meshes := {}  # 作り直したメッシュ (共有メッシュは一度だけ)
