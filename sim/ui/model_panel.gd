@@ -121,6 +121,15 @@ func _ready() -> void:
 		"blend / 3ds / usd / abc / x3d などは Blender が入っていれば自動で変換します。")
 	vb.add_child(_status)
 
+	var skpb := _button("SketchUp の .skp で大きさを直す")
+	skpb.tooltip_text = "古い SketchUp で書き出した .dae は、縮小した部品 (錨チェーンなど) が大きすぎることがあります。元の .skp を選ぶと直します"
+	skpb.pressed.connect(func():
+		_status.text = "元の SketchUp ファイル (.skp) を選んでください。縮小した部品 (錨チェーンなど) の大きさを直します。"
+		_open_file())
+	if OS.has_feature("web"):
+		skpb.button_down.connect(_open_file_web_armed)
+	vb.add_child(skpb)
+
 	var rot := HBoxContainer.new()
 	vb.add_child(rot)
 	vb = _tab(tabs, "重さ・寸法")
@@ -670,6 +679,7 @@ func _open_file() -> void:
 	var pats := PackedStringArray()
 	for e in exts:
 		pats.append("*." + e)
+	pats.append("*.skp")  # 読み込んだ .dae の縮尺直し用
 	filters.append(", ".join(pats) + ";3D モデル")
 	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
 		DisplayServer.file_dialog_show("3D モデルを選ぶ", "", "", false, DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
@@ -724,7 +734,7 @@ var _info := ""
 
 
 static func pick_model_file(paths: PackedStringArray) -> String:
-	for e: String in ModelLoader.NATIVE:
+	for e: String in ModelLoader.NATIVE + ["skp"]:
 		for p in paths:
 			if p.get_extension().to_lower() == e:
 				return p
@@ -794,6 +804,11 @@ func _open_file_web() -> void:
 
 
 func _load_path(path: String, display := "") -> void:
+	if path.get_extension().to_lower() == "skp" and display == "":
+		_apply_skp(FileAccess.get_file_as_bytes(path))
+		return
+	ColladaLoader.scale_fix = _cfg_pending.get("dae_scale_fix", []) if not _cfg_pending.is_empty() else []
+	var prev := [_file_name, _src_path, _src_bytes]
 	_file_name = display if display != "" else path.get_file()
 	_src_path = path
 	_src_bytes = PackedByteArray()
@@ -808,17 +823,57 @@ func _load_path(path: String, display := "") -> void:
 			var name := _file_name
 			if name.get_extension() == "":
 				name += "." + _guess_ext(bytes)
+			if name.get_extension() == "skp":
+				# 拡張子の無いパス (スマホの content://) で選ばれた .skp: 開いているモデルはそのまま
+				_file_name = prev[0]; _src_path = prev[1]; _src_bytes = prev[2]
+				_apply_skp(bytes)
+				return
 			m = ModelLoader.load_from_buffer(bytes, name, path.get_base_dir())
 	_model_loaded(m)
 
 
 func _load_bytes(bytes: PackedByteArray, name: String) -> void:
+	if name.get_extension().to_lower() == "skp":
+		_apply_skp(bytes)
+		return
+	ColladaLoader.scale_fix = _cfg_pending.get("dae_scale_fix", []) if not _cfg_pending.is_empty() else []
 	_file_name = name
 	_src_path = ""
 	_src_bytes = bytes
 	_status.text = "読み込み中… " + name
 	await get_tree().process_frame
 	_model_loaded(ModelLoader.load_from_buffer(bytes, name))
+
+
+## 古い SketchUp の .dae 書き出しが捨てた縮尺を、元の .skp から読んで直す。
+## 読んだ一覧は乗り物の記録 (dae_scale_fix) に入れて保存・同期するので、一度やれば他のデバイスでも直る
+func _apply_skp(bytes: PackedByteArray) -> void:
+	if model == null or String(model.get_meta("source_format", "")) != "dae":
+		_status.text = ".skp は、そこから書き出した .dae (.zip) を先に開いてから選んでください (.skp だけではまだ読めません)。"
+		return
+	if bytes.is_empty():
+		_status.text = ".skp を読めませんでした。"
+		return
+	_status.text = ".skp を調べています…"
+	await get_tree().process_frame
+	var list: Array = []
+	if sync:
+		list = await sync.threaded(func(): return SkpScale.read(bytes))
+	else:
+		list = SkpScale.read(bytes)
+	if list.is_empty():
+		_status.text = SkpScale.last_error if SkpScale.last_error != "" else "この .skp には縮小された部品がありませんでした (直すところはありません)。"
+		return
+	_record["dae_scale_fix"] = list
+	if spec:
+		_record["ship"] = _ship_settings()
+	if int(_record.get("rev", 0)) > 0 and spec:
+		await _store_record()  # 保存済みの乗り物なら、直した情報も保存・同期する
+	_cfg_pending = _record
+	if _src_path != "":
+		_load_path(_src_path, _file_name)
+	else:
+		_load_bytes(_src_bytes, _file_name)
 
 
 static func _guess_ext(bytes: PackedByteArray) -> String:
