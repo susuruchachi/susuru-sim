@@ -66,7 +66,7 @@ func _setup() -> void:
 		arr.fill(0.0)
 	_pos.resize(_bins)
 	_nrm.resize(_bins)
-	spray.set_capacity([180, 450, 900][q])
+	spray.set_capacity([240, 600, 1200][q])
 	# 喫水線の前後の端
 	_zb = 1.0e9
 	_za = -1.0e9
@@ -377,11 +377,12 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 		spray.emit(p + out * 0.45 * sc + Vector3.UP * 0.15 * sc, vel, randf_range(0.2, 0.5) * clampf(vn / 3.0, 0.7, 2.0) * bs,
 			randf_range(0.7, 1.5) * sqrt(sc), floor_y)
 		# 船体と波がぶつかる所 (船首波が船体に当たって駆け上がる線) からも: 船体に沿ってほぼ真上へ。
-		# 船体に貼りつくように少しだけ外、波の頂の高さから出す
-		p = p0.lerp(p1, randf())
-		var vh := v_hull * 0.3 + out * up * randf_range(0.05, 0.3) + Vector3.UP * up * randf_range(0.5, 1.1)
-		spray.emit(p + out * (0.25 * sc + 0.3) + Vector3.UP * (eta + 0.2 * sc), vh, randf_range(0.15, 0.4) * clampf(vn / 3.0, 0.7, 2.0) * bs,
-			randf_range(0.5, 1.1) * sqrt(sc), floor_y)
+		# 水面に近い所から低く、小さめを 2 つずつ (塊の間が空かないように)
+		for _m in 2:
+			p = p0.lerp(p1, randf())
+			var vh := v_hull * 0.3 + out * up * randf_range(0.05, 0.25) + Vector3.UP * up * randf_range(0.25, 0.6)
+			spray.emit(p + out * (0.2 * sc + 0.3) + Vector3.UP * (0.35 * eta + 0.05 * sc), vh, randf_range(0.12, 0.3) * clampf(vn / 3.0, 0.7, 2.0) * bs,
+				randf_range(0.4, 0.9) * sqrt(sc), floor_y)
 		# 強く押すときは、細かい霧になった大きな飛沫も
 		if up > 2.5 and randf() < 0.45:
 			p = p0.lerp(p1, randf())
