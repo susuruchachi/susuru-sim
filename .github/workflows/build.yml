@@ -213,7 +213,7 @@ jobs:
           notes="main の最新 (${GITHUB_SHA::7}) から自動で作ったスマホ・タブレット・パソコン用アプリ。
           - Windows: susuru-sim-win64.zip を展開して SusuruSim.exe (以後はアプリが自分で更新)
           - Android: susuru-sim.apk をダウンロードして開く
-          - iPad / iPhone: SusuruSim.ipa を iloader などで入れる (署名なし)
+          - iPad / iPhone: SideStore のソースに https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/sidestore.json を追加 (または SusuruSim.ipa を iloader などで)
           - Web 版: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
           if gh release view latest >/dev/null 2>&1; then
             gh release edit latest --notes "$notes" --prerelease
@@ -229,6 +229,27 @@ jobs:
           gh release upload latest version.json --clobber
           # Web 版にも同じものを置く (アプリはまずこちらを見る)
           cp version.json out/web/version.json
+          # SideStore / AltStore の「ソース」(https://<owner>.github.io/<repo>/sidestore.json)
+          ipa=out/ios-ipa/SusuruSim.ipa
+          jq -n --arg ver "0.1.$GITHUB_RUN_NUMBER" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg desc "Build $GITHUB_RUN_NUMBER (${GITHUB_SHA::7}): $subject" \
+            --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/SusuruSim.ipa" \
+            --argjson size "$(stat -c%s "$ipa")" \
+            --arg icon "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/ci/sidestore-icon.png" \
+            --arg web "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/" '{
+              name: "Susuru Sim", identifier: "io.github.susuruchachi.source", website: $web,
+              apps: [{
+                name: "Susuru Sim", bundleIdentifier: "io.github.susuruchachi.susurusim",
+                developerName: "susuruchachi", subtitle: "乗り物シミュレーター",
+                localizedDescription: "物理演算で動く船などの乗り物シミュレーター。", iconURL: $icon,
+                tintColor: "#1E6FB8", category: "games",
+                versions: [{version: $ver, date: $date, localizedDescription: $desc,
+                            downloadURL: $url, size: $size, minOSVersion: "14.0"}],
+                appPermissions: {entitlements: [], privacy: {}}
+              }],
+              news: []
+            }' > out/web/sidestore.json
+          cat out/web/sidestore.json
       - name: Web page extras
         run: |
           touch out/web/.nojekyll
