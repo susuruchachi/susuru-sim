@@ -142,8 +142,15 @@ func _ready() -> void:
 	_speed.set_meta("user", false)
 	_speed.value_changed.connect(func(_v): _speed.set_meta("user", true))
 
-	for item in [["上下を回す", Basis(Vector3.RIGHT, PI * 0.5)], ["横に90°", Basis(Vector3.UP, PI * 0.5)],
-			["前後反転", Basis(Vector3.UP, PI)]]:
+	var flipb := _button("前後反転")
+	flipb.pressed.connect(func():
+		if analyzer:
+			# 寸法・重さはそのまま、船首と船尾だけ入れ替える
+			if _want.is_empty():
+				_want = _auto_want()
+			_want["flip"] = not _want.get("flip", false)
+			_run())
+	for item in [["上下を回す", Basis(Vector3.RIGHT, PI * 0.5)], ["横に90°", Basis(Vector3.UP, PI * 0.5)]]:
 		var b := _button(item[0])
 		var r: Basis = item[1]
 		b.pressed.connect(func():
@@ -155,6 +162,10 @@ func _ready() -> void:
 				_speed.set_meta("user", false)
 				_run())
 		rot.add_child(b)
+	rot.add_child(flipb)
+	var exp := _button("モデルと設定を書き出す")
+	exp.pressed.connect(_export)
+	vb.add_child(exp)
 
 	_apply = _button("この設定で浮かべる")
 	_apply.pressed.connect(_apply_settings)
@@ -296,7 +307,7 @@ func _login(sign_up: bool) -> void:
 
 
 static func _auto_want(rot := Basis.IDENTITY) -> Dictionary:
-	return {"rot": rot, "length": 0.0, "draft": 0.0, "mass_t": 0.0, "kg": 0.0, "speed_kn": 0.0}
+	return {"rot": rot, "flip": false, "length": 0.0, "draft": 0.0, "mass_t": 0.0, "kg": 0.0, "speed_kn": 0.0}
 
 
 # ======================================================================
@@ -316,15 +327,113 @@ static func _array_to_basis(a) -> Basis:
 ## 画面の設定を記録の形に (自動のものは 0 = 自動のまま残す)
 func _ship_settings() -> Dictionary:
 	var w := _want if not _want.is_empty() else _auto_want()
-	return {"rotation": _basis_to_array(w["rot"]), "length_m": w["length"], "draft_m": w["draft"],
+	return {"rotation": _basis_to_array(w["rot"]), "flip_bow": w.get("flip", false), "length_m": w["length"], "draft_m": w["draft"],
 		"mass_t": w["mass_t"], "kg_m": w["kg"], "max_speed_kn": w["speed_kn"], "weight_mode": _weight_mode}
 
 
 static func want_from_record(r: Dictionary) -> Dictionary:
 	var s: Dictionary = r.get("ship", {})
-	return {"rot": _array_to_basis(s.get("rotation")), "length": float(s.get("length_m", 0.0)),
+	return {"rot": _array_to_basis(s.get("rotation")), "flip": bool(s.get("flip_bow", false)), "length": float(s.get("length_m", 0.0)),
 		"draft": float(s.get("draft_m", 0.0)), "mass_t": float(s.get("mass_t", 0.0)),
 		"kg": float(s.get("kg_m", 0.0)), "speed_kn": float(s.get("max_speed_kn", 0.0))}
+
+
+# ======================================================================
+# 書き出し: モデル (glb、海面の板を除く) と設定 (vehicle.json) を 1 つの .zip に。
+# この .zip を「ファイルを開く」で読むと、名前・設定ごと戻る (別の端末やほかの人に渡せる)。
+# ======================================================================
+
+func _export() -> void:
+	if model == null or spec == null:
+		_status.text = "先にモデルを開いてください。"
+		return
+	var nm := _name.text.strip_edges()
+	if nm == "":
+		nm = _file_name.get_basename()
+	_status.text = "書き出しています…"
+	await get_tree().process_frame
+	var dup: Node3D = model.duplicate()
+	dup.transform = Transform3D.IDENTITY
+	var removed := remove_sea_planes(dup)
+	var doc := GLTFDocument.new()
+	var st := GLTFState.new()
+	var glb := PackedByteArray()
+	if doc.append_from_scene(dup, st) == OK:
+		glb = doc.generate_buffer(st)
+	dup.free()
+	if glb.is_empty():
+		_status.text = "書き出せませんでした (glb を作れません)"
+		return
+	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
+		"ship": _ship_settings(), "parts": _record.get("parts", [])}
+	var fname := nm.validate_filename() + ".zip"
+	DirAccess.make_dir_recursive_absolute("user://export")
+	var out := "user://export/" + fname
+	var zp := ZIPPacker.new()
+	if zp.open(out) != OK:
+		_status.text = "書き出せませんでした (ファイルを作れません)"
+		return
+	zp.start_file(nm.validate_filename() + ".glb")
+	zp.write_file(glb)
+	zp.close_file()
+	zp.start_file("vehicle.json")
+	zp.write_file(JSON.stringify(rec, "\t").to_utf8_buffer())
+	zp.close_file()
+	zp.close()
+	var mb := FileAccess.get_size(out) / 1048576.0
+	var note := "（海面の板 %d 枚を除きました）" % removed if removed > 0 else ""
+	if OS.has_feature("web"):
+		JavaScriptBridge.download_buffer(FileAccess.get_file_as_bytes(out), fname, "application/zip")
+		_status.text = "%s を書き出しました (%.1f MB)%s" % [fname, mb, note]
+	elif OS.get_name() == "iOS":
+		_status.text = "ファイル App の「このiPad内 › SusuruSim › export」に %s を書き出しました (%.1f MB)%s" % [fname, mb, note]
+	elif DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		DisplayServer.file_dialog_show("書き出す場所", "", fname, false, DisplayServer.FILE_DIALOG_MODE_SAVE_FILE,
+			PackedStringArray(["*.zip;乗り物 (.zip)"]), func(ok: bool, paths: PackedStringArray, _f: int):
+				if ok and paths.size() > 0:
+					var err := DirAccess.copy_absolute(out, paths[0])
+					_status.text = ("%s に書き出しました (%.1f MB)%s" % [paths[0], mb, note]) if err == OK else "書き出せませんでした (%s)" % error_string(err))
+	else:
+		_status.text = "%s に書き出しました (%.1f MB)%s" % [ProjectSettings.globalize_path(out), mb, note]
+
+
+## 船全体を覆う大きな平らな板 (海面) を取り除く。取り除いた数
+static func remove_sea_planes(root: Node3D) -> int:
+	var parts := []
+	var all := AABB()
+	var first := true
+	for mi: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
+		if mi.mesh == null:
+			continue
+		var box := _to_root(root, mi) * mi.mesh.get_aabb()
+		parts.append([mi, box])
+	var removed := 0
+	for p in parts:
+		var b: AABB = p[1]
+		var horiz := maxf(b.size.x, b.size.z)
+		if b.size.y > 0.01 * horiz:
+			continue
+		var others := AABB()
+		first = true
+		for q in parts:
+			if q != p:
+				others = q[1] if first else others.merge(q[1])
+				first = false
+		if not first and b.size.x > 1.2 * others.size.x and b.size.z > 1.2 * others.size.z:
+			p[0].get_parent().remove_child(p[0])
+			p[0].free()
+			removed += 1
+	return removed
+
+
+static func _to_root(root: Node3D, n: Node3D) -> Transform3D:
+	var t := Transform3D.IDENTITY
+	var c: Node = n
+	while c != null and c != root:
+		if c is Node3D:
+			t = c.transform * t
+		c = c.get_parent()
+	return t
 
 
 static func _same_settings(a: Dictionary, b: Dictionary) -> bool:
@@ -332,7 +441,7 @@ static func _same_settings(a: Dictionary, b: Dictionary) -> bool:
 	var wb := want_from_record({"ship": b})
 	if String(a.get("weight_mode", "")) != String(b.get("weight_mode", "")):
 		return false
-	if not (wa["rot"] as Basis).is_equal_approx(wb["rot"]):
+	if not (wa["rot"] as Basis).is_equal_approx(wb["rot"]) or wa["flip"] != wb["flip"]:
 		return false
 	for k in ["length", "draft", "mass_t", "kg", "speed_kn"]:
 		if absf(wa[k] - wb[k]) > 1.0e-4 * maxf(1.0, absf(wa[k])):
@@ -732,8 +841,20 @@ func _model_loaded(m: Node3D) -> void:
 		return
 	model = m
 	_info = ModelLoader.last_info
+	var sea := remove_sea_planes(m)  # glb など、どの形式でも海面の板は船の形の計算を狂わせる
+	if sea > 0:
+		_info += ("\n" if _info != "" else "") + "モデルに入っていた海面 (大きな平らな板) を %d 枚取り除きました" % sea
 	analyzer = HullAnalyzer.from_model(m)
 	_weight_mode = ""
+	if _cfg_pending.is_empty() and not ModelLoader.last_vehicle.is_empty():
+		# 書き出した乗り物 (.zip に vehicle.json) を読んだ: 名前と設定ごと、新しい乗り物として
+		var v: Dictionary = ModelLoader.last_vehicle
+		ModelLoader.last_vehicle = {}
+		_record = VehicleLibrary.new_record(String(v.get("kind", "ship")))
+		_record["name"] = String(v.get("name", ""))
+		_record["ship"] = v.get("ship", {})
+		_name.text = _record["name"]
+		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
 		_want = want_from_record(_cfg_pending)
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
@@ -761,6 +882,7 @@ func _apply_settings() -> void:
 	if analyzer == null:
 		return
 	var w := _auto_want(_want.get("rot", Basis.IDENTITY))
+	w["flip"] = _want.get("flip", false)
 	w["length"] = _len.value
 	if _weight_mode == "draft":
 		w["draft"] = _draft.value
@@ -785,6 +907,7 @@ func _run() -> void:
 	var a := analyzer
 	var w := _want if not _want.is_empty() else _auto_want()
 	a.extra_rotation = w["rot"]
+	a.flip_bow = w.get("flip", false)
 	a.length_overall = w["length"]
 	a.draft = w["draft"]
 	a.mass_t = w["mass_t"]
