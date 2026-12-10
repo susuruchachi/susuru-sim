@@ -13,12 +13,18 @@ extends RefCounted
 const NS_SKIP := {"lines": true, "linestrips": true, "extra": true, "library_cameras": true,
 		"library_lights": true, "library_animations": true, "library_controllers": true, "asset_contributor": true}
 
+const NUMERIC := {"float_array": true, "p": true, "vcount": true, "matrix": true, "translate": true,
+		"rotate": true, "scale": true, "color": true}
+
 static var last_error := ""
 ## 読み込んだときの補足 (海面を取り除いた、など)
 static var last_info := ""
 ## SketchUp の .skp から読んだ、縮小された部品の置き方 (SkpScale.read の結果)。
 ## 古い SketchUp の .dae 書き出しが捨てた縮尺を、同じ行列の <matrix> に掛け直す
 static var scale_fix: Array = []
+## 三角形 (表裏をまとめる前の数) がこれより多いときは、小さな部品から省いて軽くする。0 = 省かない。
+## スマホ・iPad 250 万 (RMS Adriatic 2 の 180 万はそのまま)、Web 150 万、PC は省かない
+static var max_triangles := 2500000 if OS.has_feature("mobile") else (1500000 if OS.has_feature("web") else 0)
 
 
 ## bytes: .dae の中身。read_file: 画像の相対パス (String) -> PackedByteArray。読めない場合は空を返す
@@ -75,7 +81,15 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 		if removed > 0:
 			last_info += ("\n" if last_info != "" else "") + "モデルに入っていた海面 (大きな平らな板) を %d 枚取り除きました" % removed
 
-	# 3) 材質ごとに三角形をまとめる
+	# 3) 三角形が多すぎるときは、小さな部品から省いて軽くする (スマホ・iPad で落ちないように)
+	if max_triangles > 0:
+		_drop_small_parts(L, insts, max_triangles)
+
+	# 4) 材質ごとに三角形をまとめる。最後に使った形は、展開した三角形をすぐ捨てる
+	var uses := {}
+	for it: Dictionary in insts:
+		if not it.get("drop", false):
+			uses[it.geom] = uses.get(it.geom, 0) + 1
 	var acc := {}  # 材質 id -> {pos, nrm, uv, has_tex}
 	var order: Array = []
 	var ranges := PackedInt32Array()  # [部品番号, 面の番号 (order の位置), 始めの頂点, 頂点数] の並び
@@ -111,6 +125,9 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 				z.resize(p.size())
 				a.uv.append_array(z)
 			ranges.append_array([ii, order.find(key), start, p.size()])
+		uses[it.geom] -= 1
+		if uses[it.geom] == 0:
+			L.release(it.geom)
 
 	var mesh := ArrayMesh.new()
 	var surf_of := {}
@@ -128,6 +145,7 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 		mesh.surface_set_material(si, L.material(a.mid, a.double))
 		mesh.surface_set_name(si, L.material_name(a.mid) + (" (両面)" if a.double else ""))
 		surf_of[order.find(key)] = si
+		acc.erase(key)  # 写し終えた配列を空ける
 	if mesh.get_surface_count() == 0:
 		last_error = ".dae に三角形がありません"
 		return null
@@ -149,6 +167,43 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 			_tri_count(mesh), mesh.get_surface_count(), Time.get_ticks_msec() - t0,
 			("  " + last_info) if last_info != "" else ""])
 	return root
+
+
+## 三角形が budget を超えるとき、小さな部品 (鎖・手すり・リベットなど遠目に見えない物) から省く。
+## 船の長さの 3% より大きい部品は省かない
+static func _drop_small_parts(L: _Lib, insts: Array, budget: int) -> void:
+	var total := 0
+	var all := AABB()
+	var have := false
+	var cand: Array = []
+	for ii in insts.size():
+		var it: Dictionary = insts[ii]
+		if it.get("drop", false):
+			continue
+		var g: Dictionary = L.geometry(it.geom)
+		total += int(g.tris)
+		var bb: AABB = (it.xf as Transform3D) * (g.aabb as AABB)
+		all = bb if not have else all.merge(bb)
+		have = true
+		cand.append([bb.get_longest_axis_size(), ii, int(g.tris)])
+	if total <= budget or not have:
+		return
+	cand.sort_custom(func(a, b): return a[0] < b[0])
+	var limit := 0.03 * all.get_longest_axis_size()
+	var n := 0
+	var cut := 0
+	for c: Array in cand:
+		if total <= budget or c[0] > limit:
+			break
+		if c[2] == 0:
+			continue
+		insts[c[1]].drop = true
+		total -= c[2]
+		cut += c[2]
+		n += 1
+	if n > 0:
+		last_info += ("\n" if last_info != "" else "") + \
+				"重すぎるので、小さな部品 %d 個 (三角形 %d 万) を省いて軽くしました" % [n, cut / 10000]
 
 
 static func _tri_count(mesh: ArrayMesh) -> int:
@@ -248,7 +303,12 @@ static func _parse_xml(bytes: PackedByteArray) -> Dictionary:
 					skip_depth -= 1
 					continue
 				if not stack.is_empty():
-					stack.pop_back()
+					var e: Dictionary = stack.pop_back()
+					# 数の並びはすぐ数の配列にする。文字のまま持つと 1 文字 4 バイトで、
+					# 大きな .dae ではメモリが元のファイルの何倍にもなって iPad などで落ちる
+					if NUMERIC.has(e.n):
+						e.f = String(e.t).split_floats(" ", false)
+						e.t = ""
 			XMLParser.NODE_TEXT, XMLParser.NODE_CDATA:
 				if skip_depth == 0 and not stack.is_empty():
 					stack.back().t += xp.get_node_data()
@@ -284,26 +344,30 @@ static func _ref(url: String) -> String:
 	return url.substr(1) if url.begins_with("#") else url
 
 
+static func _nums(e: Dictionary) -> PackedFloat64Array:
+	return e.f if e.has("f") else String(e.t).split_floats(" ", false)
+
+
 static func _matrix(e: Dictionary) -> Transform3D:
 	var t := Transform3D.IDENTITY
 	for c: Dictionary in e.c:
 		match c.n:
 			"matrix":
-				var f := String(c.t).split_floats(" ", false)
+				var f := _nums(c)
 				if f.size() >= 12:
 					var m := Transform3D(Basis(Vector3(f[0], f[4], f[8]), Vector3(f[1], f[5], f[9]), Vector3(f[2], f[6], f[10])),
 							Vector3(f[3], f[7], f[11]))
 					t = t * m
 			"translate":
-				var f := String(c.t).split_floats(" ", false)
+				var f := _nums(c)
 				if f.size() >= 3:
 					t = t * Transform3D(Basis.IDENTITY, Vector3(f[0], f[1], f[2]))
 			"rotate":
-				var f := String(c.t).split_floats(" ", false)
+				var f := _nums(c)
 				if f.size() >= 4 and Vector3(f[0], f[1], f[2]).length() > 0.0:
 					t = t * Transform3D(Basis(Vector3(f[0], f[1], f[2]).normalized(), deg_to_rad(f[3])), Vector3.ZERO)
 			"scale":
-				var f := String(c.t).split_floats(" ", false)
+				var f := _nums(c)
 				if f.size() >= 3:
 					t = t * Transform3D(Basis.from_scale(Vector3(f[0], f[1], f[2])), Vector3.ZERO)
 	return t
@@ -417,7 +481,7 @@ class _Lib:
 	func geometry(id: String) -> Dictionary:
 		if geom_cache.has(id):
 			return geom_cache[id]
-		var g := {"prims": [], "aabb": AABB()}
+		var g := {"prims": [], "aabb": AABB(), "tris": 0}
 		geom_cache[id] = g
 		var mesh := ColladaLoader._child(geoms[id], "mesh")
 		if mesh.is_empty():
@@ -433,7 +497,7 @@ class _Lib:
 				var acc := ColladaLoader._child(tc, "accessor")
 				if not acc.is_empty():
 					stride = int(acc.a.get("stride", "1"))
-			sources[s.a.get("id", "")] = {"f": String(fa.t).split_floats(" ", false), "stride": maxi(stride, 1)}
+			sources[s.a.get("id", "")] = {"f": ColladaLoader._nums(fa), "stride": maxi(stride, 1)}
 		var vpos := ""
 		var vnrm := ""
 		var verts := ColladaLoader._child(mesh, "vertices")
@@ -482,17 +546,17 @@ class _Lib:
 			var idx := PackedFloat64Array()
 			if prim.n == "polygons":
 				for pe: Dictionary in ColladaLoader._children(prim, "p"):
-					var f := String(pe.t).split_floats(" ", false)
+					var f := ColladaLoader._nums(pe)
 					vcount.append(f.size() / stride)
 					idx.append_array(f)
 			else:
 				var pe := ColladaLoader._child(prim, "p")
 				if pe.is_empty():
 					continue
-				idx = String(pe.t).split_floats(" ", false)
+				idx = ColladaLoader._nums(pe)
 				if prim.n == "polylist":
 					var vc := ColladaLoader._child(prim, "vcount")
-					for x in String(vc.t).split_floats(" ", false):
+					for x in ColladaLoader._nums(vc):
 						vcount.append(int(x))
 			var P: PackedFloat64Array = sources[src_p].f
 			var ps: int = sources[src_p].stride
@@ -575,6 +639,10 @@ class _Lib:
 			g.prims.append({"symbol": prim.a.get("material", ""), "pos": pos, "nrm": nrm, "uv": uv,
 					"pos_m": PackedVector3Array(), "nrm_m": PackedVector3Array(), "uv_m": PackedVector2Array()})
 		g.aabb = AABB(lo, hi - lo)
+		g.tris = 0
+		for pr: Dictionary in g.prims:
+			g.tris += pr.pos.size() / 3
+		mesh.c = []  # 元の数の並びはもう要らない (メモリを空ける)
 		return g
 
 	var bound_cache := {}
@@ -653,7 +721,19 @@ class _Lib:
 						"pos": parts[d][0], "nrm": parts[d][1], "uv": parts[d][2],
 						"pos_m": PackedVector3Array(), "nrm_m": PackedVector3Array(), "uv_m": PackedVector2Array()})
 		bound_cache[ck] = out
+		if not bound_keys.has(id):
+			bound_keys[id] = []
+		bound_keys[id].append(ck)
 		return out
+
+	var bound_keys := {}  # 形 id -> bound_cache の鍵
+
+	## この形をもう使わないので、展開した三角形を捨ててメモリを空ける
+	func release(id: String) -> void:
+		geom_cache[id] = {"prims": [], "aabb": AABB(), "tris": 0}
+		for ck: String in bound_keys.get(id, []):
+			bound_cache.erase(ck)
+		bound_keys.erase(id)
 
 	func material_name(id: String) -> String:
 		if mats.has(id):
@@ -703,7 +783,7 @@ class _Lib:
 			var col := ColladaLoader._child(diffuse, "color")
 			var tex := ColladaLoader._child(diffuse, "texture")
 			if not col.is_empty():
-				var f := String(col.t).split_floats(" ", false)
+				var f := ColladaLoader._nums(col)
 				if f.size() >= 3:
 					m.albedo_color = Color(f[0], f[1], f[2], f[3] if f.size() >= 4 else 1.0)
 			if not tex.is_empty():
@@ -718,7 +798,7 @@ class _Lib:
 		if not tr.is_empty():
 			var col := ColladaLoader._child(tr, "color")
 			if not col.is_empty():
-				var f := String(col.t).split_floats(" ", false)
+				var f := ColladaLoader._nums(col)
 				var opaque: String = tr.a.get("opaque", "A_ONE")
 				if f.size() >= 4:
 					if opaque == "RGB_ZERO":
