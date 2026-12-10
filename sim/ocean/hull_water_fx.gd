@@ -7,7 +7,7 @@ extends Node3D
 ## 区間ごとに「船体の面が水を押す速さ」v_n (船体の点の速度 − 水の粒子の速度 を面の外向きの向きに) を出し、
 ##   押す側 (v_n > 0): 水がせき止められて盛り上がる。高さはよどみ点の水頭 v_n²/2g
 ##   引く側 (v_n < 0): 水面が下がる (船尾・肩のくぼみ)
-## として、海面のシェーダーへ渡す (見た目だけ。船の運動は HullHydrodynamics が別に計算している)。
+## として、海面のシェーダーへ渡す。水面の盛り上がり (へこみ) の分の浮力は船に返す (船首波でトリム、くぼみで沈下)。
 ## 縦揺れで船首が突っ込むときは、面の向きに下向きの成分があるので v_n が大きくなり、波と飛沫が強くなる。
 
 const GRAVITY := 9.81
@@ -47,6 +47,9 @@ func _ready() -> void:
 
 
 func set_ship(s: Ship) -> void:
+	if ship and is_instance_valid(ship):
+		ship.constant_force = Vector3.ZERO
+		ship.constant_torque = Vector3.ZERO
 	ship = s
 	_bins = 0
 	if s:
@@ -259,6 +262,9 @@ func _process(delta: float) -> void:
 	B.resize(_bins)
 	var n_out := 0
 	var L := ship.hull_length
+	var rho_g := ocean.water_density * GRAVITY
+	var f_sum := 0.0
+	var t_sum := Vector3.ZERO
 	for k in _bins:
 		var eta_t := 0.0
 		var foam_t := 0.0
@@ -306,7 +312,8 @@ func _process(delta: float) -> void:
 			ell_t = clampf(maxf(0.6 * acc_l[k], elln_t), 0.45, 0.2 * L)
 			# 泡: 押して砕ける所、船側を水がこすれる所、上下にばしゃばしゃ動く所
 			# 大きな船首波は頂が崩れて白くなる。船側をこする泡は、船が速いほど (船の長さに比べて) 強い
-			foam_t = clampf(smoothstep(0.8, 2.5, vn) + 0.3 * smoothstep(1.5, 5.0, vt) + 0.4 * smoothstep(0.5, 2.0, absf(vrel.y))
+			# 止まっていても、荒れた海では波が船体に当たって (水が船体へ向かって動く・上下に打ちつける) 白く砕ける
+			foam_t = clampf(smoothstep(0.8, 2.5, vn) + 0.5 * smoothstep(0.3, 1.2, vn) + 0.3 * smoothstep(1.5, 5.0, vt) + 0.7 * smoothstep(0.3, 1.2, absf(vrel.y))
 				+ smoothstep(0.6, 2.0, eta_t), 0.0, 1.0)
 			_pos[k] = p
 			_nrm[k] = nh
@@ -318,10 +325,24 @@ func _process(delta: float) -> void:
 		if _ell[k] <= 0.0 or (absf(_eta[k]) < 0.005 and _foam[k] < 0.02):
 			continue
 		var p2 := _pos[k]
+		# 自分の波で水面が船体に沿って上がった (下がった) 分の浮力: 区間の喫水線から船の中心線までの
+		# 帯 (長さ × 半幅) の上に水が eta だけ乗ったとして ρ g η × 面積。船首波で船首が持ち上がり、
+		# 肩・船尾のくぼみで沈む (トリム・沈下)。物理で使う水面は波だけなので二重にはならない
+		if acc_l[k] > 0.0:
+			var yb := minf(absf((inv * p2).x), 0.5 * ship.hull_beam)
+			var fz := rho_g * _eta[k] * acc_l[k] * yb
+			f_sum += fz
+			t_sum += (p2 - com).cross(Vector3(0.0, fz, 0.0))
 		A[n_out] = Vector4(p2.x, p2.z, _eta[k], maxf(_ell[k], 0.3))
 		B[n_out] = Vector4(_nrm[k].x, _nrm[k].y, _foam[k], maxf(_elln[k], 0.3))
 		n_out += 1
 	ocean.set_hull_sources(A, B, n_out, Vector2(v.x, v.z), w.y, Vector2(com.x, com.z))
+	# 自分の波による力は、次の描画まで物理の毎ステップに同じだけ掛ける (重心まわり)
+	# 船首波の高さは船体に当たった所の頂の値で、船の下の圧力はそれより小さい (外へ広がって下がる) ので 3 割。
+	# 横傾斜 (左右の差) は風・斜航で片側だけ大きくなりやすく、実際より大きく傾いたので、縦の傾き (トリム) と沈下だけ
+	var ax := xf.basis.x.normalized()
+	ship.constant_force = Vector3(0.0, 0.3 * f_sum, 0.0)
+	ship.constant_torque = ax * (0.3 * t_sum.dot(ax))
 
 	# 3) 甲板に乗り上げる水
 	_update_deck(xf, com, v, w, dt)
@@ -337,7 +358,7 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 		return
 	# かたまりの大きさ: 船首波の高さに比例 (船の長さ 25 m ごとに 1 倍まで。小さな船は今までどおり)
 	var sc := clampf(minf(eta / 0.35, ship.hull_length / 25.0), 1.0, 8.0)
-	var rate: float = 35.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / minf(sc, 3.0)
+	var rate: float = 23.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / minf(sc, 3.0)
 	rate = minf(rate, [60.0, 150.0, 300.0][ocean.quality] / float(_bins) * 6.0)
 	_emit_acc[k] += rate * dt
 	var floor_y := minf(p0.y, p1.y) - 0.2 * sc
@@ -354,6 +375,12 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 		var bs := minf(sc, 3.0)
 		spray.emit(p + out * 0.45 * sc + Vector3.UP * 0.15 * sc, vel, randf_range(0.2, 0.5) * clampf(vn / 3.0, 0.7, 2.0) * bs,
 			randf_range(0.7, 1.5) * sqrt(sc), floor_y)
+		# 船体と波がぶつかる所 (船首波が船体に当たって駆け上がる線) からも: 船体に沿ってほぼ真上へ。
+		# 船体に貼りつくように少しだけ外、波の頂の高さから出す
+		p = p0.lerp(p1, randf())
+		var vh := v_hull * 0.95 + out * up * randf_range(0.05, 0.3) + Vector3.UP * up * randf_range(0.8, 1.6)
+		spray.emit(p + out * (0.25 * sc + 0.3) + Vector3.UP * (eta + 0.2 * sc), vh, randf_range(0.15, 0.4) * clampf(vn / 3.0, 0.7, 2.0) * bs,
+			randf_range(0.5, 1.1) * sqrt(sc), floor_y)
 		# 強く押すときは、細かい霧になった大きな飛沫も
 		if up > 2.5 and randf() < 0.45:
 			p = p0.lerp(p1, randf())

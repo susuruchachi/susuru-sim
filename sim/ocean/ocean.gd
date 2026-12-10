@@ -418,7 +418,10 @@ func _update_trail() -> void:
 	var fwd3 := -_wake_ship.global_transform.basis.z
 	var fwd := Vector2(fwd3.x, fwd3.z)
 	fwd = fwd.normalized() if fwd.length_squared() > 1e-6 else Vector2(0, -1)
-	var vd := vel / spd if spd > 0.3 else fwd
+	# 動き始めや止まりかけ (遅いとき) は、波や風で横に流れる速度の向きが大きくぶれ、帯が船の長さほどの
+	# 幅で斜めに出ていた。遅いほど船首の向きへ寄せる (速いときの斜航はそのまま残る)
+	var vb := vel + fwd * maxf(0.0, 3.0 - spd)
+	var vd := vb.normalized() if vb.length() > 0.3 else fwd
 	var side := Vector2(-vd.y, vd.x)   # 進む向きの右
 	_ship_pose = Vector4(p.x, p.z, fwd.x, fwd.y)
 	_ship_vd = vd

@@ -136,8 +136,9 @@ vec3 surf(vec2 x0) {
 
 // 船体が押しのけた水の盛り上がり (へこみ) を、喫水線の区間ごとのなめらかな山の和で表す。
 // 船が進むと山は後ろへ引き伸ばされ、船首から斜め後ろへ流れる波になる。
-// 戻り値: x = 高さ [m], yz = 傾き (∂/∂x, ∂/∂z), w = 泡
-vec4 hullfx(vec2 p) {
+// 戻り値: x = 高さ [m], yz = 傾き (∂/∂x, ∂/∂z), w = 泡。disp = 船首の波の頂の外への傾き出し [m]
+vec4 hullfx(vec2 p, out vec2 disp) {
+	disp = vec2(0.0);
 	float sw = 0.0;
 	float h = 0.0;
 	vec2 g = vec2(0.0);
@@ -181,13 +182,25 @@ vec4 hullfx(vec2 p) {
 		}
 		float rn = dot(rr, n);
 		float rt = dot(rr, t);
-		float w = exp(-(rn * rn / (elln * elln) + rt * rt / (ell * ell)));
+		// 船首の波は、船体から薄くめくれ上がる皮のように: 外への幅を狭くし、断面を丸い山ではなく
+		// 頂の尖った形 (exp(-|x|)) にする。頂は外へ少し傾き出す (vertex で横にずらす)
+		float en = elln * mix(1.0, 0.65, fw);
+		float g1 = exp(-rn * rn / (en * en));
+		float ec = 0.5 * en;
+		float g2 = exp(-abs(rn) / ec);
+		float wn = mix(g1, g2, fw);
+		float dwn = mix(-2.0 * rn / (en * en) * g1, -sign(rn) / ec * g2, fw);
+		float et = exp(-rt * rt / (ell * ell));
+		float w = wn * et;
 		h += a.z * w;
-		g += a.z * w * (-2.0 * (n * rn / (elln * elln) + t * rt / (ell * ell)));
+		g += a.z * (n * dwn * et + t * wn * (-2.0 * rt / (ell * ell)) * et);
 		f += b.z * w;
+		// (傾き出しの傾きが大きいと海面の格子が折り返して裏が見えるので、頂の尖りの幅で抑える)
+		disp += n * (fw * min(0.5 * max(a.z, 0.0), 0.15 * ec) * w);
 		sw += w;
 	}
 	float nrm = 1.0 / max(1.0, sw);
+	disp *= nrm;
 	return vec4(h * nrm, g * nrm, min(f * nrm, 1.0));
 }
 
@@ -228,7 +241,9 @@ void vertex() {
 				mix(surf(c0 + vec2(0.0, st)), surf(c0 + vec2(st, st)), f.x), f.y);
 			p = mix(cs, p, b);
 		}
-		p.y += hullfx(p.xz).x * b;
+		vec2 hd;
+		p.y += hullfx(p.xz, hd).x * b;
+		p.xz += hd * b;
 		v_nb = b;
 	}
 	v_pxz = p.xz;
@@ -347,7 +362,8 @@ void fragment() {
 	// 船体のまわりの波 (向きと泡)
 	float hull_foam = 0.0;
 	if (u_is_near && v_nb > 0.0) {
-		vec4 fx = hullfx(v_pxz);
+		vec2 hd;
+		vec4 fx = hullfx(v_pxz, hd);
 		n = normalize(n + vec3(-fx.y, 0.0, -fx.z) * v_nb);
 		h += fx.x * v_nb;
 		// 泡は細かい海面の四角の端より手前でなめらかに消す (四角い縁が見えないように)
