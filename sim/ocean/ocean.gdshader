@@ -156,14 +156,16 @@ vec4 hullfx(vec2 p) {
 		vec2 n = b.xy;
 		vec2 t = vec2(-n.y, n.x);
 		// 山の中心は船体から外へ少しずらす (前へはずらさない: 船首の山が船首より前へ出ないように)
-		vec2 ofs = n * (0.4 * elln);
+		vec2 ofs = n * (0.15 * elln);
 		ofs -= fd * max(dot(ofs, fd), 0.0);
 		vec2 r = p - (a.xy + ofs);
 		// 後ろ側は、速いほど長く伸びる (伸ばすのは船の長さの半分ほどまで)。
 		// 前を向いた所 (船首) の山は、船首波としてケルビン角 (tan = 0.354) で斜め外へ広がる
-		vec2 pf = vec2(-fd.y, fd.x);
-		float side = dot(n, pf) >= 0.0 ? 1.0 : -1.0;
-		vec2 sd = spd > 0.05 ? normalize(fd - pf * (side * 0.354 * smoothstep(0.05, 0.3, dot(n, fd)))) : vec2(0.0);
+		// 前を向いた所 (船首) の山は船体の線 (後ろ向きの接線) に沿って伸ばす。ケルビン角で外へ開くと、
+		// 細い船首では船体から離れて浮いて見えた。船首より後ろの斜めの波は航跡 (wake) の側で描く
+		vec2 tb = dot(t, fd) >= 0.0 ? t : -t;
+		float fw = smoothstep(0.05, 0.3, dot(n, fd));
+		vec2 sd = spd > 0.05 ? normalize(mix(fd, tb, fw) + n * (0.06 * fw)) : vec2(0.0);
 		float al = dot(r, sd);
 		vec2 rr = r;
 		if (al < 0.0) {
@@ -281,7 +283,7 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	// 押しのけた水) は少し薄い
 	// 乱流の航跡の幅は船の後ろの距離の 1/4〜1/5 乗くらいで広がる (遠方では x^(1/5): 船の航跡の
 	// 観測・理論。平方根で広げると数 L 後ろで実物より 1.5 倍ほど太かった)
-	float spread = 0.5 * beam * (pow(max(behind / beam, 1.0), 0.25) - 1.0);
+	float spread = 0.3 * beam * (pow(max(behind / beam, 1.0), 0.25) - 1.0);
 	float wt = band.x + spread;
 	float near_stern = 1.0 - smoothstep(0.5 * beam + spread, beam + 2.0 * spread, abs(lat - band.y));
 	float turb = (1.0 - smoothstep(wt - 0.45 * (0.5 * beam + spread), wt, best)) * exp(-age / 40.0) * moving
@@ -291,7 +293,7 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	// 船体の横の泡は船体の形から (hullfx)。ここでは船尾より後ろだけ
 	float from_bow = behind + 0.5 * len;
 	float yk = from_bow * 0.354 + 0.3;
-	float wk = 0.1 * beam + 0.05 * max(behind, 0.0);
+	float wk = 0.05 * beam + 0.02 * max(behind, 0.0);
 	// (帯が船の幅より太いときは、帯の縁から測る)
 	float arm = exp(-pow((best - (band.x - 0.5 * beam) - yk) / wk, 2.0)) * exp(-age / 9.0) * smoothstep(0.12, 0.35, fn) * moving
 		* smoothstep(0.3 * len, 0.7 * len, behind);
