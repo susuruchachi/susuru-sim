@@ -581,6 +581,9 @@ func test_vehicle_library() -> void:
 	var w := ModelPanel.want_from_record(back)
 	check("乗り物: 名前・向き・寸法が戻る", back.get("name") == "テスト船" and int(back.get("rev")) == 2
 		and (w["rot"] as Basis).is_equal_approx(rot) and is_equal_approx(w["length"], 12.5) and w["draft"] == 0.0, str(back))
+	var flipped := ModelPanel._basis_to_array(Basis(Vector3.UP, PI))
+	check("乗り物: 開いただけでは上書きしない (同じ設定)", ModelPanel._same_settings(back["ship"], JSON.parse_string(JSON.stringify(back["ship"])))
+		and not ModelPanel._same_settings(back["ship"], {"rotation": flipped, "length_m": 12.5, "mass_t": 3.0}))
 	check("乗り物: モデルのコピーから開ける", VehicleLibrary.model_path(back["model"]).ends_with(".stl"))
 	check("乗り物: 一覧に出る", VehicleLibrary.list().size() == 1)
 	VehicleLibrary.delete_record(r["id"])

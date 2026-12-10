@@ -261,7 +261,8 @@ func _make_sync_ui(vb: VBoxContainer) -> void:
 	now.pressed.connect(sync.sync)
 	row.add_child(now)
 	_update_sync_label()
-	sync.sync.call_deferred()
+	# 起動直後は読み込みで忙しいので、少し待ってから同期する
+	get_tree().create_timer(8.0, true).timeout.connect(sync.sync)
 
 
 func _update_sync_label() -> void:
@@ -326,6 +327,19 @@ static func want_from_record(r: Dictionary) -> Dictionary:
 		"kg": float(s.get("kg_m", 0.0)), "speed_kn": float(s.get("max_speed_kn", 0.0))}
 
 
+static func _same_settings(a: Dictionary, b: Dictionary) -> bool:
+	var wa := want_from_record({"ship": a})
+	var wb := want_from_record({"ship": b})
+	if String(a.get("weight_mode", "")) != String(b.get("weight_mode", "")):
+		return false
+	if not (wa["rot"] as Basis).is_equal_approx(wb["rot"]):
+		return false
+	for k in ["length", "draft", "mass_t", "kg", "speed_kn"]:
+		if absf(wa[k] - wb[k]) > 1.0e-4 * maxf(1.0, absf(wa[k])):
+			return false
+	return true
+
+
 func _save(as_new: bool) -> void:
 	if model == null or spec == null:
 		_save_status.text = "先にモデルを開いて浮かべてください。"
@@ -338,7 +352,8 @@ func _save(as_new: bool) -> void:
 			_name.text = old.get("name", "") + " (2)"
 	if _name.text.strip_edges() == "":
 		_name.text = _file_name.get_basename()
-	_store_record()
+	_save_status.text = "保存しています…"
+	await _store_record()
 	_save_status.text = "「%s」を保存しました。" % _record["name"] if _record["rev"] > 0 else "保存できませんでした。"
 	_refresh_list()
 
@@ -347,7 +362,11 @@ func _store_record() -> void:
 	_record["name"] = _name.text.strip_edges()
 	_record["kind"] = VehicleLibrary.KINDS.keys()[_kind.selected]
 	if String(_record.get("model", {}).get("sha256", "")) == "":
-		_record["model"] = VehicleLibrary.store_model(_file_name, _src_path, _src_bytes)
+		# 大きいモデルの sha256 とコピーは別スレッドで (スマホで画面が止まって落ちないように)
+		var fn := _file_name
+		var sp := _src_path
+		var sb := _src_bytes
+		_record["model"] = await sync.threaded(func(): return VehicleLibrary.store_model(fn, sp, sb))
 	_record["ship"] = _ship_settings()
 	_record["parts"] = [
 		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
@@ -800,8 +819,10 @@ func _finished() -> void:
 	_status.text = _file_name + (("\n" + _info) if _info != "" else "")
 	_result.text = describe(s)
 	_parts.text = "スクリュー: 直径 %.2f m（形と速さから自動）\n舵: 面積 %.2f m²（自動）\n\n数・位置・大きさをここで変えられるようにする予定です。" % [s.propeller_diameter, s.rudder_area]
-	if int(_record.get("rev", 0)) > 0:
-		_store_record()  # 保存済みの乗り物は、変えた設定をすぐ上書き
+	# 保存済みの乗り物は、変えた設定をすぐ上書き。ただし開いただけ (設定が同じ) なら書かない:
+	# 古い設定のまま新しい時刻で保存すると、同期で別の端末の新しい設定 (前後反転など) を上書きしてしまう
+	if int(_record.get("rev", 0)) > 0 and not _same_settings(_record.get("ship", {}), _ship_settings()):
+		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 		_refresh_list()
 	ship_requested.emit(s, model)

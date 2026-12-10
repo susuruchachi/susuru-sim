@@ -110,6 +110,18 @@ static func unpack(b: PackedByteArray) -> PackedByteArray:
 	return b.slice(8).decompress(b.decode_u64(0), FileAccess.COMPRESSION_ZSTD)
 
 
+## 重い処理を別スレッドで動かし、終わるまで画面を止めずに待つ
+func threaded(c: Callable) -> Variant:
+	var out := [null, false]
+	var id := WorkerThreadPool.add_task(func():
+		out[0] = c.call()
+		out[1] = true, false, "同期の重い処理")
+	while not out[1]:
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(id)
+	return out[0]
+
+
 static func _err(r: Dictionary) -> String:
 	var j = r.get("json")
 	return String(j.get("message", j.get("error", ""))) if j is Dictionary else ""
@@ -132,14 +144,14 @@ func _upload_model(m: Dictionary) -> bool:
 	if p == "" or not FileAccess.file_exists(p):
 		_say("モデル %s は画像が別ファイルの形式なので送れません (zip か glb にまとめると送れます)" % m.get("name", ""))
 		return false  # 画像を別に持つ OBJ など: このデバイスにしか無い
-	var raw := FileAccess.get_file_as_bytes(p)
-	_say("モデル %s を縮めています (%.1f MB)…" % [m.get("name", ""), raw.size() / 1048576.0])
-	await get_tree().process_frame
-	var bytes := pack(raw)
+	var raw_mb := FileAccess.get_size(p) / 1048576.0
+	_say("モデル %s を縮めています (%.1f MB)…" % [m.get("name", ""), raw_mb])
+	# 読む・縮めるのは別スレッドで (画面が止まるとスマホは「応答なし」で落とす)。元の中身はすぐ捨てる
+	var bytes: PackedByteArray = await threaded(func(): return pack(FileAccess.get_file_as_bytes(p)))
 	if bytes.size() > MAX_UPLOAD:
 		_say("モデル %s は縮めても %.0f MB あり、無料枠の 50 MB を超えるので送れません" % [m.get("name", ""), bytes.size() / 1048576.0])
 		return false
-	_say("モデル %s を送っています (%.1f → %.1f MB)…" % [m.get("name", ""), raw.size() / 1048576.0, bytes.size() / 1048576.0])
+	_say("モデル %s を送っています (%.1f → %.1f MB)…" % [m.get("name", ""), raw_mb, bytes.size() / 1048576.0])
 	var r := await client.request("POST", "/storage/v1/object/models/" + _model_object(m), bytes,
 		{"Content-Type": "application/octet-stream", "x-upsert": "true"})
 	if r["code"] >= 300:
@@ -157,8 +169,10 @@ func download_model(m: Dictionary) -> String:
 	_say("モデル %s を受け取っています…" % m.get("name", ""))
 	var r := await client.request("GET", "/storage/v1/object/authenticated/models/" + _model_object(m))
 	var body: PackedByteArray = r["body"]
+	r["body"] = PackedByteArray()
 	if r["code"] == 200:
-		body = unpack(body)
+		_say("モデル %s を戻しています…" % m.get("name", ""))
+		body = await threaded(func(): return unpack(body))
 	else:
 		r = await client.request("GET", "/storage/v1/object/authenticated/models/" + _model_object(m, false))
 		body = r["body"]
@@ -167,8 +181,9 @@ func download_model(m: Dictionary) -> String:
 		return ""
 	var dst := VehicleLibrary.model_copy_path(m)
 	DirAccess.make_dir_recursive_absolute(dst.get_base_dir())
-	var f := FileAccess.open(dst, FileAccess.WRITE)
-	f.store_buffer(body)
-	f.close()
+	await threaded(func():
+		var f := FileAccess.open(dst, FileAccess.WRITE)
+		f.store_buffer(body)
+		f.close())
 	_say("")
 	return dst
