@@ -218,6 +218,8 @@ func _tab(tabs: TabContainer, title: String) -> VBoxContainer:
 	var scroll := ScrollContainer.new()
 	scroll.name = title
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.scroll_deadzone = 8
+	scroll.get_v_scroll_bar().custom_minimum_size.x = 22  # 指でつかめる太さ
 	tabs.add_child(scroll)
 	var vb := VBoxContainer.new()
 	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -513,6 +515,7 @@ func _refresh_list() -> void:
 		del.text = "削除"
 		del.focus_mode = Control.FOCUS_NONE
 		del.custom_minimum_size = Vector2(56, 40)
+		del.mouse_filter = Control.MOUSE_FILTER_PASS
 		var armed := [false]
 		del.pressed.connect(func():
 			if not armed[0]:  # 押し間違い防止: 2 回押して消す
@@ -563,6 +566,8 @@ func _button(text: String) -> Button:
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(0, 40)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# ボタンの上でもドラッグ・ホイールで一覧を送れるように (押したのはボタンに届く)
+	b.mouse_filter = Control.MOUSE_FILTER_PASS
 	return b
 
 
