@@ -22,7 +22,7 @@ uniform float moon_e = 0.045;
 uniform float night = 0.0;
 uniform bool moon_lit = true;
 // 夜空そのものの明るさ (大気光・星の光の合計。sky_time.gd の NIGHT_SKY と同じ)
-const vec3 night_sky = vec3(0.012, 0.017, 0.032);
+const vec3 night_sky = vec3(0.005, 0.007, 0.014);
 
 float hash13(vec3 p) {
 	return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -95,7 +95,7 @@ void sky() {
 			vec3 nrm = q - md * sqrt(max(1.0 - dot(q, q), 0.0));
 			float lit = moon_lit ? smoothstep(-0.05, 0.1, dot(nrm, sd)) : 0.0;
 			ncol += vec3(1.0, 0.96, 0.88) * 40.0 * md_disk * ext * mvis * mix(0.015, 1.0, lit);
-			ncol += vec3(0.85, 0.9, 1.0) * stars(dir) * ext * smoothstep(-0.01, 0.08, dir.y) * 0.2;
+			ncol += vec3(0.85, 0.9, 1.0) * stars(dir) * ext * smoothstep(-0.01, 0.08, dir.y) * 0.4;
 		}
 		col += ncol * night;
 	}
