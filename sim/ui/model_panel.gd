@@ -1015,8 +1015,9 @@ func _finished() -> void:
 	var found := ShipAppendages.find_nodes(model)
 	var n_prop := found.filter(func(it): return it[1] == "prop").size()
 	var n_rud := found.size() - n_prop
-	_parts.text = "スクリュー: 直径 %.2f m（形と速さから自動）%s\n舵: 面積 %.2f m²（%s）\n\n「舵」「rudder」「スクリュー」「propeller」などの名前の部品は、舵角・回転に合わせて動きます。" % [
-		s.propeller_diameter, ("　モデルの部品 %d 個が回ります" % n_prop) if n_prop > 0 else "",
+	_parts.text = "スクリュー: 直径 %.2f m（%s）%s\n舵: 面積 %.2f m²（%s）\n\n「舵」「rudder」「スクリュー」「propeller」などの名前の部品は、舵角・回転に合わせて動きます。" % [
+		s.propeller_diameter, ("モデルの %d 個から" % s.n_props) if s.prop_from_model else "形と速さから自動",
+		("　モデルの部品 %d 個が回ります" % n_prop) if n_prop > 0 else "",
 		s.rudder_area, "モデルの舵 %d 枚から" % n_rud if s.rudder_from_model else "自動"]
 	# 保存済みの乗り物は、変えた設定をすぐ上書き。ただし開いただけ (設定が同じ) なら書かない:
 	# 古い設定のまま新しい時刻で保存すると、同期で別の端末の新しい設定 (前後反転など) を上書きしてしまう
@@ -1038,7 +1039,7 @@ static func describe(s: HullSpec) -> String:
 		"GM %.2f m　横揺れの周期 %.1f 秒" % [s.gm, s.roll_period],
 		("機関: 係留推力 %.1f kN（静かな海で全速 %.1f ノットになる大きさ）" if s.speed_from_user else
 			"機関: 係留推力 %.1f kN（%.1f ノットで走れる大きさ。最高速力を入れると変えられます）") % [s.max_thrust / 1000.0, s.design_speed * 1.943844],
-		"プロペラ直径 %.2f m　舵面積 %.2f m²" % [s.propeller_diameter, s.rudder_area],
+		"プロペラ直径 %.2f m × %d 個　舵面積 %.2f m²" % [s.propeller_diameter, s.n_props, s.rudder_area],
 	])
 	for n in s.notes:
 		lines.append("・" + n)

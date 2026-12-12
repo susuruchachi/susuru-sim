@@ -24,6 +24,10 @@ var max_thrust := 60000.0
 var propeller_diameter := 1.0
 var rudder_area := 0.5
 var rudder_span := 1.0
+## スクリューの数・直径・位置をモデルの部品から取ったか (ShipAppendages.measure)。位置は中心線上に平均
+var n_props := 1
+var prop_from_model := false
+var prop_center := Vector3.ZERO
 ## 舵の面積・高さ・位置をモデルの「舵」の部品から取ったか (ShipAppendages.measure)
 var rudder_from_model := false
 var rudder_center := Vector3.ZERO

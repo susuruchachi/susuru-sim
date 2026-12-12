@@ -88,7 +88,8 @@ static func _part_info(node: Node3D, kind: String, to_ship: Transform3D, spec_le
 		bb = bb.expand(p)
 	var c := bb.get_center()
 	# 船尾側 (前 = -Z) の、水面より下にかかる部品だけ
-	if c.z < 0.0 or bb.position.y > 0.05 * draft or bb.size.y > 2.0 * draft + 0.5 or bb.size.z > 0.2 * spec_len:
+	# (軸や舵頭材が一緒の部品もあるので、長さ・高さは緩めに見る)
+	if c.z < -0.1 * spec_len or bb.position.y > 0.3 * draft or bb.size.y > 3.0 * draft + 1.0 or bb.size.z > 0.4 * spec_len:
 		return {}
 	var info := {"aabb": bb, "tris": tris}
 	if kind == "rudder":
@@ -106,6 +107,7 @@ static func measure(model: Node3D, spec: HullSpec) -> void:
 	spec.rudder_from_model = false
 	if model == null or spec == null:
 		return
+	_measure_props(model, spec)
 	var area := 0.0
 	var span := 0.0
 	var center := Vector3.ZERO
@@ -135,6 +137,37 @@ static func measure(model: Node3D, spec: HullSpec) -> void:
 	center /= float(n)
 	spec.rudder_center = Vector3(0.0, center.y, center.z)
 	spec.rudder_from_model = true
+
+
+## モデルのスクリューの数・直径 (前後軸に垂直な面の大きさ)・位置を物理に使い、機関の大きさを決め直す。
+## 直径が喫水の 15〜130% でない部品は数えない
+static func _measure_props(model: Node3D, spec: HullSpec) -> void:
+	spec.prop_from_model = false
+	var ds := PackedFloat32Array()
+	var center := Vector3.ZERO
+	for it: Array in find_nodes(model):
+		if it[1] != "prop":
+			continue
+		var node: Node3D = it[0]
+		var info := _part_info(node, "prop", spec.model_transform * rel_xf(node, model), spec.length, spec.draft)
+		if info.is_empty():
+			continue
+		var bb: AABB = info.aabb
+		var d := maxf(bb.size.x, bb.size.y)
+		if d < 0.15 * spec.draft or d > 1.3 * spec.draft:
+			continue
+		ds.append(d)
+		center += bb.get_center()
+	if ds.is_empty():
+		return
+	ds.sort()
+	spec.propeller_diameter = ds[ds.size() / 2]
+	spec.n_props = ds.size()
+	center /= float(ds.size())
+	spec.prop_center = Vector3(0.0, minf(center.y, -0.3 * spec.propeller_diameter), center.z)
+	spec.prop_from_model = true
+	if spec.has_meta("need_resist"):
+		HullAnalyzer.size_engine(spec, spec.get_meta("need_resist"))
 
 
 ## 船 (ship) の見た目の中の舵・スクリューを動かせるように準備する。見つからなければ parts は空

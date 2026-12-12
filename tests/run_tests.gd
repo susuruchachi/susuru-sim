@@ -694,6 +694,17 @@ func test_rudder_prop_parts() -> void:
 	ShipAppendages.measure(n, sp)
 	check("舵: モデルの舵の面積 (横から 4 m × 3 m = 12 m²) を使う", sp.rudder_from_model and absf(sp.rudder_area - 12.0) < 0.3,
 		"%.2f m² span %.2f m" % [sp.rudder_area, sp.rudder_span])
+	check("スクリュー: モデルから 2 個・直径 3.2 m・船尾の位置", sp.prop_from_model and sp.n_props == 2
+		and absf(sp.propeller_diameter - 3.2) < 0.1 and sp.prop_center.z > 0.4 * sp.length and absf(sp.prop_center.y + 4.0) < 0.3,
+		"%d 個 D %.2f m %s" % [sp.n_props, sp.propeller_diameter, sp.prop_center])
+	# 機関は同じ設計速力で押せる大きさのまま (推力の合計は直径・数が変わっても同じ回転の式で一致)
+	var mm := ShipManeuvering.new()
+	mm.D_p = sp.propeller_diameter
+	mm.n_props = sp.n_props
+	var nmax := sqrt(sp.max_thrust / (mm.RHO * mm.k0 * pow(mm.D_p, 4.0) * mm.n_props))
+	var u := sp.design_speed
+	var xp := mm.propeller_force(u, 0.0, 0.0, nmax)
+	check("スクリュー: 設計速力で抵抗×余裕を押せる", absf(xp / float(sp.get_meta("need_resist")) - 1.0) < 0.05, "%.0f / %.0f N" % [xp, sp.get_meta("need_resist")])
 	var ship := Node3D.new()
 	var vis := Node3D.new()
 	ship.add_child(vis)
