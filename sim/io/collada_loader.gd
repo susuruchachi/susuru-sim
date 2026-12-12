@@ -103,11 +103,12 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 		var nb := xf.basis.inverse().transposed()
 		var s := pow(absf(nb.determinant()), 1.0 / 3.0)
 		var nxf := Transform3D(nb / s if s > 1e-12 else nb, Vector3.ZERO)
+		var tag: String = it.get("tag", "")
 		for prim: Dictionary in g.prims:
-			var key: String = prim.key
+			var key: String = prim.key if tag == "" else tag + "\n" + prim.key
 			if not acc.has(key):
 				acc[key] = {"pos": PackedVector3Array(), "nrm": PackedVector3Array(), "uv": PackedVector2Array(),
-						"mid": prim.mid, "double": prim.double}
+						"mid": prim.mid, "double": prim.double, "tag": tag}
 				order.append(key)
 			var a: Dictionary = acc[key]
 			if mirror and prim.pos_m.is_empty():
@@ -129,12 +130,16 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 		if uses[it.geom] == 0:
 			L.release(it.geom)
 
-	var mesh := ArrayMesh.new()
+	# 舵・スクリュー (tag 付き) は部品ごとに別の面の集まりにする。tag "" が船の本体
+	var meshes := {"": ArrayMesh.new()}
 	var surf_of := {}
 	for key: String in order:
 		var a: Dictionary = acc[key]
 		if a.pos.size() < 3:
 			continue
+		if not meshes.has(a.tag):
+			meshes[a.tag] = ArrayMesh.new()
+		var mesh: ArrayMesh = meshes[a.tag]
 		var arr := []
 		arr.resize(Mesh.ARRAY_MAX)
 		arr[Mesh.ARRAY_VERTEX] = a.pos
@@ -144,24 +149,37 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 		var si := mesh.get_surface_count() - 1
 		mesh.surface_set_material(si, L.material(a.mid, a.double))
 		mesh.surface_set_name(si, L.material_name(a.mid) + (" (両面)" if a.double else ""))
-		surf_of[order.find(key)] = si
+		surf_of[order.find(key)] = [a.tag, si]
 		acc.erase(key)  # 写し終えた配列を空ける
-	if mesh.get_surface_count() == 0:
+	var total := 0
+	for t: String in meshes:
+		total += (meshes[t] as ArrayMesh).get_surface_count()
+	if total == 0:
 		last_error = ".dae に三角形がありません"
 		return null
 	# 部品ごとの範囲 (物理の船体を作るときに、スクリューなどの小さな部品を見分けるのに使う)
-	var pr := PackedInt32Array()
+	var prs := {}
+	for t: String in meshes:
+		prs[t] = PackedInt32Array()
 	for i in range(0, ranges.size(), 4):
 		if surf_of.has(ranges[i + 1]):
-			pr.append_array([ranges[i], surf_of[ranges[i + 1]], ranges[i + 2], ranges[i + 3]])
-	mesh.set_meta("part_ranges", pr)
+			var ts: Array = surf_of[ranges[i + 1]]
+			var pr: PackedInt32Array = prs[ts[0]]
+			pr.append_array([ranges[i], ts[1], ranges[i + 2], ranges[i + 3]])
+			prs[ts[0]] = pr
 
 	var root := Node3D.new()
 	root.name = model_name
-	var mi := MeshInstance3D.new()
-	mi.name = "Mesh"
-	mi.mesh = mesh
-	root.add_child(mi)
+	for t: String in meshes:
+		var mesh: ArrayMesh = meshes[t]
+		if mesh.get_surface_count() == 0:
+			continue
+		mesh.set_meta("part_ranges", prs[t])
+		var mi := MeshInstance3D.new()
+		mi.name = "Mesh" if t == "" else t.validate_node_name()
+		mi.mesh = mesh
+		root.add_child(mi)
+	var mesh: ArrayMesh = meshes[""]
 	root.set_meta("source_format", "dae")
 	print("ColladaLoader: %s  部品 %d  三角形 %d  材質 %d  %d ms%s" % [model_name, insts.size(),
 			_tri_count(mesh), mesh.get_surface_count(), Time.get_ticks_msec() - t0,
@@ -389,6 +407,7 @@ class _Lib:
 	var mat_cache := {}
 	var tex_cache := {}
 	var walk_count := 0
+	var tag_count := 0
 	var fix := {}  # 移動 x (インチ、丸め) -> [[13 個の値], ...]
 	var fixed := 0
 
@@ -449,7 +468,13 @@ class _Lib:
 		return {}
 
 	## 部品の木をたどる (コンポーネントの使い回し instance_node も展開する)
-	func walk(n: Dictionary, parent: Transform3D, out: Array, depth: int) -> void:
+	## tag: 舵・スクリューの名前の節の下なら、その部品の名前 (別の MeshInstance3D にして動かせるように)
+	func walk(n: Dictionary, parent: Transform3D, out: Array, depth: int, tag := "") -> void:
+		if tag == "":
+			var nm: String = n.a.get("name", n.a.get("id", ""))
+			if nm != "" and ShipAppendages.classify(nm) != "":
+				tag_count += 1
+				tag = "%s#%d" % [nm, tag_count]
 		if depth > 64:
 			return
 		walk_count += 1
@@ -469,13 +494,13 @@ class _Lib:
 						if not tc.is_empty():
 							for im: Dictionary in ColladaLoader._children(tc, "instance_material"):
 								bind[im.a.get("symbol", "")] = ColladaLoader._ref(im.a.get("target", ""))
-					out.append({"geom": gid, "xf": xf, "bind": bind})
+					out.append({"geom": gid, "xf": xf, "bind": bind, "tag": tag})
 				"node":
-					walk(c, xf, out, depth + 1)
+					walk(c, xf, out, depth + 1, tag)
 				"instance_node":
 					var nid := ColladaLoader._ref(c.a.get("url", ""))
 					if nodes.has(nid):
-						walk(nodes[nid], xf, out, depth + 1)
+						walk(nodes[nid], xf, out, depth + 1, tag)
 
 	## 形を三角形の並び (Godot の表向き = 時計回り) に展開する。材質の記号 (symbol) ごと
 	func geometry(id: String) -> Dictionary:

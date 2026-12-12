@@ -24,6 +24,9 @@ var max_thrust := 60000.0
 var propeller_diameter := 1.0
 var rudder_area := 0.5
 var rudder_span := 1.0
+## 舵の面積・高さ・位置をモデルの「舵」の部品から取ったか (ShipAppendages.measure)
+var rudder_from_model := false
+var rudder_center := Vector3.ZERO
 ## 直進抵抗の表 (できていれば Ship はそのまま使う)
 var resistance: HullResistance
 ## 風を受ける面積 (モデル全体の水面より上の投影面積)

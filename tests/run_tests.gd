@@ -333,6 +333,7 @@ func _run() -> void:
 	test_ios_pick_model_file()
 	test_vehicle_library()
 	test_model_bulb_and_appendages()
+	test_rudder_prop_parts()
 	test_collada()
 	test_auto_normal_map()
 	await test_restricted_water()
@@ -670,6 +671,51 @@ func test_model_bulb_and_appendages() -> void:
 		"V %.1f / %.1f m³ B %.2f / %.2f m" % [nob.volume, plain.volume, nob.beam, plain.beam])
 
 
+## 名前が「舵」「Propeller」の部品: 舵の面積を物理に使い、舵角・回転に合わせて動く
+func test_rudder_prop_parts() -> void:
+	check("舵・スクリュー: 名前の見分け", ShipAppendages.classify("Rudder.001") == "rudder" and ShipAppendages.classify("舵") == "rudder"
+		and ShipAppendages.classify("スクリュー_左") == "prop" and ShipAppendages.classify("prop_L") == "prop"
+		and ShipAppendages.classify("Propeller Shaft") == "" and ShipAppendages.classify("操舵室") == ""
+		and ShipAppendages.classify("舵輪") == "" and ShipAppendages.classify("property") == "")
+	var n := Node3D.new()
+	_mesh_part(n, HullBuilder.build(100.0, 16.0, 6.0, 5.0, 40, 12))
+	var bulb := PackedVector3Array()
+	for p in HullBuilder.build(10.0, 3.0, 1.5, 1.5, 12, 8):
+		bulb.append(p + Vector3(0.0, -4.0, -50.0))
+	_mesh_part(n, bulb)
+	for sx in [-1.0, 1.0]:
+		_mesh_part(n, _box_tris(Vector3(4.0 * sx - 1.6, -5.6, 44.0), Vector3(4.0 * sx + 1.6, -2.4, 44.6)))
+		n.get_child(n.get_child_count() - 1).name = "Propeller_%d" % int(sx)
+	_mesh_part(n, _box_tris(Vector3(-0.15, -5.0, 50.5), Vector3(0.15, -1.0, 53.5)))
+	n.get_child(n.get_child_count() - 1).name = "Rudder"
+	var an := HullAnalyzer.from_model(n)
+	an.draft = 6.0
+	var sp := an.analyze(false)
+	ShipAppendages.measure(n, sp)
+	check("舵: モデルの舵の面積 (横から 4 m × 3 m = 12 m²) を使う", sp.rudder_from_model and absf(sp.rudder_area - 12.0) < 0.3,
+		"%.2f m² span %.2f m" % [sp.rudder_area, sp.rudder_span])
+	var ship := Node3D.new()
+	var vis := Node3D.new()
+	ship.add_child(vis)
+	vis.add_child(n)
+	n.transform = sp.model_transform
+	var ap := ShipAppendages.new()
+	ap.setup(ship, vis, sp.length, sp.draft)
+	var rud: MeshInstance3D = n.get_node("Rudder")
+	var before := ShipAppendages.rel_xf(rud, ship) * rud.get_aabb()
+	var prop: MeshInstance3D = n.get_node("Propeller_1")
+	var pc0 := (ShipAppendages.rel_xf(prop, ship) * prop.get_aabb()).get_center()
+	ap.update(0.05, 2.0, deg_to_rad(30.0))
+	var after := ShipAppendages.rel_xf(rud, ship) * rud.get_aabb()
+	var pc1 := (ShipAppendages.rel_xf(prop, ship) * prop.get_aabb()).get_center()
+	check("舵・スクリュー: 3 個見つかる", ap.parts.size() == 3, str(ap.parts.size()))
+	# 右へ曲がる舵角: 舵の後縁が右舷 (+X) へ振れ、高さは変わらない
+	check("舵: 右舵で後縁が右舷へ振れる", after.end.x > before.end.x + 0.8 and absf(after.position.y - before.position.y) < 0.01,
+		"x %.2f -> %.2f" % [before.end.x, after.end.x])
+	check("スクリュー: 自分の中心のまわりに回る", pc0.distance_to(pc1) < 0.05 and absf(prop.transform.basis.x.y) > 0.1, str(pc1 - pc0))
+	ship.free()
+
+
 ## SketchUp 風の .dae: inch・Z 上、反転したグループ (並びを書き出し側で逆にしてある) と
 ## 反転したコンポーネント (逆にしていない)、船を覆う大きな海面の板
 func test_collada() -> void:
@@ -719,6 +765,12 @@ func test_collada() -> void:
 	if m == null:
 		return
 	var mesh: ArrayMesh = (m.get_child(0) as MeshInstance3D).mesh
+	var dae2 := dae.replace('<node name="g1">', '<node name="Rudder">')
+	var m2 := ModelLoader.load_from_buffer(dae2.to_utf8_buffer(), "t2.dae")
+	check("COLLADA: 「Rudder」の節は別の部品 (動かせる) になる", m2 != null and m2.get_child_count() == 2
+		and ShipAppendages.find_nodes(m2).size() == 1, str(m2.get_children()) if m2 else "")
+	if m2:
+		m2.free()
 	var bad := 0
 	var n := 0
 	var lo := Vector3.INF

@@ -52,6 +52,8 @@ var spec: HullSpec
 var max_rps := 0.0
 
 var _visual: Node3D
+## モデルの舵・スクリューの部品 (名前で見つけて動かす)
+var appendages := ShipAppendages.new()
 var _prop_pos: Vector3
 var _rudder_pos: Vector3
 var _last_thrust := 0.0
@@ -123,6 +125,9 @@ func _ready() -> void:
 		prop_y = -hull_depth * 0.55
 		_prop_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.04 * hull_length)
 		_rudder_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.005 * hull_length)
+		if spec.rudder_from_model:
+			_rudder_pos = spec.rudder_center
+	appendages.setup(self, _visual, hull_length, hull_depth)
 	_setup_maneuvering(disp[0])
 	_volume = disp[0]
 	# 水線面積 = 喫水線の上下で排水容積が変わる割合
@@ -263,6 +268,10 @@ func _make_default_visual() -> Node3D:
 	cabin.material_override = mat
 	root.add_child(cabin)
 	return root
+
+
+func _process(delta: float) -> void:
+	appendages.update(delta, _rps, deg_to_rad(max_rudder_deg) * rudder)
 
 
 func _physics_process(delta: float) -> void:
