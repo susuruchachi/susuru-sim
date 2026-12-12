@@ -9,8 +9,6 @@ var ocean: Ocean
 var waterway: Waterway
 ## 今の船を返す (船を読み込み直すと変わるので関数で)
 var get_ship: Callable
-## 今の船の明かり (VehicleLights、無ければ null) を返す
-var get_lights: Callable
 var sky: SkyTime
 
 const COMPASS: Array[String] = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"]
@@ -29,8 +27,6 @@ var _speed_b: Button
 var _depth_b: Button
 var _quay_b: Button
 var _light_b: Button
-var _area_b: Button
-var _emit_b: Button
 var _moon_b: Button
 var _note: Label
 
@@ -56,16 +52,6 @@ func _ready() -> void:
 		_refresh())
 	_moon_b = _button(vb, func():
 		sky.next_moon_phase()
-		_refresh())
-	_area_b = _button(vb, func():
-		var vl = get_lights.call()
-		if vl:
-			vl.next_area_w()
-		_refresh())
-	_emit_b = _button(vb, func():
-		var vl = get_lights.call()
-		if vl:
-			vl.next_emit_scale()
 		_refresh())
 	_note = Label.new()
 	_note.add_theme_font_size_override("font_size", 13)
@@ -152,12 +138,6 @@ func _refresh() -> void:
 		_depth_b.text = "水深: %.1f m (喫水の %.1f 倍)" % [waterway.depth, r]
 	_light_b.text = "船のライトの明るさ: %d%%" % roundi(VehicleLights.brightness() * 100.0)
 	_moon_b.text = "月齢: %s" % SkyTime.MOON_PHASE_NAMES[sky.moon_phase]
-	var vl = get_lights.call() if get_lights.is_valid() else null
-	_area_b.visible = vl != null and vl.has_panels()
-	_emit_b.visible = vl != null and vl.has_emit()
-	if vl:
-		_area_b.text = ("エリアライト: %.0f W (このモデル)" % vl.area_w) if vl.area_w > 0.0 else ("エリアライト: 自動 (約 %.0f W)" % vl.auto_area_w())
-		_emit_b.text = "発光面の照明: ×%s (このモデル)" % str(vl.emit_scale)
 	_quay_b.text = ["岸壁: なし", "岸壁: 右舷側に置く", "岸壁: 左舷側に置く"][quay_i]
 
 
