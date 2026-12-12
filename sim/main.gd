@@ -131,8 +131,10 @@ func _make_model_panel() -> void:
 func _make_env_panel() -> void:
 	env_panel = EnvPanel.new()
 	env_panel.ocean = ocean
+	env_panel.sky = sky
 	env_panel.waterway = waterway
 	env_panel.get_ship = func(): return ship
+	env_panel.get_lights = func(): return vehicle_lights if is_instance_valid(vehicle_lights) else null
 	env_panel.lights_changed.connect(func():
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.refresh())
@@ -148,6 +150,7 @@ func _make_env_panel() -> void:
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
 func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	var old := ship
+	vehicle_lights = null
 	var s := Ship.new()
 	s.name = "Ship"
 	s.ocean = ocean
@@ -183,6 +186,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	hud.set_ship(s)
 	# 水深は喫水の何倍かで決めているので、新しい船の喫水に合わせ直す
 	env_panel.apply_depth()
+	env_panel.refresh()
 	if model_panel and model_panel._debug.button_pressed:
 		s.show_hull_debug(true)
 

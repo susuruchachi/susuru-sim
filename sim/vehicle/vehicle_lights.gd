@@ -22,6 +22,12 @@ const LEVELS: Array[float] = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0]
 const NAME_KEYS: Array[String] = ["エリア", "area", "light", "ライト", "lamp", "ランプ"]
 ## 画質 低・中・高 での本物の光の上限
 const MAX_LIGHTS: Array[int] = [2, 4, 12]
+## そのうち影を付ける光の数 (影は光ごとに船をもう一度描くので、とても重い)
+const MAX_SHADOWS: Array[int] = [0, 2, 4]
+## エリアライトの強さ [W] の選択肢 (Blender のライトの「パワー」と同じ単位)。0 = 自動 (面の大きさから)
+const AREA_W: Array[float] = [0.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0]
+## 光る材質から作る照明の強さの倍率
+const EMIT_SCALES: Array[float] = [0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 10.0]
 
 static var _brightness := -1.0
 
@@ -30,6 +36,12 @@ var _base_energy: Array[float] = []
 var _emissive: Array = []  # [material, 元の emission_energy_multiplier]
 var _night := 0.0
 var _limit := 4
+var _shadows := 0
+var _shadow_left := 0
+## モデルごとの設定の名前 (モデルの名前)、エリアライトの強さ [W] (0 = 自動)、光る材質の照明の倍率
+var _key := ""
+var area_w := 0.0
+var emit_scale := 1.0
 ## 面光源の候補 [Transform3D, 法線の軸, 短辺, 長辺] (大きい順)
 var _panels: Array = []
 var _made: Array[Light3D] = []
@@ -68,11 +80,79 @@ static func next_brightness() -> float:
 	return _brightness
 
 
+func _load_model_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(GraphicsQuality.SETTINGS_PATH)
+	area_w = float(cfg.get_value("lights_model", _key + "/area_w", 0.0))
+	emit_scale = float(cfg.get_value("lights_model", _key + "/emit_scale", 1.0))
+
+
+func _save_model_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(GraphicsQuality.SETTINGS_PATH)
+	cfg.set_value("lights_model", _key + "/area_w", area_w)
+	cfg.set_value("lights_model", _key + "/emit_scale", emit_scale)
+	cfg.save(GraphicsQuality.SETTINGS_PATH)
+
+
+static func _next_of(list: Array[float], v: float) -> float:
+	for x in list:
+		if x > v + 1e-4:
+			return x
+	return list[0]
+
+
+## エリアライトの強さを次の段階へ (このモデルだけ。保存する)
+func next_area_w() -> void:
+	area_w = _next_of(AREA_W, area_w)
+	_save_model_settings()
+	_build()
+	_apply()
+
+
+func next_emit_scale() -> void:
+	emit_scale = _next_of(EMIT_SCALES, emit_scale)
+	_save_model_settings()
+	_build()
+	_apply()
+
+
+func has_panels() -> bool:
+	return not _panels.is_empty()
+
+
+func has_emit() -> bool:
+	return not _ep.is_empty()
+
+
+## 自動のときのエリアライト 1 つの強さ [W] (いちばん大きい面)
+func auto_area_w() -> float:
+	if _panels.is_empty():
+		return 0.0
+	return _auto_energy(_panels[0][2], _panels[0][3]) * PI * PI
+
+
+static func _auto_energy(a: float, b: float) -> float:
+	return clampf(0.35 * sqrt(a * b), 0.5, 4.0)
+
+
+## Empty のカスタムプロパティ (glTF の extras) にパワー [W] があれば使う (Blender で power / watt / W を付けておく)
+static func _extras_power(n: Node) -> float:
+	var ex = n.get_meta("extras", {})
+	if ex is Dictionary:
+		for k in ["power", "Power", "watt", "W", "w", "energy"]:
+			if ex.has(k):
+				return float(ex[k])
+	return 0.0
+
+
 ## model を parent (model の親) の中で調べて、光を作る。光が 1 つも無ければ null
 static func attach(model: Node3D, parent: Node3D, quality: int) -> VehicleLights:
 	var vl := VehicleLights.new()
 	vl.name = "VehicleLights"
-	var found: Array = []  # [Transform3D (parent 基準), Light3D or null]
+	vl._key = String(model.name).validate_node_name().replace("/", "_")
+	vl._load_model_settings()
+	var found: Array = []  # [Transform3D (parent 基準), Light3D or null, パワー W (0 = 不明)]
 	vl._scan(model, model.transform, found, true)
 	# 同じ場所に重なった Empty (エリアライトと、その代わりの Empty の両方がある場合など) は 1 つにまとめる
 	var cands: Array = []
@@ -91,7 +171,7 @@ static func attach(model: Node3D, parent: Node3D, quality: int) -> VehicleLights
 		var lo := 0 if s.x <= s.y and s.x <= s.z else (1 if s.y <= s.z else 2)
 		var a := s[(lo + 1) % 3]
 		var b := s[(lo + 2) % 3]
-		cands.append([xf, lo, minf(a, b), maxf(a, b)])
+		cands.append([xf, lo, minf(a, b), maxf(a, b), f[2]])
 	cands.sort_custom(func(p, q): return p[2] * p[3] > q[2] * q[3])
 	vl._panels = cands
 	for f in found:
@@ -113,6 +193,14 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 	if n is MeshInstance3D:
 		var mi := n as MeshInstance3D
 		if mi.mesh:
+			var n_emit := 0
+			for i in mi.mesh.get_surface_count():
+				var mm := mi.get_active_material(i) as BaseMaterial3D
+				if mm and mm.emission_enabled:
+					n_emit += 1
+			# 電球そのもの (光る面だけの部品) は影を落とさない (光が電球の中にあるので、真っ暗になってしまう)
+			if n_emit > 0 and n_emit == mi.mesh.get_surface_count():
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			for i in mi.mesh.get_surface_count():
 				var m := mi.get_active_material(i) as BaseMaterial3D
 				if m and m.emission_enabled:
@@ -120,12 +208,12 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 						_emissive.append([m, m.emission_energy_multiplier])
 					_collect_emit(mi.mesh, i, xf, m)
 	elif n is Light3D:
-		out.append([xf, n])
+		out.append([xf, n, 0.0])
 	elif n.get_class() == "Node3D" and not is_root and n.get_child_count() == 0:
 		var nm := String(n.name).to_lower()
 		for k in NAME_KEYS:
 			if nm.contains(k):
-				out.append([xf, null])
+				out.append([xf, null, _extras_power(n)])
 				break
 	for c in n.get_children():
 		if c is Node3D:
@@ -180,95 +268,103 @@ func _merge_emit_points() -> void:
 		_ec.append(e[2] / e[1])
 
 
-## 光る面の点を塊に分ける (重み付き k-means。色の違う光 (舷灯の赤と緑など) は別の塊になるよう、
-## 色の差も距離に入れる)。k の 2 倍に分けてから、明るい順に k 個を使う。[[重心, 重みの合計, 色, 半径], ...]
+## 光る面の点を k 個の塊に分ける。[[重心, 重みの合計, 色, 広がり (重心からいちばん遠い点まで)], ...]
+## 1. 色ごとの組に分ける (舷灯の赤と緑などが混ざらないように)。光の数は組の明るさに比例して配る (どの組にも 1 つ)。
+## 2. 組の中は、いちばん長い向きに、明るさが等しくなる所で 2 つに切ることを繰り返す (k-d 分割)。
+##    電球が均一に並んだ列なら、同じ長さの区間に分かれて、光が等間隔に並ぶ。
 func _cluster_emit(k: int) -> Array:
 	var np := _ep.size()
-	var kk := mini(maxi(2 * k, 3), np)
 	if k <= 0 or np == 0:
 		return []
-	var aabb := AABB(_ep[0], Vector3.ZERO)
-	for p in _ep:
-		aabb = aabb.expand(p)
-	var cw := aabb.size.length_squared()  # 色の差 1 = 模型全体の大きさほど離れている
-	var dist := func(i: int, c: Vector3, col: Color) -> float:
-		var dc := _ec[i] - col
-		return _ep[i].distance_squared_to(c) + cw * (dc.r * dc.r + dc.g * dc.g + dc.b * dc.b)
-	# 初めの中心: いちばん明るい点から、順に今の中心からいちばん遠い点 (重み付き)
-	var centers: Array[Vector3] = []
-	var ccol: Array[Color] = []
-	var best := 0
+	var groups := {}
 	for i in np:
-		if _ew[i] > _ew[best]:
-			best = i
-	centers.append(_ep[best])
-	ccol.append(_ec[best])
-	var dmin := PackedFloat32Array()
-	dmin.resize(np)
-	dmin.fill(INF)
-	while centers.size() < kk:
-		var far := 0
-		var fv := -1.0
-		for i in np:
-			dmin[i] = minf(dmin[i], dist.call(i, centers[-1], ccol[-1]))
-			var sc := dmin[i] * sqrt(_ew[i])
-			if sc > fv:
-				fv = sc
-				far = i
-		centers.append(_ep[far])
-		ccol.append(_ec[far])
-	var assign := PackedInt32Array()
-	assign.resize(np)
-	var w := PackedFloat32Array()
-	for it in 8:
-		var sum: Array[Vector3] = []
-		var csum: Array[Color] = []
-		sum.resize(kk)
-		sum.fill(Vector3.ZERO)
-		csum.resize(kk)
-		csum.fill(Color(0, 0, 0, 0))
-		w.resize(kk)
-		w.fill(0.0)
-		for i in np:
-			var bj := 0
-			var bd := INF
-			for j in kk:
-				var dd: float = dist.call(i, centers[j], ccol[j])
-				if dd < bd:
-					bd = dd
-					bj = j
-			assign[i] = bj
-			sum[bj] += _ep[i] * _ew[i]
-			csum[bj] += _ec[i] * _ew[i]
-			w[bj] += _ew[i]
-		for j in kk:
-			if w[j] > 0.0:
-				centers[j] = sum[j] / w[j]
-				ccol[j] = csum[j] / w[j]
+		var c := _ec[i]
+		var key := Vector3i(roundi(c.r * 4.0), roundi(c.g * 4.0), roundi(c.b * 4.0))
+		if not groups.has(key):
+			groups[key] = [PackedInt32Array(), 0.0]
+		groups[key][0].append(i)
+		groups[key][1] += _ew[i]
+	var gl: Array = groups.values()
+	gl.sort_custom(func(a, b): return a[1] > b[1])
+	gl = gl.slice(0, k)
+	var total := 0.0
+	for g in gl:
+		total += g[1]
+	var counts: Array[int] = []
+	var left := k - gl.size()
+	for g in gl:
+		counts.append(1)
+	# 残りを明るい組から順に (比例配分)
+	var want: Array[float] = []
+	for g in gl:
+		want.append((k * g[1] / total) - 1.0)
+	while left > 0:
+		var bi := 0
+		for gi in gl.size():
+			if want[gi] > want[bi]:
+				bi = gi
+		counts[bi] += 1
+		want[bi] -= 1.0
+		left -= 1
 	var out: Array = []
-	for j in kk:
-		out.append([centers[j], w[j], ccol[j], 0.0])
-	for i in np:
-		var o: Array = out[assign[i]]
-		o[3] += _ew[i] * _ep[i].distance_squared_to(o[0])
-	out = out.filter(func(o): return o[1] > 0.0)
-	for o in out:
-		o[3] = sqrt(o[3] / o[1])
-	out.sort_custom(func(a, b): return a[1] > b[1])
-	return out.slice(0, k)
+	for gi in gl.size():
+		_split(gl[gi][0], counts[gi], out)
+	return out
+
+
+func _split(idx: PackedInt32Array, k: int, out: Array) -> void:
+	if k <= 1 or idx.size() <= 1:
+		var c := Vector3.ZERO
+		var w := 0.0
+		var col := Color(0, 0, 0)
+		for i in idx:
+			c += _ep[i] * _ew[i]
+			w += _ew[i]
+			col += _ec[i] * _ew[i]
+		if w <= 0.0:
+			return
+		c /= w
+		var ext := 0.0
+		for i in idx:
+			ext = maxf(ext, _ep[i].distance_to(c))
+		out.append([c, w, col / w, ext])
+		return
+	var aabb := AABB(_ep[idx[0]], Vector3.ZERO)
+	for i in idx:
+		aabb = aabb.expand(_ep[i])
+	var ax := aabb.get_longest_axis_index()
+	var arr := Array(idx)
+	arr.sort_custom(func(a, b): return _ep[a][ax] < _ep[b][ax])
+	var kl := k / 2
+	var total := 0.0
+	for i in arr:
+		total += _ew[i]
+	var target := total * kl / k
+	var acc := 0.0
+	var cut := 1
+	for n in arr.size() - 1:
+		acc += _ew[arr[n]]
+		cut = n + 1
+		if acc >= target:
+			break
+	_split(PackedInt32Array(arr.slice(0, cut)), kl, out)
+	_split(PackedInt32Array(arr.slice(cut)), k - kl, out)
 
 
 func _make_emit_lights(k: int) -> void:
 	for c in _cluster_emit(k):
 		var o := OmniLight3D.new()
-		var r: float = c[3]
-		# 放射輝度 L・面積 A の面は、離れると強さ L·A の点光源と同じ。Godot の拡散は 1/π を掛けないので π で割る
-		var e := clampf(c[1] / PI, 0.05, 16.0)
-		o.omni_range = maxf(2.0 * r + 4.0 * sqrt(e), 3.0)
-		# 塊の広がりの分だけ光源を大きく (近くで 1 点だけ白く飛ばないように、柔らかい減衰)
-		o.omni_attenuation = 0.8
+		var ext: float = c[3]
+		# 放射輝度 L・面積 A の面の光度は L·A。Godot の拡散は 1/π を掛けないので π で割る。
+		# 距離で弱まる光を少数の点に置き換えると、光のすぐ近くだけ明るくまだらになるので、
+		# 減衰をほとんど無くし (範囲の端でなめらかに消える)、範囲の中の平均の明るさにする:
+		# 塊の広がり ext の範囲に、照らされる面までの距離 d0 (約 2 m) で並んだ光源の平均の照度 ≈ L·A/π / (d0·(ext + d0))
+		var d0 := 2.0
+		var e := clampf(c[1] / PI / (d0 * (ext + d0)) * emit_scale, 0.005, 20.0)
+		o.omni_range = 1.25 * ext + 3.0
+		o.omni_attenuation = 0.15
 		o.position = c[0]
-		_add(o, e, maxf(r, 0.1))
+		_add(o, e, maxf(ext * 0.5, 0.1))
 		o.light_color = (c[2] as Color).clamp()
 
 
@@ -282,6 +378,9 @@ func _build() -> void:
 		l.queue_free()
 	_made.clear()
 	var budget := maxi(_limit - _lights.size(), 0)
+	_shadow_left = _shadows
+	if _shadows > 0 and is_inside_tree():
+		get_viewport().positional_shadow_atlas_size = 2048
 	# 光る面があれば、上限の半分までをエリアライトの 1 灯ずつに、残りを光る面に回す
 	var has_emit := not _ep.is_empty()
 	var panel_first := mini(_panels.size(), ceili(budget / 2.0) if has_emit else budget)
@@ -304,24 +403,27 @@ func _build() -> void:
 	_base_energy.clear()
 	for i in _panels.size():
 		if counts[i] > 0:
-			_make_panel(_panels[i][0], _panels[i][1], _panels[i][2], _panels[i][3], counts[i])
+			_make_panel(_panels[i][0], _panels[i][1], _panels[i][2], _panels[i][3], counts[i], _panels[i][4])
 	if emit_k > 0:
 		_make_emit_lights(emit_k)
 	_lights.append_array(old_l)
 	_base_energy.append_array(old_e)
 
 
-func _make_panel(xf: Transform3D, lo: int, a: float, b: float, n: int) -> void:
+func _make_panel(xf: Transform3D, lo: int, a: float, b: float, n: int, watt: float) -> void:
 	var s := Vector3(xf.basis.x.length(), xf.basis.y.length(), xf.basis.z.length())
 	var size := sqrt(a * b)
-	# 面ごとの明るさ (1 m² あたり同じくらい)。区画に分けたら等分
-	var energy := clampf(0.35 * size, 0.5, 4.0)
+	# 明るさ: パワー P [W] の面光源は、正面への光度が P/π。Godot の拡散は 1/π を掛けないので、さらに π で割る。
+	# パワーが分からなければ面の大きさから (1 m² あたり同じくらい)。区画に分けたら等分
+	var w := area_w if area_w > 0.0 else watt
+	var energy := w / (PI * PI) if w > 0.0 else _auto_energy(a, b)
 	if s[lo] > 0.9 * a:
 		# 3軸ともほぼ同じ大きさ → 電球
 		var o := OmniLight3D.new()
 		o.omni_range = maxf(4.0 * size, 3.0)
 		o.position = xf.origin
-		_add(o, energy, a)
+		# 点光源のパワー P [W] の光度は P/4π
+		_add(o, energy * 0.25 if w > 0.0 else energy, a)
 		return
 	var dir := -(xf.basis[lo] as Vector3).normalized()
 	# 長辺の向き (区画を並べる向き)
@@ -341,7 +443,12 @@ func _make_panel(xf: Transform3D, lo: int, a: float, b: float, n: int) -> void:
 		sp.spot_angle_attenuation = 1.2
 		sp.spot_attenuation = 1.0
 		sp.spot_range = maxf(2.5 * b / sqrt(float(n)), 3.0) + r
-		sp.transform = Transform3D(Basis.looking_at(dir, up), xf.origin + long_axis * off - dir * r)
+		# 影を付ける光は面の後ろへ下げない (後ろの天井や甲板の影に入ってしまうので)。代わりに距離の減衰を緩く
+		var back := r
+		if _shadow_left > 0:
+			back = -0.02 * size
+			sp.spot_attenuation = 0.6
+		sp.transform = Transform3D(Basis.looking_at(dir, up), xf.origin + long_axis * off - dir * back)
 		_add(sp, energy / n, sqrt(a * seg))
 
 
@@ -349,7 +456,11 @@ func _add(l: Light3D, energy: float, size: float) -> void:
 	l.light_color = Color(1.0, 0.86, 0.66)  # 白熱電球のような暖かい色
 	l.light_specular = 0.3
 	l.light_size = size  # 照り返しの光沢を面の大きさに広げる (Forward+ / Mobile)
-	l.shadow_enabled = false
+	l.shadow_enabled = _shadow_left > 0
+	if l.shadow_enabled:
+		_shadow_left -= 1
+		l.shadow_blur = 1.5
+		l.shadow_normal_bias = 1.0
 	l.distance_fade_enabled = true
 	l.distance_fade_begin = 250.0
 	l.distance_fade_length = 80.0
@@ -357,6 +468,11 @@ func _add(l: Light3D, energy: float, size: float) -> void:
 	_lights.append(l)
 	_base_energy.append(energy)
 	_made.append(l)
+
+
+func _ready() -> void:
+	if _shadows > 0:
+		get_viewport().positional_shadow_atlas_size = 2048
 
 
 ## 夜の度合い: 太陽の高さ [度] から。日の入り前後で点く
@@ -367,6 +483,7 @@ func set_sun_elevation(deg: float) -> void:
 
 func set_quality(q: int) -> void:
 	_limit = MAX_LIGHTS[clampi(q, 0, 2)]
+	_shadows = MAX_SHADOWS[clampi(q, 0, 2)]
 	_build()
 	_apply()
 

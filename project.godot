@@ -34,6 +34,8 @@ common/max_physics_steps_per_frame.web=4
 
 [rendering]
 
+limits/opengl/max_lights_per_object=16
+
 gl_compatibility/force_angle_on_devices=[]
 
 renderer/rendering_method="mobile"

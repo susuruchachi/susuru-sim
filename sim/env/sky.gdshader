@@ -20,8 +20,9 @@ uniform vec3 sun_dir_u = vec3(0.0, 1.0, 0.0);
 uniform vec3 moon_dir = vec3(0.0, -1.0, 0.0);
 uniform float moon_e = 0.045;
 uniform float night = 0.0;
+uniform bool moon_lit = true;
 // 夜空そのものの明るさ (大気光・星の光の合計。sky_time.gd の NIGHT_SKY と同じ)
-const vec3 night_sky = vec3(0.020, 0.028, 0.052);
+const vec3 night_sky = vec3(0.012, 0.017, 0.032);
 
 float hash13(vec3 p) {
 	return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -89,7 +90,11 @@ void sky() {
 		vec3 ncol = night_sky * (1.6 - 0.8 * view_up) + moon_e * p2 * mv * path2 * 3.14159 * mvis;
 		if (!AT_CUBEMAP_PASS && dir.y > -0.01) {
 			float md_disk = smoothstep(0.99995, 0.99997, c2);
-			ncol += vec3(1.0, 0.96, 0.88) * 40.0 * md_disk * ext * mvis;
+			// 月の満ち欠け: 円盤の各点の月面の向き (見る人の側の半球) と太陽の向きから、光っている所だけ明るく
+			vec3 q = (dir - md * c2) / 0.00894;
+			vec3 nrm = q - md * sqrt(max(1.0 - dot(q, q), 0.0));
+			float lit = moon_lit ? smoothstep(-0.05, 0.1, dot(nrm, sd)) : 0.0;
+			ncol += vec3(1.0, 0.96, 0.88) * 40.0 * md_disk * ext * mvis * mix(0.015, 1.0, lit);
 			ncol += vec3(0.85, 0.9, 1.0) * stars(dir) * ext * smoothstep(-0.01, 0.08, dir.y) * 0.2;
 		}
 		col += ncol * night;
