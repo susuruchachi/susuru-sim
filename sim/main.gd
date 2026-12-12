@@ -14,6 +14,8 @@ var quality := 1
 var water_fx: HullWaterFx
 var waterway: Waterway
 var env_panel: EnvPanel
+## 読み込んだモデルの明かり (無ければ null)
+var vehicle_lights: VehicleLights
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -30,8 +32,11 @@ func _ready() -> void:
 	ocean = Ocean.new()
 	ocean.name = "Ocean"
 	add_child(ocean)
-	sky.changed.connect(func(): ocean.set_lighting(sky.sun_dir, sky.sun_color))
-	ocean.set_lighting(sky.sun_dir, sky.sun_color)
+	sky.changed.connect(func():
+		ocean.set_lighting(sky.light_dir, sky.light_color)
+		if is_instance_valid(vehicle_lights):
+			vehicle_lights.set_sun_elevation(sky.sun_elevation_deg()))
+	ocean.set_lighting(sky.light_dir, sky.light_color)
 	GraphicsQuality.dyn = DynamicResolution.new()
 	GraphicsQuality.dyn.name = "DynamicResolution"
 	add_child(GraphicsQuality.dyn)
@@ -128,6 +133,9 @@ func _make_env_panel() -> void:
 	env_panel.ocean = ocean
 	env_panel.waterway = waterway
 	env_panel.get_ship = func(): return ship
+	env_panel.lights_changed.connect(func():
+		if is_instance_valid(vehicle_lights):
+			vehicle_lights.refresh())
 	env_panel.visible = false
 	env_panel.position = Vector2(10, 62)
 	hud.add_child(env_panel)
@@ -151,6 +159,9 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		model.transform = spec.model_transform
 		var vis := Node3D.new()
 		vis.add_child(model)
+		vehicle_lights = VehicleLights.attach(model, vis, quality)
+		if vehicle_lights:
+			vehicle_lights.set_sun_elevation(sky.sun_elevation_deg())
 		s.set_visual(vis)
 	var yaw := old.global_rotation.y
 	s.position = Vector3(old.global_position.x, 0.2, old.global_position.z)
@@ -214,6 +225,8 @@ func _process(delta: float) -> void:
 	quality -= 1
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
+	if is_instance_valid(vehicle_lights):
+		vehicle_lights.set_quality(quality)
 	hud.set_quality_name(GraphicsQuality.NAMES[quality])
 	hud.toast("動きが重いので画質を「%s」にしました（%d コマ/秒）。G キー・左上のボタンで変えられます" % [GraphicsQuality.NAMES[quality], int(fps)])
 
@@ -223,6 +236,8 @@ func _next_quality() -> void:
 	quality = (quality + 1) % GraphicsQuality.NAMES.size()
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
+	if is_instance_valid(vehicle_lights):
+		vehicle_lights.set_quality(quality)
 	hud.set_quality_name(GraphicsQuality.NAMES[quality])
 
 

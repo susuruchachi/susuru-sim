@@ -3,6 +3,8 @@ extends PanelContainer
 ## 風と水深・岸壁を変える小さな画面 (上の「風・水深」ボタンで開く)。
 ## 押すたびに次の値へ切り替わるボタンを並べる (スマホでも押しやすいように)。
 
+signal lights_changed
+
 var ocean: Ocean
 var waterway: Waterway
 ## 今の船を返す (船を読み込み直すと変わるので関数で)
@@ -23,6 +25,7 @@ var _dir_b: Button
 var _speed_b: Button
 var _depth_b: Button
 var _quay_b: Button
+var _light_b: Button
 var _note: Label
 
 
@@ -41,6 +44,10 @@ func _ready() -> void:
 	_speed_b = _button(vb, func(): _set_wind_speed(wind_speed_i + 1))
 	_depth_b = _button(vb, func(): _set_depth(depth_i + 1))
 	_quay_b = _button(vb, func(): _set_quay(quay_i + 1))
+	_light_b = _button(vb, func():
+		VehicleLights.next_brightness()
+		lights_changed.emit()
+		_refresh())
 	_note = Label.new()
 	_note.add_theme_font_size_override("font_size", 13)
 	_note.add_theme_color_override("font_color", Color(0.75, 0.85, 0.9))
@@ -124,6 +131,7 @@ func _refresh() -> void:
 		_depth_b.text = "水深: 深い海"
 	else:
 		_depth_b.text = "水深: %.1f m (喫水の %.1f 倍)" % [waterway.depth, r]
+	_light_b.text = "船のライトの明るさ: %d%%" % roundi(VehicleLights.brightness() * 100.0)
 	_quay_b.text = ["岸壁: なし", "岸壁: 右舷側に置く", "岸壁: 左舷側に置く"][quay_i]
 
 
