@@ -727,6 +727,20 @@ func test_rudder_prop_parts() -> void:
 		"x %.2f -> %.2f" % [before.end.x, after.end.x])
 	check("スクリュー: 自分の中心のまわりに回る", pc0.distance_to(pc1) < 0.05 and absf(prop.transform.basis.x.y) > 0.1, str(pc1 - pc0))
 	ship.free()
+	# 3 枚羽根 (外形の箱の中心は軸からずれる) で、軸を 8° 傾けたスクリュー
+	var blades := PackedVector3Array()
+	for b in 3:
+		var a0 := TAU * b / 3.0
+		var dir := Vector3(cos(a0), sin(a0), 0.0)
+		var side := Vector3(-sin(a0), cos(a0), 0.0)
+		var tip := dir * 2.0
+		blades.append_array([dir * 0.3 - side * 0.4, tip, dir * 0.3 + side * 0.4 + Vector3(0, 0, 0.2)])
+		blades.append_array([dir * 0.3 + side * 0.4 + Vector3(0, 0, 0.2), tip, dir * 0.3 - side * 0.4])
+	var tilt := Transform3D(Basis(Vector3(1, 0, 0), deg_to_rad(8.0)), Vector3(3.0, -4.0, 40.0))
+	var hx := ShipAppendages.hub_axis(tilt * blades)
+	var want_axis := tilt.basis * Vector3(0, 0, 1)
+	check("スクリュー: 3 枚羽根・斜めの軸でも本当の軸で回す", ((hx[0] as Vector3) - tilt.origin).cross(want_axis).length() < 0.02
+		and absf((hx[1] as Vector3).dot(want_axis)) > 0.999, "%s %s" % [hx[0], hx[1]])
 
 
 ## SketchUp 風の .dae: inch・Z 上、反転したグループ (並びを書き出し側で逆にしてある) と

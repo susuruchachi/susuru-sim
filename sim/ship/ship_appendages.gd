@@ -193,8 +193,9 @@ func setup(ship: Node3D, visual: Node3D, hull_length: float, draft: float) -> vo
 		var c := bb.get_center()
 		var p := {"node": node, "kind": kind, "base": node.transform, "m": m, "minv": m.affine_inverse()}
 		if kind == "prop":
-			p["axis"] = Vector3(0, 0, 1)
-			p["pivot"] = c
+			var ax := hub_axis(info.tris)
+			p["axis"] = ax[1]
+			p["pivot"] = ax[0]
 			# 船尾から見て、右舷 (と中央) は時計回り、左舷は反時計回り (外回り)
 			p["dir"] = 1.0 if c.x < -0.01 * hull_length else -1.0
 		elif kind == "paddle":
@@ -209,6 +210,167 @@ func setup(ship: Node3D, visual: Node3D, hull_length: float, draft: float) -> vo
 			p["pivot"] = Vector3(c.x, c.y, bb.position.z + 0.2 * bb.size.z)
 			p["dir"] = 1.0
 		parts.append(p)
+
+
+## スクリューの本当の軸 [中心, 向き (船尾向きを正)]。外形の箱の中心で回すと、羽根が奇数枚
+## (3 枚など) のときは箱の中心が軸からずれてぶれる。重心もボスの覆いなどが片寄っているとずれる。
+## そこで羽根の先 (軸から一番遠い所) を使う: 同じ羽根が軸のまわりに等しく並ぶなら、羽根の先は
+## 軸を中心とする 1 つの円の上にある。
+## - 中心 = 羽根の先を軸の向きに見たときの、全部を囲む一番小さい円の中心
+## - 向き = 羽根の先が並ぶ面に垂直 (斜めの軸もそのまま使える)
+static func hub_axis(tris: PackedVector3Array) -> Array:
+	var bb := AABB(tris[0], Vector3.ZERO) if tris.size() > 0 else AABB()
+	for p in tris:
+		bb = bb.expand(p)
+	var c := bb.get_center()
+	var ax := Vector3(0, 0, 1)
+	var step := maxi(1, tris.size() / 20000)
+	var cands := []
+	for it in 3:
+		# 軸の向きに見て、全部を囲む一番小さい円の中心 (羽根の先がこの円の上に並ぶ)
+		var u := ax.cross(Vector3.UP if absf(ax.y) < 0.9 else Vector3.RIGHT).normalized()
+		var v := ax.cross(u)
+		var pts := PackedVector2Array()
+		for k in range(0, tris.size(), step):
+			var d := tris[k] - c
+			pts.append(Vector2(d.dot(u), d.dot(v)))
+		# 並びを混ぜる (Welzl の方法が速いのは順番がでたらめなとき)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 1
+		for k in range(pts.size() - 1, 0, -1):
+			var j := rng.randi_range(0, k)
+			var tmp := pts[k]
+			pts[k] = pts[j]
+			pts[j] = tmp
+		var o := _min_circle(pts)
+		c += u * o.x + v * o.y
+		var R := 0.0
+		for q in pts:
+			R = maxf(R, q.distance_to(o))
+		if it == 0:
+			cands.append([c, ax])
+		if it == 2:
+			break
+		# 羽根の先 (半径の 85% より外) が並ぶ面に垂直な向きを軸にする。30° 以上傾くなら読み違いとみなす
+		var tips := PackedVector3Array()
+		var mean := Vector3.ZERO
+		for k in range(0, tris.size(), step):
+			var d := tris[k] - c
+			if (d - ax * d.dot(ax)).length() > 0.85 * R:
+				tips.append(tris[k])
+				mean += tris[k]
+		if tips.size() < 6:
+			break
+		mean /= float(tips.size())
+		var m := [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+		for t in tips:
+			var d := t - mean
+			for r in 3:
+				for q in 3:
+					m[r][q] += d[r] * d[q]
+		var ev := _eigen(m)
+		var kmin := 0
+		for k in 3:
+			if ev[0][k] < ev[0][kmin]:
+				kmin = k
+		var nrm: Vector3 = ev[1][kmin]
+		if nrm.z < 0.0:
+			nrm = -nrm
+		if nrm.z < 0.87:
+			break
+		ax = nrm.normalized()
+		# 軸の向きの位置は羽根の先の中心にそろえる
+		c += ax * (mean - c).dot(ax)
+	if ax.z > 0.9999:
+		return cands[0]
+	# 前後まっすぐの軸と、傾けた軸のうち、羽根の数 (3〜5 枚) だけ回して形が重なる方
+	cands.append([c, ax])
+	var sub := PackedVector3Array()
+	for k in range(0, tris.size(), maxi(1, tris.size() / 5000)):
+		sub.append(tris[k])
+	var best: Array = cands[0]
+	var bs := INF
+	for cd: Array in cands:
+		var cc: Vector3 = cd[0]
+		for n in [3, 4, 5]:
+			var t := Transform3D(Basis(cd[1], TAU / n), Vector3.ZERO)
+			var rr := Transform3D(Basis.IDENTITY, cc) * t * Transform3D(Basis.IDENTITY, -cc)
+			var b0 := AABB(sub[0], Vector3.ZERO)
+			var b1 := AABB(rr * sub[0], Vector3.ZERO)
+			for q in sub:
+				b0 = b0.expand(q)
+				b1 = b1.expand(rr * q)
+			var sc := b0.get_center().distance_to(b1.get_center()) + (b0.size - b1.size).length()
+			if sc < bs:
+				bs = sc
+				best = cd
+	return best
+
+
+## 2 次元の点を全部囲む一番小さい円の中心 (Welzl の方法を繰り返しで)
+static func _min_circle(p: PackedVector2Array) -> Vector2:
+	var o := p[0]
+	var r2 := 0.0
+	for i in range(1, p.size()):
+		if p[i].distance_squared_to(o) <= r2 * (1.0 + 1e-9):
+			continue
+		o = p[i]
+		r2 = 0.0
+		for j in i:
+			if p[j].distance_squared_to(o) <= r2 * (1.0 + 1e-9):
+				continue
+			o = (p[i] + p[j]) * 0.5
+			r2 = p[i].distance_squared_to(o)
+			for k in j:
+				if p[k].distance_squared_to(o) <= r2 * (1.0 + 1e-9):
+					continue
+				# 3 点を通る円
+				var a := p[i]
+				var b := p[j]
+				var cc := p[k]
+				var d := 2.0 * (a.x * (b.y - cc.y) + b.x * (cc.y - a.y) + cc.x * (a.y - b.y))
+				if absf(d) < 1e-12:
+					continue
+				var a2 := a.length_squared()
+				var b2 := b.length_squared()
+				var c2 := cc.length_squared()
+				o = Vector2((a2 * (b.y - cc.y) + b2 * (cc.y - a.y) + c2 * (a.y - b.y)) / d,
+					(a2 * (cc.x - b.x) + b2 * (a.x - cc.x) + c2 * (b.x - a.x)) / d)
+				r2 = a.distance_squared_to(o)
+	return o
+
+
+## 3×3 対称行列の [固有値, 固有ベクトル] (ヤコビ法)
+static func _eigen(a: Array) -> Array:
+	var v := [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]  # v[列][成分]
+	for sweep in 20:
+		var off := absf(a[0][1]) + absf(a[0][2]) + absf(a[1][2])
+		if off < 1e-12 * (absf(a[0][0]) + absf(a[1][1]) + absf(a[2][2]) + 1e-30):
+			break
+		for pq in [[0, 1], [0, 2], [1, 2]]:
+			var p: int = pq[0]
+			var q: int = pq[1]
+			if absf(a[p][q]) < 1e-30:
+				continue
+			var th := 0.5 * atan2(2.0 * a[p][q], a[q][q] - a[p][p])
+			var cs := cos(th)
+			var sn := sin(th)
+			for k in 3:
+				var akp: float = a[k][p]
+				var akq: float = a[k][q]
+				a[k][p] = cs * akp - sn * akq
+				a[k][q] = sn * akp + cs * akq
+			for k in 3:
+				var apk: float = a[p][k]
+				var aqk: float = a[q][k]
+				a[p][k] = cs * apk - sn * aqk
+				a[q][k] = sn * apk + cs * aqk
+			for k in 3:
+				var vkp: float = v[p][k]
+				var vkq: float = v[q][k]
+				v[p][k] = cs * vkp - sn * vkq
+				v[q][k] = sn * vkp + cs * vkq
+	return [[a[0][0], a[1][1], a[2][2]], [Vector3(v[0][0], v[0][1], v[0][2]), Vector3(v[1][0], v[1][1], v[1][2]), Vector3(v[2][0], v[2][1], v[2][2])]]
 
 
 ## rps = スクリューの回転 [回/秒] (負 = 後進)、rudder_rad = 舵角 (正 = 右へ曲がる = 舵の後縁が右舷へ)、
