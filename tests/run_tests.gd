@@ -676,7 +676,9 @@ func test_rudder_prop_parts() -> void:
 	check("舵・スクリュー: 名前の見分け", ShipAppendages.classify("Rudder.001") == "rudder" and ShipAppendages.classify("舵") == "rudder"
 		and ShipAppendages.classify("スクリュー_左") == "prop" and ShipAppendages.classify("prop_L") == "prop"
 		and ShipAppendages.classify("Propeller Shaft") == "" and ShipAppendages.classify("操舵室") == ""
-		and ShipAppendages.classify("舵輪") == "" and ShipAppendages.classify("property") == "")
+		and ShipAppendages.classify("舵輪") == "" and ShipAppendages.classify("property") == ""
+		and ShipAppendages.classify("外輪_001") == "paddle" and ShipAppendages.classify("Paddle Wheel L") == "paddle"
+		and ShipAppendages.classify("外輪カバー") == "" and ShipAppendages.classify("paddle box") == "")
 	var n := Node3D.new()
 	_mesh_part(n, HullBuilder.build(100.0, 16.0, 6.0, 5.0, 40, 12))
 	var bulb := PackedVector3Array()

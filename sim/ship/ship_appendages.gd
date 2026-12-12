@@ -8,6 +8,9 @@ extends RefCounted
 
 const _PROP_WORDS := ["propeller", "screw", "schraube", "helice", "hélice", "スクリュー", "プロペラ", "推進器", "螺旋"]
 const _RUDDER_WORDS := ["rudder", "ruder", "gouvernail", "timone", "ラダー", "舵", "かじ"]
+## 外輪船の外輪 (横の軸のまわりに回す)。覆い (外輪箱) や船そのもの (外輪船) は除く
+const _PADDLE_WORDS := ["paddle", "sidewheel", "side wheel", "side_wheel", "外輪", "水車"]
+const _PADDLE_NOT := ["box", "cover", "housing", "steamer", "カバー", "ボックス", "箱", "外輪船"]
 ## これを含む名前は、回らない部品 (軸・支え・覆い) や別の物 (舵輪・操舵室)
 const _NOT_WORDS := ["shaft", "bracket", "strut", "guard", "tunnel", "thruster", "nozzle", "duct", "bossing",
 	"wheel", "horn", "post", "trunk", "indicator", "gear", "room", "house", "stock", "pedal",
@@ -23,6 +26,12 @@ var _last_rudder := INF
 
 static func classify(name: String) -> String:
 	var s := name.to_lower()
+	for w: String in _PADDLE_WORDS:
+		if s.contains(w):
+			for x: String in _PADDLE_NOT:
+				if s.contains(x):
+					return ""
+			return "paddle"
 	for w: String in _NOT_WORDS:
 		if s.contains(w):
 			return ""
@@ -188,6 +197,13 @@ func setup(ship: Node3D, visual: Node3D, hull_length: float, draft: float) -> vo
 			p["pivot"] = c
 			# 船尾から見て、右舷 (と中央) は時計回り、左舷は反時計回り (外回り)
 			p["dir"] = 1.0 if c.x < -0.01 * hull_length else -1.0
+		elif kind == "paddle":
+			p["axis"] = Vector3(1, 0, 0)
+			p["pivot"] = c
+			p["radius"] = 0.5 * maxf(bb.size.y, bb.size.z)
+			p["half_width"] = 0.5 * bb.size.x
+			p["ang"] = 0.0
+			p["w"] = 0.0   # 回る速さ [rad/s] (正 = 前進: 下の水かきが後ろへ)
 		else:
 			p["axis"] = Vector3(0, 1, 0)
 			p["pivot"] = Vector3(c.x, c.y, bb.position.z + 0.2 * bb.size.z)
@@ -195,8 +211,9 @@ func setup(ship: Node3D, visual: Node3D, hull_length: float, draft: float) -> vo
 		parts.append(p)
 
 
-## rps = スクリューの回転 [回/秒] (負 = 後進)、rudder_rad = 舵角 (正 = 右へ曲がる = 舵の後縁が右舷へ)
-func update(delta: float, rps: float, rudder_rad: float) -> void:
+## rps = スクリューの回転 [回/秒] (負 = 後進)、rudder_rad = 舵角 (正 = 右へ曲がる = 舵の後縁が右舷へ)、
+## paddle_tip = 外輪の水かきの速さ [m/s] (負 = 後進)
+func update(delta: float, rps: float, rudder_rad: float, paddle_tip := 0.0) -> void:
 	if parts.is_empty():
 		return
 	# 画面のコマ数より速く回すと止まって・逆に回って見えるので、毎秒 4 回転まで
@@ -207,6 +224,10 @@ func update(delta: float, rps: float, rudder_rad: float) -> void:
 		var ang: float
 		if p.kind == "prop":
 			ang = _spin * float(p.dir)
+		elif p.kind == "paddle":
+			p.w = paddle_tip / maxf(float(p.radius), 0.1)
+			p.ang = fmod(float(p.ang) + float(p.w) * delta, TAU)
+			ang = -float(p.ang)  # 横の軸 (+X) まわりに負 = 下が後ろ (+Z) へ動く
 		elif rudder_changed:
 			ang = rudder_rad
 		else:

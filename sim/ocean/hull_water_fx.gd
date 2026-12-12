@@ -163,6 +163,7 @@ func _process(delta: float) -> void:
 	var xf := ship.global_transform
 	var inv := xf.affine_inverse()
 	var com := xf * ship.center_of_mass
+	_paddle_spray(xf, ship.linear_velocity, dt)
 	var v := ship.linear_velocity
 	var w := ship.angular_velocity
 
@@ -351,6 +352,39 @@ func _process(delta: float) -> void:
 ## 船首が水を強く押す所から飛沫を出す。数は押す速さの 2 乗と喫水線の長さに比例。
 ## 船首波が高い (大きな船) ほど、しぶきのかたまりは大きく、高く上がる。
 ## かたまりを大きくした分だけ数を減らす (水の量はほぼ同じ、CPU の仕事は増やさない)
+## 外輪の水かきが水から出る所 (後ろ側) で上・後ろへ水を跳ね上げ、入る所 (前側) で小さく跳ねる。
+## 1 秒に出す水滴は水かきの速さに比例 (画質で上限が変わる飛沫の数の中で回す)
+func _paddle_spray(xf: Transform3D, v_hull: Vector3, dt: float) -> void:
+	for p: Dictionary in ship.appendages.parts:
+		if p.kind != "paddle" or absf(float(p.w)) < 0.05:
+			continue
+		var R: float = p.radius
+		var w: float = p.w
+		var c: Vector3 = xf * (p.pivot as Vector3)
+		var h := ocean.height_at(c.x, c.z) - c.y   # 外輪の中心から見た水面の高さ (負 = 下)
+		if h <= -R or h >= R * 0.9:
+			continue
+		var dz := sqrt(R * R - h * h)
+		var tip := absf(w) * R
+		var acc: float = p.get("emit", 0.0) + dt * clampf(tip / 4.0, 0.2, 2.0) * 60.0 * (1 + ocean.quality)
+		var n := int(acc)
+		p["emit"] = acc - n
+		var sc := clampf(R / 3.0, 0.4, 2.0)
+		for i in n:
+			var exit := (i % 3) != 0   # 2/3 は出口、1/3 は入口
+			var z := dz if exit == (w > 0.0) else -dz  # 前進なら後ろ側 (+Z) が出口
+			var x: float = (p.pivot as Vector3).x + randf_range(-1.0, 1.0) * float(p.half_width)
+			var lp := Vector3(x, (p.pivot as Vector3).y + h, (p.pivot as Vector3).z + z)
+			# 回る水かきの速さ: ω = (-w, 0, 0) として v = ω × r
+			var vt := Vector3(0.0, w * z, -w * h)
+			if not exit:
+				vt.y = absf(vt.y)  # 入る所は水面で跳ね返る
+			var k := 0.8 if exit else 0.35
+			var vel := v_hull + xf.basis * (vt * k) + Vector3(randf_range(-0.5, 0.5), randf_range(0.0, 1.0), randf_range(-0.5, 0.5)) * sc
+			var wp := xf * lp
+			spray.emit(wp, vel, randf_range(0.25, 0.6) * sc * (1.0 if exit else 0.6), randf_range(0.8, 1.5) * sqrt(sc), ocean.height_at(wp.x, wp.z))
+
+
 func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, vn: float, len: float, v_hull: Vector3, dt: float, eta: float) -> void:
 	# 波の頂が崩れるほど高い船首波 (大きな船) は、押す速さが小さくても砕けて飛沫を上げる
 	var push := maxf(vn - 1.4, 0.0) + 0.6 * maxf(eta - 0.5, 0.0)

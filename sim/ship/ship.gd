@@ -274,7 +274,9 @@ func _make_default_visual() -> Node3D:
 
 
 func _process(delta: float) -> void:
-	appendages.update(delta, _rps, deg_to_rad(max_rudder_deg) * rudder)
+	# 外輪の水かきは船の速さの 1.3 倍ほど (滑り) で回す
+	var tip := throttle * (spec.design_speed if spec else 5.0) * 1.3
+	appendages.update(delta, _rps, deg_to_rad(max_rudder_deg) * rudder, tip)
 
 
 func _physics_process(delta: float) -> void:
