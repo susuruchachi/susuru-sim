@@ -92,9 +92,13 @@ void fragment() {
 		float r2 = min(pts[i].w / 0.002 + s2, (25.0 + cols[i].a) * (25.0 + cols[i].a));
 		if (d2 < r2) {
 			float w = 1.0 - d2 / r2;
-			float c = max(dot(n, d * inversesqrt(d2 + 1e-6)), 0.0);
-			// 塊の広がりの中では向きによる差を弱める (広い面から来る光は斜めからも届く)
-			c = mix(c, 1.0, s2 / (d2 + s2) * 0.5);
+			float ndl = dot(n, d * inversesqrt(d2 + 1e-6));
+			// 面の裏側にある光は届かない (薄い甲板を下の階の光が透けないように)
+			if (ndl <= 0.0) {
+				continue;
+			}
+			// 塊の広がりの中では向きによる差を弱める (広い面から来る光は斜めからも届く)。真横に近づくと 0 へ
+			float c = mix(ndl, 1.0, s2 / (d2 + s2) * 0.5) * smoothstep(0.0, 0.2, ndl);
 			float vis = 1.0;
 			if (has_shadow) {
 				// 面から少し浮かせて、自分の影で黒くならないように

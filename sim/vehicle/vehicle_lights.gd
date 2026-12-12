@@ -506,7 +506,8 @@ func _bake_shadows(cl: Array) -> void:
 		var far := 25.0 + maxf(0.6 * float(cl[i][3]), 0.15)
 		mat.set_shader_parameter("eye", p)
 		mat.set_shader_parameter("far", far)
-		mat.set_shader_parameter("ignore", clampf(0.3 + 0.3 * float(cl[i][3]), 0.3, 1.0))
+		# 電球のまわりの笠・枠は影にしない (近くの小さな部品の影は、床に輪や三日月の黒い線になって目立つ)
+		mat.set_shader_parameter("ignore", clampf(0.6 + 0.5 * float(cl[i][3]), 0.6, 1.5))
 		for f in 6:
 			cams[f].transform = Transform3D(faces[f], p)
 			cams[f].far = far * 1.05
