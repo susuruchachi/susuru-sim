@@ -14,6 +14,31 @@ uniform float sky_energy = 1.0;
 uniform float sun_e0 = 3.0;
 uniform vec3 sea_color : source_color = vec3(0.02, 0.05, 0.08);
 uniform float sun_disk_cos = 0.99996; // 太陽の視半径 0.27°
+// 太陽の向き (夜は光源が月になるので、光源の向きとは別に渡す)
+uniform vec3 sun_dir_u = vec3(0.0, 1.0, 0.0);
+// 夜: 月 (満月) の向き・月の光の強さ・夜の度合い (0..1)
+uniform vec3 moon_dir = vec3(0.0, -1.0, 0.0);
+uniform float moon_e = 0.045;
+uniform float night = 0.0;
+// 夜空そのものの明るさ (大気光・星の光の合計。sky_time.gd の NIGHT_SKY と同じ)
+const vec3 night_sky = vec3(0.020, 0.028, 0.052);
+
+float hash13(vec3 p) {
+	return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
+// 星: 向きを細かい格子に分け、ところどころのマスに 1 つ置く (時間で変わらないので空の地図は作り直さない)
+float stars(vec3 dir) {
+	vec3 p = dir * 140.0;
+	vec3 c = floor(p);
+	float h = hash13(c);
+	if (h < 0.96) return 0.0;
+	vec3 o = vec3(hash13(c + 17.1), hash13(c + 41.7), hash13(c + 73.3)) * 0.6 + 0.2;
+	float d = length(fract(p) - o);
+	// 等級のばらつき: 暗い星が多く、明るい星は少ない
+	float mag = pow((h - 0.96) / 0.04, 6.0);
+	return smoothstep(0.24, 0.0, d) * (0.6 + 6.0 * mag);
+}
 
 float airmass(float sin_elev) {
 	// Kasten & Young (1989)。地平線より下は地平線の値で頭打ち。
@@ -23,7 +48,7 @@ float airmass(float sin_elev) {
 
 void sky() {
 	vec3 dir = EYEDIR;
-	vec3 sd = LIGHT0_ENABLED ? LIGHT0_DIRECTION : vec3(0.0, 1.0, 0.0);
+	vec3 sd = normalize(sun_dir_u);
 	vec3 e0 = vec3(sun_e0);
 	float view_up = max(dir.y, 0.0);
 	float mv = airmass(view_up);
@@ -43,11 +68,31 @@ void sky() {
 	vec3 sun_ground = e0 * exp(-tau * ms) * max(sd.y, 0.0);
 	vec3 multi = sun_ground * tau_rayleigh * 0.35 * (1.0 - exp(-tau * mv));
 	// π 倍: Godot の拡散反射は 1/π を掛けないので、空もそれに合わせた単位にする
-	vec3 col = (single + multi) * 3.14159;
+	// 太陽が地平線の下に沈むと、空を照らす光は地球の影に入って薄れる (約 12° 下で航海薄明が終わる)
+	float tw = smoothstep(-0.21, 0.0, sd.y);
+	vec3 col = (single + multi) * 3.14159 * tw * tw;
 	// 太陽の円盤 (周辺減光つき)。地平線の下では見えない。
-	if (LIGHT0_ENABLED && dir.y > -0.01) {
+	if (dir.y > -0.01) {
 		float d = smoothstep(sun_disk_cos - 0.000015, sun_disk_cos, c);
 		col += e0 * exp(-tau * mv) * d * (AT_CUBEMAP_PASS ? 0.0 : 3000.0);
+	}
+	// 夜: 夜空の明るさ + 月明かりの散乱 (太陽と同じ式を月の光で) + 月の円盤 + 星
+	if (night > 0.0 || moon_dir.y > -0.05) {
+		vec3 md = normalize(moon_dir);
+		float ms2 = airmass(md.y);
+		float c2 = dot(dir, md);
+		vec3 p2 = (tau_rayleigh * 0.0596831 * (1.0 + c2 * c2) + tau_aerosol * 0.0795775 * (1.0 - g2) / pow(1.0 + g2 - 2.0 * mie_g * c2, 1.5)) / tau;
+		vec3 a2 = exp(-tau * ms2);
+		vec3 path2 = mix((a2 - b) / (vec3(mv - ms2) + 1e-6), tau * a2, step(abs(mv - ms2), 1e-3));
+		float mvis = smoothstep(-0.02, 0.03, md.y);
+		vec3 ext = exp(-tau * mv);
+		vec3 ncol = night_sky * (1.6 - 0.8 * view_up) + moon_e * p2 * mv * path2 * 3.14159 * mvis;
+		if (!AT_CUBEMAP_PASS && dir.y > -0.01) {
+			float md_disk = smoothstep(0.99995, 0.99997, c2);
+			ncol += vec3(1.0, 0.96, 0.88) * 40.0 * md_disk * ext * mvis;
+			ncol += vec3(0.85, 0.9, 1.0) * stars(dir) * ext * smoothstep(-0.01, 0.08, dir.y) * 0.2;
+		}
+		col += ncol * night;
 	}
 	// 地平線より下: 海。地平線の空を薄く映した暗い色 (反射の取りこぼしを防ぐ)
 	if (dir.y < 0.0) {

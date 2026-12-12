@@ -6,9 +6,13 @@ extends Node3D
 
 signal changed
 
-## 時刻の切り替え (時)。夜明け・朝・昼・午後・夕日・薄暮
-const PRESETS: Array[float] = [5.4, 8.0, 12.0, 15.5, 18.25, 18.75]
-const PRESET_NAMES: Array[String] = ["夜明け", "朝", "昼", "午後", "夕日", "薄暮"]
+## 時刻の切り替え (時)。夜明け・朝・昼・午後・夕日・薄暮・夜・深夜
+const PRESETS: Array[float] = [5.4, 8.0, 12.0, 15.5, 18.25, 18.75, 20.5, 0.0]
+const PRESET_NAMES: Array[String] = ["夜明け", "朝", "昼", "午後", "夕日", "薄暮", "夜", "深夜"]
+## 月の光の強さ (本物は太陽の約 40 万分の 1 だが、目が暗さに慣れた見え方に合わせて明るめにする)
+const MOON_E := 0.09
+## 夜空そのものの明るさ (大気光と星の光。空のシェーダーの night_sky と同じ値)
+const NIGHT_SKY := Color(0.020, 0.028, 0.052)
 
 ## 緯度 [度] と、1月1日からの日数 (120 = 5月初め)
 @export var latitude := 35.0
@@ -29,6 +33,12 @@ var sky_material: ShaderMaterial
 var sun_dir := Vector3.UP
 var sun_color := Color.WHITE
 var horizon_color := Color(0.6, 0.7, 0.8)
+## 月の向き (満月として太陽の反対側)、夜の度合い (0 = 昼・薄明、1 = 星がよく見える夜)
+var moon_dir := Vector3.DOWN
+var night := 0.0
+## 主な光 (昼は太陽、夜は月) の向きと色。海の照り返しに使う
+var light_dir := Vector3.UP
+var light_color := Color.WHITE
 var preset_index := 2
 
 
@@ -91,22 +101,41 @@ func set_hour(h: float) -> void:
 	var e := sun_e0 * maxf(t.x, maxf(t.y, t.z)) * vis
 	var col := Color(t.x, t.y, t.z) / maxf(t.x, maxf(t.y, t.z))
 	sun_color = col * e
+	moon_dir = -sun_dir
+	var el := sun_elevation_deg()
+	# 太陽が地平線の 12° 下 (航海薄明の終わり) で星空、3° 下までに消える
+	night = 1.0 - smoothstep(-12.0, -3.0, el)
+	var moon_vis := smoothstep(-1.0, 4.0, rad_to_deg(asin(clampf(moon_dir.y, -1.0, 1.0))))
+	var use_moon := el < -2.0
+	light_dir = sun_dir
+	light_color = sun_color
+	if use_moon:
+		col = Color(0.62, 0.74, 1.0)
+		e = MOON_E * moon_vis * smoothstep(-2.0, -6.0, el)
+		light_dir = moon_dir
+		light_color = col * e
 	if sun:
 		# 光は太陽から来る向き。太陽が地平線の下でも、空のシェーダーのために向きは保つ
-		sun.look_at_from_position(Vector3.ZERO, -sun_dir, Vector3.UP if absf(sun_dir.y) < 0.99 else Vector3.FORWARD)
+		sun.look_at_from_position(Vector3.ZERO, -light_dir, Vector3.UP if absf(sun_dir.y) < 0.99 else Vector3.FORWARD)
 		sun.light_color = col
 		sun.light_energy = e
 		sun.visible = true
 		sun.shadow_enabled = e > 0.05
 	if sky_material:
 		sky_material.set_shader_parameter("sun_e0", sun_e0)
+		sky_material.set_shader_parameter("sun_dir_u", sun_dir)
+		sky_material.set_shader_parameter("moon_dir", moon_dir)
+		sky_material.set_shader_parameter("night", night)
+		sky_material.set_shader_parameter("moon_e", MOON_E * 0.5)
 	# 地平線の空の色 (霧と海の照り返しの目安): 空のシェーダーと同じ式を CPU で
-	horizon_color = _sky_radiance(Vector3(-sun_dir.x, 0.02, -sun_dir.z).normalized())
+	horizon_color = _sky_radiance(Vector3(-sun_dir.x, 0.02, -sun_dir.z).normalized()) + NIGHT_SKY * night
 	if environment:
 		environment.fog_light_color = horizon_color.clamp(Color(0, 0, 0), Color(1, 1, 1))
 		# 明るさの自動調整の代わり: 薄暗いときは露出を上げる (人の目が慣れるのと同じ)
 		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
-		environment.tonemap_exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 2.0)
+		lum += light_color.g * maxf(light_dir.y, 0.0) * float(use_moon)
+		# 夜は目が暗さに慣れるぶん、もう少し上げる
+		environment.tonemap_exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 2.0 + 2.0 * night)
 		environment.ambient_light_energy = 1.0
 	changed.emit()
 
@@ -130,7 +159,8 @@ func _sky_radiance(dir: Vector3) -> Color:
 		var path := tau * a if absf(mv - ms) < 1e-3 else (a - b) / (mv - ms)
 		var single := sun_e0 * p * mv * path
 		var multi := sun_e0 * a * maxf(sun_dir.y, 0.0) * tr * 0.35 * (1.0 - b)
-		out[i] = (single + multi) * PI
+		var tw := smoothstep(-0.21, 0.0, sun_dir.y)
+		out[i] = (single + multi) * PI * tw * tw
 	return Color(out.x, out.y, out.z)
 
 
