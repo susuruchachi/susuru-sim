@@ -49,6 +49,8 @@ var _made: Array[Light3D] = []
 var _ep := PackedVector3Array()
 var _ew := PackedFloat32Array()
 var _ec := PackedColorArray()
+## 光る面の向き (外向きの法線)
+var _en := PackedVector3Array()
 ## 光る面をまとめる塊の数 (画質 低・中・高)
 const EMIT_POINTS: Array[int] = [24, 48, 64]
 const EMIT_SHADER := preload("res://sim/vehicle/emit_light.gdshader")
@@ -57,6 +59,11 @@ var _mats: Array[BaseMaterial3D] = []
 var _overlays: Array[ShaderMaterial] = []
 var _overlay_on := false
 var _q := 1
+## 光る面の影の焼き付け: 影を落とす形 [メッシュ, 変換]、焼き付けの世代 (作り直したら古い焼き付けは捨てる)
+var _casters: Array = []
+var _bake_gen := 0
+const SHADOW_TILE := 64
+const SHADOW_FOV := 92.0
 
 
 ## ライトの明るさ (1 = モデルどおり)。user://settings.cfg に保存する
@@ -176,6 +183,15 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 			# 電球そのもの (光る面だけの部品) は影を落とさない (光が電球の中にあるので、真っ暗になってしまう)
 			if n_emit > 0 and n_emit == mi.mesh.get_surface_count():
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			elif mi.visible:
+				# 光る面の影の焼き付けで、さえぎりにしない面: 光る面 (電球) と透ける面 (窓ガラス)
+				var skip: Array[bool] = []
+				for i in mi.mesh.get_surface_count():
+					var mm := mi.get_active_material(i) as BaseMaterial3D
+					skip.append(mm != null and (mm.emission_enabled or mm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+						or mm.albedo_color.a < 0.99))
+				if skip.has(false):
+					_casters.append([mi.mesh, xf, skip])
 			for i in mi.mesh.get_surface_count():
 				var m := mi.get_active_material(i) as BaseMaterial3D
 				if m and not _mats.has(m) and m.next_pass == null:
@@ -209,6 +225,8 @@ func _collect_emit(mesh: Mesh, surf: int, xf: Transform3D, m: BaseMaterial3D) ->
 	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
 	var n := idx.size() / 3 if idx.size() > 0 else v.size() / 3
 	var col := c / maxf(c.r, maxf(c.g, c.b))
+	var nr = arr[Mesh.ARRAY_NORMAL]
+	var has_n: bool = nr != null and (nr as PackedVector3Array).size() == v.size()
 	for t in n:
 		var a := xf * v[idx[3 * t] if idx.size() > 0 else 3 * t]
 		var b := xf * v[idx[3 * t + 1] if idx.size() > 0 else 3 * t + 1]
@@ -218,6 +236,12 @@ func _collect_emit(mesh: Mesh, surf: int, xf: Transform3D, m: BaseMaterial3D) ->
 			_ep.append((a + b + d) / 3.0)
 			_ew.append(area * lum)
 			_ec.append(col)
+			var nn := Vector3.ZERO
+			if has_n:
+				for q in 3:
+					nn += nr[idx[3 * t + q] if idx.size() > 0 else 3 * t + q]
+				nn = (xf.basis * nn).normalized()
+			_en.append(nn)
 
 
 ## 三角形がとても多いとき (窓の並びなど) は、小さな箱ごとにまとめて点を減らす
@@ -231,18 +255,30 @@ func _merge_emit_points() -> void:
 	var acc := {}
 	for i in _ep.size():
 		var k := Vector3i((_ep[i] / cell).floor())
-		var e: Array = acc.get(k, [Vector3.ZERO, 0.0, Color(0, 0, 0, 0)])
+		var e: Array = acc.get(k, [Vector3.ZERO, 0.0, Color(0, 0, 0, 0), Vector3.ZERO])
 		e[0] += _ep[i] * _ew[i]
 		e[1] += _ew[i]
 		e[2] += _ec[i] * _ew[i]
+		e[3] += _en[i] * _ew[i]
 		acc[k] = e
 	_ep.clear()
 	_ew.clear()
 	_ec.clear()
+	_en.clear()
 	for e in acc.values():
 		_ep.append(e[0] / e[1])
 		_ew.append(e[1])
 		_ec.append(e[2] / e[1])
+		_en.append((e[3] as Vector3).normalized())
+
+
+## 向きのおおまかな分類 (6 方向。法線が無ければ 6)
+static func _axis_of(n: Vector3) -> int:
+	if n == Vector3.ZERO:
+		return 6
+	var a := n.abs()
+	var ax := 0 if a.x >= a.y and a.x >= a.z else (1 if a.y >= a.z else 2)
+	return ax * 2 + (0 if n[ax] > 0.0 else 1)
 
 
 ## 光る面の点を k 個の塊に分ける。[[重心, 重みの合計, 色, 広がり (重心からいちばん遠い点まで)], ...]
@@ -302,14 +338,30 @@ func _split(idx: PackedInt32Array, k: int, out: Array) -> void:
 			return
 		c /= w
 		var ext := 0.0
+		var nn := Vector3.ZERO
+		var near := idx[0]
 		for i in idx:
 			ext = maxf(ext, _ep[i].distance_to(c))
-		out.append([c, w, col / w, ext])
+			nn += _en[i] * _ew[i]
+			if _ep[i].distance_squared_to(c) < _ep[near].distance_squared_to(c):
+				near = i
+		# 光の位置は、重心にいちばん近い本当の光る点 (重心のままだと、両側の窓などの真ん中 = 船の中になり、
+		# 影の焼き付けで全部さえぎられる)。面の法線が内向きのモデルもあるので、外へずらさない
+		# (すぐそばの枠などは焼き付けで無視するので、両側へ光が出る)
+		var pos := _ep[near]
+		out.append([pos, w, col / w, ext])
 		return
-	var aabb := AABB(_ep[idx[0]], Vector3.ZERO)
+	# 切る向き: 広がりの大きさ (重み付きの分散) がいちばん大きい向き。長さで選ぶと、両舷に並んだ電球の列を
+	# 切る前に船の長さ方向ばかり切ってしまい、両舷を 1 つにまとめた光 (重心は船の中) ができる
+	var m := Vector3.ZERO
+	var m2 := Vector3.ZERO
+	var ws := 0.0
 	for i in idx:
-		aabb = aabb.expand(_ep[i])
-	var ax := aabb.get_longest_axis_index()
+		m += _ep[i] * _ew[i]
+		m2 += _ep[i] * _ep[i] * _ew[i]
+		ws += _ew[i]
+	var var3 := m2 / maxf(ws, 1e-9) - (m / maxf(ws, 1e-9)) * (m / maxf(ws, 1e-9))
+	var ax := 0 if var3.x >= var3.y and var3.x >= var3.z else (1 if var3.y >= var3.z else 2)
 	var arr := Array(idx)
 	arr.sort_custom(func(a, b): return _ep[a][ax] < _ep[b][ax])
 	var kl := k / 2
@@ -371,12 +423,170 @@ func _build_emit() -> void:
 			o.set_shader_parameter("uv1_offset", m.uv1_offset)
 			o.render_priority = 1
 			_overlays.append(o)
+	_bake_shadows(cl)
 	for o in _overlays:
 		o.set_shader_parameter("pts", pts)
 		o.set_shader_parameter("cols", cols)
 		o.set_shader_parameter("n_pts", cl.size())
 		o.set_shader_parameter("box_min", lo)
 		o.set_shader_parameter("box_max", hi)
+
+
+## 6 方向 (+X, -X, +Y, -Y, +Z, -Z) のカメラの向き
+static func _faces() -> Array[Basis]:
+	var dirs := [Vector3.RIGHT, Vector3.LEFT, Vector3.UP, Vector3.DOWN, Vector3.BACK, Vector3.FORWARD]
+	var out: Array[Basis] = []
+	for d in dirs:
+		out.append(Basis.looking_at(d, Vector3.FORWARD if absf(d.y) > 0.5 else Vector3.UP))
+	return out
+
+
+## 光の塊ごとに、6 方向から見た「いちばん近い物までの距離」の画像を描いて 1 枚にまとめる。
+## 光る面は船と一緒に動くので、読み込んだときに 1 度だけ描けばよい (走っている間は重くならない)。
+## 6 方向を同時に描くので、塊 1 つにつき 1 コマ。
+func _bake_shadows(cl: Array) -> void:
+	_bake_gen += 1
+	var gen := _bake_gen
+	for o in _overlays:
+		o.set_shader_parameter("has_shadow", false)
+	if cl.is_empty() or _casters.is_empty() or not is_inside_tree() or OS.get_environment("SUSURU_NO_EMIT_SHADOW") != "" or DisplayServer.get_name() == "headless":
+		return
+	var faces := _faces()
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://sim/vehicle/emit_shadow_bake.gdshader")
+	var root := Node.new()
+	add_child(root)
+	var vps: Array[SubViewport] = []
+	var cams: Array[Camera3D] = []
+	var world := World3D.new()
+	# 何も無い向きは「遠い」(白) にする。霧・トーンマップ無し
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color.WHITE
+	world.environment = env
+	for f in 6:
+		var vp := SubViewport.new()
+		vp.size = Vector2i(SHADOW_TILE, SHADOW_TILE)
+		vp.world_3d = world
+		vp.msaa_3d = Viewport.MSAA_DISABLED
+		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		vp.positional_shadow_atlas_size = 0
+		root.add_child(vp)
+		var cam := Camera3D.new()
+		cam.fov = SHADOW_FOV
+		cam.near = 0.03
+		vp.add_child(cam)
+		vps.append(vp)
+		cams.append(cam)
+	# 影を落とす形を、焼き付け用の世界に並べる (メッシュは同じものを使い回す)
+	var none := ShaderMaterial.new()
+	none.shader = Shader.new()
+	none.shader.code = "shader_type spatial;\nrender_mode unshaded;\nvoid vertex() { POSITION = vec4(2.0, 2.0, 2.0, 1.0); }\nvoid fragment() { discard; }"
+	for c in _casters:
+		var mi := MeshInstance3D.new()
+		mi.mesh = c[0]
+		var skip: Array[bool] = c[2]
+		for k in skip.size():
+			mi.set_surface_override_material(k, none if skip[k] else mat)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		vps[0].add_child(mi)
+		mi.transform = c[1]
+	# 書いた色の値と読み戻した値の対応表 (OpenGL では暗い値が少しずれて戻る。描き方で変わるので実際に測る)
+	var lut := await _calibrate(world)
+	if gen != _bake_gen or not is_inside_tree():
+		root.queue_free()
+		return
+	var cols := 24
+	var rows := ceili(cl.size() * 6.0 / cols)
+	var atlas := Image.create_empty(cols * SHADOW_TILE, rows * SHADOW_TILE, false, Image.FORMAT_RGBA8)
+	for i in cl.size():
+		var p: Vector3 = cl[i][0]
+		var far := 25.0 + maxf(0.6 * float(cl[i][3]), 0.15)
+		mat.set_shader_parameter("eye", p)
+		mat.set_shader_parameter("far", far)
+		mat.set_shader_parameter("ignore", clampf(0.3 + 0.3 * float(cl[i][3]), 0.3, 1.0))
+		for f in 6:
+			cams[f].transform = Transform3D(faces[f], p)
+			cams[f].far = far * 1.05
+			vps[f].render_target_update_mode = SubViewport.UPDATE_ONCE
+		await RenderingServer.frame_post_draw
+		if gen != _bake_gen or not is_inside_tree():
+			root.queue_free()
+			return
+		for f in 6:
+			var img := vps[f].get_texture().get_image()
+			img.convert(Image.FORMAT_RGBA8)
+			var px := img.get_data()
+			for q in range(0, px.size(), 4):
+				px[q] = lut[px[q]]
+				px[q + 1] = lut[px[q + 1]]
+			img = Image.create_from_data(SHADOW_TILE, SHADOW_TILE, false, Image.FORMAT_RGBA8, px)
+			var t := i * 6 + f
+			atlas.blit_rect(img, Rect2i(0, 0, SHADOW_TILE, SHADOW_TILE), Vector2i((t % cols) * SHADOW_TILE, (t / cols) * SHADOW_TILE))
+	root.queue_free()
+	if OS.get_environment("SUSURU_ATLAS") != "":
+		atlas.save_png(OS.get_environment("SUSURU_ATLAS"))
+	var tex := ImageTexture.create_from_image(atlas)
+	var fw := PackedVector3Array()
+	var fr := PackedVector3Array()
+	var fu := PackedVector3Array()
+	for b in faces:
+		fw.append(-b.z)
+		fr.append(b.x)
+		fu.append(b.y)
+	for o in _overlays:
+		o.set_shader_parameter("shadow_atlas", tex)
+		o.set_shader_parameter("atlas_tiles", Vector2(cols, rows))
+		o.set_shader_parameter("tile_px", float(SHADOW_TILE))
+		o.set_shader_parameter("proj_scale", 1.0 / tan(deg_to_rad(SHADOW_FOV * 0.5)))
+		o.set_shader_parameter("face_fwd", fw)
+		o.set_shader_parameter("face_right", fr)
+		o.set_shader_parameter("face_up", fu)
+		o.set_shader_parameter("has_shadow", true)
+
+
+## 0..255 を書いて読み戻し、読んだ値 → 書いた値 の表を作る
+func _calibrate(world: World3D) -> PackedByteArray:
+	var vp := SubViewport.new()
+	vp.size = Vector2i(256, 4)
+	vp.world_3d = World3D.new()
+	vp.world_3d.environment = world.environment
+	vp.msaa_3d = Viewport.MSAA_DISABLED
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	add_child(vp)
+	var cam := Camera3D.new()
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.size = 4.0
+	cam.keep_aspect = Camera3D.KEEP_HEIGHT
+	cam.position = Vector3(0, 0, 1)
+	vp.add_child(cam)
+	var q := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(256.0 * 4.0 / 4.0, 4.0)
+	q.mesh = qm
+	var sm := ShaderMaterial.new()
+	sm.shader = preload("res://sim/vehicle/emit_shadow_bake.gdshader")
+	sm.set_shader_parameter("calib", true)
+	q.material_override = sm
+	vp.add_child(q)
+	await RenderingServer.frame_post_draw
+	var img := vp.get_texture().get_image()
+	img.convert(Image.FORMAT_RGBA8)
+	vp.queue_free()
+	var out := PackedInt32Array()
+	out.resize(256)
+	for i in 256:
+		out[i] = img.get_pixel(i, 2).r8
+	# 読んだ値 o → 書いた値: いちばん近い o を持つ書いた値
+	var lut := PackedByteArray()
+	lut.resize(256)
+	for o in 256:
+		var best := 0
+		for i in 256:
+			if absi(out[i] - o) < absi(out[best] - o):
+				best = i
+		lut[o] = best
+	return lut
 
 
 func _process(_d: float) -> void:
@@ -486,6 +696,8 @@ func _add(l: Light3D, energy: float, size: float) -> void:
 
 
 func _ready() -> void:
+	if not _overlays.is_empty():
+		_build_emit.call_deferred()  # 影の焼き付けは画面に出てから
 	if _shadows > 0:
 		get_viewport().positional_shadow_atlas_size = 2048
 
