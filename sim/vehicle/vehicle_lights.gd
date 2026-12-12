@@ -62,7 +62,8 @@ var _q := 1
 ## 光る面の影の焼き付け: 影を落とす形 [メッシュ, 変換]、焼き付けの世代 (作り直したら古い焼き付けは捨てる)
 var _casters: Array = []
 var _bake_gen := 0
-const SHADOW_TILE := 64
+## 影の画像 1 マスの画素数 (画質 低・中・高)。高はふちを 4 点でぼかす
+const SHADOW_TILES: Array[int] = [64, 96, 128]
 const SHADOW_FOV := 92.0
 
 
@@ -452,6 +453,7 @@ func _bake_shadows(cl: Array) -> void:
 	if cl.is_empty() or _casters.is_empty() or not is_inside_tree() or OS.get_environment("SUSURU_NO_EMIT_SHADOW") != "" or DisplayServer.get_name() == "headless":
 		return
 	var faces := _faces()
+	var ts := SHADOW_TILES[clampi(_q, 0, 2)]
 	var mat := ShaderMaterial.new()
 	mat.shader = preload("res://sim/vehicle/emit_shadow_bake.gdshader")
 	var root := Node.new()
@@ -466,7 +468,7 @@ func _bake_shadows(cl: Array) -> void:
 	world.environment = env
 	for f in 6:
 		var vp := SubViewport.new()
-		vp.size = Vector2i(SHADOW_TILE, SHADOW_TILE)
+		vp.size = Vector2i(ts, ts)
 		vp.world_3d = world
 		vp.msaa_3d = Viewport.MSAA_DISABLED
 		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -498,7 +500,7 @@ func _bake_shadows(cl: Array) -> void:
 		return
 	var cols := 24
 	var rows := ceili(cl.size() * 6.0 / cols)
-	var atlas := Image.create_empty(cols * SHADOW_TILE, rows * SHADOW_TILE, false, Image.FORMAT_RGBA8)
+	var atlas := Image.create_empty(cols * ts, rows * ts, false, Image.FORMAT_RGBA8)
 	for i in cl.size():
 		var p: Vector3 = cl[i][0]
 		var far := 25.0 + maxf(0.6 * float(cl[i][3]), 0.15)
@@ -520,9 +522,9 @@ func _bake_shadows(cl: Array) -> void:
 			for q in range(0, px.size(), 4):
 				px[q] = lut[px[q]]
 				px[q + 1] = lut[px[q + 1]]
-			img = Image.create_from_data(SHADOW_TILE, SHADOW_TILE, false, Image.FORMAT_RGBA8, px)
+			img = Image.create_from_data(ts, ts, false, Image.FORMAT_RGBA8, px)
 			var t := i * 6 + f
-			atlas.blit_rect(img, Rect2i(0, 0, SHADOW_TILE, SHADOW_TILE), Vector2i((t % cols) * SHADOW_TILE, (t / cols) * SHADOW_TILE))
+			atlas.blit_rect(img, Rect2i(0, 0, ts, ts), Vector2i((t % cols) * ts, (t / cols) * ts))
 	root.queue_free()
 	if OS.get_environment("SUSURU_ATLAS") != "":
 		atlas.save_png(OS.get_environment("SUSURU_ATLAS"))
@@ -537,11 +539,12 @@ func _bake_shadows(cl: Array) -> void:
 	for o in _overlays:
 		o.set_shader_parameter("shadow_atlas", tex)
 		o.set_shader_parameter("atlas_tiles", Vector2(cols, rows))
-		o.set_shader_parameter("tile_px", float(SHADOW_TILE))
+		o.set_shader_parameter("tile_px", float(ts))
 		o.set_shader_parameter("proj_scale", 1.0 / tan(deg_to_rad(SHADOW_FOV * 0.5)))
 		o.set_shader_parameter("face_fwd", fw)
 		o.set_shader_parameter("face_right", fr)
 		o.set_shader_parameter("face_up", fu)
+		o.set_shader_parameter("pcf", _q >= 2)
 		o.set_shader_parameter("has_shadow", true)
 
 

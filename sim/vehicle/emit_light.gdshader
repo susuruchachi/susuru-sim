@@ -28,9 +28,15 @@ uniform sampler2D shadow_atlas : filter_nearest, repeat_disable;
 uniform vec2 atlas_tiles = vec2(24.0, 16.0);
 uniform float tile_px = 64.0;
 uniform float proj_scale = 1.0;
+uniform bool pcf = false;
 uniform vec3 face_fwd[6];
 uniform vec3 face_right[6];
 uniform vec3 face_up[6];
+
+// 焼き付けた距離 (far で割った値): 赤 = 64 段の上位 (4 おきの値), 緑 = 段の中の端数
+float decode(vec4 s) {
+	return (floor(s.r * 255.0 / 4.0) + s.g) / 64.0;
+}
 
 // 光の塊 i から点 v (塊 → 点) が見えるか (0 = 影)
 float visible(int i, vec3 v, float far) {
@@ -38,12 +44,26 @@ float visible(int i, vec3 v, float far) {
 	int f = a.x >= a.y && a.x >= a.z ? (v.x > 0.0 ? 0 : 1) : (a.y >= a.z ? (v.y > 0.0 ? 2 : 3) : (v.z > 0.0 ? 4 : 5));
 	float z = dot(v, face_fwd[f]);
 	vec2 p = vec2(dot(v, face_right[f]), dot(v, face_up[f])) / z * proj_scale;
-	vec2 uv = clamp(vec2(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y), vec2(0.5 / tile_px), vec2(1.0 - 0.5 / tile_px));
+	vec2 uv = vec2(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y);
 	float t = float(i * 6 + f);
 	vec2 cell = vec2(mod(t, atlas_tiles.x), floor(t / atlas_tiles.x));
-	vec4 s = texture(shadow_atlas, (cell + uv) / atlas_tiles);
-	float stored = (s.r * 255.0 + s.g) / 255.0;
-	return step(length(v) / far, stored);
+	// 比べる距離: 遠いほど手前に寄せる (寄せないと、斜めの面に同心円の縞 (シャドウアクネ) が出る)
+	float len = length(v);
+	float dn = (len - 0.05 - 0.04 * len) / far - 0.002;
+	vec2 lo = vec2(0.5 / tile_px);
+	vec2 hi = vec2(1.0 - 0.5 / tile_px);
+	if (!pcf) {
+		vec4 s = texture(shadow_atlas, (cell + clamp(uv, lo, hi)) / atlas_tiles);
+		return step(dn, decode(s));
+	}
+	// 4 点で比べて平均 (影のふちのギザギザをやわらげる)
+	float sum = 0.0;
+	for (int k = 0; k < 4; k++) {
+		vec2 o = (vec2(float(k & 1), float(k >> 1)) - 0.5) / tile_px;
+		vec4 s = texture(shadow_atlas, (cell + clamp(uv + o, lo, hi)) / atlas_tiles);
+		sum += step(dn, decode(s));
+	}
+	return sum * 0.25;
 }
 
 varying vec3 lpos;
