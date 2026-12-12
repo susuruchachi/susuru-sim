@@ -124,6 +124,9 @@ func _make_model_panel() -> void:
 		vehicle_editor.open())
 	vehicle_editor.closed.connect(func(): hud.visible = true)
 	model_panel.ship_requested.connect(replace_ship)
+	model_panel.lights_changed.connect(func(w, e):
+		if is_instance_valid(vehicle_lights):
+			vehicle_lights.set_strength(w, e))
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
 	model_panel.autoload_last.call_deferred()
 
@@ -134,7 +137,6 @@ func _make_env_panel() -> void:
 	env_panel.sky = sky
 	env_panel.waterway = waterway
 	env_panel.get_ship = func(): return ship
-	env_panel.get_lights = func(): return vehicle_lights if is_instance_valid(vehicle_lights) else null
 	env_panel.lights_changed.connect(func():
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.refresh())
@@ -164,6 +166,8 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		vis.add_child(model)
 		vehicle_lights = VehicleLights.attach(model, vis, quality)
 		if vehicle_lights:
+			var ls: Dictionary = model_panel.light_settings()
+			vehicle_lights.set_strength(ls["area_w"], ls["emit_scale"])
 			vehicle_lights.set_sun_elevation(sky.sun_elevation_deg())
 		s.set_visual(vis)
 	var yaw := old.global_rotation.y

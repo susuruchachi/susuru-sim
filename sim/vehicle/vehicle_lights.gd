@@ -5,8 +5,9 @@ extends Node3D
 ## 「ライト」「Lamp」を含むもの) を置いておく。Empty の大きさ (スケール) が光る面の縦横、
 ## いちばん小さい軸の向きが面の法線で、光はその逆向き (エリアライトと同じく -Z / 平面の Empty なら -Y) へ出る。
 ## 3軸とも同じ大きさの Empty は全方向に光る電球として扱う。
-## 光る材質 (emission) の面も Cycles のように照明にする: 光る三角形を集め、明るさ (面積 × 放射の強さ) の
-## 重み付きで近いものどうしを数個の塊に分け (k-means)、塊ごとに 1 つの点光源を置く。
+## 光る材質 (emission) の面も Cycles のように照明にする: 光る三角形を集めて最大 64 個の塊に分け、
+## 本物の光ではなく、モデルの材質に足し描きするシェーダー (emit_light.gdshader) で全部の塊からの光をまとめて計算する
+## (本物の光を数個に減らすと、電球が均一に並んだ列でも明るい所と暗い所がまだらになるため)。
 ##
 ## 面の光らしく見せる工夫 (本物の面光源は重いので点光源で近似する):
 ## 長方形の面光源の真下の明るさは、面から距離 d で E ∝ 1/(d² + r²) (r ≈ 面の半分の大きさ) に近い。
@@ -38,8 +39,7 @@ var _night := 0.0
 var _limit := 4
 var _shadows := 0
 var _shadow_left := 0
-## モデルごとの設定の名前 (モデルの名前)、エリアライトの強さ [W] (0 = 自動)、光る材質の照明の倍率
-var _key := ""
+## エリアライトの強さ [W] (0 = 自動)、光る材質の照明の倍率
 var area_w := 0.0
 var emit_scale := 1.0
 ## 面光源の候補 [Transform3D, 法線の軸, 短辺, 長辺] (大きい順)
@@ -49,8 +49,14 @@ var _made: Array[Light3D] = []
 var _ep := PackedVector3Array()
 var _ew := PackedFloat32Array()
 var _ec := PackedColorArray()
-## 光る面から作る光の最大数
-const MAX_EMIT := 8
+## 光る面をまとめる塊の数 (画質 低・中・高)
+const EMIT_POINTS: Array[int] = [24, 48, 64]
+const EMIT_SHADER := preload("res://sim/vehicle/emit_light.gdshader")
+## モデルの材質と、それに足し描きする材質
+var _mats: Array[BaseMaterial3D] = []
+var _overlays: Array[ShaderMaterial] = []
+var _overlay_on := false
+var _q := 1
 
 
 ## ライトの明るさ (1 = モデルどおり)。user://settings.cfg に保存する
@@ -80,39 +86,10 @@ static func next_brightness() -> float:
 	return _brightness
 
 
-func _load_model_settings() -> void:
-	var cfg := ConfigFile.new()
-	cfg.load(GraphicsQuality.SETTINGS_PATH)
-	area_w = float(cfg.get_value("lights_model", _key + "/area_w", 0.0))
-	emit_scale = float(cfg.get_value("lights_model", _key + "/emit_scale", 1.0))
-
-
-func _save_model_settings() -> void:
-	var cfg := ConfigFile.new()
-	cfg.load(GraphicsQuality.SETTINGS_PATH)
-	cfg.set_value("lights_model", _key + "/area_w", area_w)
-	cfg.set_value("lights_model", _key + "/emit_scale", emit_scale)
-	cfg.save(GraphicsQuality.SETTINGS_PATH)
-
-
-static func _next_of(list: Array[float], v: float) -> float:
-	for x in list:
-		if x > v + 1e-4:
-			return x
-	return list[0]
-
-
-## エリアライトの強さを次の段階へ (このモデルだけ。保存する)
-func next_area_w() -> void:
-	area_w = _next_of(AREA_W, area_w)
-	_save_model_settings()
-	_build()
-	_apply()
-
-
-func next_emit_scale() -> void:
-	emit_scale = _next_of(EMIT_SCALES, emit_scale)
-	_save_model_settings()
+## 100% のときの強さ (乗り物の画面で決めて、乗り物と一緒に保存する)。area_w: エリアライト 1 つの強さ [W] (0 = 自動)
+func set_strength(w: float, scale: float) -> void:
+	area_w = maxf(w, 0.0)
+	emit_scale = maxf(scale, 0.0) if scale > 0.0 else 1.0
 	_build()
 	_apply()
 
@@ -150,8 +127,6 @@ static func _extras_power(n: Node) -> float:
 static func attach(model: Node3D, parent: Node3D, quality: int) -> VehicleLights:
 	var vl := VehicleLights.new()
 	vl.name = "VehicleLights"
-	vl._key = String(model.name).validate_node_name().replace("/", "_")
-	vl._load_model_settings()
 	var found: Array = []  # [Transform3D (parent 基準), Light3D or null, パワー W (0 = 不明)]
 	vl._scan(model, model.transform, found, true)
 	# 同じ場所に重なった Empty (エリアライトと、その代わりの Empty の両方がある場合など) は 1 つにまとめる
@@ -203,6 +178,8 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			for i in mi.mesh.get_surface_count():
 				var m := mi.get_active_material(i) as BaseMaterial3D
+				if m and not _mats.has(m) and m.next_pass == null:
+					_mats.append(m)
 				if m and m.emission_enabled:
 					if not _emissive.any(func(e): return e[0] == m):
 						_emissive.append([m, m.emission_energy_multiplier])
@@ -351,21 +328,62 @@ func _split(idx: PackedInt32Array, k: int, out: Array) -> void:
 	_split(PackedInt32Array(arr.slice(cut)), k - kl, out)
 
 
-func _make_emit_lights(k: int) -> void:
-	for c in _cluster_emit(k):
-		var o := OmniLight3D.new()
-		var ext: float = c[3]
-		# 放射輝度 L・面積 A の面の光度は L·A。Godot の拡散は 1/π を掛けないので π で割る。
-		# 距離で弱まる光を少数の点に置き換えると、光のすぐ近くだけ明るくまだらになるので、
-		# 減衰をほとんど無くし (範囲の端でなめらかに消える)、範囲の中の平均の明るさにする:
-		# 塊の広がり ext の範囲に、照らされる面までの距離 d0 (約 2 m) で並んだ光源の平均の照度 ≈ L·A/π / (d0·(ext + d0))
-		var d0 := 2.0
-		var e := clampf(c[1] / PI / (d0 * (ext + d0)) * emit_scale, 0.005, 20.0)
-		o.omni_range = 1.25 * ext + 3.0
-		o.omni_attenuation = 0.15
-		o.position = c[0]
-		_add(o, e, maxf(ext * 0.5, 0.1))
-		o.light_color = (c[2] as Color).clamp()
+## 光る面の塊を作り直し、足し描きの材質に送る
+func _build_emit() -> void:
+	if _ep.is_empty():
+		return
+	var cl := _cluster_emit(EMIT_POINTS[clampi(_q, 0, 2)])
+	var pts := PackedVector4Array()
+	var cols := PackedVector4Array()
+	pts.resize(64)
+	cols.resize(64)
+	var lo := Vector3(INF, INF, INF)
+	var hi := -lo
+	# 明るさの自動調整: 光る面の放射の強さは、見た目の光り (ブルーム) のために大きくしてあることが多く、
+	# そのまま照明にすると強すぎる。いちばん強い塊が、そばの面 (塊の広がり + 2 m) を照度 1 で照らすように
+	# そろえ、そこから乗り物の画面の倍率を掛ける。弱い塊との比はそのまま
+	var norm := INF
+	for c in cl:
+		var sp0 := maxf(0.6 * float(c[3]), 0.15)
+		norm = minf(norm, 1.0 * (4.0 + sp0 * sp0) / maxf(c[1] / PI, 1e-6))
+	norm = minf(norm, 1.0)
+	for k in cl.size():
+		var c: Array = cl[k]
+		var p: Vector3 = c[0]
+		# 放射輝度 L・面積 A の面の光度は L·A。Godot の拡散は 1/π を掛けないので π で割る
+		var pw: float = c[1] / PI * norm * emit_scale
+		var sp := maxf(0.6 * float(c[3]), 0.15)
+		var col: Color = (c[2] as Color).clamp()
+		pts[k] = Vector4(p.x, p.y, p.z, pw)
+		cols[k] = Vector4(col.r, col.g, col.b, sp)
+		var r := minf(sqrt(pw / 0.002 + sp * sp), 25.0 + sp)
+		lo = lo.min(p - Vector3.ONE * r)
+		hi = hi.max(p + Vector3.ONE * r)
+	if _overlays.is_empty():
+		for m in _mats:
+			var o := ShaderMaterial.new()
+			o.shader = EMIT_SHADER
+			o.set_shader_parameter("albedo_col", m.albedo_color)
+			o.set_shader_parameter("has_tex", m.albedo_texture != null)
+			if m.albedo_texture:
+				o.set_shader_parameter("albedo_tex", m.albedo_texture)
+			o.set_shader_parameter("uv1_scale", m.uv1_scale)
+			o.set_shader_parameter("uv1_offset", m.uv1_offset)
+			o.render_priority = 1
+			_overlays.append(o)
+	for o in _overlays:
+		o.set_shader_parameter("pts", pts)
+		o.set_shader_parameter("cols", cols)
+		o.set_shader_parameter("n_pts", cl.size())
+		o.set_shader_parameter("box_min", lo)
+		o.set_shader_parameter("box_max", hi)
+
+
+func _process(_d: float) -> void:
+	if _overlay_on:
+		var t := Projection(global_transform.affine_inverse())
+		for o in _overlays:
+			o.set_shader_parameter("to_local", t)
 
 
 ## 光の数の上限に合わせて面光源を点光源に置き換え直す。まず面ごとに 1 つ、余れば大きい面から区画に分ける
@@ -382,13 +400,11 @@ func _build() -> void:
 	if _shadows > 0 and is_inside_tree():
 		get_viewport().positional_shadow_atlas_size = 2048
 	# 光る面があれば、上限の半分までをエリアライトの 1 灯ずつに、残りを光る面に回す
-	var has_emit := not _ep.is_empty()
-	var panel_first := mini(_panels.size(), ceili(budget / 2.0) if has_emit else budget)
-	var emit_k := mini(MAX_EMIT, budget - panel_first) if has_emit else 0
+	var panel_first := mini(_panels.size(), budget)
 	var counts: Array[int] = []
 	for p in _panels:
 		counts.append(1 if panel_first > counts.size() else 0)
-	var left := budget - panel_first - emit_k
+	var left := budget - panel_first
 	for i in _panels.size():
 		if counts[i] == 0:
 			break
@@ -404,8 +420,7 @@ func _build() -> void:
 	for i in _panels.size():
 		if counts[i] > 0:
 			_make_panel(_panels[i][0], _panels[i][1], _panels[i][2], _panels[i][3], counts[i], _panels[i][4])
-	if emit_k > 0:
-		_make_emit_lights(emit_k)
+	_build_emit()
 	_lights.append_array(old_l)
 	_base_energy.append_array(old_e)
 
@@ -484,6 +499,7 @@ func set_sun_elevation(deg: float) -> void:
 func set_quality(q: int) -> void:
 	_limit = MAX_LIGHTS[clampi(q, 0, 2)]
 	_shadows = MAX_SHADOWS[clampi(q, 0, 2)]
+	_q = q
 	_build()
 	_apply()
 
@@ -503,3 +519,15 @@ func _apply() -> void:
 		l.visible = e > 0.01 and i < _limit
 	for e in _emissive:
 		(e[0] as BaseMaterial3D).emission_energy_multiplier = e[1] * b
+	# 光る面の照明: 夜だけ足し描きする (昼は材質から外して、描く手間を無くす)
+	var st := b * _night
+	var on := st > 0.005 and not _overlays.is_empty()
+	if on != _overlay_on:
+		_overlay_on = on
+		for k in _mats.size():
+			_mats[k].next_pass = _overlays[k] if on else null
+		set_process(on)
+	for o in _overlays:
+		o.set_shader_parameter("strength", st)
+	if on:
+		_process(0.0)

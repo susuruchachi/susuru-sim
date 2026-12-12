@@ -10,6 +10,8 @@ extends PanelContainer
 signal ship_requested(spec: HullSpec, model: Node3D)
 ## 喫水線と物理の船体の表示を切り替えたとき
 signal debug_toggled(on: bool)
+## 明かりの強さを変えた (area_w [W] 0 = 自動, emit_scale)
+signal lights_changed(area_w: float, emit_scale: float)
 
 const ACCENT := Color(0.55, 0.85, 1.0)
 
@@ -45,6 +47,10 @@ var _src_bytes := PackedByteArray()
 var _name: LineEdit
 var _kind: OptionButton
 var _parts: Label
+var _light_w: SpinBox
+var _light_emit: SpinBox
+var light_note: Label
+var _light_loading := false
 var _list: VBoxContainer
 var _save_status: Label
 var _autoload: CheckBox
@@ -198,6 +204,19 @@ func _ready() -> void:
 	_parts = _note(vb, "モデルを開くと、形から決めたスクリューと舵がここに出ます。\n"
 		+ "（数・位置・大きさをここで変えられるようにする予定です）")
 
+	vb = _tab(tabs, "明かり")
+	var lg := GridContainer.new()
+	lg.columns = 2
+	vb.add_child(lg)
+	_light_w = _spin(lg, "エリアライト 1 つの強さ [W]\n(0 = 自動)", 0.0, 100000.0, 1.0)
+	_light_emit = _spin(lg, "光る面の照明の強さ [倍]\n(1 = 自動の明るさ)", 0.0, 100.0, 0.05)
+	_light_emit.value = 1.0
+	_light_w.value_changed.connect(func(_v): _lights_edited())
+	_light_emit.value_changed.connect(func(_v): _lights_edited())
+	light_note = _note(vb, "名前に「エリア」「Area」「Light」「ライト」「Lamp」を含む Empty がエリアライトになります "
+		+ "(Blender と同じワット数。Empty にカスタムプロパティ power を付けるとその値)。光る材質の面も照明になります。"
+		+ "ここは 100% のときの強さで、乗り物と一緒に保存されます。")
+
 	vb = _tab(tabs, "保存")
 	var srow := HBoxContainer.new()
 	vb.add_child(srow)
@@ -221,6 +240,29 @@ func _ready() -> void:
 	_make_sync_ui(vb)
 	_refresh_list()
 	_set_inputs_enabled(false)
+
+
+func light_settings() -> Dictionary:
+	return {"area_w": _light_w.value, "emit_scale": _light_emit.value}
+
+
+func _set_light_inputs(r: Dictionary) -> void:
+	var l: Dictionary = r.get("lights", {})
+	_light_loading = true
+	_light_w.value = float(l.get("area_w", 0.0))
+	_light_emit.value = float(l.get("emit_scale", 1.0))
+	_light_loading = false
+
+
+func _lights_edited() -> void:
+	if _light_loading:
+		return
+	lights_changed.emit(_light_w.value, _light_emit.value)
+	var l := light_settings()
+	if int(_record.get("rev", 0)) > 0 and spec and _record.get("lights", {}) != l:
+		_record["lights"] = l
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
 
 func _tab(tabs: TabContainer, title: String) -> VBoxContainer:
@@ -377,7 +419,7 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
-		"ship": _ship_settings(), "parts": _record.get("parts", [])}
+		"ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings()}
 	var fname := nm.validate_filename() + ".zip"
 	DirAccess.make_dir_recursive_absolute("user://export")
 	var out := "user://export/" + fname
@@ -489,6 +531,7 @@ func _store_record() -> void:
 		var sb := _src_bytes
 		_record["model"] = await sync.threaded(func(): return VehicleLibrary.store_model(fn, sp, sb))
 	_record["ship"] = _ship_settings()
+	_record["lights"] = light_settings()
 	_record["parts"] = [
 		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
 		{"type": "rudder", "auto": true, "area_m2": spec.rudder_area},
@@ -918,11 +961,13 @@ func _model_loaded(m: Node3D) -> void:
 		_record = VehicleLibrary.new_record(String(v.get("kind", "ship")))
 		_record["name"] = String(v.get("name", ""))
 		_record["ship"] = v.get("ship", {})
+		_record["lights"] = v.get("lights", {})
 		_name.text = _record["name"]
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
 		_want = want_from_record(_cfg_pending)
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
+		_set_light_inputs(_cfg_pending)
 		var m0: Dictionary = _record.get("model", {})
 		if _src_bytes.is_empty() and m0.get("sha256", "") != "" and FileAccess.file_exists(_src_path) \
 				and VehicleLibrary.model_path(m0) == "":
@@ -933,6 +978,7 @@ func _model_loaded(m: Node3D) -> void:
 		if _record.get("rev", 0) > 0 or String(_record.get("model", {}).get("sha256", "")) != "":
 			_record = VehicleLibrary.new_record()  # 別のモデル = 別の乗り物
 			_name.text = ""
+		_set_light_inputs({})
 	_kg.set_meta("user", _want["kg"] > 0.0)
 	_speed.set_meta("user", _want["speed_kn"] > 0.0)
 	_status.text = "%s (%d 三角形) の形を計算中…" % [_file_name, analyzer.raw_tris.size() / 3]
