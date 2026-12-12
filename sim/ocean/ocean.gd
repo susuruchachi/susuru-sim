@@ -575,6 +575,7 @@ func _update_near() -> void:
 		plane.subdivide_depth = cells * r - 1
 		_near_instance.mesh = plane
 	var c := Vector3(snappedf(tp.x, step), 0.0, snappedf(tp.z, step))
+	_param("u_near_cell", step / float(r))
 	_near_instance.global_position = c
 	_near_instance.visible = true
 	var h := cells * step * 0.5
