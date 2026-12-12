@@ -18,7 +18,7 @@ const MOON_ELONG: Array[float] = [0.0, 60.0, 90.0, 120.0, 180.0]
 const MOON_BRIGHT: Array[float] = [0.0, 0.04, 0.1, 0.3, 1.0]
 var moon_phase := 4
 ## 夜空そのものの明るさ (大気光と星の光。空のシェーダーの night_sky と同じ値)
-const NIGHT_SKY := Color(0.012, 0.017, 0.032)
+const NIGHT_SKY := Color(0.005, 0.007, 0.014)
 
 ## 緯度 [度] と、1月1日からの日数 (120 = 5月初め)
 @export var latitude := 35.0
@@ -157,8 +157,8 @@ func set_hour(h: float) -> void:
 		# 明るさの自動調整の代わり: 薄暗いときは露出を上げる (人の目が慣れるのと同じ)
 		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
 		lum += light_color.g * maxf(light_dir.y, 0.0) * float(use_moon)
-		# 夜は目が暗さに慣れるぶん、もう少し上げる
-		environment.tonemap_exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 2.0 + 1.5 * night)
+		# 夜は目が暗さに慣れるぶん、もう少し上げる。ただし月が暗いほど上げない (新月の真夜中は本当に暗い)
+		environment.tonemap_exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 1.5 + 2.0 * night * sqrt(mb))
 		environment.ambient_light_energy = 1.0
 	changed.emit()
 
