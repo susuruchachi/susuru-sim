@@ -1,0 +1,32 @@
+{
+  "name": "Susuru Sim",
+  "identifier": "io.github.susuruchachi.source",
+  "website": "https://susuruchachi.github.io/susuru-sim/",
+  "apps": [
+    {
+      "name": "Susuru Sim",
+      "bundleIdentifier": "io.github.susuruchachi.susurusim",
+      "developerName": "susuruchachi",
+      "subtitle": "乗り物シミュレーター",
+      "localizedDescription": "物理演算で動く船などの乗り物シミュレーター。",
+      "iconURL": "https://raw.githubusercontent.com/susuruchachi/susuru-sim/main/ci/sidestore-icon.png",
+      "tintColor": "#1E6FB8",
+      "category": "games",
+      "versions": [
+        {
+          "version": "0.1.153",
+          "date": "2026-12-12T13:11:44Z",
+          "localizedDescription": "Build 153 (ab3e9a6): 光る面の照明: 甲板の透けと輪の黒い線を修正 (#73)",
+          "downloadURL": "https://github.com/susuruchachi/susuru-sim/releases/download/latest/SusuruSim-153.ipa",
+          "size": 24810960,
+          "minOSVersion": "14.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}
