@@ -1004,6 +1004,7 @@ func _finished() -> void:
 		_status.text = "船体の形が作れませんでした (水に浮く部分が見つかりません)"
 		return
 	spec = s
+	ShipAppendages.measure(model, s)
 	_len.set_value_no_signal(s.length_overall)
 	_draft.set_value_no_signal(s.draft)
 	_mass.set_value_no_signal(s.mass / 1000.0)
@@ -1011,7 +1012,12 @@ func _finished() -> void:
 	_speed.set_value_no_signal(s.design_speed * 1.943844)
 	_status.text = _file_name + (("\n" + _info) if _info != "" else "")
 	_result.text = describe(s)
-	_parts.text = "スクリュー: 直径 %.2f m（形と速さから自動）\n舵: 面積 %.2f m²（自動）\n\n数・位置・大きさをここで変えられるようにする予定です。" % [s.propeller_diameter, s.rudder_area]
+	var found := ShipAppendages.find_nodes(model)
+	var n_prop := found.filter(func(it): return it[1] == "prop").size()
+	var n_rud := found.size() - n_prop
+	_parts.text = "スクリュー: 直径 %.2f m（形と速さから自動）%s\n舵: 面積 %.2f m²（%s）\n\n「舵」「rudder」「スクリュー」「propeller」などの名前の部品は、舵角・回転に合わせて動きます。" % [
+		s.propeller_diameter, ("　モデルの部品 %d 個が回ります" % n_prop) if n_prop > 0 else "",
+		s.rudder_area, "モデルの舵 %d 枚から" % n_rud if s.rudder_from_model else "自動"]
 	# 保存済みの乗り物は、変えた設定をすぐ上書き。ただし開いただけ (設定が同じ) なら書かない:
 	# 古い設定のまま新しい時刻で保存すると、同期で別の端末の新しい設定 (前後反転など) を上書きしてしまう
 	if int(_record.get("rev", 0)) > 0 and not _same_settings(_record.get("ship", {}), _ship_settings()):
