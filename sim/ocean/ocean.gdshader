@@ -73,6 +73,7 @@ uniform vec4 u_src_a[SRC_MAX];
 uniform vec4 u_src_b[SRC_MAX];
 uniform int u_src_n = 0;
 uniform vec2 u_flow = vec2(0.0);   // 船の水平速度 [m/s]
+uniform float u_near_cell = 0.5;   // 細かい海面の格子の間隔 [m]
 uniform float u_spin = 0.0;        // 船の回頭の角速度 (上向き軸まわり) [rad/s]
 uniform vec2 u_spin_center = vec2(0.0);   // 回る中心 (重心) の x, z
 
@@ -167,6 +168,11 @@ vec4 hullfx(vec2 p, out vec2 disp) {
 		// 前を向いた所 (船首) の山は船体の線 (後ろ向きの接線) に沿って伸ばす。ケルビン角で外へ開くと、
 		// 細い船首では船体から離れて浮いて見えた。船首より後ろの斜めの波は航跡 (wake) の側で描く
 		vec2 tb = dot(t, fd) >= 0.0 ? t : -t;
+		// 丸い・太い船首では船首の区間の接線が流れに対して大きく開き、山がそのまま斜め外へ船の長さの
+		// 半分ほど伸びて、高いギザギザの壁になっていた。伸ばす向きは流れから 17° (tan 0.3) までに抑える
+		vec2 fp = vec2(-fd.y, fd.x);
+		float tc = max(dot(tb, fd), 1e-3);
+		tb = normalize(fd + fp * clamp(dot(tb, fp) / tc, -0.3, 0.3));
 		float fw = smoothstep(0.05, 0.3, dot(n, fd));
 		vec2 sd = spd > 0.05 ? normalize(mix(fd, tb, fw) + n * (0.06 * fw)) : vec2(0.0);
 		float al = dot(r, sd);
@@ -184,16 +190,20 @@ vec4 hullfx(vec2 p, out vec2 disp) {
 		float rt = dot(rr, t);
 		// 船首の波は、船体から薄くめくれ上がる皮のように: 外への幅を狭くし、断面を丸い山ではなく
 		// 頂の尖った形 (exp(-|x|)) にする。頂は外へ少し傾き出す (vertex で横にずらす)
-		float en = elln * mix(1.0, 0.65, fw);
+		// 船首の波は後ろへ伸びた先ほど低く、なだらかに (源から船の長さの 0.12 倍ほどで弱まる)。
+		// 頂の尖りは海面の格子より細くしない (細いと格子の三角がのこぎり歯のように見えた)
+		float back = max(-al, 0.0);
+		float decay = mix(1.0, exp(-back / max(0.12 * u_ship_size.y, 1.0)), fw);
+		float en = max(elln * mix(1.0, 0.65, fw) * (1.0 + fw * back / max(0.1 * u_ship_size.y, 1.0)), 1.6 * u_near_cell);
 		float g1 = exp(-rn * rn / (en * en));
 		float ec = 0.5 * en;
 		float g2 = exp(-abs(rn) / ec);
 		float wn = mix(g1, g2, fw);
 		float dwn = mix(-2.0 * rn / (en * en) * g1, -sign(rn) / ec * g2, fw);
 		float et = exp(-rt * rt / (ell * ell));
-		float w = wn * et;
+		float w = wn * et * decay;
 		h += a.z * w;
-		g += a.z * (n * dwn * et + t * wn * (-2.0 * rt / (ell * ell)) * et);
+		g += a.z * decay * (n * dwn * et + t * wn * (-2.0 * rt / (ell * ell)) * et);
 		f += b.z * w;
 		// (傾き出しの傾きが大きいと海面の格子が折り返して裏が見えるので、頂の尖りの幅で抑える)
 		disp += n * (fw * min(0.5 * max(a.z, 0.0), 0.15 * ec) * w);
@@ -319,7 +329,7 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	float wt = band.x + spread;
 	float near_stern = 1.0 - smoothstep(0.5 * beam + spread, beam + 2.0 * spread, abs(lat - band.y));
 	float turb = (1.0 - smoothstep(wt - 0.45 * (0.5 * beam + spread), wt, best)) * exp(-age / 40.0) * moving
-		* start * (0.75 + 0.25 * near_stern);
+		* start * mix(0.3, 1.0, max(near_stern, smoothstep(0.5 * len, 2.0 * len, behind)));
 	// 船首波の砕けた泡: ケルビン角 19.47° (tan = 0.354) の線に沿って広がる。フルード数が大きいほど強い
 	float fn = spd / sqrt(GRAVITY * len);
 	// 船体の横の泡は船体の形から (hullfx)。ここでは船尾より後ろだけ
