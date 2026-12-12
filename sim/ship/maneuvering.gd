@@ -55,6 +55,7 @@ var N_rrr := 0.0
 
 # ---- プロペラ ----
 var D_p := 1.0         ## 直径 [m]
+var n_props := 1       ## スクリューの数 (推力はこの倍。舵への後流は 1 個分で見る)
 var t_P := 0.2         ## 推力減少率
 var w_P0 := 0.2        ## 直進時の有効伴流率
 var x_P := -0.48       ## プロペラ位置 x'P (船長比)
@@ -274,6 +275,7 @@ func propeller_force(u: float, v: float, r: float, n: float) -> float:
 		# 後進: 逆回転。前進側の K_T を流用し、効率を落とす。
 		var ja := maxf(-up / (-n * D_p), 0.0)
 		T = -astern_efficiency * RHO * n * n * pow(D_p, 4.0) * kt(ja)
+	T *= n_props
 	last_thrust = T
 	last_X_P = (1.0 - t_P) * T
 	return last_X_P

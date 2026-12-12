@@ -638,8 +638,20 @@ func analyze(threaded := true) -> HullSpec:
 	var r_design := res.friction(u_design) + res.michell(u_design) + res.transom(u_design)
 	# 設計速力で 抵抗 × 1.15 (波・風・汚れの余裕, sea margin) = 推力 × (1 - t) となる回転 n を求め、
 	# その回転の係留推力を最大推力とする
+	size_engine(spec, r_design * margin)
+
+	# ---- 風を受ける面積 (船室・マストなども含めたモデル全体の影) ----
+	spec.wind = WindLoad.from_triangles(spec.model_transform * raw_tris, 0.0, 0.0)
+	return spec
+
+
+## 抵抗 × 余裕 (need_resist) を設計速力で押せる回転を求め、その回転の係留推力 (スクリュー全部) を最大推力にする。
+## スクリューの直径・数 (spec.propeller_diameter, spec.n_props) を変えたら呼び直す
+static func size_engine(spec: HullSpec, need_resist: float) -> void:
+	spec.set_meta("need_resist", need_resist)
+	var u_design := spec.design_speed
 	var mm := ShipManeuvering.new()
-	var need := margin * r_design / (1.0 - mm.t_P)
+	var need := need_resist / (1.0 - mm.t_P) / float(spec.n_props)
 	var Dp := spec.propeller_diameter
 	var n_lo := 0.1
 	var n_hi := 5000.0
@@ -651,11 +663,7 @@ func analyze(threaded := true) -> HullSpec:
 			n_lo = n
 		else:
 			n_hi = n
-	spec.max_thrust = RHO * n_hi * n_hi * pow(Dp, 4.0) * mm.k0
-
-	# ---- 風を受ける面積 (船室・マストなども含めたモデル全体の影) ----
-	spec.wind = WindLoad.from_triangles(spec.model_transform * raw_tris, 0.0, 0.0)
-	return spec
+	spec.max_thrust = RHO * n_hi * n_hi * pow(Dp, 4.0) * mm.k0 * float(spec.n_props)
 
 
 ## 船体ではない小さな部品 (スクリュー・舵・軸と軸の覆い・安定ひれ・救命艇・マストなど) の三角形に 1 を立てる。

@@ -125,6 +125,8 @@ func _ready() -> void:
 		prop_y = -hull_depth * 0.55
 		_prop_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.04 * hull_length)
 		_rudder_pos = Vector3(0.0, prop_y, hull_length * 0.5 - 0.005 * hull_length)
+		if spec.prop_from_model:
+			_prop_pos = spec.prop_center
 		if spec.rudder_from_model:
 			_rudder_pos = spec.rudder_center
 	appendages.setup(self, _visual, hull_length, hull_depth)
@@ -166,11 +168,12 @@ func _setup_maneuvering(volume: float) -> void:
 		res.build(hull_tris, design_waterline, hull_length, hull_beam)
 	maneuver.resistance = res
 	maneuver.D_p = propeller_diameter
+	maneuver.n_props = spec.n_props if spec else 1
 	maneuver.x_P = -_prop_pos.z / hull_length
 	maneuver.A_R = rudder_area
 	maneuver.H_R = rudder_span
 	# 係留推力 T = ρ n² D⁴ K_T(0) から最大回転を決める
-	max_rps = sqrt(max_thrust / (maneuver.RHO * maneuver.k0 * pow(propeller_diameter, 4.0)))
+	max_rps = sqrt(max_thrust / (maneuver.RHO * maneuver.k0 * pow(propeller_diameter, 4.0) * maneuver.n_props))
 
 
 ## 読み込んだモデルの船体の寸法・重さ・機関を使う
