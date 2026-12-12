@@ -10,9 +10,15 @@ signal changed
 const PRESETS: Array[float] = [5.4, 8.0, 12.0, 15.5, 18.25, 18.75, 20.5, 0.0]
 const PRESET_NAMES: Array[String] = ["夜明け", "朝", "昼", "午後", "夕日", "薄暮", "夜", "深夜"]
 ## 月の光の強さ (本物は太陽の約 40 万分の 1 だが、目が暗さに慣れた見え方に合わせて明るめにする)
-const MOON_E := 0.09
+const MOON_E := 0.05
+## 月齢 (5 段階): 名前、太陽と月の離角 [度] (光って見える割合 = (1 - cos 離角)/2 が 0, 1/4, 1/2, 3/4, 1)、
+## 満月を 1 とした明るさ (月面の影と、満月の近くで急に明るくなる「衝効果」のため、光る割合よりずっと急に変わる)
+const MOON_PHASE_NAMES: Array[String] = ["新月", "三日月", "半月", "十三夜", "満月"]
+const MOON_ELONG: Array[float] = [0.0, 60.0, 90.0, 120.0, 180.0]
+const MOON_BRIGHT: Array[float] = [0.0, 0.04, 0.1, 0.3, 1.0]
+var moon_phase := 4
 ## 夜空そのものの明るさ (大気光と星の光。空のシェーダーの night_sky と同じ値)
-const NIGHT_SKY := Color(0.020, 0.028, 0.052)
+const NIGHT_SKY := Color(0.012, 0.017, 0.032)
 
 ## 緯度 [度] と、1月1日からの日数 (120 = 5月初め)
 @export var latitude := 35.0
@@ -74,6 +80,19 @@ func _ready() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = environment
 	add_child(we)
+	var cfg := ConfigFile.new()
+	cfg.load(GraphicsQuality.SETTINGS_PATH)
+	moon_phase = clampi(int(cfg.get_value("sky", "moon_phase", 4)), 0, 4)
+	set_hour(hour)
+
+
+## 月齢を次の段階へ (保存する)
+func next_moon_phase() -> void:
+	moon_phase = (moon_phase + 1) % MOON_PHASE_NAMES.size()
+	var cfg := ConfigFile.new()
+	cfg.load(GraphicsQuality.SETTINGS_PATH)
+	cfg.set_value("sky", "moon_phase", moon_phase)
+	cfg.save(GraphicsQuality.SETTINGS_PATH)
 	set_hour(hour)
 
 
@@ -101,7 +120,10 @@ func set_hour(h: float) -> void:
 	var e := sun_e0 * maxf(t.x, maxf(t.y, t.z)) * vis
 	var col := Color(t.x, t.y, t.z) / maxf(t.x, maxf(t.y, t.z))
 	sun_color = col * e
-	moon_dir = -sun_dir
+	# 月の向き: 満月は太陽の反対側。それ以外は太陽から離角ぶん東 (太陽より離角/15 時間遅れて同じ道を通る)
+	var elong := MOON_ELONG[moon_phase]
+	var mb := MOON_BRIGHT[moon_phase]
+	moon_dir = -sun_dir if moon_phase == 4 else solar_direction(latitude, day_of_year, hour - elong / 15.0)
 	var el := sun_elevation_deg()
 	# 太陽が地平線の 12° 下 (航海薄明の終わり) で星空、3° 下までに消える
 	night = 1.0 - smoothstep(-12.0, -3.0, el)
@@ -111,7 +133,7 @@ func set_hour(h: float) -> void:
 	light_color = sun_color
 	if use_moon:
 		col = Color(0.62, 0.74, 1.0)
-		e = MOON_E * moon_vis * smoothstep(-2.0, -6.0, el)
+		e = MOON_E * mb * moon_vis * smoothstep(-2.0, -6.0, el)
 		light_dir = moon_dir
 		light_color = col * e
 	if sun:
@@ -126,7 +148,8 @@ func set_hour(h: float) -> void:
 		sky_material.set_shader_parameter("sun_dir_u", sun_dir)
 		sky_material.set_shader_parameter("moon_dir", moon_dir)
 		sky_material.set_shader_parameter("night", night)
-		sky_material.set_shader_parameter("moon_e", MOON_E * 0.5)
+		sky_material.set_shader_parameter("moon_e", MOON_E * 0.5 * mb)
+		sky_material.set_shader_parameter("moon_lit", mb > 0.0)
 	# 地平線の空の色 (霧と海の照り返しの目安): 空のシェーダーと同じ式を CPU で
 	horizon_color = _sky_radiance(Vector3(-sun_dir.x, 0.02, -sun_dir.z).normalized()) + NIGHT_SKY * night
 	if environment:
@@ -135,7 +158,7 @@ func set_hour(h: float) -> void:
 		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
 		lum += light_color.g * maxf(light_dir.y, 0.0) * float(use_moon)
 		# 夜は目が暗さに慣れるぶん、もう少し上げる
-		environment.tonemap_exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 2.0 + 2.0 * night)
+		environment.tonemap_exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 2.0 + 1.5 * night)
 		environment.ambient_light_energy = 1.0
 	changed.emit()
 
