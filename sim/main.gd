@@ -223,6 +223,9 @@ func _next_time() -> void:
 
 func _process(delta: float) -> void:
 	_perf_log(delta)
+	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
+	if ship and cam:
+		sky.sun.directional_shadow_max_distance = clampf(cam.distance + 0.6 * ship.hull_length, GraphicsQuality.shadow_base, 2500.0)
 	if not _auto_quality:
 		return
 	# 読み込み直後のもたつきは数えない。5 秒の平均が 1 秒 28 コマ未満なら 1 段下げる

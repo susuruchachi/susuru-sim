@@ -33,9 +33,9 @@ uniform vec3 face_fwd[6];
 uniform vec3 face_right[6];
 uniform vec3 face_up[6];
 
-// 焼き付けた距離 (far で割った値): 赤 = 64 段の上位 (4 おきの値), 緑 = 段の中の端数
+// 焼き付けた距離 (far で割った値): 赤 = 32 段の上位 (64 から 6 おきの値), 緑 = 段の中の端数 (16..239)
 float decode(vec4 s) {
-	return (floor(s.r * 255.0 / 4.0) + s.g) / 64.0;
+	return (floor((s.r * 255.0 - 64.0) / 6.0) + clamp((s.g * 255.0 - 16.0) / 223.0, 0.0, 1.0)) / 32.0;
 }
 
 // 光の塊 i から点 v (塊 → 点) が見えるか (0 = 影)
@@ -56,14 +56,16 @@ float visible(int i, vec3 v, float far) {
 		vec4 s = texture(shadow_atlas, (cell + clamp(uv, lo, hi)) / atlas_tiles);
 		return step(dn, decode(s));
 	}
-	// 4 点で比べて平均 (影のふちのギザギザをやわらげる)
-	float sum = 0.0;
+	// まわり 2x2 画素それぞれで比べ、位置に応じてなめらかに混ぜる (影のふちの階段状のギザギザを消す)
+	vec2 tc = clamp(uv, lo, hi) * tile_px - 0.5;
+	vec2 fr = fract(tc);
+	vec2 b = floor(tc);
+	float sv[4];
 	for (int k = 0; k < 4; k++) {
-		vec2 o = (vec2(float(k & 1), float(k >> 1)) - 0.5) / tile_px;
-		vec4 s = texture(shadow_atlas, (cell + clamp(uv + o, lo, hi)) / atlas_tiles);
-		sum += step(dn, decode(s));
+		vec2 q = clamp((b + vec2(float(k & 1), float(k >> 1)) + 0.5) / tile_px, lo, hi);
+		sv[k] = step(dn, decode(texture(shadow_atlas, (cell + q) / atlas_tiles)));
 	}
-	return sum * 0.25;
+	return mix(mix(sv[0], sv[1], fr.x), mix(sv[2], sv[3], fr.x), fr.y);
 }
 
 varying vec3 lpos;

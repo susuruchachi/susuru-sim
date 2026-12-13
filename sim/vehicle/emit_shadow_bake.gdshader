@@ -1,5 +1,5 @@
 shader_type spatial;
-// 光る面の影の焼き付け用: カメラ (光の塊の位置) からの距離を、far で割って赤 (上位 64 段) と緑 (段の中の端数) で書く。
+// 光る面の影の焼き付け用: カメラ (光の塊の位置) からの距離を、far で割って赤 (上位 32 段) と緑 (段の中の端数) で書く。
 // 書かれる値がちょうど enc になるようにする (下の OUTPUT_IS_SRGB)。
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled, depth_draw_opaque;
 
@@ -28,11 +28,12 @@ void fragment() {
 	if (dist < ignore) {
 		discard;
 	}
-	// 上位: 64 段を 4 おきの値 (2, 6, 10, …) で書く。スマホ (Mobile) の描画は暗い色の精度が低く (10 bit の線形)、
-	// 1〜2 ずれて戻るため、4 おきなら読み誤らない。下位: 段の中の端数 (0..1)
-	float d = clamp(dist / far, 0.0, 0.99999) * 64.0;
-	float hi = (floor(d) * 4.0 + 2.0) / 255.0;
-	float lo = fract(d);
+	// 上位: 32 段を 64 から 6 おきの値 (67, 73, …, 253) で書く。下位: 段の中の端数を 16..239 で書く。
+	// iPad などの Mobile 描画は暗い色 (小さな値) の読み戻しが大きくずれ、光の近く (距離が小さい所) に黒い輪が出たので、
+	// 暗い値は使わず、段の間も広く空けて、少しずれても読み誤らないようにする
+	float d = clamp(dist / far, 0.0, 0.99999) * 32.0;
+	float hi = (64.0 + floor(d) * 6.0 + 3.0) / 255.0;
+	float lo = (16.0 + fract(d) * 223.0) / 255.0;
 	// Compatibility (OpenGL) は書いた値がそのまま残る。Forward+ / Mobile は最後に sRGB へ変換されるので逆を掛ける
 	ALBEDO = OUTPUT_IS_SRGB ? vec3(hi, lo, 0.0) : to_linear(vec3(hi, lo, 0.0));
 	}

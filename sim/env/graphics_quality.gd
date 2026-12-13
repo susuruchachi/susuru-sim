@@ -37,12 +37,17 @@ static func save(q: int) -> void:
 	cfg.save(SETTINGS_PATH)
 
 
+# 太陽の影が届く距離の基準 (遠くから船を見る時は main がカメラの距離に合わせて広げる)
+static var shadow_base := 200.0
+
+
 static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> void:
 	var mobile := is_mobile()
 	# 海面の格子 (600 m 四方を何分割するか)。波長の短い成分波 (海況「やや波」で約 2 m) を表せる細かさ
 	ocean.set_quality(q, [128, 192, 256][q])
 	var sun := sky.sun
-	sun.directional_shadow_max_distance = [60.0, 120.0, 200.0][q]
+	shadow_base = [60.0, 120.0, 200.0][q]
+	sun.directional_shadow_max_distance = shadow_base
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q == 2 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	RenderingServer.directional_shadow_atlas_set_size([1024, 2048, 4096][q], true)
 	sky.environment.sky.radiance_size = [Sky.RADIANCE_SIZE_32, Sky.RADIANCE_SIZE_64, Sky.RADIANCE_SIZE_128][q]
