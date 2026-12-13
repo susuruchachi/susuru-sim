@@ -23,6 +23,16 @@ var _fps_time := 0.0
 var _fps_frames := 0
 
 
+func _enter_tree() -> void:
+	# 文字は MSDF (大きさに関係なく 1 種類の字形画像) で描く。古い Intel のドライバー (HD 520, 2017) では
+	# 画面の倍率が変わるたびに字形の画像を作り直すと、文字の画像が壊れて読めなくなることがある
+	var f := load(ProjectSettings.get_setting("gui/theme/custom_font", "")) as FontFile
+	if f and not f.multichannel_signed_distance_field:
+		f.multichannel_signed_distance_field = true
+		f.msdf_pixel_range = 8
+		f.msdf_size = 48
+
+
 func _ready() -> void:
 	# 物理の回数/秒は画質に合わせて GraphicsQuality.apply が決める (低・スマホ・Web は 60、ほかは 120)
 	sky = SkyTime.new()
