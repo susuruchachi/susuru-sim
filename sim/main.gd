@@ -221,11 +221,36 @@ func _next_time() -> void:
 	hud.set_time_name(sky.preset_name())
 
 
+# 太陽の影を、カメラから見た船の範囲にぴったり合わせる。遠くから見ると、影の届く距離の端で薄れたり (fade)、
+# 1 枚の影の画像が手前の何も無い海まで含んで粗くなったりして、甲板やプロムナードの影が消えていたため。
+# 影の画像の区切り (split) を、船の手前端・中央・奥側に置き、船にだけ細かさを使う。
+func _fit_sun_shadow() -> void:
+	var sun := sky.sun
+	var base := GraphicsQuality.shadow_base
+	var l := ship.hull_length
+	var d := cam.distance
+	var mx := clampf(d + 0.7 * l, base, 3000.0)
+	sun.directional_shadow_max_distance = mx
+	if d - 0.5 * l < 0.25 * base:
+		# 近い: いつもの区切り
+		sun.directional_shadow_split_1 = 0.1
+		sun.directional_shadow_split_2 = 0.2
+		sun.directional_shadow_split_3 = 0.5
+		sun.directional_shadow_fade_start = 0.8
+		return
+	var s1 := clampf((d - 0.5 * l) / mx, 0.02, 0.9)
+	var s2 := clampf(d / mx, s1 + 0.01, 0.95)
+	sun.directional_shadow_split_1 = s1
+	sun.directional_shadow_split_2 = s2
+	sun.directional_shadow_split_3 = clampf((d + 0.35 * l) / mx, s2 + 0.01, 0.98)
+	sun.directional_shadow_fade_start = 0.97
+
+
 func _process(delta: float) -> void:
 	_perf_log(delta)
 	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
 	if ship and cam:
-		sky.sun.directional_shadow_max_distance = clampf(cam.distance + 0.6 * ship.hull_length, GraphicsQuality.shadow_base, 2500.0)
+		_fit_sun_shadow()
 	if not _auto_quality:
 		return
 	# 読み込み直後のもたつきは数えない。5 秒の平均が 1 秒 28 コマ未満なら 1 段下げる
