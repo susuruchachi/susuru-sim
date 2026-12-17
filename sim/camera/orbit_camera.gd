@@ -10,6 +10,8 @@ extends Camera3D
 var yaw := 0.6
 var pitch := -0.35
 var _touches := {}   # 指の番号 -> 位置
+## true: 平行投影 (遠近なし。横・前・上の図面のような見え方)。ドラッグで回すと遠近ありに戻る (Blender と同じ)
+var ortho := false
 
 
 func _ready() -> void:
@@ -55,6 +57,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _rotate_by(rel: Vector2) -> void:
 	# 計器の大きさに合わせて画面全体の倍率 (content_scale_factor) を変えても回る速さが変わらないように
 	rel *= get_window().content_scale_factor
+	ortho = false
 	yaw -= rel.x * 0.005
 	pitch = clampf(pitch - rel.y * 0.005, -1.45, 0.3)
 
@@ -65,4 +68,11 @@ func _process(_delta: float) -> void:
 	var c := target.global_position
 	var offset := Vector3(sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch)) * distance
 	global_position = c + offset
+	if ortho:
+		# 遠近ありで対象の所に見えていた広さのまま
+		projection = PROJECTION_ORTHOGONAL
+		size = 2.0 * distance * tan(deg_to_rad(fov) * 0.5)
+		global_position = c + offset.normalized() * (distance + 1000.0)  # 近づいても船が手前で切れない
+	else:
+		projection = PROJECTION_PERSPECTIVE
 	look_at(c, Vector3.UP)
