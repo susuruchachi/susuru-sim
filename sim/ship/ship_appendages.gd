@@ -209,7 +209,77 @@ func setup(ship: Node3D, visual: Node3D, hull_length: float, draft: float) -> vo
 			p["axis"] = Vector3(0, 1, 0)
 			p["pivot"] = Vector3(c.x, c.y, bb.position.z + 0.2 * bb.size.z)
 			p["dir"] = 1.0
+		# 画面のギズモで直した軸 (部品自身の座標で持っている)
+		var ov := get_override(node, ship)
+		if not ov.is_empty():
+			p["pivot"] = ov[0]
+			var a: Vector3 = ov[1]
+			# 回す向きの決まり (舵は上向き、スクリューは船尾向き、外輪は右舷向き) にそろえる
+			var k := 1 if kind == "rudder" else (2 if kind == "prop" else 0)
+			p["axis"] = -a if a[k] < 0.0 else a
 		parts.append(p)
+
+
+## 調整できる部品 (舵・スクリュー・外輪) の [node, kind, 中心, 軸の向き] を、root の座標で並べる。
+## 中心・向きは直した軸があればそれ、無ければ自動で求めたもの。auto も付ける (「自動に戻す」用)
+static func list_axes(root: Node3D, visual: Node3D, hull_length: float, draft: float) -> Array:
+	var ap := ShipAppendages.new()
+	ap.setup(root, visual, hull_length, draft)
+	var out: Array = []
+	for p: Dictionary in ap.parts:
+		out.append({"node": p.node, "kind": p.kind, "pivot": p.pivot, "axis": p.axis})
+	return out
+
+
+const OVERRIDE_META := "axis_override"
+
+
+## 部品 node の回す軸を直す (pivot・axis は root の座標)。部品自身の座標で持つので、
+## 船の長さ・向きの設定を変えても部品に付いたまま
+static func set_override(node: Node3D, root: Node, pivot: Vector3, axis: Vector3) -> void:
+	var t := rel_xf(node, root).affine_inverse()
+	node.set_meta(OVERRIDE_META, [t * pivot, (t.basis * axis).normalized()])
+
+
+static func clear_override(node: Node3D) -> void:
+	if node.has_meta(OVERRIDE_META):
+		node.remove_meta(OVERRIDE_META)
+
+
+## 直した軸 [中心, 向き] (root の座標)。直していなければ []
+static func get_override(node: Node3D, root: Node) -> Array:
+	if not node.has_meta(OVERRIDE_META):
+		return []
+	var ov: Array = node.get_meta(OVERRIDE_META)
+	var t := rel_xf(node, root)
+	return [t * (ov[0] as Vector3), (t.basis * (ov[1] as Vector3)).normalized()]
+
+
+## モデルの中の直した軸を、保存できる形 {部品の道筋: [px,py,pz, ax,ay,az]} に
+static func overrides_to_dict(model: Node) -> Dictionary:
+	var d := {}
+	for it: Array in find_nodes(model):
+		var node: Node = it[0]
+		if node.has_meta(OVERRIDE_META):
+			var ov: Array = node.get_meta(OVERRIDE_META)
+			var p: Vector3 = ov[0]
+			var a: Vector3 = ov[1]
+			d[String(model.get_path_to(node))] = [p.x, p.y, p.z, a.x, a.y, a.z]
+	return d
+
+
+## 保存した軸をモデルの部品に付け直す。付けた数を返す
+static func overrides_from_dict(model: Node, d: Dictionary) -> int:
+	var n := 0
+	for it: Array in find_nodes(model):
+		var node: Node = it[0]
+		clear_override(node)
+		var k := String(model.get_path_to(node))
+		var v = d.get(k)
+		if v is Array and v.size() == 6:
+			node.set_meta(OVERRIDE_META, [Vector3(v[0], v[1], v[2]), Vector3(v[3], v[4], v[5]).normalized()])
+			n += 1
+	return n
 
 
 ## スクリューの本当の軸 [中心, 向き (船尾向きを正)]。外形の箱の中心で回すと、羽根が奇数枚

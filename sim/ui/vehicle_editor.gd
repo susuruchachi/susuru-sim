@@ -18,6 +18,18 @@ var _hull_view: MeshInstance3D
 var _show_hull := false
 var _spec: HullSpec
 var _model: Node3D
+## 舵・スクリュー・外輪の回す軸をギズモで直す
+var _axis_pick: OptionButton
+var _axis_reset: Button
+var _axis_play: CheckBox
+var _axis_gizmo: Gizmo3D
+var _axis_line: MeshInstance3D
+var _axes: Array = []          # ShipAppendages.list_axes の結果 (表示中のモデルの部品)
+var _axis_path := ""           # 選んでいる部品 (モデルの根からの道筋)
+var _shown_model: Node3D
+var _preview: ShipAppendages   # 「動かす」で舵を振り、スクリューを回す
+var _play_t := 0.0
+var _played := false           # 部品を動かしたまま (元の位置に戻す要あり)
 var _funnels: Node3D
 var _smoke: FunnelSmoke
 var _gizmo: FunnelGizmo
@@ -68,6 +80,21 @@ func _ready() -> void:
 	hull.focus_mode = Control.FOCUS_NONE
 	hull.toggled.connect(func(on): _show_hull = on; _refresh())
 	bar.add_child(hull)
+	# 舵・スクリューの回す軸
+	_axis_pick = OptionButton.new()
+	_axis_pick.focus_mode = Control.FOCUS_NONE
+	_axis_pick.custom_minimum_size = Vector2(0, 40)
+	_axis_pick.tooltip_text = "舵・スクリュー・外輪の回す軸を、ギズモ (矢印で移動・輪で回転) で直します"
+	_axis_pick.item_selected.connect(func(i): _select_axis(i - 1))
+	bar.add_child(_axis_pick)
+	_axis_reset = _btn("自動に戻す")
+	_axis_reset.pressed.connect(_reset_axis)
+	bar.add_child(_axis_reset)
+	_axis_play = CheckBox.new()
+	_axis_play.text = "動かす"
+	_axis_play.focus_mode = Control.FOCUS_NONE
+	_axis_play.toggled.connect(func(on): if not on: _stop_preview())
+	bar.add_child(_axis_play)
 
 	panel.position = Vector2(10, 62)
 	root.add_child(panel)
@@ -124,6 +151,25 @@ func _build_world() -> void:
 	_cam.process_mode = Node.PROCESS_MODE_ALWAYS
 	_world.add_child(_cam)
 	_cam.current = true
+	# ギズモはカメラより後に足す (指・マウスを先に受け取る)
+	_axis_gizmo = Gizmo3D.new()
+	_axis_gizmo.visible = false
+	_world.add_child(_axis_gizmo)
+	_axis_gizmo.changed.connect(_gizmo_moved)
+	_axis_gizmo.drag_ended.connect(func(_xf): panel.axes_edited())
+	_axis_line = MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 1.0
+	cm.bottom_radius = 1.0
+	cm.height = 1.0
+	cm.radial_segments = 8
+	cm.rings = 1
+	_axis_line.mesh = cm
+	var lm := _flat(Color(1.0, 0.9, 0.2, 0.85))
+	lm.no_depth_test = true
+	_axis_line.material_override = lm
+	_axis_line.visible = false
+	_world.add_child(_axis_line)
 	# 煙突の目印・煙の見本 (風は船首から 3 m/s として船尾へ流す)・ギズモ
 	_funnels = Node3D.new()
 	_world.add_child(_funnels)
@@ -167,9 +213,10 @@ func _refresh() -> void:
 		L = _spec.length_overall
 		B = _spec.beam
 		T = _spec.draft
-		var m := _model.duplicate()  # メッシュは共有するので軽い
+		var m := _model.duplicate()  # メッシュは共有するので軽い (直した軸の印 (meta) も写る)
 		m.transform = _spec.model_transform
 		_shown.add_child(m)
+		_shown_model = m
 		_shown.add_child(_marker(_spec.center_of_mass, maxf(0.012 * L, 0.05), Color(1.0, 0.85, 0.1)))
 		if _show_hull:
 			var h := MeshInstance3D.new()
@@ -200,6 +247,7 @@ func _refresh() -> void:
 	_pivot.position = Vector3(0.0, 0.0, 0.0)
 	if _cam.distance < 0.8 * L or _cam.distance > 4.0 * L:
 		_cam.distance = 2.2 * L
+	_refresh_axes()
 
 
 ## 煙突の目印 (筒を描かない煙突は半透明のオレンジ) と煙の見本を作り直す
@@ -276,3 +324,131 @@ func _grid(L: float, y: float) -> MeshInstance3D:
 	m.vertex_color_use_as_albedo = true
 	mi.material_override = m
 	return mi
+
+
+# ======================================================================
+# 舵・スクリュー・外輪の回す軸 (ギズモで直す)
+# ======================================================================
+
+const _KIND_NAMES := {"rudder": "舵", "prop": "スクリュー", "paddle": "外輪"}
+
+
+## 部品の一覧を作り直し、前に選んでいた部品を選び直す
+func _refresh_axes() -> void:
+	_axes.clear()
+	_preview = null
+	if _spec and _shown_model and is_instance_valid(_shown_model):
+		_axes = ShipAppendages.list_axes(_shown, _shown_model, _spec.length, _spec.draft)
+		_preview = ShipAppendages.new()
+		_preview.setup(_shown, _shown_model, _spec.length, _spec.draft)
+	_axis_pick.clear()
+	_axis_pick.add_item("舵・スクリューの軸…" if not _axes.is_empty() else "舵・スクリューなし")
+	var sel := -1
+	var count := {}
+	for i in _axes.size():
+		var a: Dictionary = _axes[i]
+		count[a.kind] = count.get(a.kind, 0) + 1
+		var path := String(_shown_model.get_path_to(a.node))
+		var edited := (a.node as Node).has_meta(ShipAppendages.OVERRIDE_META)
+		_axis_pick.add_item("%s %d%s" % [_KIND_NAMES.get(a.kind, a.kind), count[a.kind], " (直した)" if edited else ""])
+		if path == _axis_path:
+			sel = i
+	_axis_pick.disabled = _axes.is_empty()
+	_axis_play.disabled = _axes.is_empty()
+	_axis_pick.select(sel + 1)
+	_select_axis(sel)
+
+
+func _select_axis(i: int) -> void:
+	_stop_preview()
+	if i < 0 or i >= _axes.size():
+		_axis_path = ""
+		_axis_gizmo.visible = false
+		_axis_line.visible = false
+		_axis_reset.disabled = true
+		return
+	var a: Dictionary = _axes[i]
+	_axis_path = String(_shown_model.get_path_to(a.node))
+	_axis_reset.disabled = not (a.node as Node).has_meta(ShipAppendages.OVERRIDE_META)
+	_axis_gizmo.global_transform = Transform3D(axis_basis(a.kind, a.axis), a.pivot)
+	_axis_gizmo.visible = true
+	_show_axis_line(a.pivot, a.axis)
+
+
+## 部品の軸をギズモの向きに: 舵は Y (縦)、スクリューは Z (前後)、外輪は X (横) を軸に合わせる
+static func axis_basis(kind: String, axis: Vector3) -> Basis:
+	var ax := axis.normalized()
+	if kind == "rudder":
+		var z := (Vector3.BACK - ax * ax.dot(Vector3.BACK)).normalized()
+		return Basis(ax.cross(z), ax, z)
+	if kind == "prop":
+		var y := (Vector3.UP - ax * ax.dot(Vector3.UP)).normalized()
+		return Basis(y.cross(ax), y, ax)
+	var y2 := (Vector3.UP - ax * ax.dot(Vector3.UP)).normalized()
+	return Basis(ax, y2, ax.cross(y2))
+
+
+static func axis_of_basis(kind: String, b: Basis) -> Vector3:
+	return (b.y if kind == "rudder" else (b.z if kind == "prop" else b.x)).normalized()
+
+
+func _show_axis_line(pivot: Vector3, axis: Vector3) -> void:
+	var L := _spec.length if _spec else 12.0
+	var len := maxf(_spec.draft * 1.6 if _spec else 2.0, 0.5)
+	_axis_line.global_transform = Transform3D(Gizmo3D._basis_for(axis.normalized()).scaled(Vector3(0.0015 * L, len, 0.0015 * L)), pivot)
+	_axis_line.visible = true
+
+
+func _selected() -> Dictionary:
+	for a: Dictionary in _axes:
+		if String(_shown_model.get_path_to(a.node)) == _axis_path:
+			return a
+	return {}
+
+
+## ギズモを動かした: 表示中の部品と、元のモデル (シミュレーターで使う) の部品の両方の軸を直す
+func _gizmo_moved(xf: Transform3D) -> void:
+	var a := _selected()
+	if a.is_empty():
+		return
+	_stop_preview()
+	var axis := axis_of_basis(a.kind, xf.basis)
+	a.pivot = xf.origin
+	a.axis = axis
+	ShipAppendages.set_override(a.node, _shown, xf.origin, axis)
+	var orig := _model.get_node_or_null(_axis_path) if _model else null
+	if orig:
+		orig.set_meta(ShipAppendages.OVERRIDE_META, (a.node as Node).get_meta(ShipAppendages.OVERRIDE_META))
+	_axis_reset.disabled = false
+	_show_axis_line(xf.origin, axis)
+
+
+func _reset_axis() -> void:
+	var a := _selected()
+	if a.is_empty():
+		return
+	ShipAppendages.clear_override(a.node)
+	var orig := _model.get_node_or_null(_axis_path) if _model else null
+	if orig:
+		ShipAppendages.clear_override(orig)
+	panel.axes_edited()  # 船を作り直す。表示も作り直されて、自動の軸が出る
+
+
+## 「動かす」: 舵を左右に振り、スクリュー・外輪をゆっくり回して、軸が合っているか見る
+func _process(delta: float) -> void:
+	if not visible or _preview == null or not _axis_play.button_pressed or Gizmo3D.dragging_any:
+		return
+	_play_t += delta
+	_played = true
+	_preview.update(delta, 0.5, deg_to_rad(35.0) * sin(_play_t * 1.2), 2.0)
+
+
+## 動かした部品を元の位置に戻す (軸の計算は動かしていない形で行う)
+func _stop_preview() -> void:
+	if _preview == null or not _played:
+		return
+	_played = false
+	for p: Dictionary in _preview.parts:
+		if is_instance_valid(p.node):
+			(p.node as Node3D).transform = p.base
+	_preview._last_rudder = INF
