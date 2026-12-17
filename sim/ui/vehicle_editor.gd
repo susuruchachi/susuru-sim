@@ -22,7 +22,7 @@ var _model: Node3D
 var _axis_pick: OptionButton
 var _axis_reset: Button
 var _axis_play: CheckBox
-var _gizmo: Gizmo3D
+var _axis_gizmo: Gizmo3D
 var _axis_line: MeshInstance3D
 var _axes: Array = []          # ShipAppendages.list_axes の結果 (表示中のモデルの部品)
 var _axis_path := ""           # 選んでいる部品 (モデルの根からの道筋)
@@ -30,6 +30,9 @@ var _shown_model: Node3D
 var _preview: ShipAppendages   # 「動かす」で舵を振り、スクリューを回す
 var _play_t := 0.0
 var _played := false           # 部品を動かしたまま (元の位置に戻す要あり)
+var _funnels: Node3D
+var _smoke: FunnelSmoke
+var _gizmo: FunnelGizmo
 
 
 func _init(p: ModelPanel) -> void:
@@ -96,6 +99,8 @@ func _ready() -> void:
 	panel.position = Vector2(10, 62)
 	root.add_child(panel)
 	panel.ship_requested.connect(func(s, m): _spec = s; _model = m; _refresh())
+	panel.funnels_changed.connect(_refresh_funnels)
+	panel.funnel_tab.selected.connect(func(_i): _refresh_funnels())
 	get_viewport().size_changed.connect(_fit)
 	_fit()
 
@@ -147,11 +152,11 @@ func _build_world() -> void:
 	_world.add_child(_cam)
 	_cam.current = true
 	# ギズモはカメラより後に足す (指・マウスを先に受け取る)
-	_gizmo = Gizmo3D.new()
-	_gizmo.visible = false
-	_world.add_child(_gizmo)
-	_gizmo.changed.connect(_gizmo_moved)
-	_gizmo.drag_ended.connect(func(_xf): panel.axes_edited())
+	_axis_gizmo = Gizmo3D.new()
+	_axis_gizmo.visible = false
+	_world.add_child(_axis_gizmo)
+	_axis_gizmo.changed.connect(_gizmo_moved)
+	_axis_gizmo.drag_ended.connect(func(_xf): panel.axes_edited())
 	_axis_line = MeshInstance3D.new()
 	var cm := CylinderMesh.new()
 	cm.top_radius = 1.0
@@ -165,6 +170,17 @@ func _build_world() -> void:
 	_axis_line.material_override = lm
 	_axis_line.visible = false
 	_world.add_child(_axis_line)
+	# 煙突の目印・煙の見本 (風は船首から 3 m/s として船尾へ流す)・ギズモ
+	_funnels = Node3D.new()
+	_world.add_child(_funnels)
+	_smoke = FunnelSmoke.new()
+	_smoke.process_mode = Node.PROCESS_MODE_ALWAYS
+	_smoke.get_wind = func() -> Vector3: return Vector3(0.0, 0.0, 3.0)
+	_smoke.get_power = func() -> float: return 0.8
+	_world.add_child(_smoke)
+	_gizmo = FunnelGizmo.new()
+	_gizmo.cam = _cam
+	_world.add_child(_gizmo)
 
 
 func open() -> void:
@@ -227,10 +243,30 @@ func _refresh() -> void:
 		lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		lb.no_depth_test = true
 		_shown.add_child(lb)
+	_refresh_funnels()
 	_pivot.position = Vector3(0.0, 0.0, 0.0)
 	if _cam.distance < 0.8 * L or _cam.distance > 4.0 * L:
 		_cam.distance = 2.2 * L
 	_refresh_axes()
+
+
+## 煙突の目印 (筒を描かない煙突は半透明のオレンジ) と煙の見本を作り直す
+func _refresh_funnels() -> void:
+	if _funnels == null:
+		return
+	for c in _funnels.get_children():
+		c.queue_free()
+	var t := panel.funnel_tab
+	_gizmo.tab = t
+	var on := _spec != null and _model != null
+	_gizmo.visible = on
+	_gizmo.process_mode = Node.PROCESS_MODE_ALWAYS if on else Node.PROCESS_MODE_DISABLED
+	_smoke.setup(t.funnels if on else [], t.mt, GraphicsQuality.initial())
+	if not on:
+		return
+	for f in t.funnels:
+		if not f.get("draw", false):  # 描く筒は煙の見本 (FunnelSmoke) が作る
+			_funnels.add_child(FunnelSmoke.make_stack(f, t.mt, true))
 
 
 func _flat(c: Color) -> StandardMaterial3D:
@@ -327,15 +363,15 @@ func _select_axis(i: int) -> void:
 	_stop_preview()
 	if i < 0 or i >= _axes.size():
 		_axis_path = ""
-		_gizmo.visible = false
+		_axis_gizmo.visible = false
 		_axis_line.visible = false
 		_axis_reset.disabled = true
 		return
 	var a: Dictionary = _axes[i]
 	_axis_path = String(_shown_model.get_path_to(a.node))
 	_axis_reset.disabled = not (a.node as Node).has_meta(ShipAppendages.OVERRIDE_META)
-	_gizmo.global_transform = Transform3D(axis_basis(a.kind, a.axis), a.pivot)
-	_gizmo.visible = true
+	_axis_gizmo.global_transform = Transform3D(axis_basis(a.kind, a.axis), a.pivot)
+	_axis_gizmo.visible = true
 	_show_axis_line(a.pivot, a.axis)
 
 
