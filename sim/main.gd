@@ -232,10 +232,15 @@ func _fit_sun_shadow() -> void:
 	var mx := clampf(d + 0.7 * l, base, 3000.0)
 	sun.directional_shadow_max_distance = mx
 	if d - 0.5 * l < 0.25 * base:
-		# 近い: いつもの区切り
-		sun.directional_shadow_split_1 = 0.1
-		sun.directional_shadow_split_2 = 0.2
-		sun.directional_shadow_split_3 = 0.5
+		# 近い: 対数寄りの区切り (手前ほど細かく)。等間隔寄りだと 2 段目以降で窓枠などの細かい影が急に消え、船の途中で途切れて見える
+		var sp: Array[float] = []
+		for i in [1, 2, 3]:
+			var u: float = 2.0 + (mx - 2.0) * i / 4.0
+			var lg: float = 2.0 * pow(mx / 2.0, i / 4.0)
+			sp.append(lerpf(u, lg, 0.85) / mx)
+		sun.directional_shadow_split_1 = sp[0]
+		sun.directional_shadow_split_2 = sp[1]
+		sun.directional_shadow_split_3 = sp[2]
 		sun.directional_shadow_fade_start = 0.8
 		return
 	var s1 := clampf((d - 0.5 * l) / mx, 0.02, 0.9)

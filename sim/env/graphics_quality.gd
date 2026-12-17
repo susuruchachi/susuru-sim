@@ -49,6 +49,8 @@ static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> voi
 	shadow_base = [60.0, 120.0, 200.0][q]
 	sun.directional_shadow_max_distance = shadow_base
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q == 2 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	# 区切りの境目をなめらかにつなぐ (細かい影が境目でぷっつり消えないように)
+	sun.directional_shadow_blend_splits = q > 0
 	RenderingServer.directional_shadow_atlas_set_size([1024, 2048, 4096][q], true)
 	sky.environment.sky.radiance_size = [Sky.RADIANCE_SIZE_32, Sky.RADIANCE_SIZE_64, Sky.RADIANCE_SIZE_128][q]
 	# 縁のギザギザ消し (MSAA)。Web (WebGL) では重いので使わない
