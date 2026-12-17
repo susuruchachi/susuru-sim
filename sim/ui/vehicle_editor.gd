@@ -18,6 +18,9 @@ var _hull_view: MeshInstance3D
 var _show_hull := false
 var _spec: HullSpec
 var _model: Node3D
+var _funnels: Node3D
+var _smoke: FunnelSmoke
+var _gizmo: FunnelGizmo
 
 
 func _init(p: ModelPanel) -> void:
@@ -69,6 +72,8 @@ func _ready() -> void:
 	panel.position = Vector2(10, 62)
 	root.add_child(panel)
 	panel.ship_requested.connect(func(s, m): _spec = s; _model = m; _refresh())
+	panel.funnels_changed.connect(_refresh_funnels)
+	panel.funnel_tab.selected.connect(func(_i): _refresh_funnels())
 	get_viewport().size_changed.connect(_fit)
 	_fit()
 
@@ -119,6 +124,17 @@ func _build_world() -> void:
 	_cam.process_mode = Node.PROCESS_MODE_ALWAYS
 	_world.add_child(_cam)
 	_cam.current = true
+	# 煙突の目印・煙の見本 (風は船首から 3 m/s として船尾へ流す)・ギズモ
+	_funnels = Node3D.new()
+	_world.add_child(_funnels)
+	_smoke = FunnelSmoke.new()
+	_smoke.process_mode = Node.PROCESS_MODE_ALWAYS
+	_smoke.get_wind = func() -> Vector3: return Vector3(0.0, 0.0, 3.0)
+	_smoke.get_power = func() -> float: return 0.8
+	_world.add_child(_smoke)
+	_gizmo = FunnelGizmo.new()
+	_gizmo.cam = _cam
+	_world.add_child(_gizmo)
 
 
 func open() -> void:
@@ -180,9 +196,29 @@ func _refresh() -> void:
 		lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		lb.no_depth_test = true
 		_shown.add_child(lb)
+	_refresh_funnels()
 	_pivot.position = Vector3(0.0, 0.0, 0.0)
 	if _cam.distance < 0.8 * L or _cam.distance > 4.0 * L:
 		_cam.distance = 2.2 * L
+
+
+## 煙突の目印 (筒を描かない煙突は半透明のオレンジ) と煙の見本を作り直す
+func _refresh_funnels() -> void:
+	if _funnels == null:
+		return
+	for c in _funnels.get_children():
+		c.queue_free()
+	var t := panel.funnel_tab
+	_gizmo.tab = t
+	var on := _spec != null and _model != null
+	_gizmo.visible = on
+	_gizmo.process_mode = Node.PROCESS_MODE_ALWAYS if on else Node.PROCESS_MODE_DISABLED
+	_smoke.setup(t.funnels if on else [], t.mt, GraphicsQuality.initial())
+	if not on:
+		return
+	for f in t.funnels:
+		if not f.get("draw", false):  # 描く筒は煙の見本 (FunnelSmoke) が作る
+			_funnels.add_child(FunnelSmoke.make_stack(f, t.mt, true))
 
 
 func _flat(c: Color) -> StandardMaterial3D:

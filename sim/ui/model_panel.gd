@@ -12,6 +12,8 @@ signal ship_requested(spec: HullSpec, model: Node3D)
 signal debug_toggled(on: bool)
 ## 明かりの強さを変えた (area_w [W] 0 = 自動, emit_scale)
 signal lights_changed(area_w: float, emit_scale: float)
+## 煙突の設定が変わった (funnel_tab.funnels, funnel_tab.mt)
+signal funnels_changed
 
 const ACCENT := Color(0.55, 0.85, 1.0)
 
@@ -50,6 +52,7 @@ var _parts: Label
 var _light_w: SpinBox
 var _light_emit: SpinBox
 var light_note: Label
+var funnel_tab: FunnelTab
 var _light_loading := false
 var _list: VBoxContainer
 var _save_status: Label
@@ -217,6 +220,11 @@ func _ready() -> void:
 		+ "(Blender と同じワット数。Empty にカスタムプロパティ power を付けるとその値)。光る材質の面も照明になります。"
 		+ "ここは 100% のときの強さで、乗り物と一緒に保存されます。")
 
+	vb = _tab(tabs, "煙突")
+	funnel_tab = FunnelTab.new(self)
+	vb.add_child(funnel_tab)
+	funnel_tab.changed.connect(_funnels_edited)
+
 	vb = _tab(tabs, "保存")
 	var srow := HBoxContainer.new()
 	vb.add_child(srow)
@@ -263,6 +271,28 @@ func _lights_edited() -> void:
 		_record["lights"] = l
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
+
+
+func _funnels_edited(save: bool) -> void:
+	funnels_changed.emit()
+	if save and int(_record.get("rev", 0)) > 0 and spec and _record.get("funnels", []) != funnel_tab.funnels:
+		_record["funnels"] = funnel_tab.funnels.duplicate(true)
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+
+
+## モデルの範囲 (船の座標)
+func model_box() -> AABB:
+	var box := AABB()
+	var first := true
+	if model and spec:
+		for mi in model.find_children("*", "MeshInstance3D", true, false):
+			if mi.mesh == null:
+				continue
+			var b: AABB = spec.model_transform * _to_root(model, mi) * mi.mesh.get_aabb()
+			box = b if first else box.merge(b)
+			first = false
+	return box if not first else AABB(Vector3(-2, -1, -6), Vector3(4, 4, 12))
 
 
 func _tab(tabs: TabContainer, title: String) -> VBoxContainer:
@@ -419,7 +449,8 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
-		"ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings()}
+		"ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings(),
+		"funnels": funnel_tab.funnels}
 	var fname := nm.validate_filename() + ".zip"
 	DirAccess.make_dir_recursive_absolute("user://export")
 	var out := "user://export/" + fname
@@ -532,6 +563,7 @@ func _store_record() -> void:
 		_record["model"] = await sync.threaded(func(): return VehicleLibrary.store_model(fn, sp, sb))
 	_record["ship"] = _ship_settings()
 	_record["lights"] = light_settings()
+	_record["funnels"] = funnel_tab.funnels.duplicate(true)
 	_record["parts"] = [
 		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
 		{"type": "rudder", "auto": true, "area_m2": spec.rudder_area},
@@ -962,12 +994,14 @@ func _model_loaded(m: Node3D) -> void:
 		_record["name"] = String(v.get("name", ""))
 		_record["ship"] = v.get("ship", {})
 		_record["lights"] = v.get("lights", {})
+		_record["funnels"] = v.get("funnels", [])
 		_name.text = _record["name"]
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
 		_want = want_from_record(_cfg_pending)
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
 		_set_light_inputs(_cfg_pending)
+		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
 		var m0: Dictionary = _record.get("model", {})
 		if _src_bytes.is_empty() and m0.get("sha256", "") != "" and FileAccess.file_exists(_src_path) \
 				and VehicleLibrary.model_path(m0) == "":
@@ -979,6 +1013,7 @@ func _model_loaded(m: Node3D) -> void:
 			_record = VehicleLibrary.new_record()  # 別のモデル = 別の乗り物
 			_name.text = ""
 		_set_light_inputs({})
+		funnel_tab.set_funnels([], funnel_tab.mt)
 	_kg.set_meta("user", _want["kg"] > 0.0)
 	_speed.set_meta("user", _want["speed_kn"] > 0.0)
 	_status.text = "%s (%d 三角形) の形を計算中…" % [_file_name, analyzer.raw_tris.size() / 3]
@@ -1051,6 +1086,7 @@ func _finished() -> void:
 		return
 	spec = s
 	ShipAppendages.measure(model, s)
+	funnel_tab.set_transform(s.model_transform, model_box())
 	_len.set_value_no_signal(s.length_overall)
 	_draft.set_value_no_signal(s.draft)
 	_mass.set_value_no_signal(s.mass / 1000.0)
