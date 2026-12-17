@@ -27,6 +27,11 @@ signal drag_ended(xf: Transform3D)
 @export var axes_enabled := Vector3i(1, 1, 1)
 
 static var dragging_any := false
+## 移動と回転の取っ手を同時に出すと押しにくいので、どちらかだけ出す ("move" / "rotate")。
+## 画面の切り替えボタンが変える (全部のギズモで共通。FunnelGizmo も見る)。
+## 移動だけ・回転だけのギズモは、いつもそれを出す
+static var edit_mode := "move"
+var _built_mode := ""
 
 const _COLORS := [Color(1.0, 0.3, 0.3), Color(0.4, 1.0, 0.4), Color(0.35, 0.55, 1.0)]
 const _ARROW_LEN := 1.0
@@ -51,24 +56,33 @@ func _exit_tree() -> void:
 		dragging_any = false
 
 
+func _show_move() -> bool:
+	return allow_move and (not allow_rotate or edit_mode == "move")
+
+
+func _show_rotate() -> bool:
+	return allow_rotate and (not allow_move or edit_mode == "rotate")
+
+
 func _build() -> void:
 	for c in _vis.get_children():
 		c.queue_free()
 	_parts.clear()
+	_built_mode = edit_mode
 	for i in 3:
 		if axes_enabled[i] == 0:
 			continue
 		var dir := Vector3.ZERO
 		dir[i] = 1.0
 		var b := _basis_for(dir)
-		if allow_move:
+		if _show_move():
 			var mi := MeshInstance3D.new()
 			mi.mesh = _arrow_mesh()
 			mi.transform = Transform3D(b, Vector3.ZERO)
 			mi.material_override = _mat(_COLORS[i])
 			_vis.add_child(mi)
 			_parts.append(["move", i, mi])
-		if allow_rotate:
+		if _show_rotate():
 			var mi := MeshInstance3D.new()
 			var tm := TorusMesh.new()
 			tm.inner_radius = _RING_R - 0.02
@@ -138,6 +152,9 @@ func _process(_delta: float) -> void:
 	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
 	if cam == null:
 		return
+	if _built_mode != edit_mode and _drag.is_empty():
+		_build()
+		_hover = -1
 	# 画面の上でいつも同じ大きさ
 	var d := cam.global_position.distance_to(global_position)
 	var h := 2.0 * d * tan(deg_to_rad(cam.fov) * 0.5) if cam.projection == Camera3D.PROJECTION_PERSPECTIVE else cam.size

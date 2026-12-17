@@ -19,6 +19,7 @@ var _grab := ""
 var _start_mouse := Vector2.ZERO
 var _start := {}
 var _touch := -1
+var _mode := ""
 
 
 func _init() -> void:
@@ -32,8 +33,11 @@ func _process(_delta: float) -> void:
 	visible = true
 	var f := tab.current()
 	var b := FunnelSmoke.base_ship(f, tab.mt)
-	var s := maxf(cam.global_position.distance_to(b) * 0.12, 0.05)
-	if _parts == null or absf(s - _scale) > 0.02 * _scale:
+	# 画面の上でいつも同じ大きさ (平行投影ではカメラが遠くにあるので、距離でなく見えている広さで決める)
+	var view_h := cam.size if cam.projection == Camera3D.PROJECTION_ORTHOGONAL \
+		else 2.0 * cam.global_position.distance_to(b) * tan(deg_to_rad(cam.fov) * 0.5)
+	var s := maxf(view_h * 0.08, 0.05)
+	if _parts == null or absf(s - _scale) > 0.02 * _scale or _mode != Gizmo3D.edit_mode:
 		_scale = s
 		_build()
 	_parts.position = b
@@ -46,8 +50,10 @@ func _build() -> void:
 		_parts.free()
 	_parts = Node3D.new()
 	add_child(_parts)
+	_mode = Gizmo3D.edit_mode
 	var s := _scale
-	for a in AXES:
+	# 移動と回転は切り替え式 (Gizmo3D.edit_mode)。玉 (高さ) は移動のときだけ
+	for a in (AXES if _mode == "move" else []):
 		var n := Node3D.new()
 		var dir: Vector3 = a[0]
 		n.basis = Basis(Quaternion(Vector3.UP, dir)) if not dir.is_equal_approx(Vector3.UP) else Basis.IDENTITY
@@ -64,7 +70,7 @@ func _build() -> void:
 		cone.radial_segments = 12
 		n.add_child(_mesh(cone, a[1], Vector3(0, 0.9 * s, 0)))
 		_parts.add_child(n)
-	for r in [[Vector3.RIGHT, RAKE_COLOR], [Vector3.BACK, LIST_COLOR]]:
+	for r in ([[Vector3.RIGHT, RAKE_COLOR], [Vector3.BACK, LIST_COLOR]] if _mode == "rotate" else []):
 		var t := TorusMesh.new()
 		t.inner_radius = 0.66 * s
 		t.outer_radius = 0.7 * s
@@ -80,6 +86,7 @@ func _build() -> void:
 	sp.rings = 6
 	var ball := _mesh(sp, BALL_COLOR, Vector3.ZERO)
 	ball.name = "Ball"
+	ball.visible = _mode == "move"
 	_parts.add_child(ball)
 
 
@@ -136,16 +143,17 @@ func _press(m: Vector2) -> bool:
 	var hit := ""
 	# 玉 (高さ) を先に: 輪や矢印と重なっても選べるように
 	var top := b + FunnelSmoke.axis(f) * float(f.get("height", 10.0))
-	if not cam.is_position_behind(top) and cam.unproject_position(top).distance_to(m) < tol * 1.3:
+	var moving := _mode == "move"
+	if moving and not cam.is_position_behind(top) and cam.unproject_position(top).distance_to(m) < tol * 1.3:
 		hit = "height"
 		best = 0.0
 	if hit == "":
-		for i in AXES.size():
+		for i in (AXES.size() if moving else 0):
 			var d := _seg_dist(m, b, b + AXES[i][0] * s)
 			if d < best:
 				best = d
 				hit = "ax%d" % i
-		for r in [["rake", Vector3.RIGHT], ["list", Vector3.BACK]]:
+		for r in ([] if moving else [["rake", Vector3.RIGHT], ["list", Vector3.BACK]]):
 			var d := _ring_dist(m, b, r[1], 0.68 * s)
 			if d < best:
 				best = d
