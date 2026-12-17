@@ -18,6 +18,8 @@ func _ready() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if Gizmo3D.dragging_any and (event is InputEventScreenDrag or event is InputEventMouseMotion):
+		return  # ギズモを動かしている間は回らない
 	if event is InputEventScreenTouch:
 		if event.pressed:
 			_touches[event.index] = event.position

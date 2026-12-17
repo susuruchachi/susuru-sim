@@ -254,6 +254,16 @@ func _set_light_inputs(r: Dictionary) -> void:
 	_light_loading = false
 
 
+## 設定画面のギズモで舵・スクリューの回す軸を直した: 保存済みなら保存し、シミュレーターの船にも使う
+func axes_edited() -> void:
+	if spec == null or model == null:
+		return
+	if int(_record.get("rev", 0)) > 0 and _record.get("axes", {}) != ShipAppendages.overrides_to_dict(model):
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+	ship_requested.emit(spec, model)
+
+
 func _lights_edited() -> void:
 	if _light_loading:
 		return
@@ -419,7 +429,8 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
-		"ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings()}
+		"ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings(),
+		"axes": ShipAppendages.overrides_to_dict(model)}
 	var fname := nm.validate_filename() + ".zip"
 	DirAccess.make_dir_recursive_absolute("user://export")
 	var out := "user://export/" + fname
@@ -532,6 +543,7 @@ func _store_record() -> void:
 		_record["model"] = await sync.threaded(func(): return VehicleLibrary.store_model(fn, sp, sb))
 	_record["ship"] = _ship_settings()
 	_record["lights"] = light_settings()
+	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["parts"] = [
 		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
 		{"type": "rudder", "auto": true, "area_m2": spec.rudder_area},
@@ -962,12 +974,14 @@ func _model_loaded(m: Node3D) -> void:
 		_record["name"] = String(v.get("name", ""))
 		_record["ship"] = v.get("ship", {})
 		_record["lights"] = v.get("lights", {})
+		_record["axes"] = v.get("axes", {})
 		_name.text = _record["name"]
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
 		_want = want_from_record(_cfg_pending)
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
 		_set_light_inputs(_cfg_pending)
+		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		var m0: Dictionary = _record.get("model", {})
 		if _src_bytes.is_empty() and m0.get("sha256", "") != "" and FileAccess.file_exists(_src_path) \
 				and VehicleLibrary.model_path(m0) == "":

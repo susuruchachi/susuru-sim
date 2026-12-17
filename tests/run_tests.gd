@@ -334,6 +334,7 @@ func _run() -> void:
 	test_vehicle_library()
 	test_model_bulb_and_appendages()
 	test_rudder_prop_parts()
+	test_gizmo()
 	test_collada()
 	test_auto_normal_map()
 	await test_restricted_water()
@@ -726,6 +727,18 @@ func test_rudder_prop_parts() -> void:
 	check("舵: 右舵で後縁が右舷へ振れる", after.end.x > before.end.x + 0.8 and absf(after.position.y - before.position.y) < 0.01,
 		"x %.2f -> %.2f" % [before.end.x, after.end.x])
 	check("スクリュー: 自分の中心のまわりに回る", pc0.distance_to(pc1) < 0.05 and absf(prop.transform.basis.x.y) > 0.1, str(pc1 - pc0))
+	# ギズモで直した舵の軸 (10° 傾け、0.5 m 後ろへ): 船の座標で使われ、保存して読み直しても同じ
+	var tilt_ax := Basis(Vector3(1, 0, 0), deg_to_rad(-10.0)) * Vector3.UP
+	var piv := (ap.parts.filter(func(q): return q.kind == "rudder")[0].pivot as Vector3) + Vector3(0, 0, 0.5)
+	ShipAppendages.set_override(rud, ship, piv, tilt_ax)
+	var d := ShipAppendages.overrides_to_dict(n)
+	ShipAppendages.clear_override(rud)
+	ShipAppendages.overrides_from_dict(n, JSON.parse_string(JSON.stringify(d)))
+	var ap2 := ShipAppendages.new()
+	ap2.setup(ship, vis, sp.length, sp.draft)
+	var rp: Dictionary = ap2.parts.filter(func(q): return q.kind == "rudder")[0]
+	check("舵: ギズモで直した軸を保存・読み直して使う", d.size() == 1 and (rp.pivot as Vector3).distance_to(piv) < 1e-3
+		and (rp.axis as Vector3).dot(tilt_ax) > 0.9999, "%s %s" % [rp.pivot, rp.axis])
 	ship.free()
 	# 3 枚羽根 (外形の箱の中心は軸からずれる) で、軸を 8° 傾けたスクリュー
 	var blades := PackedVector3Array()
@@ -741,6 +754,48 @@ func test_rudder_prop_parts() -> void:
 	var want_axis := tilt.basis * Vector3(0, 0, 1)
 	check("スクリュー: 3 枚羽根・斜めの軸でも本当の軸で回す", ((hx[0] as Vector3) - tilt.origin).cross(want_axis).length() < 0.02
 		and absf((hx[1] as Vector3).dot(want_axis)) > 0.999, "%s %s" % [hx[0], hx[1]])
+
+
+## ギズモ: 矢印を掴んで動かすとその向きだけに動き、輪を掴んで回すとその軸のまわりに回る
+func test_gizmo() -> void:
+	var vp := SubViewport.new()
+	vp.size = Vector2i(800, 600)
+	root.add_child(vp)
+	var cam := Camera3D.new()
+	vp.add_child(cam)
+	cam.look_at_from_position(Vector3(6, 4, 8), Vector3.ZERO)
+	cam.current = true
+	var g := Gizmo3D.new()
+	vp.add_child(g)
+	g._process(0.0)
+	var s := g._scale
+	var ix := -1
+	var ir := -1
+	for i in g._parts.size():
+		if g._parts[i][1] == 0 and g._parts[i][0] == "move":
+			ix = i
+		if g._parts[i][1] == 1 and g._parts[i][0] == "rot":
+			ir = i
+	var p0 := cam.unproject_position(Vector3(0.6 * s, 0, 0))
+	var picked := g.pick(cam, p0)
+	g._start(picked, cam, p0)
+	g._move(cam, cam.unproject_position(Vector3(0.6 * s + 2.0, 0, 0)))
+	var moved := g.global_position
+	g._drag = {}
+	check("ギズモ: X の矢印で X にだけ 2 m 動く", picked == ix and moved.distance_to(Vector3(2, 0, 0)) < 0.05, "%d/%d %s" % [picked, ix, moved])
+	g.global_transform = Transform3D.IDENTITY
+	g._process(0.0)
+	var r := g._RING_R * g._scale
+	var q0 := cam.unproject_position(Vector3(r * cos(0.8), 0, r * sin(0.8)))
+	var pr := g.pick(cam, q0)
+	g._start(pr, cam, q0)
+	g._move(cam, cam.unproject_position(Vector3(r * cos(0.3), 0, r * sin(0.3))))
+	g._drag = {}
+	Gizmo3D.dragging_any = false
+	var ang := g.global_transform.basis.x.signed_angle_to(Vector3.RIGHT, Vector3.UP)
+	check("ギズモ: Y の輪で Y のまわりに 0.5 rad 回る", pr == ir and absf(absf(ang) - 0.5) < 0.02 and g.global_position.length() < 1e-4,
+		"%d/%d %.3f" % [pr, ir, ang])
+	vp.free()
 
 
 ## SketchUp 風の .dae: inch・Z 上、反転したグループ (並びを書き出し側で逆にしてある) と
