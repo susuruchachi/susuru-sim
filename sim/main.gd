@@ -16,6 +16,8 @@ var waterway: Waterway
 var env_panel: EnvPanel
 ## 読み込んだモデルの明かり (無ければ null)
 var vehicle_lights: VehicleLights
+## 煙突の煙 (無ければ null)
+var funnel_smoke: FunnelSmoke
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -137,6 +139,9 @@ func _make_model_panel() -> void:
 	model_panel.lights_changed.connect(func(w, e):
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.set_strength(w, e))
+	model_panel.funnels_changed.connect(func():
+		if is_instance_valid(funnel_smoke):
+			funnel_smoke.setup(model_panel.funnel_tab.funnels, model_panel.funnel_tab.mt, quality))
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
 	model_panel.autoload_last.call_deferred()
 
@@ -163,6 +168,7 @@ func _make_env_panel() -> void:
 func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	var old := ship
 	vehicle_lights = null
+	funnel_smoke = null
 	var s := Ship.new()
 	s.name = "Ship"
 	s.ocean = ocean
@@ -179,6 +185,12 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 			var ls: Dictionary = model_panel.light_settings()
 			vehicle_lights.set_strength(ls["area_w"], ls["emit_scale"])
 			vehicle_lights.set_sun_elevation(sky.sun_elevation_deg())
+		funnel_smoke = FunnelSmoke.new()
+		vis.add_child(funnel_smoke)
+		funnel_smoke.setup(model_panel.funnel_tab.funnels, spec.model_transform, quality)
+		funnel_smoke.get_wind = func() -> Vector3: return ocean.wind_velocity()
+		funnel_smoke.get_velocity = func() -> Vector3: return s.linear_velocity
+		funnel_smoke.get_power = func() -> float: return s.throttle
 		s.set_visual(vis)
 	var yaw := old.global_rotation.y
 	s.position = Vector3(old.global_position.x, 0.2, old.global_position.z)
@@ -278,6 +290,8 @@ func _process(delta: float) -> void:
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):
 		vehicle_lights.set_quality(quality)
+	if is_instance_valid(funnel_smoke):
+		funnel_smoke.setup(funnel_smoke.funnels, funnel_smoke.model_xf, quality)
 	hud.set_quality_name(GraphicsQuality.NAMES[quality])
 	hud.toast("動きが重いので画質を「%s」にしました（%d コマ/秒）。G キー・左上のボタンで変えられます" % [GraphicsQuality.NAMES[quality], int(fps)])
 
@@ -289,6 +303,8 @@ func _next_quality() -> void:
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):
 		vehicle_lights.set_quality(quality)
+	if is_instance_valid(funnel_smoke):
+		funnel_smoke.setup(funnel_smoke.funnels, funnel_smoke.model_xf, quality)
 	hud.set_quality_name(GraphicsQuality.NAMES[quality])
 
 
