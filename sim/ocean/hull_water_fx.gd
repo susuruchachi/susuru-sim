@@ -28,6 +28,7 @@ var _emit_acc := PackedFloat32Array() # 飛沫を出す数のはした
 # 甲板の縁 (船体の座標、区間ごと) と、甲板に乗った水の深さ
 var _deck_local := PackedVector3Array()
 var _deck_ok := PackedByteArray()
+var _deck_fy := PackedFloat32Array()   ## 水の膜を張る高さ (甲板の面)
 var _deck_d := PackedFloat32Array()
 var _deck_prev_s := PackedFloat32Array()
 var _deck_mesh: MeshInstance3D
@@ -131,6 +132,26 @@ func _build_deck() -> void:
 	for b in _bins:
 		if _deck_ok[b] and _deck_local[b].y < wl + maxf(0.3, 0.25 * (hi - wl)):
 			_deck_ok[b] = 0
+	# 読み込んだモデル: 水の膜は縁の高さではなく、縁の内側にある本当の甲板の高さに張る。
+	# 甲板の無いボート (内側が縁よりずっと低い) では膜を張らない (宙に浮いた板に見えるので)
+	_deck_fy.resize(_bins)
+	for b in _bins:
+		_deck_fy[b] = _deck_local[b].y
+	var sp: HullSpec = ship.spec
+	if sp != null and not sp.deck_top.is_empty():
+		var width := minf(4.0, 0.3 * ship.hull_beam)
+		for b in _bins:
+			if not _deck_ok[b]:
+				continue
+			var e := _deck_local[b]
+			var y := -1.0e9
+			for f in [0.5, 1.0]:
+				var q := _inward(e, width * f)
+				y = maxf(y, sp.deck_height_at(q.x, q.z))
+			if y < e.y - maxf(0.5, 0.35 * (e.y - wl)):
+				_deck_ok[b] = 0
+			else:
+				_deck_fy[b] = minf(e.y, y)
 	_deck_d.fill(0.0)
 	_deck_prev_s.fill(0.0)
 	_settle = 2.0
@@ -477,6 +498,8 @@ func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: flo
 			continue
 		var a := _deck_local[k]
 		var b := _deck_local[k2]
+		a.y = _deck_fy[k]
+		b.y = _deck_fy[k2]
 		# 区間をまたいで縁が大きく跳ぶ所 (段差) はつながない
 		if absf(a.y - b.y) > 0.6:
 			continue
