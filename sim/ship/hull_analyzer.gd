@@ -560,6 +560,27 @@ func analyze(threaded := true) -> HullSpec:
 	var hull := _triangulate(sections)
 	spec.tris = hull
 	spec.model_transform = Transform3D(basis, -center + shift)
+	# 甲板の面の高さの地図 (断面 × 列): 甲板の高さ + 少しまでで、いちばん上にある面。
+	# 甲板の無いボート (舷側だけ) では内側が船底の高さになるので、波をかぶった水の膜を宙に浮かせない
+	var cap := mini(NL - 1, deck_lv + int(ceil(0.15 * D / dy)))
+	var top := PackedFloat32Array()
+	top.resize(NF * NX)
+	for i in NF:
+		for col in NX:
+			var yv := -1.0e9
+			for lv in range(cap, -1, -1):
+				if label[(i * NL + lv) * NX + col] >= 0:
+					yv = y0 - center.y + lv * dy + shift.y
+					break
+			top[i * NX + col] = yv
+	var dz := PackedFloat32Array()
+	dz.resize(NF)
+	for i in NF:
+		dz[i] = zrel[i] + shift.z
+	spec.deck_top = top
+	spec.deck_top_z = dz
+	spec.deck_top_x0 = x0 + shift.x
+	spec.deck_top_dx = dxc
 
 	# ---- 静水力 ----
 	var disp := HullHydrodynamics.displacement(hull, 0.0)

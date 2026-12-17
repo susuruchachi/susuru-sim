@@ -53,3 +53,25 @@ var design_speed := 0.0          ## 機関の大きさを決めた速さ [m/s]
 var speed_from_user := false     ## design_speed が画面で入れた最高速力か
 var max_volume := 0.0            ## 甲板まで沈めたときの容積 [m³] (予備浮力の確認用)
 var notes: PackedStringArray = []
+## 甲板の面の高さの地図 (読み込んだモデルだけ)。deck_top[i * 列数 + 列] は断面 deck_top_z[i]、
+## 横 deck_top_x0 + (列 + ½)·deck_top_dx での高さ [m]。面が無ければ -1e9。空なら情報なし
+var deck_top := PackedFloat32Array()
+var deck_top_z := PackedFloat32Array()
+var deck_top_x0 := 0.0
+var deck_top_dx := 1.0
+
+
+## 船の座標 (x, z) での甲板の面の高さ (近くの列のうち高い方)。情報が無ければ NAN
+func deck_height_at(x: float, z: float) -> float:
+	var nf := deck_top_z.size()
+	if nf == 0:
+		return NAN
+	var nx := deck_top.size() / nf
+	var i := clampi(deck_top_z.bsearch(z), 0, nf - 1)
+	if i > 0 and absf(deck_top_z[i - 1] - z) < absf(deck_top_z[i] - z):
+		i -= 1
+	var c := clampi(int((x - deck_top_x0) / deck_top_dx), 0, nx - 1)
+	var y := -1.0e9
+	for dc in range(-1, 2):
+		y = maxf(y, deck_top[i * nx + clampi(c + dc, 0, nx - 1)])
+	return y
