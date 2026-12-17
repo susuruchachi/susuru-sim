@@ -769,6 +769,14 @@ func test_gizmo() -> void:
 	vp.add_child(g)
 	g._process(0.0)
 	var s := g._scale
+	g._build()
+	var n_move := g._parts.size()
+	Gizmo3D.edit_mode = "rotate"
+	g._process(0.0)
+	var only_rings := g._parts.all(func(q): return q[0] == "rot") and g._parts.size() == 3 and n_move == 3
+	Gizmo3D.edit_mode = "move"
+	g._process(0.0)
+	check("ギズモ: 移動と回転は切り替えて片方だけ出す", only_rings and g._parts.all(func(q): return q[0] == "move"))
 	var ix := -1
 	var ir := -1
 	for i in g._parts.size():
@@ -784,7 +792,11 @@ func test_gizmo() -> void:
 	g._drag = {}
 	check("ギズモ: X の矢印で X にだけ 2 m 動く", picked == ix and moved.distance_to(Vector3(2, 0, 0)) < 0.05, "%d/%d %s" % [picked, ix, moved])
 	g.global_transform = Transform3D.IDENTITY
+	Gizmo3D.edit_mode = "rotate"  # 移動と回転は切り替え式
 	g._process(0.0)
+	for i in g._parts.size():
+		if g._parts[i][1] == 1 and g._parts[i][0] == "rot":
+			ir = i
 	var r := g._RING_R * g._scale
 	var q0 := cam.unproject_position(Vector3(r * cos(0.8), 0, r * sin(0.8)))
 	var pr := g.pick(cam, q0)
@@ -792,6 +804,7 @@ func test_gizmo() -> void:
 	g._move(cam, cam.unproject_position(Vector3(r * cos(0.3), 0, r * sin(0.3))))
 	g._drag = {}
 	Gizmo3D.dragging_any = false
+	Gizmo3D.edit_mode = "move"
 	var ang := g.global_transform.basis.x.signed_angle_to(Vector3.RIGHT, Vector3.UP)
 	check("ギズモ: Y の輪で Y のまわりに 0.5 rad 回る", pr == ir and absf(absf(ang) - 0.5) < 0.02 and g.global_position.length() < 1e-4,
 		"%d/%d %.3f" % [pr, ir, ang])

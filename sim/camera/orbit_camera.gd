@@ -12,6 +12,9 @@ var pitch := -0.35
 var _touches := {}   # 指の番号 -> 位置
 ## true: 平行投影 (遠近なし。横・前・上の図面のような見え方)。ドラッグで回すと遠近ありに戻る (Blender と同じ)
 var ortho := false
+## 2 本指のドラッグ (PC は中ボタンのドラッグ) で見る所をずらす (設定画面用)。ずらした量
+@export var allow_pan := false
+var pan := Vector3.ZERO
 
 
 func _ready() -> void:
@@ -41,9 +44,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			var after := o.distance_to(event.position)
 			if before > 1.0 and after > 1.0:
 				distance = clampf(distance * before / after, 4.0, 2000.0)
+			# 2 本の指の真ん中が動いた分だけずらす (ピンチだけなら 2 本の動きが打ち消し合う)
+			if allow_pan:
+				_pan_by(event.relative * 0.5)
 		else:
 			_rotate_by(event.relative)
 		_touches[event.index] = event.position
+	elif allow_pan and event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION \
+			and (event.button_mask & MOUSE_BUTTON_MASK_MIDDLE or (event.shift_pressed and event.button_mask & MOUSE_BUTTON_MASK_LEFT)):
+		_pan_by(event.relative)
 	elif event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION \
 			and (event.button_mask & (MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_LEFT)):
 		_rotate_by(event.relative)
@@ -52,6 +61,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			distance = maxf(distance * 0.9, 4.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			distance = minf(distance * 1.1, 2000.0)
+
+
+## 画面の上で rel 画素動かした分、見る所を (画面の向きに) ずらす。指の下の物が指に付いてくる量
+func _pan_by(rel: Vector2) -> void:
+	var vp_h := float(get_viewport().get_visible_rect().size.y)
+	if vp_h <= 0.0:
+		return
+	var view_h := 2.0 * distance * tan(deg_to_rad(fov) * 0.5)
+	var k := view_h / vp_h
+	pan += (-global_basis.x * rel.x + global_basis.y * rel.y) * k
 
 
 func _rotate_by(rel: Vector2) -> void:
@@ -65,7 +84,7 @@ func _rotate_by(rel: Vector2) -> void:
 func _process(_delta: float) -> void:
 	if target == null:
 		return
-	var c := target.global_position
+	var c := target.global_position + pan
 	var offset := Vector3(sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch)) * distance
 	global_position = c + offset
 	if ortho:

@@ -91,6 +91,16 @@ func _ready() -> void:
 	_axis_reset = _btn("自動に戻す")
 	_axis_reset.pressed.connect(_reset_axis)
 	bar.add_child(_axis_reset)
+	# 移動と回転の取っ手は切り替え式 (同時に出すと押しにくい)。煙突のギズモも同じ
+	var grp := ButtonGroup.new()
+	for mv in [["移動", "move"], ["回転", "rotate"]]:
+		var mb := _btn(mv[0])
+		mb.toggle_mode = true
+		mb.button_group = grp
+		mb.button_pressed = Gizmo3D.edit_mode == mv[1]
+		var mode: String = mv[1]
+		mb.pressed.connect(func(): Gizmo3D.edit_mode = mode)
+		bar.add_child(mb)
 	_axis_play = CheckBox.new()
 	_axis_play.text = "動かす"
 	_axis_play.focus_mode = Control.FOCUS_NONE
@@ -148,6 +158,7 @@ func _build_world() -> void:
 	_pivot = Node3D.new()
 	_world.add_child(_pivot)
 	_cam = OrbitCamera.new()
+	_cam.allow_pan = true
 	_cam.target = _pivot
 	_cam.process_mode = Node.PROCESS_MODE_ALWAYS
 	_world.add_child(_cam)
