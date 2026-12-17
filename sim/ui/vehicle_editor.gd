@@ -73,7 +73,8 @@ func _ready() -> void:
 	for v in [["斜め", Vector2(0.6, -0.35)], ["横", Vector2(PI * 0.5, 0.0)], ["前", Vector2(PI, 0.0)], ["上", Vector2(PI * 0.5, -1.45)]]:
 		var b := _btn(v[0])
 		var yp: Vector2 = v[1]
-		b.pressed.connect(func(): _cam.yaw = yp.x; _cam.pitch = yp.y)
+		var orth: bool = v[0] != "斜め"  # 横・前・上は遠近なし (平行投影)
+		b.pressed.connect(func(): _cam.yaw = yp.x; _cam.pitch = yp.y; _cam.ortho = orth)
 		bar.add_child(b)
 	var hull := CheckBox.new()
 	hull.text = "物理の船体"
