@@ -120,4 +120,8 @@ func _process(_delta: float) -> void:
 		global_position = c + offset.normalized() * (distance + 1000.0)  # 近づいても船が手前で切れない
 	else:
 		projection = PROJECTION_PERSPECTIVE
-	look_at(c, Vector3.UP)
+	if absf(pitch) > 1.5:
+		# 真上・真下から: UP では向きが決まらないので、画面の上 = 横から見たときの奥の向き (船首が右のまま)
+		look_at(c, Vector3(-sin(yaw), 0.0, -cos(yaw)))
+	else:
+		look_at(c, Vector3.UP)
