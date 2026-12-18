@@ -1,0 +1,382 @@
+class_name Terrain
+extends Node3D
+## 実在の地形。地図タイルを見ている所のまわりだけ読み込み、近くは細かく遠くは粗く描く (四分木の LOD)。
+## - 高さ: 日本は地理院の標高タイル (10 m 格子, 海岸線が正確)、ほかは Mapzen Terrarium (AWS Open Data, 世界中・海底つき)
+## - 色: 地理院タイル「シームレス空中写真」(日本)、無い所は Sentinel-2 cloudless (EOX)
+## 取ったタイルは user://tiles/ に保存する。ネットが無ければ地形は出ない (海だけになる)。
+
+const HEIGHT_URL := "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/%d/%d/%d.png"
+## 地理院の標高タイル (日本の陸、10 m 格子)。海は「値なし」
+const GSI_DEM_URL := "https://cyberjapandata.gsi.go.jp/xyz/dem_png/%d/%d/%d.png"
+const GSI_PHOTO_URL := "https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/%d/%d/%d.jpg"
+const EOX_URL := "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/%d/%d/%d.jpg"
+const ATTRIBUTION := "地形: 地理院タイル (標高) / Mapzen Terrarium (SRTM, GEBCO ほか)  写真: 地理院タイル / Sentinel-2 cloudless by EOX (Copernicus 2020)"
+
+const ROOT_Z := 8
+const HEIGHT_MAX_Z := 14
+const IMG_MAX_Z := 17
+## 画質 (低・中・高) ごと: 一番細かいタイルの段 / 細かくする距離 (タイルの大きさの何倍まで) / 1 枚の網の目の数
+const MAX_Z: Array[int] = [15, 16, 16]
+const LOD_K: Array[float] = [1.0, 1.4, 2.0]
+const GRID_N: Array[int] = [16, 24, 32]
+## 覚えておくタイルの数 (超えたら長く使っていないものから捨てる)
+const MAX_RES := 360
+
+## 地形を見る範囲 [m] (カメラの far と同じにする)
+var view_range := 60000.0
+var quality := 1
+var camera: Camera3D
+
+var fetcher: TileFetcher
+var _shader: Shader
+var _mesh: ArrayMesh
+## "h/z/x/y" / "i/z/x/y" → {state: 0 待ち 1 取得中 2 済 3 無し, tex, img, used}
+var _res := {}
+## "z/x/y" → MeshInstance3D
+var _tiles := {}
+var _tick := 0
+var _timer := 0.0
+var _fight_k := 0.0
+var _label: Label
+
+
+func _ready() -> void:
+	_shader = load("res://sim/terrain/terrain.gdshader")
+	fetcher = TileFetcher.new()
+	fetcher.name = "Fetcher"
+	fetcher.offline = DisplayServer.get_name() == "headless" or "--no-terrain" in OS.get_cmdline_user_args()
+	add_child(fetcher)
+	# OpenGL は深さの精度が粗い (24 bit、手前ほど細かい)。Vulkan/Metal (Mobile) は反転 Z の浮動小数で十分細かい
+	_fight_k = 4.0 / 16777216.0 if GraphicsQuality.is_compat() else 0.0
+	set_quality(quality)
+	var layer := CanvasLayer.new()
+	layer.layer = 5
+	add_child(layer)
+	_label = Label.new()
+	_label.text = ATTRIBUTION
+	_label.add_theme_font_size_override("font_size", 10)
+	_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.55))
+	_label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	_label.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_label.offset_right = -4
+	_label.offset_bottom = -2
+	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_label)
+
+
+func set_quality(q: int) -> void:
+	quality = clampi(q, 0, 2)
+	_mesh = _make_grid(GRID_N[quality])
+	for t in _tiles.values():
+		t.mesh = _mesh
+
+
+func _process(delta: float) -> void:
+	_timer -= delta
+	if _timer > 0.0 or camera == null:
+		return
+	_timer = 0.15
+	_tick += 1
+	_update(camera.global_position)
+
+
+# ---------------------------------------------------------------- 選ぶ
+
+func _update(cam: Vector3) -> void:
+	var desired := {}   # "z/x/y" → 細かくするか (true = 子に分ける)
+	var need: Array = []   # [z, 距離, 鍵]
+	var a := Geo.tile_at(ROOT_Z, cam - Vector3(view_range, 0, view_range))
+	var b := Geo.tile_at(ROOT_Z, cam + Vector3(view_range, 0, view_range))
+	var n := 1 << ROOT_Z
+	var roots: Array = []
+	for y in range(maxi(int(a.y), 0), mini(int(b.y), n - 1) + 1):
+		for x in range(int(a.x), int(b.x) + 1):
+			var xx := posmod(x, n)
+			roots.append(Vector3i(xx, y, ROOT_Z))
+			_desire(ROOT_Z, xx, y, cam, desired, need)
+	# 取るもの: 粗い段から、近い順に
+	need.sort_custom(func(p, q): return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]))
+	for e in need:
+		if fetcher.busy() >= 10:
+			break
+		_request(e[2])
+	# 描くもの
+	var show := {}
+	for r in roots:
+		var got = _collect(r.z, r.x, r.y, desired)
+		if got != null:
+			for k in got:
+				show[k] = true
+	for k in show:
+		if not _tiles.has(k):
+			_tiles[k] = _make_tile(k)
+		_tiles[k].visible = true
+	for k in _tiles.keys():
+		if not show.has(k):
+			_tiles[k].queue_free()
+			_tiles.erase(k)
+	_evict()
+
+
+## タイルの範囲とカメラの距離 [m]
+func _dist(z: int, x: int, y: int, cam: Vector3) -> float:
+	var o := Geo.tile_origin(z, x, y)
+	var s := Geo.tile_size(z)
+	var dx := maxf(maxf(o.x - cam.x, cam.x - (o.x + s)), 0.0)
+	var dz := maxf(maxf(o.z - cam.z, cam.z - (o.z + s)), 0.0)
+	return Vector3(dx, maxf(cam.y, 0.0), dz).length()
+
+
+func _desire(z: int, x: int, y: int, cam: Vector3, desired: Dictionary, need: Array) -> void:
+	var d := _dist(z, x, y, cam)
+	if d > view_range:
+		return
+	var key := "%d/%d/%d" % [z, x, y]
+	var split := z < MAX_Z[quality] and d < LOD_K[quality] * Geo.tile_size(z)
+	desired[key] = split
+	for rk in [_hkey(z, x, y), _ikey(z, x, y)]:
+		if not _res.has(rk) or _res[rk].state == 0:
+			need.append([z, d, rk])
+		if _res.has(rk):
+			_res[rk].used = _tick
+	if split:
+		for i in 4:
+			_desire(z + 1, x * 2 + (i & 1), y * 2 + (i >> 1), cam, desired, need)
+
+
+## 描くタイルの一覧 (このタイルの場所を全部埋められなければ null)
+func _collect(z: int, x: int, y: int, desired: Dictionary):
+	var key := "%d/%d/%d" % [z, x, y]
+	if not desired.has(key):
+		return []   # 範囲の外: 描かなくてよい
+	var ready := _ready_tile(z, x, y)
+	if desired[key]:
+		var all: Array = []
+		var ok := true
+		for i in 4:
+			var c = _collect(z + 1, x * 2 + (i & 1), y * 2 + (i >> 1), desired)
+			if c == null:
+				ok = false
+				break
+			all.append_array(c)
+		if ok:
+			return all
+	return [key] if ready else null
+
+
+func _ready_tile(z: int, x: int, y: int) -> bool:
+	var h: Dictionary = _res.get(_hkey(z, x, y), {})
+	var i: Dictionary = _res.get(_ikey(z, x, y), {})
+	return h.get("state", 0) == 2 and i.get("state", 0) >= 2
+
+
+func _hkey(z: int, x: int, y: int) -> String:
+	var d := maxi(z - HEIGHT_MAX_Z, 0)
+	return "h/%d/%d/%d" % [z - d, x >> d, y >> d]
+
+
+func _ikey(z: int, x: int, y: int) -> String:
+	var d := maxi(z - IMG_MAX_Z, 0)
+	return "i/%d/%d/%d" % [z - d, x >> d, y >> d]
+
+
+# ---------------------------------------------------------------- 取る
+
+func _request(rk: String) -> void:
+	if _res.has(rk) and _res[rk].state != 0:
+		return
+	_res[rk] = {state = 1, tex = null, img = null, used = _tick, gsi = false}
+	var p := rk.split("/")
+	var z := int(p[1])
+	var x := int(p[2])
+	var y := int(p[3])
+	if p[0] == "h":
+		# 親のタイルが地理院のものなら、子が無いのは「全部海」だから (Terrarium の粗い海岸線を混ぜない)
+		var parent: Dictionary = _res.get("h/%d/%d/%d" % [z - 1, x >> 1, y >> 1], {})
+		if parent.get("gsi", false):
+			fetcher.fetch([GSI_DEM_URL % [z, x, y]], ["hg/%d/%d/%d.png" % [z, x, y]], _on_height.bind(rk, true))
+		else:
+			fetcher.fetch([GSI_DEM_URL % [z, x, y], HEIGHT_URL % [z, x, y]],
+				["hg/%d/%d/%d.png" % [z, x, y], "h/%d/%d/%d.png" % [z, x, y]], _on_height.bind(rk, false))
+	else:
+		var urls: Array = []
+		if z >= 2:
+			urls.append(GSI_PHOTO_URL % [z, x, y])
+		if z <= 17:
+			urls.append(EOX_URL % [z, y, x])
+		var caches := []
+		for u in urls:
+			caches.append("i%d/%d/%d/%d.jpg" % [caches.size(), z, x, y])
+		fetcher.fetch(urls, caches, _on_img.bind(rk))
+
+
+func _on_height(body: PackedByteArray, src: int, rk: String, gsi_only: bool) -> void:
+	if not _res.has(rk):
+		return
+	var img := Image.new()
+	if body.is_empty() and gsi_only and src == -1:
+		# 地理院の「値なし」(海) だけの画像
+		img = Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+		img.fill(Color8(128, 0, 0))
+		src = 0
+	elif body.is_empty() or img.load_png_from_buffer(body) != OK:
+		_res[rk].state = 3
+		return
+	img.convert(Image.FORMAT_RGB8)
+	_res[rk].gsi = src == 0
+	_res[rk].img = img
+	_res[rk].tex = ImageTexture.create_from_image(img)
+	_res[rk].state = 2
+
+
+func _on_img(body: PackedByteArray, _src: int, rk: String) -> void:
+	if not _res.has(rk):
+		return
+	var img := Image.new()
+	var ok := body.size() > 0 and (img.load_jpg_from_buffer(body) == OK or img.load_png_from_buffer(body) == OK)
+	if not ok:
+		_res[rk].state = 3
+		return
+	img.convert(Image.FORMAT_RGB8)
+	img.generate_mipmaps()
+	_res[rk].tex = ImageTexture.create_from_image(img)
+	_res[rk].state = 2
+
+
+func _evict() -> void:
+	if _res.size() <= MAX_RES:
+		return
+	var keys := _res.keys()
+	keys.sort_custom(func(p, q): return _res[p].used < _res[q].used)
+	for k in keys:
+		if _res.size() <= MAX_RES:
+			break
+		if _res[k].used >= _tick or _res[k].state == 1:
+			continue
+		_res.erase(k)
+
+
+# ---------------------------------------------------------------- 描く
+
+func _make_tile(key: String) -> MeshInstance3D:
+	var p := key.split("/")
+	var z := int(p[0])
+	var x := int(p[1])
+	var y := int(p[2])
+	var s := Geo.tile_size(z)
+	var mi := MeshInstance3D.new()
+	mi.mesh = _mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.custom_aabb = AABB(Vector3(0, -12000, 0), Vector3(1, 21000, 1))
+	mi.transform = Transform3D(Basis.from_scale(Vector3(s, 1, s)), Geo.tile_origin(z, x, y))
+	var m := ShaderMaterial.new()
+	m.shader = _shader
+	var hd := maxi(z - HEIGHT_MAX_Z, 0)
+	var hr: Dictionary = _res[_hkey(z, x, y)]
+	var span := 256.0 / float(1 << hd)
+	var mask := (1 << hd) - 1
+	m.set_shader_parameter("height_tex", hr.tex)
+	m.set_shader_parameter("gsi", hr.gsi)
+	m.set_shader_parameter("h_rect", Vector3((x & mask) * span, (y & mask) * span, span))
+	m.set_shader_parameter("texel_m", Geo.tile_size(z - hd) / 256.0)
+	m.set_shader_parameter("skirt", s * 0.02 + 2.0)
+	m.set_shader_parameter("fight_k", _fight_k)
+	var ir: Dictionary = _res[_ikey(z, x, y)]
+	if ir.state == 2:
+		var idd := maxi(z - IMG_MAX_Z, 0)
+		var f := 1.0 / float(1 << idd)
+		var im := (1 << idd) - 1
+		m.set_shader_parameter("img_tex", ir.tex)
+		m.set_shader_parameter("i_rect", Vector3((x & im) * f, (y & im) * f, f))
+		m.set_shader_parameter("has_img", true)
+	mi.material_override = m
+	add_child(mi)
+	return mi
+
+
+## 0..1 の正方形の網 (n x n) と、縁から下へ垂らす「すそ」(頂点色 r = 1)
+static func _make_grid(n: int) -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	for j in n + 1:
+		for i in n + 1:
+			var u := float(i) / n
+			var v := float(j) / n
+			verts.append(Vector3(u, 0, v))
+			uvs.append(Vector2(u, v))
+			cols.append(Color(0, 0, 0))
+	for j in n:
+		for i in n:
+			var a := j * (n + 1) + i
+			idx.append_array([a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1])
+	# すそ: 縁を一周する頂点を複製して下げる
+	var ring: Array[int] = []
+	for i in n:
+		ring.append(i)
+	for j in n:
+		ring.append(j * (n + 1) + n)
+	for i in range(n, 0, -1):
+		ring.append(n * (n + 1) + i)
+	for j in range(n, 0, -1):
+		ring.append(j * (n + 1))
+	var base := verts.size()
+	for r in ring:
+		verts.append(verts[r])
+		uvs.append(uvs[r])
+		cols.append(Color(1, 0, 0))
+	var m := ring.size()
+	for k in m:
+		var t0 := ring[k]
+		var t1 := ring[(k + 1) % m]
+		var b0 := base + k
+		var b1 := base + (k + 1) % m
+		# 外から見えるように両面分
+		idx.append_array([t0, t1, b0, t1, b1, b0, t0, b0, t1, t1, b0, b1])
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_TEX_UV] = uvs
+	arr[Mesh.ARRAY_COLOR] = cols
+	arr[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return mesh
+
+
+# ---------------------------------------------------------------- 高さを調べる
+
+## 世界の点 (x, z) の地面の高さ [m] (海底は負)。読み込んだ一番細かいタイルから。分からなければ NAN
+func height_at(p: Vector3) -> float:
+	for z in range(HEIGHT_MAX_Z, ROOT_Z - 1, -1):
+		var t := Geo.tile_at(z, p)
+		var r: Dictionary = _res.get("h/%d/%d/%d" % [z, int(t.x), int(t.y)], {})
+		if r.get("state", 0) != 2:
+			continue
+		var img: Image = r.img
+		var px := (t - t.floor()) * 256.0 - Vector2(0.5, 0.5)
+		var i0 := Vector2i(px.floor())
+		var f := px - px.floor()
+		var g: bool = r.gsi
+		var h00 := _hpix(img, i0, g)
+		var h10 := _hpix(img, i0 + Vector2i(1, 0), g)
+		var h01 := _hpix(img, i0 + Vector2i(0, 1), g)
+		var h11 := _hpix(img, i0 + Vector2i(1, 1), g)
+		return lerpf(lerpf(h00, h10, f.x), lerpf(h01, h11, f.x), f.y)
+	return NAN
+
+
+## 高さ画像の 1 画素 [m]。gsi: 地理院の形式 (x = R*65536 + G*256 + B, 0.01 m 単位, 2^23 = 値なし (海) → 0 m)
+static func _hpix(img: Image, p: Vector2i, gsi: bool) -> float:
+	var c := img.get_pixelv(p.clamp(Vector2i.ZERO, Vector2i(255, 255)))
+	var r := roundf(c.r * 255.0)
+	var g := roundf(c.g * 255.0)
+	var b := roundf(c.b * 255.0)
+	if gsi:
+		var x := r * 65536.0 + g * 256.0 + b
+		if x == 8388608.0:
+			return 0.0
+		return (x if x < 8388608.0 else x - 16777216.0) * 0.01
+	return r * 256.0 + g + b / 256.0 - 32768.0

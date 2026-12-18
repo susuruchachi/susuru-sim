@@ -1,0 +1,132 @@
+class_name TileFetcher
+extends Node
+## 地図タイルを取ってくる。一度取ったものは user://tiles/ に保存して次からはそれを使う。
+## Windows でセキュリティソフトが HTTPS を検査していて Godot の通信が通らないときは curl.exe で取る。
+
+const MAX_PARALLEL := 6
+const CACHE_DIR := "user://tiles"
+
+## {urls: Array, caches: Array, i: 試している番号, done: Callable}
+var _queue: Array[Dictionary] = []
+var _free: Array[HTTPRequest] = []
+var _running := 0
+## curl.exe で取る (Godot の通信が証明書で失敗したら true)
+var _use_os := false
+## curl.exe で取っている最中: pid → {job, out}
+var _procs := {}
+## ネットに出ない (テストなど)
+var offline := false
+
+
+func _ready() -> void:
+	for i in MAX_PARALLEL:
+		var h := HTTPRequest.new()
+		h.timeout = 20.0
+		Updater._use_bundled_ca(h)
+		add_child(h)
+		_free.append(h)
+
+
+func busy() -> int:
+	return _running + _queue.size()
+
+
+## urls を順に試して、done(取れた中身 (取れなければ空), 何番目の url か) を呼ぶ。
+## caches[i] は urls[i] の保存先 (CACHE_DIR からの相対)
+func fetch(urls: Array, caches: Array, done: Callable) -> void:
+	for i in caches.size():
+		var path := CACHE_DIR.path_join(caches[i])
+		if FileAccess.file_exists(path):
+			done.call(FileAccess.get_file_as_bytes(path), i)
+			return
+	if offline:
+		done.call(PackedByteArray(), -1)
+		return
+	_queue.append({urls = urls, caches = caches.map(func(c): return CACHE_DIR.path_join(c)), i = 0, done = done})
+	_pump()
+
+
+func _pump() -> void:
+	while not _queue.is_empty() and _running < MAX_PARALLEL:
+		var job: Dictionary = _queue.pop_front()
+		_running += 1
+		_start(job)
+
+
+func _start(job: Dictionary) -> void:
+	if job.i >= job.urls.size():
+		_finish(job, PackedByteArray())
+		return
+	var url: String = job.urls[job.i]
+	var cache: String = job.caches[job.i]
+	if _use_os:
+		var out: String = ProjectSettings.globalize_path(cache + ".part")
+		DirAccess.make_dir_recursive_absolute(cache.get_base_dir())
+		var exe := "curl.exe" if OS.has_feature("windows") else "curl"
+		var pid := OS.create_process(exe, ["-sSf", "--max-time", "30", "-o", out, url])
+		if pid <= 0:
+			job.i += 1
+			_start(job)
+			return
+		_procs[pid] = {job = job, out = out}
+		set_process(true)
+		return
+	var h: HTTPRequest = _free.pop_back()
+	var cb := _on_done.bind(h, job)
+	h.request_completed.connect(cb, CONNECT_ONE_SHOT)
+	if h.request(url) != OK:
+		h.request_completed.disconnect(cb)
+		_free.append(h)
+		job.i += 1
+		_start(job)
+
+
+func _on_done(result: int, code: int, _h: PackedStringArray, body: PackedByteArray, h: HTTPRequest, job: Dictionary) -> void:
+	_free.append(h)
+	if result != HTTPRequest.RESULT_SUCCESS and result != HTTPRequest.RESULT_TIMEOUT and not OS.has_feature("web") \
+			and not OS.has_feature("mobile") and not _use_os:
+		# 証明書の検査 (Norton など) やプロキシで Godot の通信が通らない。以後は curl で (同じ URL から取り直す)
+		_use_os = true
+		_start(job)
+		return
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and body.size() > 0:
+		_save(job.caches[job.i], body)
+		_finish(job, body)
+		return
+	job.i += 1
+	_start(job)
+
+
+func _process(_delta: float) -> void:
+	if _procs.is_empty():
+		set_process(false)
+		return
+	for pid in _procs.keys():
+		if OS.is_process_running(pid):
+			continue
+		var p: Dictionary = _procs[pid]
+		_procs.erase(pid)
+		var job: Dictionary = p.job
+		var body := PackedByteArray()
+		if OS.get_process_exit_code(pid) == 0 and FileAccess.file_exists(p.out):
+			body = FileAccess.get_file_as_bytes(p.out)
+		DirAccess.remove_absolute(p.out)
+		if body.size() > 0:
+			_save(job.caches[job.i], body)
+			_finish(job, body)
+		else:
+			job.i += 1
+			_start(job)
+
+
+func _save(path: String, body: PackedByteArray) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f:
+		f.store_buffer(body)
+
+
+func _finish(job: Dictionary, body: PackedByteArray) -> void:
+	_running -= 1
+	job.done.call(body, job.i if body.size() > 0 else -1)
+	_pump()

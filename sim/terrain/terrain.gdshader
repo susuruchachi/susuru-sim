@@ -1,0 +1,99 @@
+shader_type spatial;
+// 地形タイル 1 枚。高さは Terrarium 形式の PNG (R*256 + G + B/256 - 32768 [m]) か地理院の標高 PNG をそのまま読む。
+// 頂点の高さも、画素ごとの面の向き (陰影) もこの画像から出すので、CPU では何も計算しない。
+render_mode cull_back, specular_schlick_ggx;
+
+uniform sampler2D height_tex : filter_nearest, repeat_disable;
+uniform sampler2D img_tex : source_color, filter_linear_mipmap, repeat_disable;
+// 高さ画像の中で使う範囲: (左上の画素 x, y, 幅 [画素])
+uniform vec3 h_rect = vec3(0.0, 0.0, 256.0);
+// 航空写真の中で使う範囲: (左上 u, v, 幅)
+uniform vec3 i_rect = vec3(0.0, 0.0, 1.0);
+uniform bool has_img = false;
+// 高さ画像が地理院の形式 (x = R*65536 + G*256 + B [0.01 m], 2^23 = 値なし = 海)
+uniform bool gsi = false;
+// 高さ画像 1 画素の幅 [m]
+uniform float texel_m = 100.0;
+// タイルの縁から下ろす「すそ」の深さ [m] (となりのタイルとの隙間を隠す)
+uniform float skirt = 10.0;
+// 深さの精度が粗い描き方 (OpenGL) で、遠くの海岸が海面とちらつかないよう、
+// 海面に近い陸は少し上げ、海底は少し下げる。その量 = fight_k / near * 距離^2 (0 なら何もしない)
+uniform float fight_k = 0.0;
+
+varying float v_h;
+// これより浅い海底は描かない (海面の上に置いて画素を捨てる)
+const float SHELF = 5.0;
+
+float hdec(ivec2 p) {
+	p = clamp(p, ivec2(0), ivec2(255));
+	vec3 c = round(texelFetch(height_tex, p, 0).rgb * 255.0);
+	if (gsi) {
+		float x = c.r * 65536.0 + c.g * 256.0 + c.b;
+		// 海抜 0 m より低い陸 (東京の下町など) も陸として描く
+		return x == 8388608.0 ? -0.5 : max((x < 8388608.0 ? x : x - 16777216.0) * 0.01, 0.05);
+	}
+	return c.r * 256.0 + c.g + c.b / 256.0 - 32768.0;
+}
+
+float hbil(vec2 t) {
+	t -= 0.5;
+	vec2 f = fract(t);
+	ivec2 i = ivec2(floor(t));
+	return mix(mix(hdec(i), hdec(i + ivec2(1, 0)), f.x),
+		mix(hdec(i + ivec2(0, 1)), hdec(i + ivec2(1, 1)), f.x), f.y);
+}
+
+void vertex() {
+	vec2 tp = h_rect.xy + UV * h_rect.z;
+	float h = hbil(tp);
+	v_h = h;
+	// 海岸のあたり (海底の深さが無く 0 m になっている海も含む) は海面より少し上に置き、
+	// 海の画素は fragment() で捨てる。海岸線は網の目ではなく高さ画像の画素の細かさで決まる
+	float off = 0.3;
+	if (fight_k > 0.0 && PROJECTION_MATRIX[3][3] < 0.5) {
+		// 深さの精度が粗い描き方 (OpenGL) で、遠くの海岸が海面とちらつかないよう、距離の 2 乗で離す
+		float n = PROJECTION_MATRIX[3][2] / (PROJECTION_MATRIX[2][2] - 1.0);
+		vec3 wp = (MODEL_MATRIX * vec4(VERTEX.x, 0.0, VERTEX.z, 1.0)).xyz;
+		float d = length(wp - INV_VIEW_MATRIX[3].xyz);
+		off = max(off, min(fight_k / max(n, 0.01) * d * d, 1500.0));
+	}
+	float y = h > -SHELF ? max(h, off) : min(h, -off);
+	if (COLOR.r > 0.5) {
+		y -= skirt;
+	}
+	// 地球の丸み: 海面 (ocean.gdshader) と同じく、カメラから離れるほど下げる
+	vec3 wq = (MODEL_MATRIX * vec4(VERTEX.x, 0.0, VERTEX.z, 1.0)).xyz;
+	vec2 dc = wq.xz - CAMERA_POSITION_WORLD.xz;
+	y -= dot(dc, dc) / (2.0 * 6371000.0);
+	VERTEX.y = y;
+}
+
+void fragment() {
+	vec2 tp = h_rect.xy + UV * h_rect.z;
+	float hc = hbil(tp);
+	if (hc <= 0.0 && v_h > -SHELF - 20.0) {
+		discard;   // 海 (海面が見える)
+	}
+	float hx = (hbil(tp + vec2(1.0, 0.0)) - hbil(tp - vec2(1.0, 0.0))) / (2.0 * texel_m);
+	float hz = (hbil(tp + vec2(0.0, 1.0)) - hbil(tp - vec2(0.0, 1.0))) / (2.0 * texel_m);
+	vec3 nw = normalize(vec3(-hx, 1.0, -hz));
+	NORMAL = normalize((VIEW_MATRIX * vec4(nw, 0.0)).xyz);
+	vec3 col;
+	if (has_img) {
+		col = texture(img_tex, i_rect.xy + UV * i_rect.z).rgb;
+		// 空中写真は上空の霞と撮影時の明るさを含む。地面の反射率 (0.05〜0.25) に近づけ、霞で失われた彩りを少し戻す
+		float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+		col = max(mix(vec3(l), col, 1.25), vec3(0.0)) * 0.55;
+	} else {
+		// 写真が無いところ: 高さと傾きで塗る (海底・砂浜・草地・岩・雪)
+		float slope = 1.0 - nw.y;
+		col = mix(vec3(0.06, 0.09, 0.05), vec3(0.13, 0.12, 0.09), smoothstep(300.0, 1500.0, v_h));
+		col = mix(col, vec3(0.16, 0.14, 0.11), smoothstep(0.15, 0.4, slope));
+		col = mix(col, vec3(0.3, 0.28, 0.22), 1.0 - smoothstep(0.0, 4.0, v_h));
+		col = mix(col, vec3(0.7, 0.72, 0.75), smoothstep(2600.0, 3200.0, v_h) * (1.0 - smoothstep(0.3, 0.6, slope)));
+		col = mix(col, vec3(0.1, 0.12, 0.12), 1.0 - smoothstep(-6.0, -1.0, v_h));
+	}
+	ALBEDO = col;
+	ROUGHNESS = 0.92;
+	SPECULAR = 0.25;
+}
