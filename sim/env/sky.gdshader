@@ -21,6 +21,8 @@ uniform vec3 moon_dir = vec3(0.0, -1.0, 0.0);
 uniform float moon_e = 0.045;
 uniform float night = 0.0;
 uniform bool moon_lit = true;
+uniform float overcast = 0.0;      // 雲の量 0〜1
+uniform float overcast_e = 0.0;    // 曇り空の水平面の明るさ (晴れの水平面の明るさ × 雲を通る割合)
 // 夜空そのものの明るさ (大気光・星の光の合計。sky_time.gd の NIGHT_SKY と同じ)
 const vec3 night_sky = vec3(0.005, 0.007, 0.014);
 
@@ -75,7 +77,7 @@ void sky() {
 	// 太陽の円盤 (周辺減光つき)。地平線の下では見えない。
 	if (dir.y > -0.01) {
 		float d = smoothstep(sun_disk_cos - 0.000015, sun_disk_cos, c);
-		col += e0 * exp(-tau * mv) * d * (AT_CUBEMAP_PASS ? 0.0 : 3000.0);
+		col += e0 * exp(-tau * mv) * d * (AT_CUBEMAP_PASS ? 0.0 : 3000.0) * pow(1.0 - overcast, 3.0);
 	}
 	// 夜: 夜空の明るさ + 月明かりの散乱 (太陽と同じ式を月の光で) + 月の円盤 + 星
 	if (night > 0.0 || moon_dir.y > -0.05) {
@@ -98,6 +100,11 @@ void sky() {
 			ncol += vec3(0.85, 0.9, 1.0) * stars(dir) * ext * smoothstep(-0.01, 0.08, dir.y) * 0.4;
 		}
 		col += ncol * night;
+	}
+	// 雲: 灰色の曇り空 (CIE 曇天空: 明るさ ∝ (1 + 2 sinθ)/3、平均して水平面の明るさ overcast_e になる)
+	if (overcast > 0.0) {
+		vec3 oc = vec3(0.92, 0.95, 1.0) * overcast_e * (1.0 + 2.0 * view_up) / 3.0 * 1.2857 + night_sky * night * 0.6;
+		col = mix(col, oc, overcast);
 	}
 	// 地平線より下: 海。地平線の空を薄く映した暗い色 (反射の取りこぼしを防ぐ)
 	if (dir.y < 0.0) {

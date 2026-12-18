@@ -58,7 +58,7 @@ func _ready() -> void:
 	get_tree().root.size_changed.connect(_apply_ui_scale)
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F 汽笛  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)

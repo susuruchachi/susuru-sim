@@ -46,6 +46,10 @@ var night := 0.0
 var light_dir := Vector3.UP
 var light_color := Color.WHITE
 var preset_index := 2
+## 天気 (Weather が決める): 雲の量 0〜1、雲を通る光の割合、視程 [m]
+var cloud := 0.0
+var cloud_trans := 1.0
+var visibility := 35000.0
 
 
 func _ready() -> void:
@@ -86,6 +90,16 @@ func _ready() -> void:
 	set_hour(hour)
 
 
+## 天気を変える。変わったときだけ明るさを計算し直す (霧・雲は少しずつ変わるので小さな差は無視)
+func set_weather(c: float, tr: float, vis: float) -> void:
+	if absf(c - cloud) < 0.004 and absf(tr - cloud_trans) < 0.004 and absf(log(vis / visibility)) < 0.01:
+		return
+	cloud = c
+	cloud_trans = tr
+	visibility = vis
+	set_hour(hour)
+
+
 ## 月齢を次の段階へ (保存する)
 func next_moon_phase() -> void:
 	moon_phase = (moon_phase + 1) % MOON_PHASE_NAMES.size()
@@ -119,6 +133,11 @@ func set_hour(h: float) -> void:
 	var vis := smoothstep(-0.9, 0.5, sun_elevation_deg())
 	var e := sun_e0 * maxf(t.x, maxf(t.y, t.z)) * vis
 	var col := Color(t.x, t.y, t.z) / maxf(t.x, maxf(t.y, t.z))
+	# 晴れのときの水平面の明るさ (直射 + 天頂の空)。曇り空の明るさの元
+	var ghi := e * maxf(sun_dir.y, 0.0) + _sky_radiance(Vector3.UP).g
+	# 雲が太陽を隠す割合 (雲量が多いほど急に増える)。雲が厚いほど直射は弱い
+	var hide := clampf(pow(cloud, 1.5), 0.0, 1.0)
+	e *= lerpf(1.0, cloud_trans * 0.25, hide)
 	sun_color = col * e
 	# 月の向き: 満月は太陽の反対側。それ以外は太陽から離角ぶん東 (太陽より離角/15 時間遅れて同じ道を通る)
 	var elong := MOON_ELONG[moon_phase]
@@ -150,10 +169,19 @@ func set_hour(h: float) -> void:
 		sky_material.set_shader_parameter("night", night)
 		sky_material.set_shader_parameter("moon_e", MOON_E * 0.5 * mb)
 		sky_material.set_shader_parameter("moon_lit", mb > 0.0)
+		sky_material.set_shader_parameter("overcast", cloud)
+		sky_material.set_shader_parameter("overcast_e", ghi * cloud_trans)
 	# 地平線の空の色 (霧と海の照り返しの目安): 空のシェーダーと同じ式を CPU で
 	horizon_color = _sky_radiance(Vector3(-sun_dir.x, 0.02, -sun_dir.z).normalized()) + NIGHT_SKY * night
+	# 曇り空: 明るさが一様に近い灰色の空 (CIE 曇天空、地平線は天頂の 1/3)
+	var oc := Color(0.92, 0.95, 1.0) * (ghi * cloud_trans / 3.0 * 9.0 / 7.0) + NIGHT_SKY * night * 0.6
+	horizon_color = horizon_color.lerp(oc, cloud)
 	if environment:
 		environment.fog_light_color = horizon_color.clamp(Color(0, 0, 0), Color(1, 1, 1))
+		# 霧: 視程 V で見え方が 2% になる濃さ (Koschmieder: σ = 3.912 / V)。濃い霧では空も霞む
+		environment.fog_density = 3.912 / maxf(visibility, 50.0)
+		environment.fog_sky_affect = 1.0 - smoothstep(600.0, 8000.0, visibility)
+		environment.fog_aerial_perspective = smoothstep(1500.0, 10000.0, visibility)
 		# 明るさの自動調整の代わり: 薄暗いときは露出を上げる (人の目が慣れるのと同じ)
 		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
 		lum += light_color.g * maxf(light_dir.y, 0.0) * float(use_moon)
