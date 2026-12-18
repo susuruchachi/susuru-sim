@@ -55,6 +55,14 @@ func elevation_at(p: Vector3) -> float:
 	return lerpf(a, b, fv)
 
 
+## z12 のタイル (x, y) の記録 (state 2 なら w, h, data …)。無ければ取り始めて {} を返す
+func tile(x: int, y: int, request := true) -> Dictionary:
+	var r: Dictionary = _tiles.get("%d/%d" % [x, y], {})
+	if r.is_empty() and request:
+		_request(x, y)
+	return r
+
+
 func _request(x: int, y: int) -> void:
 	var key := "%d/%d" % [x, y]
 	if _tiles.has(key):
@@ -78,9 +86,38 @@ func _request(x: int, y: int) -> void:
 		if g.is_empty():
 			_tiles[key] = {state = 3}
 			return
-		# 値なし (陸や範囲外) を浅い 0 m に (NaN のまま補間しない)
 		var d: PackedFloat32Array = g.data
+		var w: int = g.w
+		var h: int = g.h
+		# GMRT は最後の行 (と列) が範囲外の値なし (NaN) で来ることがある。0 m にすると
+		# タイルの境目に浅い筋ができる (海図の等深線に横線が出た) ので切り落とす
+		while h > 2 and _row_nan(d, w, h - 1):
+			h -= 1
+		d.resize(w * h)
+		if w > 2 and _col_nan(d, w, h, w - 1):
+			var nd := PackedFloat32Array()
+			for j in h:
+				nd.append_array(d.slice(j * w, j * w + w - 1))
+			d = nd
+			w -= 1
+		g.w = w
+		g.h = h
+		# 値なし (陸や範囲外) を浅い 0 m に (NaN のまま補間しない)
 		for k in d.size():
 			if is_nan(d[k]) or d[k] < -12000.0 or d[k] > 9000.0:
 				d[k] = 0.0
 		_tiles[key] = {state = 2, w = g.w, h = g.h, data = d, lat0 = lat0, lat1 = lat1, lon0 = lon0, lon1 = lon1})
+
+
+static func _row_nan(d: PackedFloat32Array, w: int, j: int) -> bool:
+	for i in w:
+		if not is_nan(d[j * w + i]):
+			return false
+	return true
+
+
+static func _col_nan(d: PackedFloat32Array, w: int, h: int, i: int) -> bool:
+	for j in h:
+		if not is_nan(d[j * w + i]):
+			return false
+	return true

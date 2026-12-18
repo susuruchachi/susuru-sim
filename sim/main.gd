@@ -151,6 +151,7 @@ func _ready() -> void:
 	chart = ChartPanel.new()
 	chart.name = "Chart"
 	chart.get_ship = func(): return ship
+	chart.bathy = terrain.bathy
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
 	chart.start_requested.connect(start_at)
