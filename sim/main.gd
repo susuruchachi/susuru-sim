@@ -84,6 +84,8 @@ func _ready() -> void:
 	hud = Hud.new()
 	hud.ship = ship
 	hud.ocean = ocean
+	hud.waterway = waterway
+	hud.view_requested.connect(_toggle_view)
 	hud.sea_state_requested.connect(_set_sea_state)
 	hud.time_requested.connect(_next_time)
 	hud.quality_requested.connect(_next_quality)
@@ -208,6 +210,8 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
 	water_fx.set_ship(s)
 	cam.target = s
+	if cam.bridge:
+		cam.bridge_eye = _bridge_eye(s)
 	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
 	hud.set_ship(s)
 	# 水深は喫水の何倍かで決めているので、新しい船の喫水に合わせ直す
@@ -215,6 +219,47 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	env_panel.refresh()
 	if model_panel and model_panel._debug.button_pressed:
 		s.show_hull_debug(true)
+
+
+const BRIDGE_CFG := "user://bridge_view.cfg"
+
+
+## 外からの視点 ⇔ 船橋からの視点
+func _toggle_view() -> void:
+	cam.bridge = not cam.bridge
+	if cam.bridge:
+		cam.bridge_eye = _bridge_eye(ship)
+		cam.look_yaw = 0.0
+		cam.look_pitch = -0.05
+		if not cam.bridge_eye_changed.is_connected(_save_bridge_eye):
+			cam.bridge_eye_changed.connect(_save_bridge_eye)
+		hud.toast("船橋からの視点です。ドラッグで見回し、ホイール・2 本指で目の高さを変えます（船ごとに覚えます）", 5.0)
+	hud.set_view_name(cam.bridge)
+
+
+## 船ごとの鍵 (全長で見分ける)
+func _bridge_key(s: Ship) -> String:
+	return "L%.1f" % (s.spec.length_overall if s.spec else s.hull_length)
+
+
+## 船橋の目の位置: 前から全長の 1/4 (客船・昔の大型船の船橋の辺り。短い船は真ん中寄り)、
+## 高さは甲板 + 全長に応じた分 (タイタニック級で水面から約 20 m)。変えた高さは船ごとに覚える
+func _bridge_eye(s: Ship) -> Vector3:
+	var loa := s.spec.length_overall if s.spec else s.hull_length
+	var fb := s.spec.freeboard if s.spec else s.hull_freeboard
+	var z := -0.25 * loa if loa > 40.0 else -0.1 * loa
+	var y := fb + clampf(0.035 * loa, 1.8, 12.0)
+	var cf := ConfigFile.new()
+	if cf.load(BRIDGE_CFG) == OK:
+		y = cf.get_value("eye", _bridge_key(s), y)
+	return Vector3(0.0, y, z)
+
+
+func _save_bridge_eye() -> void:
+	var cf := ConfigFile.new()
+	cf.load(BRIDGE_CFG)
+	cf.set_value("eye", _bridge_key(ship), cam.bridge_eye.y)
+	cf.save(BRIDGE_CFG)
 
 
 ## スマホ・タブレット・Web (描画の軽い設定を使う)
