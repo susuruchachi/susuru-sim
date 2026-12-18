@@ -238,7 +238,7 @@ static func _walls(ring: PackedVector2Array, k: float, base: float, top: float, 
 			cols.append(col)
 		uvs.append_array([Vector2(along, 0), Vector2(along + l, 0), Vector2(along + l, hh), Vector2(along, hh)])
 		along += l
-		idx.append_array([v0, v0 + 2, v0 + 1, v0, v0 + 3, v0 + 2])
+		idx.append_array([v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3])
 
 
 static func _ground(g: PackedFloat32Array, uv: Vector2) -> float:
