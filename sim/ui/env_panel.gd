@@ -11,6 +11,7 @@ var waterway: Waterway
 var get_ship: Callable
 var sky: SkyTime
 var weather: Weather
+var traffic: Traffic
 
 const COMPASS: Array[String] = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"]
 ## 風速 [m/s]。-1 = 海況なり
@@ -39,6 +40,7 @@ var _auto_b: Button
 var _swell_b: Button
 var _swell_dir_b: Button
 var _sound_b: Button
+var _traffic_b: Button
 
 
 func _ready() -> void:
@@ -77,6 +79,10 @@ func _ready() -> void:
 	_moon_b = _button(vb, func():
 		sky.next_moon_phase()
 		_refresh())
+	_traffic_b = _button(vb, func():
+		var i := Traffic.COUNTS.find(traffic.count)
+		traffic.set_count(Traffic.COUNTS[(i + 1) % Traffic.COUNTS.size()])
+		_refresh())
 	_sound_b = _button(vb, func():
 		weather.set_sound(not weather.sound_on)
 		_refresh())
@@ -89,7 +95,7 @@ func _ready() -> void:
 	_note.add_theme_color_override("font_color", Color(0.75, 0.85, 0.9))
 	_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_note.custom_minimum_size = Vector2(300, 0)
-	_note.text = "霧で視程が 2 km より悪いと、霧中信号として 2 分ごとに汽笛を自動で鳴らします。浅いと舵が効きにくく、旋回が大きくなり、速く走ると船体が沈み込みます。岸壁の近くでは船尾が岸壁へ吸い寄せられ、船首は離れます。"
+	_note.text = "霧で視程が 2 km より悪いと、霧中信号として 2 分ごとに汽笛を自動で鳴らします。浅いと舵が効きにくく、旋回が大きくなり、速く走ると船体が沈み込みます。岸壁の近くでは船尾が岸壁へ吸い寄せられ、船首は離れます。ほかの船は海上衝突予防法に沿って右へ避けます（夜は航海灯が点きます）。"
 	outer.add_child(_note)
 	ocean.wind_dir_deg = _dir_deg(wind_from)
 	_refresh()
@@ -183,6 +189,8 @@ func _refresh() -> void:
 		_depth_b.text = "水深: %.1f m (喫水の %.1f 倍)" % [waterway.depth, r]
 	_light_b.text = "船のライトの明るさ: %d%%" % roundi(VehicleLights.brightness() * 100.0)
 	_moon_b.text = "月齢: %s" % SkyTime.MOON_PHASE_NAMES[sky.moon_phase]
+	if traffic:
+		_traffic_b.text = "ほかの船: なし" if traffic.count == 0 else "ほかの船: %d 隻 (AI が航法どおり避ける)" % traffic.count
 	_quay_b.text = ["岸壁: なし", "岸壁: 右舷側に置く", "岸壁: 左舷側に置く"][quay_i]
 
 

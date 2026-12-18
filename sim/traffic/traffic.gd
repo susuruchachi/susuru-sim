@@ -1,0 +1,365 @@
+class_name Traffic
+extends Node3D
+## ほかの船 (AI 船) をまとめて動かす。
+## - 自船のまわり (半径 SPAWN_R) に、自船の近くを通る航路を引いて船を出し、遠ざかったら新しい船に入れ替える
+## - 1 秒ごとに航法を決める: 目的地への針路と、海上衝突予防法に沿った避航 (衝突のおそれ = 最接近距離 CPA が
+##   安全距離より小さく、最接近までの時間 TCPA が近い)。
+##   行会い・相手が右舷側から横切る・追い越す ときは避航船として右へ変針 (必要なら減速)。
+##   保持船でも、相手が避けずに近づきすぎたら右へ避ける (協力動作)。自船も他の船と同じく相手の 1 隻として扱う
+## - 船同士・自船との衝突: 船体を 2D のカプセルとみなし、重なったら質量に応じた力積で押し合う
+
+signal collided(name: String, speed_kn: float)
+
+const SPAWN_R := 5000.0
+## 隻数の選択肢
+const COUNTS: Array[int] = [0, 3, 6, 10, 16]
+const CFG := "user://traffic.cfg"
+
+var ocean: Ocean
+## 今の自船を返す (読み込み直すと変わるので関数で)
+var get_ship: Callable
+var sky: SkyTime
+var count := 6
+var ships: Array[TrafficShip] = []
+
+var _rng := RandomNumberGenerator.new()
+var _think_t := 0.0
+var _frame := 0
+var _hit_cool := {}
+## 出し始め・隻数を増やしたときは、見える距離にも散らばせる
+var _scatter := true
+
+
+func _ready() -> void:
+	_rng.randomize()
+	var cf := ConfigFile.new()
+	if cf.load(CFG) == OK:
+		count = cf.get_value("traffic", "count", count)
+
+
+func set_count(n: int) -> void:
+	count = n
+	_scatter = true
+	var cf := ConfigFile.new()
+	cf.set_value("traffic", "count", n)
+	cf.save(CFG)
+	while ships.size() > count:
+		ships.pop_back().queue_free()
+
+
+func _player() -> Ship:
+	if get_ship.is_valid():
+		return get_ship.call()
+	return null
+
+
+static func _p2(n: Node3D) -> Vector2:
+	return Vector2(n.global_position.x, n.global_position.z)
+
+
+func _process(delta: float) -> void:
+	var pl := _player()
+	if pl == null:
+		return
+	delta = minf(delta, 0.1)
+	var center := _p2(pl)
+	# 足りない分を出す (1 コマに 1 隻まで)。最初は見えるところにも散らばせる
+	if ships.size() < count:
+		_spawn(center, _scatter)
+	else:
+		_scatter = false
+	_frame += 1
+	# 遠ざかった・着いた船は入れ替える
+	for s in ships.duplicate():
+		if s.arrived or s.pos.distance_to(center) > SPAWN_R * 1.25:
+			ships.erase(s)
+			s.queue_free()
+	_think_t -= delta
+	if _think_t <= 0.0:
+		_think_t = 1.0
+		for s in ships:
+			_think(s, pl)
+	if sky:
+		TrafficLights.set_on(1.0 - smoothstep(-4.0, 2.0, sky.sun_elevation_deg()))
+	var i := 0
+	for s in ships:
+		s.step(delta)
+		# 海面の高さは 1 隻あたり 4 コマに 1 回 (遠い船は 12 コマに 1 回) だけ測る
+		var every := 4 if s.pos.distance_squared_to(center) < 2000.0 * 2000.0 else 12
+		s.place(ocean, delta, (_frame + i) % every == 0)
+		i += 1
+	_collide(pl, delta)
+	for k in _hit_cool.keys():
+		_hit_cool[k] -= delta
+		if _hit_cool[k] <= 0.0:
+			_hit_cool.erase(k)
+
+
+## 船を 1 隻出す。scatter なら航路の途中 (自船から見える距離) に置く
+func _spawn(center: Vector2, scatter: bool) -> void:
+	var types := ["container", "container", "tanker", "bulk", "bulk", "ferry", "coaster", "coaster", "fishing", "fishing", "tug"]
+	var t: String = types[_rng.randi() % types.size()]
+	var s := TrafficShip.new()
+	s.name = "Traffic_%s" % t
+	s.setup(t, _rng)
+	for attempt in 12:
+		var psi := _rng.randf() * TAU
+		var fwd := Vector2(sin(psi), -cos(psi))
+		var side := Vector2(-fwd.y, fwd.x)
+		var off := _rng.randf_range(-1800.0, 1800.0)
+		if s.wander:
+			var c := center + Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(800.0, 3000.0 if scatter else SPAWN_R * 0.9)
+			s.pos = c
+			s.route = PackedVector2Array([c + Vector2.from_angle(_rng.randf() * TAU) * 600.0])
+		else:
+			var a := center + side * off - fwd * SPAWN_R
+			var b := center + side * off + fwd * SPAWN_R
+			s.pos = a.lerp(b, _rng.randf_range(0.15, 0.85)) if scatter else a
+			s.route = PackedVector2Array([b])
+		# 自船や他の船の近くには出さない
+		var ok := s.pos.distance_to(center) > 700.0
+		for o in ships:
+			if s.pos.distance_to(o.pos) < 3.0 * (s.length + o.length):
+				ok = false
+		if ok:
+			break
+	var to := s.route[0] - s.pos
+	s.psi = atan2(to.x, -to.y)
+	s.psi_cmd = s.psi
+	s.u_cmd = s.service_speed * (0.5 if s.wander else 1.0)
+	s.u = s.u_cmd
+	add_child(s)
+	s.place(ocean, 1.0, true)
+	ships.append(s)
+
+
+## 相手 (位置, 速度, 全長, 方位, 名前)
+func _others(me: TrafficShip, pl: Ship) -> Array:
+	var out := []
+	for o in ships:
+		if o != me:
+			out.append([o.pos, o.velocity(), o.length, o.psi])
+	var lv := pl.linear_velocity
+	var fw := -pl.global_transform.basis.z
+	out.append([_p2(pl), Vector2(lv.x, lv.z), pl.hull_length, atan2(fw.x, -fw.z)])
+	return out
+
+
+## 最接近: [CPA (m), TCPA (秒)]
+static func cpa(p: Vector2, v: Vector2, q: Vector2, w: Vector2) -> Vector2:
+	var d := q - p
+	var rv := w - v
+	var vv := rv.length_squared()
+	var t := 0.0 if vv < 1e-6 else -d.dot(rv) / vv
+	return Vector2((d + rv * maxf(t, 0.0)).length(), t)
+
+
+## 安全に離す距離 [m]
+static func safe_dist(la: float, lb: float) -> float:
+	return clampf(2.5 * maxf(la, lb), 120.0, 900.0)
+
+
+func _think(s: TrafficShip, pl: Ship) -> void:
+	if s.arrived:
+		return
+	# 目的地への針路
+	var goal := s.route[s.route_i]
+	if s.pos.distance_to(goal) < maxf(2.0 * s.length, 100.0):
+		if s.wander:
+			s.route[0] = s.pos + Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(300.0, 900.0)
+			goal = s.route[0]
+		else:
+			s.route_i += 1
+			if s.route_i >= s.route.size():
+				s.arrived = true
+				return
+			goal = s.route[s.route_i]
+	var to := goal - s.pos
+	var base := atan2(to.x, -to.y)
+	var spd := s.service_speed * (0.5 if s.wander else 1.0)
+	var horizon := clampf(12.0 * s.length / maxf(s.service_speed, 1.0), 300.0, 900.0)
+	var risky := []
+	var must_act := false
+	for o in _others(s, pl):
+		var c := cpa(s.pos, s.velocity(), o[0], o[1])
+		# 避けている間は余裕を持って判断する (危険が去る前に戻り始めない)
+		var safe := safe_dist(s.length, o[2]) * (1.3 if s.avoid > 0.0 else 1.0)
+		if c.y <= 0.0 or c.y > horizon or c.x >= safe:
+			continue
+		risky.append(o)
+		var d: Vector2 = o[0] - s.pos
+		var bearing := wrapf(atan2(d.x, -d.y) - s.psi, -PI, PI)       # 相手の見える向き (右舷が正)
+		var back := wrapf(atan2(-d.x, d.y) - o[3], -PI, PI)            # 相手から見た自分の向き
+		var head_on := absf(bearing) < deg_to_rad(12.0) and absf(wrapf(o[3] - s.psi - PI, -PI, PI)) < deg_to_rad(25.0)
+		var crossing_from_stb := bearing > 0.0 and bearing < deg_to_rad(112.5)
+		var overtaking := absf(back) > deg_to_rad(112.5) and s.velocity().length() > (o[1] as Vector2).length()
+		var late := c.y < clampf(4.0 * s.length / maxf(s.u, 1.0), 60.0, 240.0) and c.x < 0.6 * safe
+		if head_on or crossing_from_stb or overtaking or late:
+			must_act = true
+	var want := 0.0
+	if must_act:
+		# 右へ何度ずらせば、どの相手とも安全距離をとれるか (小さい順に試す)
+		want = deg_to_rad(90.0)
+		for deg in [10.0, 20.0, 30.0, 45.0, 60.0, 75.0, 90.0]:
+			var a := deg_to_rad(deg)
+			# 前より小さく戻すときは余裕を持たせる (行ったり来たりしない)
+			# (舵が効くまでの遅れと、相手も動くぶんの余裕を足す)
+			var margin := 1.5 if a < s.avoid else 1.3
+			var v := Vector2(sin(base + a), -cos(base + a)) * maxf(s.u, 1.0)
+			var good := true
+			for o in risky:
+				var c := cpa(s.pos, v, o[0], o[1])
+				if c.y > 0.0 and c.x < safe_dist(s.length, o[2]) * margin:
+					good = false
+					break
+			if good:
+				want = a
+				break
+		if want >= deg_to_rad(89.0):
+			spd *= 0.4
+	elif s.avoid > 0.0:
+		# 少しずつ元の針路へ戻す。戻した針路でも相手と十分離れるときだけ (相手の前へ戻って行かない)
+		want = s.avoid
+		var a := maxf(s.avoid - deg_to_rad(2.0), 0.0)
+		var v := Vector2(sin(base + a), -cos(base + a)) * maxf(s.u, 1.0)
+		var good := true
+		for o in _others(s, pl):
+			var c := cpa(s.pos, v, o[0], o[1])
+			if c.y > 0.0 and c.y < horizon and c.x < safe_dist(s.length, o[2]) * 1.5:
+				good = false
+				break
+		if good:
+			want = a
+	s.avoid = want
+	s.psi_cmd = wrapf(base + want, -PI, PI)
+	s.u_cmd = spd
+
+
+## 船同士・自船との衝突
+func _collide(pl: Ship, dt: float) -> void:
+	var n := ships.size()
+	for i in n:
+		var a := ships[i]
+		for j in range(i + 1, n):
+			var b := ships[j]
+			if a.pos.distance_to(b.pos) > 0.5 * (a.length + b.length):
+				continue
+			var ca := a.capsule()
+			var cb := b.capsule()
+			var hit := _capsule_hit(ca, cb)
+			if hit.is_empty():
+				continue
+			var nrm: Vector2 = hit[0]
+			var pen: float = hit[1]
+			var vn := (b.velocity() - a.velocity()).dot(nrm)
+			var ma := a.mass
+			var mb := b.mass
+			if vn < 0.0:
+				var j_imp := -1.1 * vn / (1.0 / ma + 1.0 / mb)
+				a.drift -= nrm * j_imp / ma
+				b.drift += nrm * j_imp / mb
+				_report(a, b, -vn)
+			a.pos -= nrm * pen * mb / (ma + mb)
+			b.pos += nrm * pen * ma / (ma + mb)
+	# 自船
+	var pp := _p2(pl)
+	var pf3 := -pl.global_transform.basis.z
+	var pf := Vector2(pf3.x, pf3.z).normalized()
+	var pl_len := pl.spec.length_overall if pl.spec else pl.hull_length
+	var hh := pf * maxf(0.5 * pl_len - 0.5 * pl.hull_beam, 0.0)
+	var cp := [pp + hh, pp - hh, 0.5 * pl.hull_beam]
+	for s in ships:
+		if s.pos.distance_to(pp) > 0.5 * (s.length + pl_len) + 5.0:
+			continue
+		var hit := _capsule_hit(cp, s.capsule())
+		if hit.is_empty():
+			continue
+		var nrm: Vector2 = hit[0]
+		var pen: float = hit[1]
+		var contact: Vector2 = hit[2]
+		var lv := pl.linear_velocity
+		# 当たった点での自船の速度 (回頭の分も)
+		var rel3 := Vector3(contact.x, pl.global_position.y, contact.y) - pl.global_position
+		var pv3 := lv + pl.angular_velocity.cross(rel3)
+		var vn := (s.velocity() - Vector2(pv3.x, pv3.z)).dot(nrm)
+		var mp := pl.mass
+		var ms := s.mass
+		var j_imp := 0.0
+		if vn < 0.0:
+			j_imp = -1.1 * vn / (1.0 / mp + 1.0 / ms)
+			s.drift += nrm * j_imp / ms
+			s.stopped = 90.0
+			_report(null, s, -vn)
+		# 重なりを解く: 相手の船はずらし、自船は離れる向きへ押す (急に位置を変えると物理が乱れるので)
+		s.pos += nrm * pen * mp / (mp + ms)
+		j_imp += mp * ms / (mp + ms) * minf(pen * 0.2 / maxf(dt, 0.01), 0.5)
+		pl.apply_impulse(Vector3(-nrm.x, 0.0, -nrm.y) * j_imp, rel3)
+
+
+func _report(a: TrafficShip, b: TrafficShip, speed: float) -> void:
+	if a != null or speed < 0.2:
+		return
+	if _hit_cool.has(b):
+		return
+	_hit_cool[b] = 10.0
+	collided.emit(b.type_name, speed * 1.943844)
+
+
+## 2 つのカプセル [a, b, 半径] が重なっていれば [法線 (1 → 2), 重なりの深さ, 当たった点]、無ければ []
+static func _capsule_hit(c1: Array, c2: Array) -> Array:
+	var cl := _closest(c1[0], c1[1], c2[0], c2[1])
+	var p: Vector2 = cl[0]
+	var q: Vector2 = cl[1]
+	var d := p.distance_to(q)
+	var rr: float = c1[2] + c2[2]
+	if d >= rr:
+		return []
+	var nrm := (q - p) / d if d > 1e-4 else Vector2.RIGHT
+	return [nrm, rr - d, p + nrm * float(c1[2])]
+
+
+## 線分 p1-q1 と p2-q2 の最も近い点の組
+static func _closest(p1: Vector2, q1: Vector2, p2: Vector2, q2: Vector2) -> Array:
+	var d1 := q1 - p1
+	var d2 := q2 - p2
+	var r := p1 - p2
+	var a := d1.dot(d1)
+	var e := d2.dot(d2)
+	var f := d2.dot(r)
+	var s := 0.0
+	var t := 0.0
+	if a <= 1e-6 and e <= 1e-6:
+		return [p1, p2]
+	if a <= 1e-6:
+		t = clampf(f / e, 0.0, 1.0)
+	else:
+		var c := d1.dot(r)
+		if e <= 1e-6:
+			s = clampf(-c / a, 0.0, 1.0)
+		else:
+			var b := d1.dot(d2)
+			var den := a * e - b * b
+			s = clampf((b * f - c * e) / den, 0.0, 1.0) if den > 1e-6 else 0.0
+			t = (b * s + f) / e
+			if t < 0.0:
+				t = 0.0
+				s = clampf(-c / a, 0.0, 1.0)
+			elif t > 1.0:
+				t = 1.0
+				s = clampf((b - c) / a, 0.0, 1.0)
+	return [p1 + d1 * s, p2 + d2 * t]
+
+
+## 自船にいちばん近い船と、その距離・最接近 (HUD 用)
+func nearest_info() -> Dictionary:
+	var pl := _player()
+	if pl == null or ships.is_empty():
+		return {}
+	var pp := _p2(pl)
+	var best: TrafficShip = null
+	for s in ships:
+		if best == null or s.pos.distance_squared_to(pp) < best.pos.distance_squared_to(pp):
+			best = s
+	var lv := pl.linear_velocity
+	var c := cpa(pp, Vector2(lv.x, lv.z), best.pos, best.velocity())
+	return {"name": best.type_name, "dist": best.pos.distance_to(pp), "cpa": c.x, "tcpa": c.y}

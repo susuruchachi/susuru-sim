@@ -340,6 +340,7 @@ func _run() -> void:
 	await test_restricted_water()
 	await test_wind()
 	await test_model_import()
+	await test_traffic()
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
@@ -1099,3 +1100,135 @@ func test_auto_normal_map() -> void:
 	check("法線マップ: 接線が付く", mi.mesh.surface_get_format(0) & Mesh.ARRAY_FORMAT_TANGENT != 0)
 	check("法線マップ: 元からある材質はそのまま", mat2.normal_texture == null)
 	root.free()
+
+
+## ほかの船: 2 隻を決まった位置・針路に置き、航法の判断と動きだけを回す
+func _traffic_pair(tr: Traffic, a_pos: Vector2, a_psi: float, b_pos: Vector2, b_psi: float, sec: float) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3
+	var res := {"min": INF, "a_avoid": 0.0, "b_avoid": 0.0}
+	var pair: Array[TrafficShip] = []
+	for p in [[a_pos, a_psi], [b_pos, b_psi]]:
+		var s := TrafficShip.new()
+		s.setup("container", rng)
+		s.length = 200.0
+		s.service_speed = 8.0
+		s.pos = p[0]
+		s.psi = p[1]
+		s.psi_cmd = p[1]
+		s.u = 8.0
+		s.u_cmd = 8.0
+		s.route = PackedVector2Array([s.pos + s.forward() * 20000.0])
+		pair.append(s)
+	tr.ships = pair
+	var pl: Ship = tr.get_ship.call()
+	var t := 0.0
+	var think := 0.0
+	while t < sec:
+		if think <= 0.0:
+			think = 1.0
+			for s in pair:
+				tr._think(s, pl)
+		for s in pair:
+			s.step(0.1)
+		tr._collide(pl, 0.1)
+		res["min"] = minf(res["min"], pair[0].pos.distance_to(pair[1].pos))
+		res["a_avoid"] = maxf(res["a_avoid"], pair[0].avoid)
+		res["b_avoid"] = maxf(res["b_avoid"], pair[1].avoid)
+		t += 0.1
+		think -= 0.1
+	for s in pair:
+		s.free()
+	tr.ships.clear()
+	return res
+
+
+func test_traffic() -> void:
+	var w := make_world(0)
+	var world: Node3D = w[0]
+	var ship: Ship = w[2]
+	var tr := Traffic.new()
+	tr.count = 0
+	tr.get_ship = func(): return ship
+	# 自船は遠くに置いて (相手にならないよう) 2 隻だけで試す
+	ship.position = Vector3(0, 0.5, 80000)
+	await steps(2)
+	# 行会い: 真向かいから近づく 2 隻は、両方とも右へ避けて左舷どうしで安全に行き違う
+	var r := _traffic_pair(tr, Vector2(0, 0), 0.0, Vector2(40, -6000), PI, 900.0)
+	check("ほかの船: 行会いで両方が右へ避けて安全に行き違う", r["min"] > 400.0 and r["a_avoid"] > 0.0 and r["b_avoid"] > 0.0,
+		"最接近 %.0f m, 変針 %.0f° / %.0f°" % [r["min"], rad_to_deg(r["a_avoid"]), rad_to_deg(r["b_avoid"])])
+	# 横切り: 右舷側から来る船を見た船 (A) が避け、相手 (B, 保持船) は針路を保つ
+	r = _traffic_pair(tr, Vector2(0, 0), 0.0, Vector2(4000, -4000), -PI / 2.0, 900.0)
+	check("ほかの船: 横切りで右舷に相手を見る船が避け、相手は針路を保つ", r["min"] > 400.0 and r["a_avoid"] > 0.0 and r["b_avoid"] == 0.0,
+		"最接近 %.0f m, 変針 %.0f° / %.0f°" % [r["min"], rad_to_deg(r["a_avoid"]), rad_to_deg(r["b_avoid"])])
+	# 混雑: 16 隻を 20 分動かしても、AI どうしは (重なるほど) 近づかない
+	tr._rng.seed = 11
+	for i in 16:
+		tr._spawn(Vector2(0, 80000), true)
+	var touch := 0
+	var t := 0.0
+	while t < 1200.0:
+		if fmod(t, 1.0) < 0.1:
+			for sh in tr.ships:
+				tr._think(sh, ship)
+		for sh in tr.ships:
+			sh.step(0.2)
+		for i in tr.ships.size():
+			for j in range(i + 1, tr.ships.size()):
+				if not Traffic._capsule_hit(tr.ships[i].capsule(), tr.ships[j].capsule()).is_empty():
+					touch += 1
+		tr._collide(ship, 0.2)
+		t += 0.2
+	check("ほかの船: 16 隻を 20 分動かしても AI どうしはぶつからない", touch == 0, "接触 %d コマ" % touch)
+	for sh in tr.ships:
+		sh.free()
+	tr.ships.clear()
+	# 旋回径: 舵いっぱいで全長の 2〜5 倍
+	var rng := RandomNumberGenerator.new()
+	var s := TrafficShip.new()
+	s.setup("bulk", rng)
+	s.u = s.service_speed
+	s.u_cmd = s.service_speed
+	s.psi_cmd = 0.0
+	var minx := 0.0
+	var maxx := 0.0
+	for i in 6000:
+		s.psi_cmd = wrapf(s.psi + 3.0, -PI, PI)
+		s.step(0.1)
+		minx = minf(minx, s.pos.x)
+		maxx = maxf(maxx, s.pos.x)
+	var td := (maxx - minx) / s.length
+	check("ほかの船: 舵いっぱいの旋回径が全長の 2〜5 倍", td > 2.0 and td < 5.0, "%.1f L" % td)
+	s.free()
+	# 衝突: 止まっている漁船へ自船が 4 m/s でぶつかると、自船は押し返され、漁船は押しやられ、重ならない
+	ship.position = Vector3(0, 0.5, 0)
+	ship.rotation = Vector3.ZERO
+	await steps(2)
+	var fb := TrafficShip.new()
+	fb.setup("fishing", rng)
+	fb.pos = Vector2(0, -ship.hull_length * 0.5 - 0.5 * fb.beam - 3.0)
+	fb.psi = PI / 2.0
+	fb.u = 0.0
+	fb.u_cmd = 0.0
+	fb.route = PackedVector2Array([fb.pos])
+	tr.ships = [fb]
+	world.add_child(tr)
+	tr.set_process(false)
+	ship.linear_velocity = Vector3(0, 0, -4.0)
+	var hits := [0]
+	tr.collided.connect(func(_n, _k): hits[0] += 1)
+	var v0 := 4.0
+	for i in 180:
+		await physics_frame
+		fb.step(1.0 / Engine.physics_ticks_per_second)
+		tr._collide(ship, 1.0 / Engine.physics_ticks_per_second)
+	var cp := [Vector2(ship.global_position.x, ship.global_position.z) + Vector2(0, -1) * maxf(0.5 * ship.hull_length - 0.5 * ship.hull_beam, 0.0),
+		Vector2(ship.global_position.x, ship.global_position.z) + Vector2(0, 1) * maxf(0.5 * ship.hull_length - 0.5 * ship.hull_beam, 0.0), 0.5 * ship.hull_beam]
+	var overlap := Traffic._capsule_hit(cp, fb.capsule())
+	var pen: float = 0.0 if overlap.is_empty() else overlap[1]
+	check("ほかの船: ぶつかると押し合い、重なったままにならない", hits[0] == 1 and fb.drift.length() > 0.5 and -ship.linear_velocity.z < v0 * 0.8 and pen < 0.5,
+		"報告 %d 回, 漁船 %.1f m/s, 自船 %.1f m/s, 重なり %.2f m" % [hits[0], fb.drift.length(), -ship.linear_velocity.z, pen])
+	tr.ships.clear()
+	fb.free()
+	world.queue_free()
+	await steps(2)
