@@ -1,6 +1,6 @@
 class_name Buildings
 extends Node3D
-## 建物。OpenStreetMap の建物の形と高さ (OpenFreeMap のベクトルタイル, z14) を立体にする。
+## 建物と橋。OpenStreetMap の建物の形と高さ (OpenFreeMap のベクトルタイル, z14) を立体にする。橋は Bridges。
 ## 見ている所のまわりのタイルだけ。立体を作る計算は別のスレッドで行い、1 タイル = 1 つの網にまとめる (描く回数を減らす)。
 ## 地面の高さは Terrain から取る (細かい標高が読み込まれるまで待つ)。
 
@@ -14,6 +14,7 @@ const NEAR: Array[float] = [1200.0, 2000.0, 3000.0]
 const FAR_MIN_H := 15.0
 ## 地面の高さを測る格子 (タイルの一辺を G-1 等分)
 const G := 17
+const CG := 33
 const PALETTE: Array[Color] = [
 	Color(0.62, 0.61, 0.58), Color(0.70, 0.68, 0.63), Color(0.55, 0.54, 0.52), Color(0.74, 0.72, 0.68),
 	Color(0.66, 0.60, 0.52), Color(0.58, 0.50, 0.42), Color(0.78, 0.77, 0.74), Color(0.48, 0.47, 0.46),
@@ -25,6 +26,7 @@ var camera: Camera3D
 var quality := 1
 var fetcher: TileFetcher
 var material: ShaderMaterial
+var bridge_material: StandardMaterial3D
 var _template := ""
 ## "x/y" → {state: 0 取得中 1 データあり 2 作成中 3 済, lod: 0 全部 / 1 高い建物だけ, mi, data, want_lod}
 var _tiles := {}
@@ -35,6 +37,9 @@ var _busy := 0
 func _ready() -> void:
 	material = ShaderMaterial.new()
 	material.shader = load("res://sim/terrain/buildings.gdshader")
+	bridge_material = StandardMaterial3D.new()
+	bridge_material.vertex_color_use_as_albedo = true
+	bridge_material.roughness = 0.85
 	fetcher = TileFetcher.new()
 	fetcher.offline = DisplayServer.get_name() == "headless" or "--no-terrain" in OS.get_cmdline_user_args()
 	add_child(fetcher)
@@ -113,15 +118,26 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 		for i in G:
 			var h := terrain.height_at(o + Vector3(s * i / (G - 1), 0, s * j / (G - 1))) if terrain else 0.0
 			ground[j * G + i] = 0.0 if is_nan(h) else maxf(h, 0.0)
+	# 橋の高さを決めるための粗い地面 (タイルのまわり 1 枚分ずつ広く)
+	var gr := Bridges.Ground.new()
+	gr.g = ground
+	gr.n = G
+	gr.cn = CG
+	gr.cg.resize(CG * CG)
+	for j in CG:
+		for i in CG:
+			var h := terrain.height_at(o + Vector3(s * (3.0 * i / (CG - 1) - 1.0), 0, s * (3.0 * j / (CG - 1) - 1.0))) if terrain else 0.0
+			gr.cg[j * CG + i] = 0.0 if is_nan(h) else h
 	t.state = 2
 	_busy += 1
 	var data: PackedByteArray = t.data
 	WorkerThreadPool.add_task(func():
 		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H)
-		_done.call_deferred(key, x, y, lod, arr))
+		var br := Bridges.build(data, s, gr)
+		_done.call_deferred(key, x, y, lod, arr, br))
 
 
-func _done(key: String, x: int, y: int, lod: int, arr: Array) -> void:
+func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array) -> void:
 	_busy -= 1
 	if not _tiles.has(key):
 		return
@@ -131,13 +147,17 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array) -> void:
 	if t.mi:
 		t.mi.queue_free()
 		t.mi = null
-	if arr.is_empty():
+	if arr.is_empty() and br.is_empty():
 		return
 	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	if not arr.is_empty():
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		mesh.surface_set_material(0, material)
+	if not br.is_empty():
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, br)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, bridge_material)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.material_override = material
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if quality > 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.position = Geo.tile_origin(Z, x, y)
 	add_child(mi)

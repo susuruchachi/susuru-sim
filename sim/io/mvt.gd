@@ -5,6 +5,15 @@ extends RefCounted
 ## 層 layer_name の多角形を返す: [{props: Dictionary, polys: Array[Array[PackedVector2Array]]}] と extent
 ## polys の 1 つ = [外周, 穴, 穴, ...]。座標はタイルの中の 0..extent (y は下向き)
 static func read_polygons(buf: PackedByteArray, layer_name: String) -> Dictionary:
+	return _read(buf, layer_name, 3)
+
+
+## 層 layer_name の線を返す: {features: [{props, lines: Array[PackedVector2Array]}], extent}
+static func read_lines(buf: PackedByteArray, layer_name: String) -> Dictionary:
+	return _read(buf, layer_name, 2)
+
+
+static func _read(buf: PackedByteArray, layer_name: String, want: int) -> Dictionary:
 	var pos := 0
 	var n := buf.size()
 	while pos < n:
@@ -15,7 +24,7 @@ static func read_polygons(buf: PackedByteArray, layer_name: String) -> Dictionar
 		if field == 3 and wt == 2:
 			var ln := _varint(buf, pos)
 			pos = ln[1]
-			var res := _read_layer(buf, pos, pos + ln[0], layer_name)
+			var res := _read_layer(buf, pos, pos + ln[0], layer_name, want)
 			if not res.is_empty():
 				return res
 			pos += ln[0]
@@ -24,7 +33,7 @@ static func read_polygons(buf: PackedByteArray, layer_name: String) -> Dictionar
 	return {features = [], extent = 4096}
 
 
-static func _read_layer(buf: PackedByteArray, start: int, end: int, layer_name: String) -> Dictionary:
+static func _read_layer(buf: PackedByteArray, start: int, end: int, layer_name: String, want: int) -> Dictionary:
 	var pos := start
 	var name := ""
 	var keys: Array[String] = []
@@ -59,14 +68,17 @@ static func _read_layer(buf: PackedByteArray, start: int, end: int, layer_name: 
 		return {}
 	var out: Array = []
 	for f in feats:
-		if f[2] != 3:
-			continue   # 多角形だけ
+		if f[2] != want:
+			continue
 		var props := {}
 		var tags: PackedInt64Array = f[0]
 		for i in range(0, tags.size() - 1, 2):
 			if tags[i] < keys.size() and tags[i + 1] < values.size():
 				props[keys[tags[i]]] = values[tags[i + 1]]
-		out.append({props = props, polys = _decode_polygons(f[1])})
+		if want == 3:
+			out.append({props = props, polys = _decode_polygons(f[1])})
+		else:
+			out.append({props = props, lines = _decode_lines(f[1])})
 	return {features = out, extent = extent}
 
 
@@ -162,6 +174,33 @@ static func _decode_polygons(g: PackedInt64Array) -> Array:
 					polys[polys.size() - 1].append(ring)   # 穴
 			ring = PackedVector2Array()
 	return polys
+
+
+static func _decode_lines(g: PackedInt64Array) -> Array:
+	var lines: Array = []
+	var line := PackedVector2Array()
+	var x := 0
+	var y := 0
+	var i := 0
+	while i < g.size():
+		var cmd: int = g[i] & 7
+		var count: int = g[i] >> 3
+		i += 1
+		if cmd == 1 or cmd == 2:
+			for k in count:
+				if i + 1 >= g.size():
+					break
+				x += (g[i] >> 1) ^ -(g[i] & 1)
+				y += (g[i + 1] >> 1) ^ -(g[i + 1] & 1)
+				i += 2
+				if cmd == 1:
+					if line.size() >= 2:
+						lines.append(line)
+					line = PackedVector2Array()
+				line.append(Vector2(x, y))
+	if line.size() >= 2:
+		lines.append(line)
+	return lines
 
 
 static func _area(r: PackedVector2Array) -> float:
