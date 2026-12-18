@@ -25,6 +25,9 @@ extends RigidBody3D
 var ocean: Ocean
 ## 水深と岸壁 (null なら深い海で岸壁なし)
 var waterway: Waterway
+## 地形 (Terrain など height_at(Vector3) を持つもの)。海岸・岸壁への衝突と座礁、浅水の水深に使う
+var terrain: Object
+var grounding := ShipGrounding.new()
 ## 風を受ける面積と係数 (_ready で船の形から決める)
 var wind: WindLoad
 ## 機関への指令 (-0.5 〜 1) と、舵輪の指示 (-1 〜 1, 正 = 右へ曲がる)
@@ -77,6 +80,7 @@ func _ready() -> void:
 		_apply_spec()
 	hydro.length = hull_length
 	hydro.set_mesh_triangles(hull_tris)
+	grounding.setup(hull_tris, design_waterline)
 
 	# 設計喫水で浮く質量 = 押しのける水の重さ (アルキメデス)
 	var rho := ocean.water_density if ocean else 1025.0
@@ -284,6 +288,8 @@ func _physics_process(delta: float) -> void:
 	if ocean == null:
 		return
 	_apply_water_forces()
+	if terrain:
+		grounding.apply(self, terrain, delta)
 
 
 func _follow_commands(delta: float) -> void:
@@ -393,6 +399,10 @@ func _environment_forces(xf: Transform3D, mid: Vector3, u: float, v: float, m: S
 	var wnd := wind.forces(u - wv.dot(fwd), v - wv.dot(right))
 	# 水深
 	_depth = waterway.depth_at(mid) if waterway else INF
+	if terrain:
+		var th: float = terrain.height_at(mid)
+		if th < -0.02:
+			_depth = minf(_depth, -th)
 	m.set_water_depth(_depth)
 	_squat = RestrictedWater.squat(_volume, hull_length, sqrt(u * u + v * v), _depth) if is_finite(_depth) else 0.0
 	# 岸壁
@@ -450,4 +460,7 @@ func info() -> Dictionary:
 		"wind_rel_deg": -rad_to_deg(wind.last_gamma) if wind else 0.0,
 		"wind_kN": Vector2(wind.last.x, wind.last.y).length() / 1000.0 if wind else 0.0,
 		"bank_kN": _bank.x / 1000.0,
+		"aground": grounding.aground,
+		"ashore": grounding.ashore,
+		"contact_kN": grounding.contact_force / 1000.0,
 	}
