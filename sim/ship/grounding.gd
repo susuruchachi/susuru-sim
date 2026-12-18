@@ -1,0 +1,153 @@
+class_name ShipGrounding
+extends RefCounted
+## 地形への当たり: 海岸・岸壁にぶつかる、海底に乗り上げる (座礁)。
+## 船体の上の数十点 (キール・ビルジ・水線の左右・船首尾) で地面の高さ height_at(p) を調べ、
+## めり込んだ点にばね・ダンパーの押し返しと摩擦 (クーロン) を加える。
+## - 陸 (高さ > 0): 海岸線 (高さ 0 の線) を縦の壁として扱う。高さの画素は 10 m ほどで、
+##   そのまま斜面にすると岸壁が浜のようななだらかな坂になり船が乗り上げてしまうため。
+## - 海底 (高さ < 0, 水深が分かるところ): 斜面の向きに押し返す。
+## - 地理院の標高は海が「値なし」(= 0 m) なので、0 m は水深不明として当たりなし。
+## 軽くするため、陸や浅い海が近いかを 0.25 秒ごとに 5x5 点で調べ、近いときだけ毎ステップ点を調べる。
+
+## 摩擦係数 (鋼と砂・泥でおよそ 0.3〜0.5)
+const FRICTION := 0.4
+## 押し返しの固有振動数 [Hz] と減衰比。点 N_SHARE 個で船の重さを受けるとして点のばねを決める
+const FREQ := 1.0
+const ZETA := 0.9
+const N_SHARE := 4.0
+## 勾配を調べる距離 [m] と、陸へのめり込みの上限 [m] (平らな陸の奥で力が大きくなりすぎないように)
+const GRAD_STEP := 5.0
+const MAX_PEN := 3.0
+const SCAN_EVERY := 0.25
+
+## 船体の上の点 (船の座標)
+var points := PackedVector3Array()
+## 海底に乗っているか / 陸 (海岸・岸壁) に当たっているか / 地面からの力の大きさ [N]
+var aground := false
+var ashore := false
+var contact_force := 0.0
+
+var _near := false
+var _scan_t := 0.0
+var _radius := 0.0
+var _keel_depth := 0.0
+
+
+## 船体の三角形から当たりを調べる点を選ぶ。waterline: 設計水線の高さ (船の座標)
+func setup(tris: PackedVector3Array, waterline: float) -> void:
+	points.clear()
+	if tris.is_empty():
+		return
+	var lo := tris[0]
+	var hi := tris[0]
+	for p in tris:
+		lo = lo.min(p)
+		hi = hi.max(p)
+	_radius = 0.5 * Vector2(hi.x - lo.x, hi.z - lo.z).length()
+	_keel_depth = waterline - lo.y
+	# 長さを 10 区画に分け、区画ごとに一番低い点と、水線のあたりで一番外側の左右の点
+	const N := 10
+	var band_lo := waterline - 0.5 * (waterline - lo.y)
+	var band_hi := waterline + 0.3 * (hi.y - waterline)
+	var keel: Array = []
+	var port: Array = []
+	var stbd: Array = []
+	keel.resize(N)
+	port.resize(N)
+	stbd.resize(N)
+	var bow := Vector3(0.0, 0.0, INF)
+	var stern := Vector3(0.0, 0.0, -INF)
+	for p in tris:
+		var i := clampi(int((p.z - lo.z) / maxf(hi.z - lo.z, 0.01) * N), 0, N - 1)
+		if keel[i] == null or p.y < keel[i].y:
+			keel[i] = p
+		if p.y >= band_lo and p.y <= band_hi:
+			if port[i] == null or p.x < port[i].x:
+				port[i] = p
+			if stbd[i] == null or p.x > stbd[i].x:
+				stbd[i] = p
+			if p.z < bow.z:
+				bow = p
+			if p.z > stern.z:
+				stern = p
+	for a in [keel, port, stbd]:
+		for p in a:
+			if p != null:
+				points.append(p)
+	for p in [bow, stern]:
+		if is_finite(p.z):
+			points.append(p)
+
+
+## 毎ステップ呼ぶ。ground: height_at(Vector3) -> float (NAN = 分からない) を持つもの (Terrain)
+func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
+	var xf := body.global_transform
+	_scan_t -= delta
+	if _scan_t <= 0.0:
+		_scan_t = SCAN_EVERY
+		_near = _scan(ground, xf.origin)
+	aground = false
+	ashore = false
+	contact_force = 0.0
+	if not _near:
+		return
+	var m := body.mass
+	var k := m * pow(TAU * FREQ, 2.0) / N_SHARE
+	var c := 2.0 * ZETA * sqrt(k * m / N_SHARE)
+	var com := xf * body.center_of_mass
+	var total := Vector3.ZERO
+	for lp in points:
+		var p := xf * lp
+		var h: float = ground.height_at(p)
+		if is_nan(h) or h <= p.y or absf(h) < 0.02:
+			continue
+		var gx: float = (ground.height_at(p + Vector3(GRAD_STEP, 0, 0)) - h) / GRAD_STEP
+		var gz: float = (ground.height_at(p + Vector3(0, 0, GRAD_STEP)) - h) / GRAD_STEP
+		if is_nan(gx):
+			gx = 0.0
+		if is_nan(gz):
+			gz = 0.0
+		var n: Vector3
+		var pen: float
+		if h > 0.0:
+			# 陸: 海岸線を縦の壁に。めり込み = 海岸線から陸側へ入った距離 ≈ 高さ / 勾配
+			var g := Vector2(gx, gz).length()
+			if g < 0.02:
+				n = Vector3.UP
+				pen = minf(h - p.y, MAX_PEN)
+			else:
+				n = Vector3(-gx, 0.0, -gz) / g
+				pen = minf(h / g, MAX_PEN)
+			ashore = true
+		else:
+			n = Vector3(-gx, 1.0, -gz).normalized()
+			pen = (h - p.y) * n.y
+			aground = true
+		var r := p - com
+		var vel := body.linear_velocity + body.angular_velocity.cross(r)
+		var vn := vel.dot(n)
+		var fn := maxf(k * pen - c * vn, 0.0)
+		var vt := vel - n * vn
+		var vts := vt.length()
+		var f := n * fn
+		if vts > 1e-4:
+			f -= vt / vts * (FRICTION * fn * minf(vts / 0.2, 1.0))
+		body.apply_force(f, p - xf.origin)
+		total += f
+	contact_force = total.length()
+
+
+## 船のまわり (5x5 点) に陸か、キールが届きそうな浅い海があるか
+func _scan(ground: Object, o: Vector3) -> bool:
+	if aground or ashore:
+		return true
+	var r := _radius + 25.0
+	for i in 5:
+		for j in 5:
+			var p := o + Vector3((i - 2) * 0.5 * r, 0.0, (j - 2) * 0.5 * r)
+			var h: float = ground.height_at(p)
+			if is_nan(h):
+				continue
+			if h > 0.02 or (h < -0.02 and h > -(_keel_depth + 6.0)):
+				return true
+	return false

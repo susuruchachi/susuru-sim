@@ -96,6 +96,7 @@ func _ready() -> void:
 	terrain.camera = cam
 	terrain.view_range = cam.far
 	add_child(terrain)
+	ship.terrain = terrain
 	buildings = Buildings.new()
 	buildings.name = "Buildings"
 	buildings.terrain = terrain
@@ -230,6 +231,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.ocean = ocean
 	s.spec = spec
 	s.waterway = waterway
+	s.terrain = terrain
 	if spec and model:
 		if model.get_parent():
 			model.get_parent().remove_child(model)

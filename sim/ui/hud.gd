@@ -293,11 +293,15 @@ func _wind_text(i: Dictionary) -> String:
 
 
 func _depth_text(i: Dictionary) -> String:
-	if not is_finite(i.depth):
-		return "深い"
-	var t := "%.1f m  余裕 %.2f m" % [i.depth, i.ukc]
-	if i.squat > 0.02:
-		t += "  沈下 %.2f" % i.squat
+	var t := "深い"
+	if is_finite(i.depth):
+		t = "%.1f m  余裕 %.2f m" % [i.depth, i.ukc]
+		if i.squat > 0.02:
+			t += "  沈下 %.2f" % i.squat
+	if i.get("aground", false):
+		t += "  座礁!"
+	if i.get("ashore", false):
+		t += "  陸に衝突!"
 	return t
 
 

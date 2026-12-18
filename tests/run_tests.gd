@@ -341,6 +341,7 @@ func _run() -> void:
 	await test_wind()
 	await test_model_import()
 	await test_traffic()
+	await test_grounding()
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
@@ -1232,3 +1233,47 @@ func test_traffic() -> void:
 	fb.free()
 	world.queue_free()
 	await steps(2)
+
+
+class FakeGround:
+	var f: Callable
+	func height_at(p: Vector3) -> float:
+		return f.call(p)
+
+
+## 地形への当たり: 海岸 (z < -80 が陸, 10 m 画素ほどのなだらかな坂) にぶつかって止まる、浅い海底に乗り上げる
+func test_grounding() -> void:
+	var w := make_world(0)
+	var world: Node3D = w[0]
+	var ship: Ship = w[2]
+	var g := FakeGround.new()
+	g.f = func(p: Vector3) -> float: return clampf((-80.0 - p.z) * 0.3, -0.0, 4.0) if p.z < -80.0 else 0.0
+	ship.terrain = g
+	await steps(60)
+	ship.throttle_cmd = 1.0
+	ship.throttle = 1.0
+	var bow_max := 0.0
+	var ashore := false
+	for i in 120 * 40:
+		await physics_frame
+		ashore = ashore or ship.grounding.ashore
+		bow_max = maxf(bow_max, -ship.global_position.z - 0.5 * ship.hull_length)
+	var ok := ashore and bow_max < 84.0 and ship.linear_velocity.length() < 0.6 and absf(ship.global_rotation.z) < 0.2
+	check("座礁: 全速で海岸にぶつかると止まり、陸へ入り込まない", ok,
+		"船首の最大 %.1f m (岸 80 m), 速さ %.2f m/s, 横傾斜 %.1f°" % [bow_max, ship.linear_velocity.length(), rad_to_deg(ship.global_rotation.z)])
+	world.queue_free()
+	# 浅い海底 (水深 = 喫水の 70%): 乗り上げて止まる (力が暴れない)
+	w = make_world(0)
+	world = w[0]
+	ship = w[2]
+	var draft := ship.hull_depth + ship.design_waterline
+	var g2 := FakeGround.new()
+	g2.f = func(_p: Vector3) -> float: return -0.7 * draft
+	ship.terrain = g2
+	ship.throttle_cmd = 0.5
+	ship.throttle = 0.5
+	await steps(120 * 20)
+	var y := ship.global_position.y
+	check("座礁: 浅い海底に乗り上げ、持ち上がって落ち着く", ship.grounding.aground and ship.linear_velocity.length() < 1.0 and absf(ship.global_rotation.z) < 0.15,
+		"速さ %.2f m/s, 高さ %.2f m, 地面からの力 %.0f kN" % [ship.linear_velocity.length(), y, ship.grounding.contact_force / 1000.0])
+	world.queue_free()
