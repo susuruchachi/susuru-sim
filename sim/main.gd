@@ -19,6 +19,8 @@ var vehicle_lights: VehicleLights
 ## 煙突の煙 (無ければ null)
 var funnel_smoke: FunnelSmoke
 var weather: Weather
+## ほかの船 (AI 船)
+var traffic: Traffic
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -105,6 +107,14 @@ func _ready() -> void:
 	weather.message.connect(func(t): hud.toast(t))
 	add_child(weather)
 
+	traffic = Traffic.new()
+	traffic.name = "Traffic"
+	traffic.ocean = ocean
+	traffic.sky = sky
+	traffic.get_ship = func(): return ship
+	traffic.collided.connect(func(n, kn): hud.toast("%sと衝突しました（%.1f ノット）" % [n, kn]))
+	add_child(traffic)
+
 	_make_model_panel()
 	_make_env_panel()
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
@@ -166,6 +176,7 @@ func _make_env_panel() -> void:
 	env_panel.ocean = ocean
 	env_panel.sky = sky
 	env_panel.weather = weather
+	env_panel.traffic = traffic
 	env_panel.waterway = waterway
 	env_panel.get_ship = func(): return ship
 	env_panel.lights_changed.connect(func():
