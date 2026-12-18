@@ -12,9 +12,6 @@ const RANGES_NM: Array[float] = [0.25, 0.5, 0.75, 1.5, 3.0, 6.0, 12.0]
 const NM := 1852.0
 ## 掃引の一回りにかかる時間 [秒] (実物は 2〜3 秒)
 const SWEEP_SEC := 2.5
-## チャートの緯度経度の原点 (仮の位置: 相模湾の沖)。地形ができたら本物の座標に合わせる
-const ORIGIN_LAT := 35.15
-const ORIGIN_LON := 139.45
 const GREEN := Color(0.35, 1.0, 0.45)
 const AMBER := Color(1.0, 0.75, 0.25)
 
@@ -210,9 +207,10 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float) 
 func _draw_chart(font: Font, c: Vector2, r: float, range_m: float, fs: int) -> void:
 	var p := ship.global_position
 	# 緯度経度の格子 (レンジに合う間隔、分単位)
-	var lat := ORIGIN_LAT - p.z / 111320.0
+	var ll := Geo.to_latlon(p)
+	var lat := ll.x
 	var mlon := 111320.0 * cos(deg_to_rad(lat))
-	var lon := ORIGIN_LON + p.x / mlon
+	var lon := ll.y
 	var grid_min: float = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0][range_idx]
 	var g := grid_min / 60.0
 	var gc := Color(0.6, 0.85, 1.0, 0.18)

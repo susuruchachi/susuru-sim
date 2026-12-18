@@ -23,6 +23,8 @@ var weather: Weather
 var traffic: Traffic
 ## 実在の地形 (地図タイル)
 var terrain: Terrain
+## 海図の画面 (M キー / 上の「海図」)
+var chart: ChartPanel
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -126,6 +128,14 @@ func _ready() -> void:
 
 	_make_model_panel()
 	_make_env_panel()
+	var chart_layer := CanvasLayer.new()
+	chart_layer.layer = 20
+	add_child(chart_layer)
+	chart = ChartPanel.new()
+	chart.name = "Chart"
+	chart.get_ship = func(): return ship
+	chart_layer.add_child(chart)
+	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	_apply_debug_args()
 	for arg in OS.get_cmdline_user_args():
