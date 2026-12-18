@@ -25,6 +25,8 @@ var traffic: Traffic
 var terrain: Terrain
 ## 海図の画面 (M キー / 上の「海図」)
 var chart: ChartPanel
+## 建物 (OpenStreetMap)
+var buildings: Buildings
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -94,6 +96,14 @@ func _ready() -> void:
 	terrain.camera = cam
 	terrain.view_range = cam.far
 	add_child(terrain)
+	buildings = Buildings.new()
+	buildings.name = "Buildings"
+	buildings.terrain = terrain
+	buildings.camera = cam
+	buildings.quality = quality
+	add_child(buildings)
+	sky.changed.connect(_update_building_night)
+	_update_building_night()
 
 	hud = Hud.new()
 	hud.ship = ship
@@ -398,6 +408,7 @@ func _process(delta: float) -> void:
 	quality -= 1
 	weather.quality = quality
 	terrain.set_quality(quality)
+	buildings.quality = quality
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):
@@ -413,6 +424,7 @@ func _next_quality() -> void:
 	quality = (quality + 1) % GraphicsQuality.NAMES.size()
 	weather.quality = quality
 	terrain.set_quality(quality)
+	buildings.quality = quality
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):
@@ -460,3 +472,8 @@ func _perf_log(delta: float) -> void:
 	_perf_phys = 0.0
 	_perf_rcpu = 0.0
 	_perf_gpu = 0.0
+
+
+## 夜は建物の窓に明かりを点ける (日の入りから薄明の間に少しずつ)
+func _update_building_night() -> void:
+	buildings.set_night(1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg()))

@@ -10,7 +10,7 @@ const HEIGHT_URL := "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/%d/
 const GSI_DEM_URL := "https://cyberjapandata.gsi.go.jp/xyz/dem_png/%d/%d/%d.png"
 const GSI_PHOTO_URL := "https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/%d/%d/%d.jpg"
 const EOX_URL := "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/%d/%d/%d.jpg"
-const ATTRIBUTION := "地形: 地理院タイル (標高) / Mapzen Terrarium (SRTM, GEBCO ほか)  写真: 地理院タイル / Sentinel-2 cloudless by EOX (Copernicus 2020)"
+const ATTRIBUTION := "地形: 地理院タイル (標高) / Mapzen Terrarium (SRTM, GEBCO ほか)  写真: 地理院タイル / Sentinel-2 cloudless by EOX (Copernicus 2020)  建物: © OpenStreetMap contributors / OpenFreeMap"
 
 const ROOT_Z := 8
 const HEIGHT_MAX_Z := 14
@@ -380,3 +380,12 @@ static func _hpix(img: Image, p: Vector2i, gsi: bool) -> float:
 			return 0.0
 		return (x if x < 8388608.0 else x - 16777216.0) * 0.01
 	return r * 256.0 + g + b / 256.0 - 32768.0
+
+
+## 点 p の高さが段 min_z 以上の細かさで読み込まれているか
+func has_fine_height(p: Vector3, min_z: int) -> bool:
+	for z in range(HEIGHT_MAX_Z, min_z - 1, -1):
+		var t := Geo.tile_at(z, p)
+		if _res.get("h/%d/%d/%d" % [z, int(t.x), int(t.y)], {}).get("state", 0) == 2:
+			return true
+	return false
