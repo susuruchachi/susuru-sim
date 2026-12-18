@@ -147,6 +147,9 @@ func _ready() -> void:
 	chart.get_ship = func(): return ship
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
+	chart.start_requested.connect(start_at)
+	_moor_btn = hud.add_top_button("係留", Color(0.85, 0.75, 0.5))
+	_moor_btn.pressed.connect(toggle_mooring)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	_apply_debug_args()
 	for arg in OS.get_cmdline_user_args():
@@ -373,13 +376,85 @@ func _fit_sun_shadow() -> void:
 
 
 ## F キー: 押している間、汽笛を鳴らす
+var _moor_btn: Button
+## 出発地点へ移したあと、陸の上でないかを調べる残り時間 [s]
+var _start_check := 0.0
+
+
+## 係留 ⇔ 離岸 (K キー / 係留ボタン)
+func toggle_mooring() -> void:
+	if ship.mooring.moored:
+		ship.mooring.release()
+		hud.toast("索を放しました (離岸)。機関と舵で岸壁から離れてください")
+	else:
+		var err := ship.mooring.moor(ship, terrain)
+		if err != "":
+			hud.toast(err)
+		else:
+			hud.toast("%s舷を岸壁に係留しました。ウインチで巻いて寄せます (隙間 %.0f m)" % [
+				"右" if ship.mooring.side > 0 else "左", ship.mooring.gap])
+	_moor_btn.text = "離岸" if ship.mooring.moored else "係留"
+
+
+## 海図で選んだ地点 (世界の点) から出発する。向きはそのまま、止まった状態から
+func start_at(p: Vector3) -> void:
+	var h := terrain.height_at(p)
+	if not is_nan(h) and h > 0.0:
+		hud.toast("そこは陸です。海の上を選んでください")
+		return
+	ship.mooring.release()
+	_moor_btn.text = "係留"
+	var xf := ship.global_transform
+	xf.origin = Vector3(p.x, 0.2, p.z)
+	xf.basis = Basis(Vector3.UP, ship.global_rotation.y)
+	ship.global_transform = xf
+	PhysicsServer3D.body_set_state(ship.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+	ship.linear_velocity = Vector3.ZERO
+	ship.angular_velocity = Vector3.ZERO
+	ship.throttle_cmd = 0.0
+	ship.throttle = 0.0
+	ocean.track_wake(ship, ship.hull_beam, ship.hull_length)
+	chart.clear_track()
+	_start_check = 20.0
+	var ll := Geo.to_latlon(p)
+	hud.toast("北緯 %.4f° 東経 %.4f° から出発します" % [ll.x, ll.y])
+
+
+## 地形が読めたら、船が陸の上にいないか調べて、いれば近くの海へ移す
+func _check_start(delta: float) -> void:
+	if _start_check <= 0.0:
+		return
+	_start_check -= delta
+	var o := ship.global_position
+	var h := terrain.height_at(o)
+	if is_nan(h) or h <= 0.0:
+		return
+	var r := ship.hull_length * 0.6 + 10.0
+	while r < 3000.0:
+		for i in 16:
+			var a := TAU * i / 16.0
+			var q := o + Vector3(cos(a), 0.0, sin(a)) * r
+			var hq := terrain.height_at(q)
+			if not is_nan(hq) and hq <= 0.0:
+				_start_check = 0.0
+				start_at(q)
+				hud.toast("陸の上だったので近くの海へ移しました")
+				return
+		r *= 1.4
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_K:
+		toggle_mooring()
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.keycode == KEY_F and not event.echo:
 		weather.horn(event.pressed)
 		get_viewport().set_input_as_handled()
 
 
 func _process(delta: float) -> void:
+	_check_start(delta)
 	_perf_log(delta)
 	if cam:
 		var alt := cam.global_position.y

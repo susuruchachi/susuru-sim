@@ -28,6 +28,8 @@ var waterway: Waterway
 ## 地形 (Terrain など height_at(Vector3) を持つもの)。海岸・岸壁への衝突と座礁、浅水の水深に使う
 var terrain: Object
 var grounding := ShipGrounding.new()
+## 岸壁への係留索
+var mooring := ShipMooring.new()
 ## 風を受ける面積と係数 (_ready で船の形から決める)
 var wind: WindLoad
 ## 機関への指令 (-0.5 〜 1) と、舵輪の指示 (-1 〜 1, 正 = 右へ曲がる)
@@ -281,6 +283,7 @@ func _process(delta: float) -> void:
 	# 外輪の水かきは船の速さの 1.3 倍ほど (滑り) で回す
 	var tip := throttle * (spec.design_speed if spec else 5.0) * 1.3
 	appendages.update(delta, _rps, deg_to_rad(max_rudder_deg) * rudder, tip)
+	mooring.draw(self)
 
 
 func _physics_process(delta: float) -> void:
@@ -290,6 +293,7 @@ func _physics_process(delta: float) -> void:
 	_apply_water_forces()
 	if terrain:
 		grounding.apply(self, terrain, delta)
+	mooring.apply(self, terrain, delta)
 
 
 func _follow_commands(delta: float) -> void:

@@ -3,6 +3,10 @@ extends Control
 ## 海図の画面 (全画面)。地理院の淡色地図に OpenSeaMap の航路標識 (ブイ・灯台・航路) を重ね、
 ## 自船の位置・向き・航跡と、ほかの船 (グループ "radar_target") を描く。北が上。
 ## PC: ドラッグで移動、ホイールで拡大縮小。スマホ: 1 本指で移動、2 本指のピンチで拡大縮小。M キーで開閉。
+## 地図を軽くタップ (クリック) するとその地点を選び、「ここから出発」で船をそこへ移せる。
+
+## 選んだ地点 (世界の点) から出発したい
+signal start_requested(p: Vector3)
 
 const BASE_URL := "https://cyberjapandata.gsi.go.jp/xyz/pale/%d/%d/%d.png"
 const BASE_URL_WORLD := "https://cyberjapandata.gsi.go.jp/xyz/std/%d/%d/%d.png"
@@ -30,6 +34,10 @@ var _dragging := false
 var _info: Label
 var _follow_btn: Button
 var _redraw_t := 0.0
+## 選んだ地点 (無ければ null)
+var _pick = null
+var _pick_bar: HBoxContainer
+var _press_move := -1.0
 
 
 func _ready() -> void:
@@ -62,6 +70,26 @@ func _ready() -> void:
 	_info.add_theme_constant_override("outline_size", 5)
 	_info.position = Vector2(12, 58)
 	add_child(_info)
+	_pick_bar = HBoxContainer.new()
+	_pick_bar.add_theme_constant_override("separation", 10)
+	_pick_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_pick_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_pick_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_pick_bar.offset_bottom = -30
+	_pick_bar.visible = false
+	add_child(_pick_bar)
+	var go := _button("ここから出発")
+	go.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3))
+	go.pressed.connect(func():
+		if _pick != null:
+			visible = false
+			follow = true
+			start_requested.emit(_pick)
+		_set_pick(null))
+	_pick_bar.add_child(go)
+	var no := _button("取り消し")
+	no.pressed.connect(func(): _set_pick(null))
+	_pick_bar.add_child(no)
 	var at := Label.new()
 	at.text = ATTRIBUTION
 	at.add_theme_font_size_override("font_size", 11)
@@ -116,6 +144,16 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
+func clear_track() -> void:
+	_track.clear()
+
+
+func _set_pick(p) -> void:
+	_pick = p
+	_pick_bar.visible = p != null
+	queue_redraw()
+
+
 # ---------------------------------------------------------------- 座標
 
 func _tz() -> int:
@@ -144,6 +182,19 @@ func _to_world(sp: Vector2) -> Vector3:
 # ---------------------------------------------------------------- 操作
 
 func _gui_input(event: InputEvent) -> void:
+	# 軽いタップ / クリック (ほとんど動かさずに離した) = 地点を選ぶ
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			_press_move = 0.0
+		elif _press_move >= 0.0 and _press_move < 8.0:
+			_set_pick(_to_world(event.position))
+			_press_move = -1.0
+		accept_event()
+		return
+	if event is InputEventMouseMotion and _press_move >= 0.0:
+		_press_move += event.relative.length()
+	if event is InputEventScreenTouch and event.pressed and _touches.size() >= 1:
+		_press_move = -1.0
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_zoom_at(event.position, 0.25)
@@ -213,6 +264,12 @@ func _draw() -> void:
 	_draw_track()
 	_draw_others()
 	_draw_ship()
+	if _pick != null:
+		var pp := _to_screen(_pick)
+		var pc := Color(0.95, 0.2, 0.6)
+		draw_arc(pp, 12.0, 0.0, TAU, 24, pc, 2.5, true)
+		draw_line(pp - Vector2(18, 0), pp + Vector2(18, 0), pc, 1.5)
+		draw_line(pp - Vector2(0, 18), pp + Vector2(0, 18), pc, 1.5)
 	_draw_scale()
 	var ll := Geo.to_latlon(center)
 	_info.text = "%s  %s   縮尺 1:%s" % [_fmt_lat(ll.x), _fmt_lon(ll.y), _fmt_scale()]
