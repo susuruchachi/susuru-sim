@@ -8,6 +8,18 @@ extends RefCounted
 static var origin_lat := 35.40
 static var origin_lon := 139.76
 
+## 船を出す場所 (海図や地形の原点)。設定画面の「場所」で選び、user://settings.cfg に保存
+const PLACES: Array[Dictionary] = [
+	{name = "東京湾 (横浜沖)", lat = 35.40, lon = 139.76},
+	{name = "大阪湾 (神戸沖)", lat = 34.60, lon = 135.30},
+	{name = "ソレント海峡 (カウズ沖)", lat = 50.765, lon = -1.25},
+	{name = "テムズ川河口", lat = 51.52, lon = 1.00},
+	{name = "ドーバー海峡", lat = 51.05, lon = 1.45},
+	{name = "ダブリン湾", lat = 53.34, lon = -6.12},
+	{name = "ベルファスト湾", lat = 54.69, lon = -5.75},
+	{name = "クライド湾 (アラン島沖)", lat = 55.62, lon = -5.00},
+]
+
 const R := 6378137.0
 const WORLD := 2.0 * PI * R
 
@@ -58,3 +70,21 @@ static func tile_at(z: int, p: Vector3) -> Vector2:
 	var mx := merc_x(origin_lon) + p.x / k
 	var my := merc_y(origin_lat) - p.z / k
 	return Vector2((mx + PI * R) / w, (PI * R - my) / w)
+
+
+## 保存した場所を原点にする (起動のはじめに 1 回)
+static func load_place() -> int:
+	var cfg := ConfigFile.new()
+	var i := 0
+	if cfg.load("user://settings.cfg") == OK:
+		i = clampi(int(cfg.get_value("world", "place", 0)), 0, PLACES.size() - 1)
+	origin_lat = PLACES[i].lat
+	origin_lon = PLACES[i].lon
+	return i
+
+
+static func save_place(i: int) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("world", "place", i)
+	cfg.save("user://settings.cfg")
