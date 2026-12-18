@@ -21,6 +21,8 @@ var funnel_smoke: FunnelSmoke
 var weather: Weather
 ## ほかの船 (AI 船)
 var traffic: Traffic
+## 実在の地形 (地図タイル)
+var terrain: Terrain
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -83,6 +85,13 @@ func _ready() -> void:
 	# 海の地平線 (高さ 10 m で約 11 km、高い視点ではもっと遠い) まで見えるように
 	cam.far = 60000.0
 	ocean.follow(cam)
+
+	terrain = Terrain.new()
+	terrain.name = "Terrain"
+	terrain.quality = quality
+	terrain.camera = cam
+	terrain.view_range = cam.far
+	add_child(terrain)
 
 	hud = Hud.new()
 	hud.ship = ship
@@ -350,6 +359,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_perf_log(delta)
+	if cam:
+		var alt := cam.global_position.y
+		sky.set_viewer_altitude(alt)
+		# 見える所の遠さ: 海面近くは 60 km (遠くの山が見える)、高い所からは水平線 (√(2Rh)) の先まで
+		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 250000.0)
+		terrain.view_range = cam.far
 	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
 	if ship and cam:
 		_fit_sun_shadow()
@@ -372,6 +387,7 @@ func _process(delta: float) -> void:
 		return
 	quality -= 1
 	weather.quality = quality
+	terrain.set_quality(quality)
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):
@@ -386,6 +402,7 @@ func _next_quality() -> void:
 	_auto_quality = false
 	quality = (quality + 1) % GraphicsQuality.NAMES.size()
 	weather.quality = quality
+	terrain.set_quality(quality)
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):

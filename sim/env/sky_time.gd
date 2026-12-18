@@ -34,6 +34,9 @@ const TAU_A := Vector3(0.085, 0.095, 0.11)
 
 var sun: DirectionalLight3D
 var environment: Environment
+## 霧の濃さ (目の高さが海面のとき) と、目の高さでの薄まり方 (霞は下ほど濃い)
+var _fog_base := 0.00011
+var _alt_factor := 1.0
 var sky_material: ShaderMaterial
 ## 太陽へ向かう単位ベクトル、地表に届く太陽光の色 (強さ込み)、空の地平線あたりの明るさ
 var sun_dir := Vector3.UP
@@ -179,7 +182,8 @@ func set_hour(h: float) -> void:
 	if environment:
 		environment.fog_light_color = horizon_color.clamp(Color(0, 0, 0), Color(1, 1, 1))
 		# 霧: 視程 V で見え方が 2% になる濃さ (Koschmieder: σ = 3.912 / V)。濃い霧では空も霞む
-		environment.fog_density = 3.912 / maxf(visibility, 50.0)
+		_fog_base = 3.912 / maxf(visibility, 50.0)
+		environment.fog_density = _fog_base * _alt_factor
 		environment.fog_sky_affect = 1.0 - smoothstep(600.0, 8000.0, visibility)
 		environment.fog_aerial_perspective = smoothstep(1500.0, 10000.0, visibility)
 		# 明るさの自動調整の代わり: 薄暗いときは露出を上げる (人の目が慣れるのと同じ)
@@ -234,3 +238,14 @@ static func solar_direction(lat_deg: float, day: int, h: float) -> Vector3:
 	if ha > 0.0:
 		az = TAU - az
 	return Vector3(sin(az) * cos(el), sin_el, -cos(az) * cos(el))
+
+
+## 目 (カメラ) の高さ [m]。霞 (エアロゾル) は高さ約 1.5 km で薄くなるので、高い所からは遠くまで見える。
+## 視線に沿った平均の濃さを、海面の濃さ × H / (H + 高さ) で近似する
+func set_viewer_altitude(y: float) -> void:
+	var f := 1500.0 / (1500.0 + maxf(y, 0.0))
+	if absf(f - _alt_factor) < 0.01 * _alt_factor:
+		return
+	_alt_factor = f
+	if environment:
+		environment.fog_density = _fog_base * _alt_factor

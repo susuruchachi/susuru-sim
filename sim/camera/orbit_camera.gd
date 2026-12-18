@@ -106,10 +106,13 @@ func _process(_delta: float) -> void:
 		return
 	if bridge:
 		projection = PROJECTION_PERSPECTIVE
+		near = 0.1
 		var xf := target.global_transform
 		global_position = xf * bridge_eye
 		global_basis = xf.basis.orthonormalized() * Basis(Vector3.UP, look_yaw) * Basis(Vector3.RIGHT, look_pitch)
 		return
+	# 手前の切り口を離れた視点ほど遠くに置き、遠くの深さの精度 (海岸と海面の重なり) を上げる
+	near = clampf(distance * 0.02, 0.1, 4.0)
 	var c := target.global_position + pan
 	var offset := Vector3(sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch)) * distance
 	global_position = c + offset

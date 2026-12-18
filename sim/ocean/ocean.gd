@@ -175,7 +175,7 @@ func _build_meshes() -> void:
 	plane.subdivide_width = mesh_subdivisions - 1
 	plane.subdivide_depth = mesh_subdivisions - 1
 	_mesh_instance.mesh = plane
-	_far_instance.mesh = _make_far_ring(mesh_size * 0.5, 60000.0)
+	_far_instance.mesh = _make_far_ring(mesh_size * 0.5, 260000.0)  # 高い所から見た水平線 (3 km で約 200 km) まで
 	_param("u_patch_half", mesh_size * 0.5)
 
 
