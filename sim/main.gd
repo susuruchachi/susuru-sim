@@ -154,6 +154,9 @@ func _make_model_panel() -> void:
 	model_panel.funnels_changed.connect(func():
 		if is_instance_valid(funnel_smoke):
 			funnel_smoke.setup(model_panel.funnel_tab.funnels, model_panel.funnel_tab.mt, quality))
+	model_panel.bridge_changed.connect(func():
+		if cam.bridge and not Gizmo3D.dragging_any:
+			cam.bridge_eye = _bridge_eye(ship))
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
 	model_panel.autoload_last.call_deferred()
 
@@ -244,7 +247,7 @@ func _toggle_view() -> void:
 		cam.look_pitch = -0.05
 		if not cam.bridge_eye_changed.is_connected(_save_bridge_eye):
 			cam.bridge_eye_changed.connect(_save_bridge_eye)
-		hud.toast("船橋からの視点です。ドラッグで見回し、ホイール・2 本指で目の高さを変えます（船ごとに覚えます）", 5.0)
+		hud.toast("船橋からの視点です。ドラッグで見回し、ホイール・2 本指で目の高さを変えます。前後・左右は乗り物の設定画面の「船橋」タブで直せます", 5.0)
 	hud.set_view_name(cam.bridge)
 
 
@@ -253,20 +256,28 @@ func _bridge_key(s: Ship) -> String:
 	return "L%.1f" % (s.spec.length_overall if s.spec else s.hull_length)
 
 
-## 船橋の目の位置: 前から全長の 1/4 (客船・昔の大型船の船橋の辺り。短い船は真ん中寄り)、
-## 高さは甲板 + 全長に応じた分 (タイタニック級で水面から約 20 m)。変えた高さは船ごとに覚える
+## 船橋の目の位置。設定画面の「船橋」タブで決めてあればそれ、無ければ自動
+## (ModelPanel.auto_bridge。ホイールで変えた高さは船ごとに覚える)
 func _bridge_eye(s: Ship) -> Vector3:
+	if _bridge_from_panel(s):
+		return model_panel.bridge_eye()
 	var loa := s.spec.length_overall if s.spec else s.hull_length
 	var fb := s.spec.freeboard if s.spec else s.hull_freeboard
-	var z := -0.25 * loa if loa > 40.0 else -0.1 * loa
-	var y := fb + clampf(0.035 * loa, 1.8, 12.0)
+	var e := ModelPanel.auto_bridge(loa, fb)
 	var cf := ConfigFile.new()
 	if cf.load(BRIDGE_CFG) == OK:
-		y = cf.get_value("eye", _bridge_key(s), y)
-	return Vector3(0.0, y, z)
+		e.y = cf.get_value("eye", _bridge_key(s), e.y)
+	return e
+
+
+func _bridge_from_panel(s: Ship) -> bool:
+	return model_panel != null and s.spec != null and model_panel.spec == s.spec and not model_panel.is_bridge_auto()
 
 
 func _save_bridge_eye() -> void:
+	if _bridge_from_panel(ship):
+		model_panel.set_bridge_eye(cam.bridge_eye, true)
+		return
 	var cf := ConfigFile.new()
 	cf.load(BRIDGE_CFG)
 	cf.set_value("eye", _bridge_key(ship), cam.bridge_eye.y)
