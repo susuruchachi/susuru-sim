@@ -342,6 +342,7 @@ func _run() -> void:
 	await test_model_import()
 	await test_traffic()
 	await test_grounding()
+	await test_mooring()
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
@@ -1276,4 +1277,31 @@ func test_grounding() -> void:
 	var y := ship.global_position.y
 	check("座礁: 浅い海底に乗り上げ、持ち上がって落ち着く", ship.grounding.aground and ship.linear_velocity.length() < 1.0 and absf(ship.global_rotation.z) < 0.15,
 		"速さ %.2f m/s, 高さ %.2f m, 地面からの力 %.0f kN" % [ship.linear_velocity.length(), y, ship.grounding.contact_force / 1000.0])
+	world.queue_free()
+
+
+## 係留: 右舷 15 m 先の岸壁 (x > 陸) に索を取り、ウインチで寄せて隙間 1 m ほどで止まる。離岸で索が外れる
+func test_mooring() -> void:
+	var w := make_world(0)
+	var world: Node3D = w[0]
+	var ship: Ship = w[2]
+	var edge := ship.hull_beam * 0.5 + 15.0
+	var g := FakeGround.new()
+	g.f = func(p: Vector3) -> float: return clampf((p.x - edge) * 0.3, 0.0, 3.0) if p.x > edge else 0.0
+	ship.terrain = g
+	await steps(120)
+	var err := ship.mooring.moor(ship, g)
+	var gap0 := ship.mooring.gap
+	await steps(120 * 120)
+	var gap := ShipMooring.side_gap(ship, g, 1.0, 0.0)
+	var ok := err == "" and ship.mooring.side > 0.0 and absf(gap0 - 15.0) < 1.5 and gap < 3.0 \
+		and ship.linear_velocity.length() < 0.3 and absf(ship.global_rotation.y) < 0.2
+	check("係留: 岸壁へ寄せて止まる", ok, "err '%s', 隙間 %.1f → %.1f m, 速さ %.2f m/s, 向き %.1f°" % [
+		err, gap0, gap, ship.linear_velocity.length(), rad_to_deg(ship.global_rotation.y)])
+	ship.mooring.release()
+	check("係留: 離岸で索が外れる", not ship.mooring.moored and ship.mooring.lines.is_empty())
+	# 岸が遠いと係留できない
+	ship.position.x -= 100.0
+	await steps(2)
+	check("係留: 岸が遠いと断る", ship.mooring.moor(ship, g) != "")
 	world.queue_free()
