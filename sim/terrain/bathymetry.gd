@@ -1,0 +1,86 @@
+class_name Bathymetry
+extends Node
+## 海底の深さ。必要な所 (z12 のタイル = 東京湾で約 8 km 四方) だけ取ってくる。
+## - ヨーロッパの海 (ブリテン島・アイルランド島など): EMODnet Bathymetry DTM 2022 (約 115 m 格子)
+## - ほか (日本近海など): GMRT (コロンビア大学 Lamont。GEBCO + 船のマルチビーム測深, 東京湾で約 50 m 格子)
+## どちらも決まった範囲を GeoTIFF (32 bit 浮動小数) で返す。値は標高 [m] (海は負)。
+
+const Z := 12
+const GMRT_URL := "https://www.gmrt.org/services/GridServer?minlongitude=%.6f&maxlongitude=%.6f&minlatitude=%.6f&maxlatitude=%.6f&format=geotiff&resolution=max&layer=topo"
+const EMOD_URL := "https://ows.emodnet-bathymetry.eu/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=emodnet__mean_2022&format=image/tiff&subset=Lat(%.6f,%.6f)&subset=Long(%.6f,%.6f)"
+const ATTRIBUTION := "水深: GMRT (Ryan et al. 2009) / EMODnet Bathymetry"
+
+var fetcher: TileFetcher
+## "x/y" → {state: 1 取得中 2 済 3 無し, w, h, data, lat0, lat1, lon0, lon1}
+var _tiles := {}
+
+
+func _ready() -> void:
+	fetcher = TileFetcher.new()
+	fetcher.offline = DisplayServer.get_name() == "headless" or "--no-terrain" in OS.get_cmdline_user_args()
+	add_child(fetcher)
+
+
+## 点 p のまわり radius [m] のタイルを取り始める
+func prefetch(p: Vector3, radius: float) -> void:
+	var a := Geo.tile_at(Z, p - Vector3(radius, 0, radius))
+	var b := Geo.tile_at(Z, p + Vector3(radius, 0, radius))
+	for y in range(int(a.y), int(b.y) + 1):
+		for x in range(int(a.x), int(b.x) + 1):
+			_request(x, y)
+
+
+## 点 p の海底の標高 [m] (海は負)。まだ無ければ NAN (取り始める)
+func elevation_at(p: Vector3) -> float:
+	var t := Geo.tile_at(Z, p)
+	var x := int(t.x)
+	var y := int(t.y)
+	var r: Dictionary = _tiles.get("%d/%d" % [x, y], {})
+	if r.get("state", 0) != 2:
+		if r.is_empty():
+			_request(x, y)
+		return NAN
+	var ll := Geo.to_latlon(p)
+	var u: float = (ll.y - r.lon0) / (r.lon1 - r.lon0) * r.w - 0.5
+	var v: float = (r.lat1 - ll.x) / (r.lat1 - r.lat0) * r.h - 0.5
+	var w: int = r.w
+	var h: int = r.h
+	var i := clampi(int(floor(u)), 0, w - 2)
+	var j := clampi(int(floor(v)), 0, h - 2)
+	var fu := clampf(u - i, 0.0, 1.0)
+	var fv := clampf(v - j, 0.0, 1.0)
+	var d: PackedFloat32Array = r.data
+	var a := lerpf(d[j * w + i], d[j * w + i + 1], fu)
+	var b := lerpf(d[(j + 1) * w + i], d[(j + 1) * w + i + 1], fu)
+	return lerpf(a, b, fv)
+
+
+func _request(x: int, y: int) -> void:
+	var key := "%d/%d" % [x, y]
+	if _tiles.has(key):
+		return
+	var n := float(1 << Z)
+	var lon0 := x / n * 360.0 - 180.0
+	var lon1 := (x + 1) / n * 360.0 - 180.0
+	var lat1 := rad_to_deg(atan(sinh(PI * (1.0 - 2.0 * y / n))))
+	var lat0 := rad_to_deg(atan(sinh(PI * (1.0 - 2.0 * (y + 1) / n))))
+	_tiles[key] = {state = 1}
+	var urls: Array = []
+	var caches: Array = []
+	# EMODnet の範囲 (ヨーロッパの海) なら先に
+	if lon0 > -36.0 and lon1 < 43.0 and lat0 > 15.0 and lat1 < 90.0:
+		urls.append(EMOD_URL % [lat0, lat1, lon0, lon1])
+		caches.append("bathy/e/%d/%d/%d.tif" % [Z, x, y])
+	urls.append(GMRT_URL % [lon0, lon1, lat0, lat1])
+	caches.append("bathy/g/%d/%d/%d.tif" % [Z, x, y])
+	fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
+		var g := TiffFloat.read(body) if body.size() > 0 else {}
+		if g.is_empty():
+			_tiles[key] = {state = 3}
+			return
+		# 値なし (陸や範囲外) を浅い 0 m に (NaN のまま補間しない)
+		var d: PackedFloat32Array = g.data
+		for k in d.size():
+			if is_nan(d[k]) or d[k] < -12000.0 or d[k] > 9000.0:
+				d[k] = 0.0
+		_tiles[key] = {state = 2, w = g.w, h = g.h, data = d, lat0 = lat0, lat1 = lat1, lon0 = lon0, lon1 = lon1})

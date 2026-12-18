@@ -10,7 +10,7 @@ const HEIGHT_URL := "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/%d/
 const GSI_DEM_URL := "https://cyberjapandata.gsi.go.jp/xyz/dem_png/%d/%d/%d.png"
 const GSI_PHOTO_URL := "https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/%d/%d/%d.jpg"
 const EOX_URL := "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/%d/%d/%d.jpg"
-const ATTRIBUTION := "地形: 地理院タイル (標高) / Mapzen Terrarium (SRTM, GEBCO ほか)  写真: 地理院タイル / Sentinel-2 cloudless by EOX (Copernicus 2020)  建物: © OpenStreetMap contributors / OpenFreeMap"
+const ATTRIBUTION := "地形: 地理院タイル (標高) / Mapzen Terrarium (SRTM, GEBCO ほか)  写真: 地理院タイル / Sentinel-2 cloudless by EOX (Copernicus 2020)  建物: © OpenStreetMap contributors / OpenFreeMap  水深: GMRT / EMODnet Bathymetry"
 
 const ROOT_Z := 8
 const HEIGHT_MAX_Z := 14
@@ -28,6 +28,8 @@ var quality := 1
 var camera: Camera3D
 
 var fetcher: TileFetcher
+## 海底の深さ (高さのタイルで海 = 0 m の所を埋める)
+var bathy: Bathymetry
 var _shader: Shader
 var _mesh: ArrayMesh
 ## "h/z/x/y" / "i/z/x/y" → {state: 0 待ち 1 取得中 2 済 3 無し, tex, img, used}
@@ -46,6 +48,9 @@ func _ready() -> void:
 	fetcher.name = "Fetcher"
 	fetcher.offline = DisplayServer.get_name() == "headless" or "--no-terrain" in OS.get_cmdline_user_args()
 	add_child(fetcher)
+	bathy = Bathymetry.new()
+	bathy.name = "Bathymetry"
+	add_child(bathy)
 	# OpenGL は深さの精度が粗い (24 bit、手前ほど細かい)。Vulkan/Metal (Mobile) は反転 Z の浮動小数で十分細かい
 	_fight_k = 4.0 / 16777216.0 if GraphicsQuality.is_compat() else 0.0
 	set_quality(quality)
@@ -79,6 +84,7 @@ func _process(delta: float) -> void:
 	_timer = 0.15
 	_tick += 1
 	_update(camera.global_position)
+	bathy.prefetch(camera.global_position, 2500.0)
 
 
 # ---------------------------------------------------------------- 選ぶ
@@ -348,8 +354,19 @@ static func _make_grid(n: int) -> ArrayMesh:
 
 # ---------------------------------------------------------------- 高さを調べる
 
-## 世界の点 (x, z) の地面の高さ [m] (海底は負)。読み込んだ一番細かいタイルから。分からなければ NAN
+## 世界の点 (x, z) の地面の高さ [m] (海底は負)。陸は読み込んだ一番細かい高さのタイル、
+## 海は水深の格子 (Bathymetry) から。分からなければ NAN (海で水深がまだ無ければ 0 = 不明)
 func height_at(p: Vector3) -> float:
+	var h := _land_height_at(p)
+	if not is_nan(h) and h <= 0.0:
+		var b := bathy.elevation_at(p)
+		# 岸のすぐそば (格子の補間で浅くなる所) は使わず、岸壁・海岸の当たりに任せる
+		if not is_nan(b) and b < -1.0:
+			return b
+	return h
+
+
+func _land_height_at(p: Vector3) -> float:
 	for z in range(HEIGHT_MAX_Z, ROOT_Z - 1, -1):
 		var t := Geo.tile_at(z, p)
 		var r: Dictionary = _res.get("h/%d/%d/%d" % [z, int(t.x), int(t.y)], {})
