@@ -42,6 +42,10 @@ func _enter_tree() -> void:
 		f.multichannel_signed_distance_field = true
 		f.msdf_pixel_range = 8
 		f.msdf_size = 48
+	# フォントに無い字があると Windows の字体 (MSDF でない) を探して混ぜ、その字形画像が同じように壊れる。
+	# 混ぜずに、無い字は四角で出す (UI の字はフォントに入っている字だけを使う)
+	if f:
+		f.allow_system_fallback = false
 
 
 func _ready() -> void:

@@ -80,11 +80,11 @@ func _ready() -> void:
 		b.pressed.connect(func(): _cam.yaw = yp.x; _cam.pitch = yp.y; _cam.ortho = orth)
 		bar.add_child(b)
 	# 元に戻す・やり直し (Ctrl+Z / Ctrl+Y・Ctrl+Shift+Z も)
-	var undo := _btn("↶ 元に戻す")
+	var undo := _btn("← 元に戻す")
 	undo.tooltip_text = "元に戻す (Ctrl+Z)"
 	undo.pressed.connect(func(): panel.undo())
 	bar.add_child(undo)
-	var redo := _btn("↷ やり直し")
+	var redo := _btn("→ やり直し")
 	redo.tooltip_text = "やり直し (Ctrl+Y / Ctrl+Shift+Z)"
 	redo.pressed.connect(func(): panel.redo())
 	bar.add_child(redo)
