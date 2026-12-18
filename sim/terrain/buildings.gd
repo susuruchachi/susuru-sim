@@ -1,0 +1,251 @@
+class_name Buildings
+extends Node3D
+## 建物。OpenStreetMap の建物の形と高さ (OpenFreeMap のベクトルタイル, z14) を立体にする。
+## 見ている所のまわりのタイルだけ。立体を作る計算は別のスレッドで行い、1 タイル = 1 つの網にまとめる (描く回数を減らす)。
+## 地面の高さは Terrain から取る (細かい標高が読み込まれるまで待つ)。
+
+const TILEJSON_URL := "https://tiles.openfreemap.org/planet"
+const ATTRIBUTION := "建物: © OpenStreetMap contributors / OpenFreeMap"
+const Z := 14
+## 画質 (低・中・高) ごと: 建物を出す距離 [m]、近くですべて出す距離 (その先は高い建物だけ)
+const RANGE: Array[float] = [2500.0, 4500.0, 7000.0]
+const NEAR: Array[float] = [1200.0, 2000.0, 3000.0]
+## 遠くのタイルで出す建物の高さの下限 [m]
+const FAR_MIN_H := 15.0
+## 地面の高さを測る格子 (タイルの一辺を G-1 等分)
+const G := 17
+const PALETTE: Array[Color] = [
+	Color(0.62, 0.61, 0.58), Color(0.70, 0.68, 0.63), Color(0.55, 0.54, 0.52), Color(0.74, 0.72, 0.68),
+	Color(0.66, 0.60, 0.52), Color(0.58, 0.50, 0.42), Color(0.78, 0.77, 0.74), Color(0.48, 0.47, 0.46),
+	Color(0.60, 0.55, 0.50), Color(0.52, 0.42, 0.36),
+]
+
+var terrain: Terrain
+var camera: Camera3D
+var quality := 1
+var fetcher: TileFetcher
+var material: ShaderMaterial
+var _template := ""
+## "x/y" → {state: 0 取得中 1 データあり 2 作成中 3 済, lod: 0 全部 / 1 高い建物だけ, mi, data, want_lod}
+var _tiles := {}
+var _timer := 0.0
+var _busy := 0
+
+
+func _ready() -> void:
+	material = ShaderMaterial.new()
+	material.shader = load("res://sim/terrain/buildings.gdshader")
+	fetcher = TileFetcher.new()
+	fetcher.offline = DisplayServer.get_name() == "headless" or "--no-terrain" in OS.get_cmdline_user_args()
+	add_child(fetcher)
+	var day := Time.get_date_string_from_system().replace("-", "")
+	fetcher.fetch([TILEJSON_URL], ["of/tilejson-%s.json" % day], func(body: PackedByteArray, _i: int):
+		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
+		if j is Dictionary and j.get("tiles", []).size() > 0:
+			_template = j.tiles[0])
+
+
+func set_night(n: float) -> void:
+	material.set_shader_parameter("night", n)
+
+
+func _process(delta: float) -> void:
+	_timer -= delta
+	if _timer > 0.0 or camera == null:
+		return
+	_timer = 0.3
+	var cam := camera.global_position
+	var rng: float = RANGE[quality]
+	# 高い所からは建物は見分けられない (航空写真で十分)
+	if cam.y > rng:
+		for k in _tiles:
+			if _tiles[k].mi:
+				_tiles[k].mi.visible = false
+		return
+	var a := Geo.tile_at(Z, cam - Vector3(rng, 0, rng))
+	var b := Geo.tile_at(Z, cam + Vector3(rng, 0, rng))
+	var keep := {}
+	var s := Geo.tile_size(Z)
+	for y in range(int(a.y), int(b.y) + 1):
+		for x in range(int(a.x), int(b.x) + 1):
+			var o := Geo.tile_origin(Z, x, y)
+			var d := Vector2(maxf(maxf(o.x - cam.x, cam.x - o.x - s), 0.0), maxf(maxf(o.z - cam.z, cam.z - o.z - s), 0.0)).length()
+			if d > rng:
+				continue
+			var key := "%d/%d" % [x, y]
+			keep[key] = true
+			var lod := 0 if d < NEAR[quality] else 1
+			_want(key, x, y, lod)
+	for k in _tiles.keys():
+		if not keep.has(k) and _tiles[k].state != 2:
+			if _tiles[k].mi:
+				_tiles[k].mi.queue_free()
+			_tiles.erase(k)
+
+
+func _want(key: String, x: int, y: int, lod: int) -> void:
+	if not _tiles.has(key):
+		if _template.is_empty():
+			return
+		_tiles[key] = {state = 0, lod = -1, mi = null, data = null}
+		var url := _template.replace("{z}", str(Z)).replace("{x}", str(x)).replace("{y}", str(y))
+		fetcher.fetch([url], ["of/%d/%d/%d.pbf" % [Z, x, y]], func(body: PackedByteArray, _i: int):
+			if not _tiles.has(key):
+				return
+			_tiles[key].data = body
+			_tiles[key].state = 1)
+		return
+	var t: Dictionary = _tiles[key]
+	if t.mi:
+		t.mi.visible = true
+	if t.state == 2 or t.data == null or t.lod == lod or _busy >= 2:
+		return
+	if (t.data as PackedByteArray).is_empty():
+		return
+	# 地面の高さ (細かい標高が読み込まれてから)
+	var o := Geo.tile_origin(Z, x, y)
+	var s := Geo.tile_size(Z)
+	if terrain and not terrain.has_fine_height(o + Vector3(s * 0.5, 0, s * 0.5), 12):
+		return
+	var ground := PackedFloat32Array()
+	ground.resize(G * G)
+	for j in G:
+		for i in G:
+			var h := terrain.height_at(o + Vector3(s * i / (G - 1), 0, s * j / (G - 1))) if terrain else 0.0
+			ground[j * G + i] = 0.0 if is_nan(h) else maxf(h, 0.0)
+	t.state = 2
+	_busy += 1
+	var data: PackedByteArray = t.data
+	WorkerThreadPool.add_task(func():
+		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H)
+		_done.call_deferred(key, x, y, lod, arr))
+
+
+func _done(key: String, x: int, y: int, lod: int, arr: Array) -> void:
+	_busy -= 1
+	if not _tiles.has(key):
+		return
+	var t: Dictionary = _tiles[key]
+	t.state = 1
+	t.lod = lod
+	if t.mi:
+		t.mi.queue_free()
+		t.mi = null
+	if arr.is_empty():
+		return
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = material
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if quality > 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = Geo.tile_origin(Z, x, y)
+	add_child(mi)
+	t.mi = mi
+
+
+## ベクトルタイルの建物 → 網の配列 (別スレッドで呼ぶ)。ground = タイルの地面の高さ G x G
+static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float) -> Array:
+	var layer := Mvt.read_polygons(data, "building")
+	var ext := float(layer.extent)
+	var k := size / ext
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var uv2s := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	for f in layer.features:
+		var props: Dictionary = f.props
+		if props.get("hide_3d", false):
+			continue
+		var top_h := float(props.get("render_height", 6))
+		var bot_h := float(props.get("render_min_height", 0))
+		if top_h < min_h or top_h - bot_h < 1.0:
+			continue
+		var tagcol = props.get("colour", null)
+		for poly in f.polys:
+			var outer: PackedVector2Array = poly[0]
+			# タイルの外にはみ出した分 (隣のタイルと重なる部分) は外周の中心で判定
+			var c := Vector2.ZERO
+			for p in outer:
+				c += p
+			c /= outer.size()
+			if c.x < 0 or c.y < 0 or c.x >= ext or c.y >= ext:
+				continue
+			var seed := fmod(absf(sin(c.x * 12.9898 + c.y * 78.233)) * 43758.5453, 1.0)
+			var col: Color = PALETTE[int(seed * PALETTE.size()) % PALETTE.size()]
+			if tagcol is String:
+				col = Color.from_string(tagcol, col).lerp(col, 0.35)
+			if top_h > 45.0 and seed > 0.35:
+				col = col.lerp(Color(0.45, 0.5, 0.55), 0.5)   # 高層ビルはガラスと金属の灰色寄り
+			col.a = seed
+			# 地面: 外周の頂点の中で一番低い所 (斜面で浮かないよう少し埋める)
+			var gmin := INF
+			for p in outer:
+				gmin = minf(gmin, _ground(ground, p / ext))
+			var base := gmin - 1.0 + bot_h
+			var top := gmin + top_h
+			var hh := top - base
+			for ring in poly:
+				_walls(ring, k, base, top, hh, col, verts, norms, uvs, uv2s, cols, idx)
+			# 屋根
+			var tri := Geometry2D.triangulate_polygon(outer)
+			if tri.is_empty():
+				continue
+			var b0 := verts.size()
+			for p in outer:
+				verts.append(Vector3(p.x * k, top, p.y * k))
+				norms.append(Vector3.UP)
+				uvs.append(Vector2(p.x * k, p.y * k))
+				uv2s.append(Vector2(top_h, 1.0))
+				cols.append(col)
+			# 外周は y 下向きで時計回り = 上から見て時計回り。Godot の表は時計回り
+			for t in tri:
+				idx.append(b0 + t)
+	if verts.is_empty():
+		return []
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = norms
+	arr[Mesh.ARRAY_TEX_UV] = uvs
+	arr[Mesh.ARRAY_TEX_UV2] = uv2s
+	arr[Mesh.ARRAY_COLOR] = cols
+	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+
+static func _walls(ring: PackedVector2Array, k: float, base: float, top: float, hh: float, col: Color,
+		verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array,
+		uv2s: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array) -> void:
+	var along := 0.0
+	var n := ring.size()
+	for i in n:
+		var a := ring[i] * k
+		var b := ring[(i + 1) % n] * k
+		var d := b - a
+		var l := d.length()
+		if l < 0.05:
+			continue
+		# 外周 (時計回り, y 下向き) の外側 = 進む向きの左 = (d.y, -d.x)
+		var nn := Vector3(d.y, 0, -d.x) / l
+		var v0 := verts.size()
+		verts.append_array([Vector3(a.x, base, a.y), Vector3(b.x, base, b.y), Vector3(b.x, top, b.y), Vector3(a.x, top, a.y)])
+		for _j in 4:
+			norms.append(nn)
+			uv2s.append(Vector2(hh, 0.0))
+			cols.append(col)
+		uvs.append_array([Vector2(along, 0), Vector2(along + l, 0), Vector2(along + l, hh), Vector2(along, hh)])
+		along += l
+		idx.append_array([v0, v0 + 2, v0 + 1, v0, v0 + 3, v0 + 2])
+
+
+static func _ground(g: PackedFloat32Array, uv: Vector2) -> float:
+	var p := uv.clamp(Vector2.ZERO, Vector2.ONE) * (G - 1)
+	var i := mini(int(p.x), G - 2)
+	var j := mini(int(p.y), G - 2)
+	var f := p - Vector2(i, j)
+	var h0 := lerpf(g[j * G + i], g[j * G + i + 1], f.x)
+	var h1 := lerpf(g[(j + 1) * G + i], g[(j + 1) * G + i + 1], f.x)
+	return lerpf(h0, h1, f.y)

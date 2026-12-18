@@ -1,0 +1,66 @@
+shader_type spatial;
+// 建物: 壁に階と窓の格子を描く (画像を使わない)。夜は窓の一部に明かりが灯る。
+// UV = 壁: (壁に沿った長さ, 地面からの高さ) [m] / 屋根: 水平の位置 [m]
+// UV2 = (建物の高さ [m], 屋根なら 1)。COLOR.rgb = 壁の色, COLOR.a = 建物ごとの乱数
+render_mode cull_back, specular_schlick_ggx;
+
+uniform float night = 0.0;
+
+float hash(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+
+void fragment() {
+	float h = UV2.x;
+	float seed = COLOR.a;
+	vec3 wall = COLOR.rgb;
+	if (UV2.y > 0.5) {
+		// 屋根: 灰色の濃淡と、設備の四角いまだら
+		vec2 c = floor(UV / 4.0);
+		float n = hash(c + seed * 31.0);
+		ALBEDO = mix(vec3(0.20, 0.20, 0.21), vec3(0.32, 0.31, 0.30), fract(seed * 7.3)) * (0.85 + 0.25 * n);
+		ROUGHNESS = 0.9;
+		SPECULAR = 0.2;
+	} else {
+		// 建物の種類: 高層 (ガラス張り) / 中層 (窓の帯) / 低層 (家)
+		float tall = step(45.0, h) * step(0.35, seed);
+		float fh = h > 40.0 ? 3.9 : (h > 12.0 ? 3.2 : 2.9);
+		float cw = mix(2.6, 1.8, tall);
+		vec2 cell = vec2(UV.x / cw, UV.y / fh);
+		vec2 f = fract(cell);
+		vec2 id = floor(cell);
+		// 窓の大きさ (セルの中の割合)
+		vec2 win = mix(vec2(0.55, 0.45), vec2(0.92, 0.82), tall);
+		if (h <= 12.0) {
+			win = vec2(0.4, 0.4);
+		}
+		float in_win = step(abs(f.x - 0.5) * 2.0, win.x) * step(abs(f.y - 0.55) * 2.0, win.y);
+		// 屋上の手すりの高さより上と、低い家の窓の間引き
+		in_win *= step(UV.y, h - 0.9) * step(0.6, UV.y);
+		if (h <= 12.0) {
+			in_win *= step(0.45, hash(id + seed * 13.0));
+		}
+		// 遠くで格子がちらつかないよう、細かすぎる所は平均の色へ
+		vec2 fw = fwidth(cell);
+		float far_fade = smoothstep(0.25, 0.6, max(fw.x, fw.y));
+		float wfrac = mix(win.x * win.y * (h <= 12.0 ? 0.55 : 1.0), in_win, 1.0 - far_fade);
+		// ガラス: 空を映して明るく見える (反射の弱い描き方でも)。斜めから見るほど空の色
+		float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+		vec3 glass = mix(vec3(0.10, 0.12, 0.14), vec3(0.24, 0.30, 0.36), tall);
+		glass = mix(glass, vec3(0.42, 0.50, 0.58), fres * 0.6 * (1.0 - night));
+		// 1 階は店の大きなガラス
+		float ground = step(UV.y, fh) * step(12.0, h) * (1.0 - far_fade);
+		wfrac = max(wfrac, ground * step(abs(f.x - 0.5) * 2.0, 0.85) * step(0.15, UV.y / fh));
+		ALBEDO = mix(wall, glass, wfrac);
+		ROUGHNESS = mix(0.85, 0.12, wfrac);
+		SPECULAR = mix(0.3, 0.7, wfrac);
+		// 夜: 明かりの点いた窓
+		float lit_frac = mix(0.2, 0.5, fract(seed * 3.7));
+		float lit = step(hash(id + seed * 57.0), lit_frac);
+		vec3 lamp = mix(vec3(1.0, 0.78, 0.5), vec3(0.85, 0.92, 1.0), step(0.5, hash(id.yx + seed)));
+		float e = mix(lit, lit_frac, far_fade) * wfrac;
+		EMISSION = lamp * e * night * 0.7;
+	}
+}
