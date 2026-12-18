@@ -46,7 +46,9 @@ func _enter_tree() -> void:
 
 func _ready() -> void:
 	# 物理の回数/秒は画質に合わせて GraphicsQuality.apply が決める (低・スマホ・Web は 60、ほかは 120)
+	var place := Geo.load_place()
 	sky = SkyTime.new()
+	sky.latitude = Geo.origin_lat
 	sky.name = "Sky"
 	add_child(sky)
 
@@ -150,6 +152,7 @@ func _ready() -> void:
 	chart.start_requested.connect(start_at)
 	_moor_btn = hud.add_top_button("係留", Color(0.85, 0.75, 0.5))
 	_moor_btn.pressed.connect(toggle_mooring)
+	_make_place_menu(place)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	_apply_debug_args()
 	for arg in OS.get_cmdline_user_args():
@@ -554,3 +557,23 @@ func _perf_log(delta: float) -> void:
 ## 夜は建物の窓に明かりを点ける (日の入りから薄明の間に少しずつ)
 func _update_building_night() -> void:
 	buildings.set_night(1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg()))
+
+
+## 「場所」: 船を出す海を選ぶ (選ぶと世界を作り直す)
+func _make_place_menu(current: int) -> void:
+	var b := hud.add_top_button("場所", Color(0.7, 0.95, 0.85))
+	b.tooltip_text = Geo.PLACES[current].name
+	var pm := PopupMenu.new()
+	for i in Geo.PLACES.size():
+		pm.add_radio_check_item(Geo.PLACES[i].name, i)
+		pm.set_item_checked(i, i == current)
+	pm.add_theme_font_size_override("font_size", 20)
+	b.add_child(pm)
+	b.pressed.connect(func():
+		pm.position = Vector2i(b.get_screen_position() + Vector2(0, b.size.y))
+		pm.popup())
+	pm.id_pressed.connect(func(i: int):
+		if i == current:
+			return
+		Geo.save_place(i)
+		get_tree().reload_current_scene.call_deferred())
