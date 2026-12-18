@@ -4,6 +4,7 @@ extends Control
 ## 自船の位置・向き・航跡と、ほかの船 (グループ "radar_target") を描く。北が上。
 ## PC: ドラッグで移動、ホイールで拡大縮小。スマホ: 1 本指で移動、2 本指のピンチで拡大縮小。M キーで開閉。
 ## 地図を軽くタップ (クリック) するとその地点を選び、「ここから出発」で船をそこへ移せる。
+## 「水深」: 海底の深さ (Bathymetry の格子) を段彩 + 等深線で重ね、選んだ地点・マウスの下の水深を出す。
 
 ## 選んだ地点 (世界の点) から出発したい
 signal start_requested(p: Vector3)
@@ -15,6 +16,18 @@ const ATTRIBUTION := "地図: 地理院タイル  航路標識: © OpenSeaMap co
 const MIN_ZOOM := 5.0
 const MAX_ZOOM := 18.0
 const MAX_TEX := 300
+## 等深線の深さ [m] (この間を同じ色で塗る)
+const DEPTH_STEPS: Array[float] = [2.0, 5.0, 10.0, 20.0, 30.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 4000.0]
+const BATHY_Z := 12
+const DEPTH_MIN_ZOOM := 9.0      # これより広域では水深を描かない (タイルが多すぎる)
+const DEPTH_FETCH_MAX := 40      # 1 画面で新しく取りにいく水深タイルの上限
+
+var bathy: Bathymetry
+var show_depth := true
+var _dtex := {}                  # "x/y" → ImageTexture (false = 描く物なし)
+var _dqueue: Array[Vector2i] = []
+var _hover = null
+var _pick_depth: Label
 
 var get_ship: Callable
 ## 地図の真ん中 (世界の点) と倍率 (地図タイルの段、小数つき)
@@ -58,6 +71,13 @@ func _ready() -> void:
 		follow = true
 		queue_redraw())
 	bar.add_child(_follow_btn)
+	var db := _button("水深")
+	db.toggle_mode = true
+	db.button_pressed = show_depth
+	db.toggled.connect(func(on: bool):
+		show_depth = on
+		queue_redraw())
+	bar.add_child(db)
 	for d in [1.0, -1.0]:
 		var zb := _button("＋" if d > 0 else "－")
 		zb.custom_minimum_size = Vector2(44, 0)
@@ -78,6 +98,12 @@ func _ready() -> void:
 	_pick_bar.offset_bottom = -30
 	_pick_bar.visible = false
 	add_child(_pick_bar)
+	_pick_depth = Label.new()
+	_pick_depth.add_theme_font_size_override("font_size", 18)
+	_pick_depth.add_theme_color_override("font_color", Color(0.05, 0.1, 0.3))
+	_pick_depth.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.95))
+	_pick_depth.add_theme_constant_override("outline_size", 6)
+	_pick_bar.add_child(_pick_depth)
 	var go := _button("ここから出発")
 	go.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3))
 	go.pressed.connect(func():
@@ -138,6 +164,13 @@ func _process(delta: float) -> void:
 			center = s.global_position
 	if not visible:
 		return
+	# 水深の色の画像は 1 フレームに 1 枚だけ作る (PC の CPU が弱いので)
+	if not _dqueue.is_empty():
+		var k: Vector2i = _dqueue.pop_front()
+		_build_depth(k.x, k.y)
+		queue_redraw()
+	if _pick != null:
+		_pick_depth.text = _depth_str(_pick)
 	_redraw_t -= delta
 	if _redraw_t <= 0.0:
 		_redraw_t = 0.1
@@ -187,10 +220,13 @@ func _gui_input(event: InputEvent) -> void:
 		if event.pressed:
 			_press_move = 0.0
 		elif _press_move >= 0.0 and _press_move < 8.0:
+			_hover = null
 			_set_pick(_to_world(event.position))
 			_press_move = -1.0
 		accept_event()
 		return
+	if event is InputEventMouseMotion and _touches.is_empty():
+		_hover = _to_world(event.position)
 	if event is InputEventMouseMotion and _press_move >= 0.0:
 		_press_move += event.relative.length()
 	if event is InputEventScreenTouch and event.pressed and _touches.size() >= 1:
@@ -261,6 +297,8 @@ func _draw() -> void:
 			for tx in range(x0, x1 + 1):
 				var r := Rect2(size * 0.5 + (Vector2(tx, ty) - c) * ppt, Vector2(ppt, ppt))
 				_draw_tile(layer, z, posmod(tx, n), ty, r)
+		if layer == "b" and show_depth and bathy != null and zoom >= DEPTH_MIN_ZOOM:
+			_draw_depth(c, ppt, z)
 	_draw_track()
 	_draw_others()
 	_draw_ship()
@@ -273,6 +311,128 @@ func _draw() -> void:
 	_draw_scale()
 	var ll := Geo.to_latlon(center)
 	_info.text = "%s  %s   縮尺 1:%s" % [_fmt_lat(ll.x), _fmt_lon(ll.y), _fmt_scale()]
+	if show_depth and bathy != null:
+		if zoom < DEPTH_MIN_ZOOM:
+			_info.text += "\n水深: 拡大すると表示"
+		else:
+			if _hover != null:
+				_info.text += "\nカーソルの所  " + _depth_str(_hover)
+			_draw_depth_legend()
+
+
+# ---------------------------------------------------------------- 水深
+
+func _depth_str(p: Vector3) -> String:
+	if bathy == null:
+		return ""
+	var e := bathy.elevation_at(p)
+	if is_nan(e):
+		return "水深 取得中"
+	if e > -1.0:
+		return "水深 — (陸か岸のすぐそば)"
+	return "水深 %.0f m" % -e if e < -20.0 else "水深 %.1f m" % -e
+
+
+static func _band(d: float) -> int:
+	var b := 0
+	for s in DEPTH_STEPS:
+		if d >= s:
+			b += 1
+	return b
+
+
+static func _band_color(b: int) -> Color:
+	# 浅い = 明るい水色, 深い = 濃い紺 (海図の段彩のように)
+	var t := float(b) / float(DEPTH_STEPS.size())
+	return Color(0.78, 0.93, 1.0).lerp(Color(0.05, 0.16, 0.45), pow(t, 0.8))
+
+
+func _draw_depth(c: Vector2, ppt: float, z: int) -> void:
+	var f := pow(2.0, z - BATHY_Z)   # 水深タイル 1 枚 = 地図のタイル f 枚分
+	var s := ppt * f
+	var b0 := ((c - size * 0.5 / ppt) / f).floor()
+	var b1 := ((c + size * 0.5 / ppt) / f).floor()
+	var n := 1 << BATHY_Z
+	var allow_fetch := (b1.x - b0.x + 1) * (b1.y - b0.y + 1) <= DEPTH_FETCH_MAX
+	for by in range(maxi(int(b0.y), 0), mini(int(b1.y), n - 1) + 1):
+		for bx in range(int(b0.x), int(b1.x) + 1):
+			var x := posmod(bx, n)
+			var key := "%d/%d" % [x, by]
+			var t = _dtex.get(key, null)
+			if t == null:
+				var r := bathy.tile(x, by, allow_fetch)
+				var st: int = r.get("state", 0)
+				if st == 2:
+					_dtex[key] = false
+					_dqueue.append(Vector2i(x, by))
+				elif st == 3:
+					_dtex[key] = false
+				continue
+			if t is Texture2D:
+				draw_texture_rect(t, Rect2(size * 0.5 + (Vector2(bx, by) * f - c) * ppt, Vector2(s, s)), false)
+
+
+## 水深タイルを段彩 + 等深線の画像にする (格子を 2 倍に滑らかに広げてから)
+func _build_depth(x: int, y: int) -> void:
+	var r := bathy.tile(x, y, false)
+	if r.get("state", 0) != 2:
+		return
+	var w: int = r.w
+	var h: int = r.h
+	var src := Image.create_from_data(w, h, false, Image.FORMAT_RF, (r.data as PackedFloat32Array).to_byte_array())
+	var W := w * 2
+	var H := h * 2
+	src.resize(W, H, Image.INTERPOLATE_BILINEAR)
+	var d := src.get_data().to_float32_array()
+	var bands := PackedByteArray()
+	bands.resize(W * H)
+	var any := false
+	for i in W * H:
+		var dep := -d[i]
+		if dep < 1.0:
+			bands[i] = 255
+		else:
+			bands[i] = _band(dep)
+			any = true
+	if not any:
+		return
+	var cols: Array[Color] = []
+	for b in DEPTH_STEPS.size() + 1:
+		cols.append(_band_color(b))
+	var line := Color(0.1, 0.25, 0.55, 0.85)
+	var px := PackedByteArray()
+	px.resize(W * H * 4)
+	for j in H:
+		for i in W:
+			var k := j * W + i
+			var b := bands[k]
+			if b == 255:
+				continue
+			var col: Color = cols[b]
+			col.a = 0.6
+			# 右か下の隣と段が違えば等深線
+			if (i + 1 < W and bands[k + 1] != b and bands[k + 1] != 255) or (j + 1 < H and bands[k + W] != b and bands[k + W] != 255):
+				col = line
+			px[k * 4] = int(col.r * 255.0)
+			px[k * 4 + 1] = int(col.g * 255.0)
+			px[k * 4 + 2] = int(col.b * 255.0)
+			px[k * 4 + 3] = int(col.a * 255.0)
+	_dtex["%d/%d" % [x, y]] = ImageTexture.create_from_image(Image.create_from_data(W, H, false, Image.FORMAT_RGBA8, px))
+
+
+func _draw_depth_legend() -> void:
+	var font := get_theme_default_font()
+	var p := Vector2(12, size.y - 64 - 18 * (DEPTH_STEPS.size() + 1))
+	draw_rect(Rect2(p - Vector2(4, 18), Vector2(96, 18 * (DEPTH_STEPS.size() + 2) + 4)), Color(1, 1, 1, 0.75))
+	draw_string(font, p, "水深 [m]", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.1, 0.15, 0.3))
+	for b in DEPTH_STEPS.size() + 1:
+		var q := p + Vector2(0, 18 * (b + 1))
+		var col := _band_color(b)
+		col.a = 0.8
+		draw_rect(Rect2(q + Vector2(0, -12), Vector2(22, 14)), col)
+		var lo := 1.0 if b == 0 else DEPTH_STEPS[b - 1]
+		var t := ("%.0f - %.0f" % [lo, DEPTH_STEPS[b]]) if b < DEPTH_STEPS.size() else ("%.0f -" % lo)
+		draw_string(font, q + Vector2(28, 0), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.1, 0.15, 0.3))
 
 
 func _draw_tile(layer: String, z: int, x: int, y: int, r: Rect2) -> void:
