@@ -33,6 +33,9 @@ var _played := false           # 部品を動かしたまま (元の位置に戻
 var _funnels: Node3D
 var _smoke: FunnelSmoke
 var _gizmo: FunnelGizmo
+## 船橋の目の位置 (「船橋」タブを開いているときだけ出す)
+var _bridge_gizmo: Gizmo3D
+var _bridge_mark: MeshInstance3D
 
 
 func _init(p: ModelPanel) -> void:
@@ -193,6 +196,24 @@ func _build_world() -> void:
 	_gizmo = FunnelGizmo.new()
 	_gizmo.cam = _cam
 	_world.add_child(_gizmo)
+	_bridge_mark = MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.5
+	sm.height = 1.0
+	sm.radial_segments = 16
+	sm.rings = 8
+	_bridge_mark.mesh = sm
+	var bm := _flat(Color(0.35, 0.9, 1.0, 0.9))
+	bm.no_depth_test = true
+	_bridge_mark.material_override = bm
+	_world.add_child(_bridge_mark)
+	_bridge_gizmo = Gizmo3D.new()
+	_bridge_gizmo.allow_rotate = false
+	_bridge_gizmo.local_space = false
+	_world.add_child(_bridge_gizmo)
+	_bridge_gizmo.changed.connect(func(xf): panel.set_bridge_eye(xf.origin, false))
+	_bridge_gizmo.drag_ended.connect(func(xf): panel.set_bridge_eye(xf.origin, true))
+	panel.bridge_changed.connect(_refresh_bridge)
 
 
 func open() -> void:
@@ -200,6 +221,8 @@ func open() -> void:
 	get_tree().paused = true
 	get_viewport().disable_3d = true  # シミュレーターの 3D は描かない
 	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	if not panel.tabs.tab_changed.is_connected(_on_tab):
+		panel.tabs.tab_changed.connect(_on_tab)
 	_refresh()
 
 
@@ -256,10 +279,32 @@ func _refresh() -> void:
 		lb.no_depth_test = true
 		_shown.add_child(lb)
 	_refresh_funnels()
+	_refresh_bridge()
 	_pivot.position = Vector3(0.0, 0.0, 0.0)
 	if _cam.distance < 0.8 * L or _cam.distance > 4.0 * L:
 		_cam.distance = 2.2 * L
 	_refresh_axes()
+
+
+func _on_tab(_i: int) -> void:
+	_refresh_bridge()
+
+
+## 船橋の目の位置の玉とギズモ (「船橋」タブのときだけ)
+func _refresh_bridge() -> void:
+	if _bridge_gizmo == null:
+		return
+	var e := panel.bridge_eye()
+	var on := _spec != null and _model != null and e.is_finite() and panel.tabs != null \
+		and panel.tabs.get_current_tab_control() == panel.bridge_tab
+	_bridge_gizmo.visible = on
+	_bridge_mark.visible = on
+	if not on:
+		return
+	var r := maxf(0.006 * _spec.length_overall, 0.15)
+	_bridge_mark.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 2.0 * r), e)
+	if not Gizmo3D.dragging_any:
+		_bridge_gizmo.global_transform = Transform3D(Basis.IDENTITY, e)
 
 
 ## 煙突の目印 (筒を描かない煙突は半透明のオレンジ) と煙の見本を作り直す

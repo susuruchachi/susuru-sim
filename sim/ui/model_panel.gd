@@ -14,6 +14,8 @@ signal debug_toggled(on: bool)
 signal lights_changed(area_w: float, emit_scale: float)
 ## 煙突の設定が変わった (funnel_tab.funnels, funnel_tab.mt)
 signal funnels_changed
+## 船橋 (ブリッジ) の目の位置が変わった (bridge_eye())
+signal bridge_changed
 
 const ACCENT := Color(0.55, 0.85, 1.0)
 
@@ -61,6 +63,12 @@ var sync: VehicleSync
 var _sync_status: Label
 var _sync_fields := {}
 const SETTINGS := "user://settings.cfg"
+## 船橋の目の位置 (モデルの座標)。null = 自動 (auto_bridge)
+var bridge_model: Variant = null
+var tabs: TabContainer
+var bridge_tab: Control
+var _bridge_fields := {}
+var _bridge_loading := false
 
 
 func _ready() -> void:
@@ -71,7 +79,7 @@ func _ready() -> void:
 	sb.set_corner_radius_all(6)
 	sb.set_content_margin_all(10)
 	add_theme_stylebox_override("panel", sb)
-	var tabs := TabContainer.new()
+	tabs = TabContainer.new()
 	tabs.custom_minimum_size = Vector2(320, 0)
 	add_child(tabs)
 	var vb := _tab(tabs, "モデル")
@@ -225,6 +233,23 @@ func _ready() -> void:
 	vb.add_child(funnel_tab)
 	funnel_tab.changed.connect(_funnels_edited)
 
+	vb = _tab(tabs, "船橋")
+	bridge_tab = vb.get_parent()
+	var bg := GridContainer.new()
+	bg.columns = 2
+	vb.add_child(bg)
+	for d in [["fwd", "前後 [m]\n(+ = 船首側)"], ["side", "左右 [m]\n(+ = 右舷)"], ["y", "目の高さ [m]\n(喫水線から)"]]:
+		var sp := _spin(bg, d[1], -3000.0, 3000.0, 0.1)
+		sp.value_changed.connect(func(_v): _bridge_spun())
+		_bridge_fields[d[0]] = sp
+	var auto_b := _button("自動に戻す")
+	auto_b.pressed.connect(func():
+		bridge_model = null
+		_bridge_edited(true))
+	vb.add_child(auto_b)
+	_note(vb, "船橋からの視点 (シミュレーターの「視点」ボタン・V キー) の目の位置です。"
+		+ "右の 3D の水色の玉と矢印 (ギズモ) を引いても動かせます。乗り物と一緒に保存されます。")
+
 	vb = _tab(tabs, "保存")
 	var srow := HBoxContainer.new()
 	vb.add_child(srow)
@@ -248,6 +273,72 @@ func _ready() -> void:
 	_make_sync_ui(vb)
 	_refresh_list()
 	_set_inputs_enabled(false)
+
+
+## 自動の船橋の目の位置 (船の座標、前 = -Z): 前から全長の 1/4 (客船・昔の大型船の船橋の辺り。
+## 短い船は真ん中寄り)、高さは甲板 + 全長に応じた分 (タイタニック級で水面から約 20 m)
+static func auto_bridge(loa: float, freeboard: float) -> Vector3:
+	var z := -0.25 * loa if loa > 40.0 else -0.1 * loa
+	return Vector3(0.0, freeboard + clampf(0.035 * loa, 1.8, 12.0), z)
+
+
+## 船橋の目の位置 (船の座標)。自動なら Vector3.INF
+func bridge_eye() -> Vector3:
+	if spec == null:
+		return Vector3.INF
+	if bridge_model == null:
+		return auto_bridge(spec.length_overall, spec.freeboard)
+	return spec.model_transform * (bridge_model as Vector3)
+
+
+func is_bridge_auto() -> bool:
+	return bridge_model == null
+
+
+## ギズモ・数字で動かした (船の座標)
+func set_bridge_eye(p: Vector3, save: bool) -> void:
+	if spec == null:
+		return
+	bridge_model = spec.model_transform.affine_inverse() * p
+	_bridge_edited(save)
+
+
+func _bridge_spun() -> void:
+	if _bridge_loading:
+		return
+	set_bridge_eye(Vector3(_bridge_fields["side"].value, _bridge_fields["y"].value, -_bridge_fields["fwd"].value), true)
+
+
+func _refresh_bridge() -> void:
+	var e := bridge_eye()
+	if not e.is_finite():
+		return
+	_bridge_loading = true
+	_bridge_fields["fwd"].set_value_no_signal(-e.z)
+	_bridge_fields["side"].set_value_no_signal(e.x)
+	_bridge_fields["y"].set_value_no_signal(e.y)
+	_bridge_loading = false
+
+
+func _bridge_record() -> Array:
+	if bridge_model == null:
+		return []
+	var v: Vector3 = bridge_model
+	return [v.x, v.y, v.z]
+
+
+func _set_bridge_from(r: Dictionary) -> void:
+	var a: Array = r.get("bridge", [])
+	bridge_model = Vector3(a[0], a[1], a[2]) if a.size() == 3 else null
+
+
+func _bridge_edited(save: bool) -> void:
+	_refresh_bridge()
+	bridge_changed.emit()
+	if save and int(_record.get("rev", 0)) > 0 and spec and _record.get("bridge", []) != _bridge_record():
+		_record["bridge"] = _bridge_record()
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
 
 func light_settings() -> Dictionary:
@@ -461,7 +552,7 @@ func _export() -> void:
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
 		"ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
-		"funnels": funnel_tab.funnels}
+		"funnels": funnel_tab.funnels, "bridge": _bridge_record()}
 	var fname := nm.validate_filename() + ".zip"
 	DirAccess.make_dir_recursive_absolute("user://export")
 	var out := "user://export/" + fname
@@ -576,6 +667,7 @@ func _store_record() -> void:
 	_record["lights"] = light_settings()
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
+	_record["bridge"] = _bridge_record()
 	_record["parts"] = [
 		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
 		{"type": "rudder", "auto": true, "area_m2": spec.rudder_area},
@@ -1008,6 +1100,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["lights"] = v.get("lights", {})
 		_record["axes"] = v.get("axes", {})
 		_record["funnels"] = v.get("funnels", [])
+		_record["bridge"] = v.get("bridge", [])
 		_name.text = _record["name"]
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
@@ -1016,6 +1109,7 @@ func _model_loaded(m: Node3D) -> void:
 		_set_light_inputs(_cfg_pending)
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
+		_set_bridge_from(_cfg_pending)
 		var m0: Dictionary = _record.get("model", {})
 		if _src_bytes.is_empty() and m0.get("sha256", "") != "" and FileAccess.file_exists(_src_path) \
 				and VehicleLibrary.model_path(m0) == "":
@@ -1028,6 +1122,7 @@ func _model_loaded(m: Node3D) -> void:
 			_name.text = ""
 		_set_light_inputs({})
 		funnel_tab.set_funnels([], funnel_tab.mt)
+		bridge_model = null
 	_kg.set_meta("user", _want["kg"] > 0.0)
 	_speed.set_meta("user", _want["speed_kn"] > 0.0)
 	_status.text = "%s (%d 三角形) の形を計算中…" % [_file_name, analyzer.raw_tris.size() / 3]
@@ -1101,6 +1196,8 @@ func _finished() -> void:
 	spec = s
 	ShipAppendages.measure(model, s)
 	funnel_tab.set_transform(s.model_transform, model_box())
+	_refresh_bridge()
+	bridge_changed.emit()
 	_len.set_value_no_signal(s.length_overall)
 	_draft.set_value_no_signal(s.draft)
 	_mass.set_value_no_signal(s.mass / 1000.0)
