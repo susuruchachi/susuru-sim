@@ -5,12 +5,14 @@ extends CanvasLayer
 ## スマホ・タブレットは指で、PC はマウスとキーボードで操作できる。
 ##   W/S: テレグラフを一段ずつ  X: 停止  Q: スタンバイ  E: 機関終了
 ##   A/D: 舵輪を回す  C: 舵中央  1〜5: 海況  T: 時刻  G: 画質
+##   V: 視点 (外から / 船橋)  R: 計器 (レーダー / GPS チャート / 隠す)  [ ]: レーダー・チャートの距離
 ##   矢印キーでも同じ (↑↓ テレグラフ、←→ 舵輪)  F11 / Alt+Enter: 全画面  H: 操作の説明を出す・隠す
 ## 画面の何もない所をドラッグで視点を回し、2本指でズーム。
 
 signal sea_state_requested(level: int)
 signal time_requested
 signal quality_requested
+signal view_requested
 
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
 const ACCENT := Color(0.0, 1.0, 0.8)
@@ -20,6 +22,8 @@ var ocean: Ocean
 var sea_level := 2
 var telegraph: Telegraph
 var wheel: HelmWheel
+var nav: NavDisplay
+var waterway: Waterway
 ## UiScale.current() の結果 (表示用)
 var ui_scale := {}
 
@@ -36,6 +40,8 @@ var _since_update := 1.0
 var _sea_button: Button
 var _time_button: Button
 var _quality_button: Button
+var _view_button: Button
+var _nav_button: Button
 var _help: Label
 
 
@@ -54,11 +60,16 @@ func _ready() -> void:
 	wheel = HelmWheel.new()
 	wheel.ship = ship
 	_root.add_child(wheel)
+	nav = NavDisplay.new()
+	nav.ship = ship
+	nav.waterway = waterway
+	nav.sea_level = sea_level
+	_root.add_child(nav)
 	_apply_ui_scale()
 	get_tree().root.size_changed.connect(_apply_ui_scale)
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F 汽笛  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  R 計器  [ ] 距離  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -85,6 +96,16 @@ func _apply_ui_scale() -> void:
 	var c: float = s.control
 	_place(telegraph, Vector2(0, 1), Vector2(30, -222) * c, Vector2(196, 216) * c)
 	_place(wheel, Vector2(1, 1), Vector2(-218, -280) * c, Vector2(206, 274) * c)
+	_place_nav.call_deferred()
+
+
+## レーダー・チャートは左上 (上のボタンの下)。テレグラフに重ならない大きさにする
+func _place_nav() -> void:
+	var c: float = ui_scale.get("control", 1.0)
+	var top := 64.0
+	var free_h := _root.size.y - top - 222.0 * c - 12.0
+	var s := clampf(minf(250.0 * c, free_h), 120.0, 250.0 * c)
+	_place(nav, Vector2(0, 0), Vector2(10, top), Vector2(s, s))
 
 
 func _place(c: Control, anchor: Vector2, offset: Vector2, sz: Vector2) -> void:
@@ -166,6 +187,29 @@ func _make_top_buttons() -> void:
 	_quality_button = _top_button("画質: 中", Color(0.75, 0.8, 0.85))
 	_quality_button.pressed.connect(func(): quality_requested.emit())
 	hb.add_child(_quality_button)
+	_view_button = _top_button("視点: 外", Color(0.85, 0.75, 1.0))
+	_view_button.pressed.connect(func(): view_requested.emit())
+	hb.add_child(_view_button)
+	_nav_button = _top_button("計器: レーダー", Color(0.45, 1.0, 0.55))
+	_nav_button.pressed.connect(cycle_nav)
+	hb.add_child(_nav_button)
+
+
+## レーダー → GPS チャート → 隠す → レーダー
+func cycle_nav() -> void:
+	if not nav.visible:
+		nav.visible = true
+		nav.mode = NavDisplay.Mode.RADAR
+	elif nav.mode == NavDisplay.Mode.RADAR:
+		nav.mode = NavDisplay.Mode.CHART
+	else:
+		nav.visible = false
+	_nav_button.text = "計器: " + ("なし" if not nav.visible else "レーダー" if nav.mode == NavDisplay.Mode.RADAR else "GPS")
+	nav.queue_redraw()
+
+
+func set_view_name(bridge: bool) -> void:
+	_view_button.text = "視点: " + ("船橋" if bridge else "外")
 
 
 ## 上の段にボタンを足す (船のモデルなど)
@@ -180,6 +224,7 @@ func set_ship(s: Ship) -> void:
 	ship = s
 	telegraph.ship = s
 	wheel.ship = s
+	nav.set_ship(s)
 
 
 func _top_button(text: String, col: Color) -> Button:
@@ -201,6 +246,8 @@ func _top_button(text: String, col: Color) -> Button:
 
 func set_sea_level(level: int) -> void:
 	sea_level = level
+	if nav:
+		nav.sea_level = level
 	if _sea_button:
 		_sea_button.text = "海況: " + SEA_NAMES[level]
 
@@ -277,6 +324,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_C: wheel.midships()
 		KEY_T: time_requested.emit()
 		KEY_G: quality_requested.emit()
+		KEY_V: view_requested.emit()
+		KEY_R: cycle_nav()
+		KEY_BRACKETLEFT: nav.cycle_range(-1)
+		KEY_BRACKETRIGHT: nav.cycle_range(1)
 		KEY_H: _help.visible = not _help.visible
 		KEY_ESCAPE:
 			if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN:

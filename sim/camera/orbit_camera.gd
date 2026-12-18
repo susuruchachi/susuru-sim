@@ -15,6 +15,13 @@ var ortho := false
 ## 2 本指のドラッグ (PC は中ボタンのドラッグ) で見る所をずらす (設定画面用)。ずらした量
 @export var allow_pan := false
 var pan := Vector3.ZERO
+## true: 船橋 (ブリッジ) からの視点。船と一緒に揺れる。ドラッグで見回し、ホイール・ピンチで目の高さを変える
+var bridge := false
+## 船の座標での目の位置 (前 = -Z)
+var bridge_eye := Vector3.ZERO
+var look_yaw := 0.0
+var look_pitch := -0.05
+signal bridge_eye_changed
 
 
 func _ready() -> void:
@@ -42,7 +49,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			var o: Vector2 = _touches[other]
 			var before := o.distance_to(_touches[event.index])
 			var after := o.distance_to(event.position)
-			if before > 1.0 and after > 1.0:
+			if bridge and before > 1.0 and after > 1.0:
+				_raise_eye((after - before) * 0.02)
+			elif before > 1.0 and after > 1.0:
 				distance = clampf(distance * before / after, 4.0, 2000.0)
 			# 2 本の指の真ん中が動いた分だけずらす (ピンチだけなら 2 本の動きが打ち消し合う)
 			if allow_pan:
@@ -57,7 +66,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			and (event.button_mask & (MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_LEFT)):
 		_rotate_by(event.relative)
 	elif event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+		if bridge and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			_raise_eye(0.5 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -0.5)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			distance = maxf(distance * 0.9, 4.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			distance = minf(distance * 1.1, 2000.0)
@@ -73,9 +84,18 @@ func _pan_by(rel: Vector2) -> void:
 	pan += (-global_basis.x * rel.x + global_basis.y * rel.y) * k
 
 
+func _raise_eye(dy: float) -> void:
+	bridge_eye.y = clampf(bridge_eye.y + dy, 0.5, 80.0)
+	bridge_eye_changed.emit()
+
+
 func _rotate_by(rel: Vector2) -> void:
 	# 計器の大きさに合わせて画面全体の倍率 (content_scale_factor) を変えても回る速さが変わらないように
 	rel *= get_window().content_scale_factor
+	if bridge:
+		look_yaw -= rel.x * 0.004
+		look_pitch = clampf(look_pitch - rel.y * 0.004, -1.2, 0.9)
+		return
 	ortho = false
 	yaw -= rel.x * 0.005
 	pitch = clampf(pitch - rel.y * 0.005, -1.45, 0.3)
@@ -83,6 +103,12 @@ func _rotate_by(rel: Vector2) -> void:
 
 func _process(_delta: float) -> void:
 	if target == null:
+		return
+	if bridge:
+		projection = PROJECTION_PERSPECTIVE
+		var xf := target.global_transform
+		global_position = xf * bridge_eye
+		global_basis = xf.basis.orthonormalized() * Basis(Vector3.UP, look_yaw) * Basis(Vector3.RIGHT, look_pitch)
 		return
 	var c := target.global_position + pan
 	var offset := Vector3(sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch)) * distance
