@@ -18,6 +18,7 @@ var env_panel: EnvPanel
 var vehicle_lights: VehicleLights
 ## 煙突の煙 (無ければ null)
 var funnel_smoke: FunnelSmoke
+var weather: Weather
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -93,6 +94,15 @@ func _ready() -> void:
 	add_child(Updater.new())
 	_auto_quality = not GraphicsQuality.has_saved() and not OS.has_feature("editor")
 
+	weather = Weather.new()
+	weather.name = "Weather"
+	weather.ocean = ocean
+	weather.sky = sky
+	weather.quality = quality
+	weather.get_ship = func(): return ship
+	weather.message.connect(func(t): hud.toast(t))
+	add_child(weather)
+
 	_make_model_panel()
 	_make_env_panel()
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
@@ -150,6 +160,7 @@ func _make_env_panel() -> void:
 	env_panel = EnvPanel.new()
 	env_panel.ocean = ocean
 	env_panel.sky = sky
+	env_panel.weather = weather
 	env_panel.waterway = waterway
 	env_panel.get_ship = func(): return ship
 	env_panel.lights_changed.connect(func():
@@ -158,7 +169,7 @@ func _make_env_panel() -> void:
 	env_panel.visible = false
 	env_panel.position = Vector2(10, 62)
 	hud.add_child(env_panel)
-	var b := hud.add_top_button("風・水深", Color(0.6, 0.95, 0.75))
+	var b := hud.add_top_button("天候・海", Color(0.6, 0.95, 0.75))
 	b.pressed.connect(func():
 		env_panel.visible = not env_panel.visible
 		pass)
@@ -263,6 +274,13 @@ func _fit_sun_shadow() -> void:
 	sun.directional_shadow_fade_start = 0.97
 
 
+## F キー: 押している間、汽笛を鳴らす
+func _unhandled_key_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.keycode == KEY_F and not event.echo:
+		weather.horn(event.pressed)
+		get_viewport().set_input_as_handled()
+
+
 func _process(delta: float) -> void:
 	_perf_log(delta)
 	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
@@ -286,6 +304,7 @@ func _process(delta: float) -> void:
 		_auto_quality = false
 		return
 	quality -= 1
+	weather.quality = quality
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):
@@ -299,6 +318,7 @@ func _process(delta: float) -> void:
 func _next_quality() -> void:
 	_auto_quality = false
 	quality = (quality + 1) % GraphicsQuality.NAMES.size()
+	weather.quality = quality
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):

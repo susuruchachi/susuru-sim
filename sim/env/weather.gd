@@ -1,0 +1,346 @@
+class_name Weather
+extends Node3D
+## 天気 (雲・雨・霧) と、その時間変化、雨・風・汽笛の音。
+## 重くしないため: 雨粒は頂点シェーダーだけで動かし、音は起動時に一度だけ作った短い波形を繰り返し鳴らす
+## (毎フレームの GDScript の仕事は数値をなめらかに近づけるだけ)。
+
+signal message(text: String)
+
+var ocean: Ocean
+var sky: SkyTime
+## 今の船 (船を読み込み直すと変わるので関数で)
+var get_ship: Callable
+var quality := 1
+
+## 名前, 雲の量 (0〜1), 雲を通る光の割合, 雨 (0〜1), 視程 [m], 突風の強さ (倍)
+const PRESETS := [
+	["晴れ", 0.0, 1.0, 0.0, 35000.0, 1.0],
+	["薄曇り", 0.45, 0.7, 0.0, 22000.0, 1.0],
+	["曇り", 0.9, 0.38, 0.0, 14000.0, 1.2],
+	["雨", 1.0, 0.24, 0.6, 4000.0, 1.5],
+	["霧", 0.75, 0.45, 0.0, 300.0, 0.6],
+	["大雨", 1.0, 0.14, 1.0, 1200.0, 2.0],
+]
+## 自動で変わるときの次の天気の候補 (急に晴れ→大雨にはならない)
+const NEXT := [[1, 4], [0, 2], [1, 3, 4], [2, 5], [0, 1, 2], [3]]
+
+var preset := 0
+var auto_change := false
+var sound_on := true
+
+# 今の値 (目標の値へゆっくり近づく)
+var cloud := 0.0
+var trans := 1.0
+var rain := 0.0
+var visibility := 35000.0
+var gust := 1.0
+
+var _next_change := 0.0
+var _sky_timer := 0.0
+var _veer_target := 0.0
+var _veer := 0.0
+var _rain_mesh: MeshInstance3D
+var _rain_mat: ShaderMaterial
+var _time := 0.0
+
+var _rain_snd: AudioStreamPlayer
+var _wind_snd: AudioStreamPlayer
+var _horn: AudioStreamPlayer
+var _horn_on := false
+var _horn_vol := 0.0
+var _horn_auto := 0.0     # 霧中信号の次まで [s]
+var _horn_seq: Array = []   # 自動の吹鳴: [鳴らす長さ, 間, 鳴らす長さ...]
+var _horn_seq_t := 0.0
+
+
+func _ready() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(GraphicsQuality.SETTINGS_PATH)
+	preset = clampi(int(cfg.get_value("weather", "preset", 0)), 0, PRESETS.size() - 1)
+	auto_change = bool(cfg.get_value("weather", "auto", false))
+	sound_on = bool(cfg.get_value("weather", "sound", true))
+	var p: Array = PRESETS[preset]
+	cloud = p[1]; trans = p[2]; rain = p[3]; visibility = p[4]; gust = p[5]
+	_build_rain()
+	_build_sounds()
+	_next_change = randf_range(240.0, 480.0)
+	_apply_sky()
+
+
+func set_preset(i: int, save := true) -> void:
+	preset = posmod(i, PRESETS.size())
+	if save:
+		_save()
+
+
+func set_auto(on: bool) -> void:
+	auto_change = on
+	_next_change = randf_range(240.0, 480.0)
+	_save()
+
+
+func set_sound(on: bool) -> void:
+	sound_on = on
+	_save()
+
+
+func preset_name() -> String:
+	return PRESETS[preset][0]
+
+
+func _save() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(GraphicsQuality.SETTINGS_PATH)
+	cfg.set_value("weather", "preset", preset)
+	cfg.set_value("weather", "auto", auto_change)
+	cfg.set_value("weather", "sound", sound_on)
+	cfg.save(GraphicsQuality.SETTINGS_PATH)
+
+
+func _process(delta: float) -> void:
+	_time += delta
+	# 天気の移り変わり: 目標へ時定数 60 秒で近づく (視程は対数で)
+	var p: Array = PRESETS[preset]
+	var k := 1.0 - exp(-delta / 60.0)
+	cloud = lerpf(cloud, p[1], k)
+	trans = lerpf(trans, p[2], k)
+	rain = lerpf(rain, p[3], k)
+	gust = lerpf(gust, p[5], k)
+	visibility = exp(lerpf(log(visibility), log(p[4]), k))
+	if auto_change:
+		_next_change -= delta
+		if _next_change <= 0.0:
+			_next_change = randf_range(240.0, 480.0)
+			var cand: Array = NEXT[preset]
+			preset = cand[randi() % cand.size()]
+			message.emit("天気が「%s」に変わっていきます" % preset_name())
+		# 風向は ±25° ほどの範囲をゆっくりふらつく (数分で向きが変わる)。波 (風浪) の向きはすぐには変わらない
+		if randf() < delta / 90.0:
+			_veer_target = randf_range(-25.0, 25.0)
+		_veer = lerpf(_veer, _veer_target, 1.0 - exp(-delta / 40.0))
+	else:
+		_veer = lerpf(_veer, 0.0, 1.0 - exp(-delta / 20.0))
+	ocean.wind_veer_deg = _veer
+	ocean.gust_scale = gust
+	_sky_timer -= delta
+	if _sky_timer <= 0.0:
+		_sky_timer = 0.5
+		_apply_sky()
+	_update_rain()
+	_update_sound(delta)
+
+
+func _apply_sky() -> void:
+	sky.set_weather(cloud, trans, visibility)
+
+
+# --- 雨 -------------------------------------------------------------------
+
+const RAIN_DROPS := 5000
+
+func _build_rain() -> void:
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	verts.resize(RAIN_DROPS * 4)
+	uvs.resize(RAIN_DROPS * 4)
+	cols.resize(RAIN_DROPS * 4)
+	idx.resize(RAIN_DROPS * 6)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var corner := [Vector2(-1, 0), Vector2(1, 0), Vector2(1, 1), Vector2(-1, 1)]
+	for i in RAIN_DROPS:
+		var v := Vector3(rng.randf(), rng.randf(), rng.randf())
+		var c := Color(float(i) / RAIN_DROPS, 0, 0)
+		for j in 4:
+			verts[i * 4 + j] = v
+			uvs[i * 4 + j] = corner[j]
+			cols[i * 4 + j] = c
+		var b := i * 4
+		idx[i * 6] = b; idx[i * 6 + 1] = b + 1; idx[i * 6 + 2] = b + 2
+		idx[i * 6 + 3] = b; idx[i * 6 + 4] = b + 2; idx[i * 6 + 5] = b + 3
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_TEX_UV] = uvs
+	arr[Mesh.ARRAY_COLOR] = cols
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	m.custom_aabb = AABB(Vector3(-1e5, -1e5, -1e5), Vector3(2e5, 2e5, 2e5))
+	_rain_mat = ShaderMaterial.new()
+	_rain_mat.shader = preload("res://sim/env/rain.gdshader")
+	_rain_mesh = MeshInstance3D.new()
+	_rain_mesh.mesh = m
+	_rain_mesh.material_override = _rain_mat
+	_rain_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_rain_mesh.top_level = true
+	add_child(_rain_mesh)
+
+
+func _update_rain() -> void:
+	var amount: float = rain * [0.35, 0.65, 1.0][clampi(quality, 0, 2)]
+	_rain_mesh.visible = amount > 0.01
+	if not _rain_mesh.visible:
+		return
+	_rain_mat.set_shader_parameter("u_amount", amount)
+	_rain_mat.set_shader_parameter("u_time", fmod(_time, 1000.0))
+	_rain_mat.set_shader_parameter("u_wind", ocean.wind_velocity())
+	# 雨粒の明るさ = まわりの空の明るさ (露出に合わせて少し明るめに)
+	var h := sky.horizon_color
+	_rain_mat.set_shader_parameter("u_color", Color(h.r, h.g, h.b) * 1.3 + Color(0.05, 0.05, 0.06))
+
+
+# --- 音 -------------------------------------------------------------------
+# 雨と風は 4 秒のノイズを繰り返す (端をつないで継ぎ目なし)。汽笛は 1 周期ぶんの倍音の波形を
+# 繰り返し、高さは pitch_scale で船の長さに合わせる (COLREGS 付属書 III: 長い船ほど低い音)。
+
+const RATE := 22050
+
+func _build_sounds() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	var n := RATE * 4
+	# 雨: 白色ノイズを軽く低域カットし、ところどころ雨粒の「パチ」を足す
+	var rain_s := PackedFloat32Array()
+	rain_s.resize(n)
+	var lp := 0.0
+	for i in n:
+		var w := rng.randf_range(-1.0, 1.0)
+		lp += 0.35 * (w - lp)
+		var s := w - lp * 0.6
+		if rng.randf() < 0.002:
+			s += rng.randf_range(-2.0, 2.0)
+		rain_s[i] = s * 0.35
+	# 風: ブラウンノイズ (低い「ゴー」)
+	var wind_s := PackedFloat32Array()
+	wind_s.resize(n)
+	var b := 0.0
+	for i in n:
+		b = b * 0.995 + rng.randf_range(-1.0, 1.0) * 0.06
+		wind_s[i] = b
+	_rain_snd = _player(_loop_wav(rain_s), "Master")
+	_wind_snd = _player(_loop_wav(wind_s), "Master")
+	# 汽笛: 基本 110 Hz、倍音つきの太い音 (蒸気・空気の汽笛らしく奇数倍音を強め)
+	var per := RATE / 110   # 1 周期のサンプル数 (200)
+	var horn_s := PackedFloat32Array()
+	horn_s.resize(per * 11)
+	var amps := [1.0, 0.55, 0.7, 0.3, 0.4, 0.18, 0.2, 0.1]
+	for i in horn_s.size():
+		var t := float(i) / per * TAU
+		var s := 0.0
+		for h in amps.size():
+			s += amps[h] * sin(t * (h + 1))
+		horn_s[i] = s * 0.3
+	_horn = _player(_loop_wav(horn_s, false), _horn_bus())
+
+
+func _horn_bus() -> String:
+	# 遠くへ響く感じを出すリバーブ (汽笛だけ)
+	var name := "Horn"
+	if AudioServer.get_bus_index(name) >= 0:
+		return name
+	AudioServer.add_bus()
+	var i := AudioServer.bus_count - 1
+	AudioServer.set_bus_name(i, name)
+	AudioServer.set_bus_send(i, "Master")
+	var rv := AudioEffectReverb.new()
+	rv.room_size = 0.9
+	rv.damping = 0.6
+	rv.wet = 0.35
+	rv.dry = 0.85
+	AudioServer.add_bus_effect(i, rv)
+	return name
+
+
+static func _loop_wav(data: PackedFloat32Array, crossfade := true) -> AudioStreamWAV:
+	var n := data.size()
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var fade := mini(2000, n / 4) if crossfade else 0
+	for i in n:
+		var s := data[i]
+		# 終わりの部分を初めの部分へなじませて、繰り返しの継ぎ目を消す
+		if i >= n - fade:
+			var a := float(i - (n - fade)) / fade
+			s = lerpf(s, data[i - (n - fade)], a)
+		bytes.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 32767.0))
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = RATE
+	w.stereo = false
+	w.data = bytes
+	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	w.loop_begin = 0
+	w.loop_end = n - fade if crossfade else n
+	return w
+
+
+func _player(stream: AudioStream, bus: String) -> AudioStreamPlayer:
+	var p := AudioStreamPlayer.new()
+	p.stream = stream
+	p.bus = bus
+	p.volume_db = -80.0
+	add_child(p)
+	return p
+
+
+## 汽笛を鳴らす / 止める (押している間だけ鳴る)
+func horn(on: bool) -> void:
+	_horn_on = on
+
+
+func _update_sound(delta: float) -> void:
+	var u := ocean.wind_velocity().length()
+	_set_loop(_rain_snd, rain * 0.9 if sound_on else 0.0, 1.0)
+	_set_loop(_wind_snd, clampf(u / 25.0, 0.0, 1.0) * 0.8 if sound_on else 0.0, 0.7 + u * 0.015)
+	# 霧中信号 (COLREGS 第 35 条): 視程が悪いとき、2 分ごとに長音 1 回 (止まっていれば長音 2 回)
+	var ship: Ship = get_ship.call() if get_ship.is_valid() else null
+	if visibility < 2000.0 and ship != null:
+		_horn_auto -= delta
+		if _horn_auto <= 0.0:
+			_horn_auto = 120.0
+			var moving := ship.linear_velocity.length() > 0.3
+			_horn_seq = [5.0] if moving else [5.0, 2.0, 5.0]
+			_horn_seq_t = 0.0
+	else:
+		_horn_auto = minf(_horn_auto, 8.0)
+	var seq_on := false
+	if not _horn_seq.is_empty():
+		_horn_seq_t += delta
+		var t := _horn_seq_t
+		for i in _horn_seq.size():
+			if t < _horn_seq[i]:
+				seq_on = i % 2 == 0
+				break
+			t -= _horn_seq[i]
+		if _horn_seq_t >= _sum(_horn_seq):
+			_horn_seq = []
+	var want := 1.0 if (_horn_on or seq_on) and sound_on else 0.0
+	# 鳴り始め 0.15 秒、鳴り終わり 0.5 秒で音量を変える
+	_horn_vol = move_toward(_horn_vol, want, delta / (0.15 if want > _horn_vol else 0.5))
+	if ship != null:
+		# 基本の高さ: 長さ 200 m 以上 70〜200 Hz、75〜200 m 130〜350 Hz、それより短い 250〜700 Hz
+		var l := ship.hull_length
+		var f := 110.0 if l >= 200.0 else (180.0 if l >= 75.0 else 320.0)
+		_horn.pitch_scale = f / 110.0 * (1.0 + 0.004 * sin(_time * 5.0))
+	_set_loop(_horn, _horn_vol, _horn.pitch_scale)
+
+
+static func _sum(a: Array) -> float:
+	var s := 0.0
+	for x in a:
+		s += x
+	return s
+
+
+static func _set_loop(p: AudioStreamPlayer, vol: float, pitch: float) -> void:
+	if vol < 0.003:
+		if p.playing:
+			p.stop()
+		return
+	p.volume_db = linear_to_db(vol)
+	p.pitch_scale = maxf(pitch, 0.05)
+	if not p.playing:
+		p.play()

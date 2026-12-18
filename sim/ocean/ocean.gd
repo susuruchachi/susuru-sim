@@ -29,6 +29,12 @@ var wind_speed := 0.0
 var wind_dir_deg := 0.0
 ## 風速を海況と別に決める [m/s, 海面上 10 m] (負 = 海況なりの風)
 var wind_override := -1.0
+## 天気で風向が平均からふらつく角度 [°] と、突風の強さの倍率 (Weather が決める)
+var wind_veer_deg := 0.0
+var gust_scale := 1.0
+## うねり (遠くの嵐から届く長い波)。風浪とは別の向きから来る。有義波高 [m] と、進んで行く向き (wind_dir_deg と同じ角度)
+var swell_hs := 0.0
+var swell_dir_deg := 0.0
 var sea_level := 2
 ## 白波の面積の割合 (Monahan & O'Muircheartaigh 1980)
 var whitecap_fraction := 0.0
@@ -282,11 +288,28 @@ func set_sea_state(level: int) -> void:
 		for x in weight:
 			sum_sq += x * x
 		var scale := (hs / 4.0) * sqrt(2.0 / sum_sq)
-		for i in MAX_WAVES:
+		# うねりがあるときは、短く小さい成分波 2 つをうねりに回す (成分波の数 = 計算の重さは変えない)
+		var nw := MAX_WAVES - (2 if swell_hs > 0.0 else 0)
+		for i in nw:
 			waves.append(Vector4(dirs[i] + wind_dir_deg, peak_len * len_f[i], weight[i] * scale, float(i) * 1.7))
+	if swell_hs > 0.0:
+		# うねりの周期 Tp ≈ 9 + 1.5·Hs [s] (外洋のうねり 10〜15 s)。少し向きと長さの違う 2 成分で、
+		# 分散 (a1² + a2²)/2 = (Hs/4)² にする。うねりは丸く、なめらか
+		var tp_s := 9.0 + 1.5 * swell_hs
+		var len_s := GRAVITY * tp_s * tp_s / TAU
+		var a1 := (swell_hs / 4.0) * sqrt(2.0 / (1.0 + 0.36))
+		waves.append(Vector4(swell_dir_deg, len_s, a1, 0.4))
+		waves.append(Vector4(swell_dir_deg + 9.0, len_s * 0.8, a1 * 0.6, 2.9))
 	_rebuild_tables()
 	_foam_j = _calibrate_foam()
 	_push_params()
+
+
+## うねりを変える (高さ [m]、進んで行く向き [°])
+func set_swell(hs: float, dir_deg: float) -> void:
+	swell_hs = maxf(hs, 0.0)
+	swell_dir_deg = fposmod(dir_deg, 360.0)
+	set_sea_state(sea_level)
 
 
 ## 風の向きを変える (波も同じ向きに作り直す)
@@ -308,8 +331,8 @@ func wind_velocity() -> Vector3:
 	var u := wind_speed_10m()
 	if u <= 0.0:
 		return Vector3.ZERO
-	var g := 1.0 + 0.08 * sin(0.13 * time) + 0.05 * sin(0.47 * time + 1.3) + 0.03 * sin(1.21 * time + 2.1)
-	var a := deg_to_rad(wind_dir_deg + 6.0 * sin(0.09 * time + 0.7))
+	var g := 1.0 + gust_scale * (0.08 * sin(0.13 * time) + 0.05 * sin(0.47 * time + 1.3) + 0.03 * sin(1.21 * time + 2.1))
+	var a := deg_to_rad(wind_dir_deg + wind_veer_deg + 6.0 * gust_scale * sin(0.09 * time + 0.7))
 	return Vector3(cos(a), 0.0, sin(a)) * u * g
 
 
@@ -540,8 +563,8 @@ func _push_params() -> void:
 		resolved += 0.5 * pow(_a[i] * _k[i], 2.0)
 	var total := 0.003 + 0.00512 * wind_speed
 	_param("u_ripple_var", maxf(total - resolved, 0.002))
-	# 風は一番大きい波の向きから吹く
-	var wd := Vector2(_dx[0], _dz[0]) if waves.size() > 0 else Vector2(1, 0)
+	# 風の向き (さざ波の向き)
+	var wd := Vector2.from_angle(deg_to_rad(wind_dir_deg))
 	_param("u_wind_dir", wd)
 
 

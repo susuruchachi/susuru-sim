@@ -10,17 +10,22 @@ var waterway: Waterway
 ## 今の船を返す (船を読み込み直すと変わるので関数で)
 var get_ship: Callable
 var sky: SkyTime
+var weather: Weather
 
 const COMPASS: Array[String] = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"]
 ## 風速 [m/s]。-1 = 海況なり
 const WIND_SPEEDS: Array[float] = [-1.0, 0.0, 5.0, 10.0, 15.0, 20.0, 25.0]
 ## 水深 = 喫水の何倍か (INF = 深い海)
 const DEPTH_RATIOS: Array[float] = [INF, 3.0, 2.0, 1.5, 1.2]
+## うねりの有義波高 [m]
+const SWELL_HS: Array[float] = [0.0, 1.0, 2.0, 3.0, 4.5]
 
 var wind_from := 6      # COMPASS の番号 (風の吹いてくる方位)。既定は西風
 var wind_speed_i := 0
 var depth_i := 0
 var quay_i := 0         # 0 なし, 1 右舷, 2 左舷
+var swell_i := 0
+var swell_from := 4     # うねりの来る方位 (既定は南から)
 
 var _dir_b: Button
 var _speed_b: Button
@@ -29,6 +34,11 @@ var _quay_b: Button
 var _light_b: Button
 var _moon_b: Button
 var _note: Label
+var _weather_b: Button
+var _auto_b: Button
+var _swell_b: Button
+var _swell_dir_b: Button
+var _sound_b: Button
 
 
 func _ready() -> void:
@@ -39,9 +49,23 @@ func _ready() -> void:
 	sb.set_corner_radius_all(6)
 	sb.set_content_margin_all(10)
 	add_theme_stylebox_override("panel", sb)
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 6)
-	add_child(vb)
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 6)
+	add_child(outer)
+	# 2 列に並べる (縦に長いとスマホの横向きで画面に入らない)
+	var vb := GridContainer.new()
+	vb.columns = 2
+	vb.add_theme_constant_override("h_separation", 6)
+	vb.add_theme_constant_override("v_separation", 6)
+	outer.add_child(vb)
+	_weather_b = _button(vb, func():
+		weather.set_preset(weather.preset + 1)
+		_refresh())
+	_auto_b = _button(vb, func():
+		weather.set_auto(not weather.auto_change)
+		_refresh())
+	_swell_b = _button(vb, func(): _set_swell(swell_i + 1, swell_from))
+	_swell_dir_b = _button(vb, func(): _set_swell(swell_i, swell_from + 1))
 	_dir_b = _button(vb, func(): _set_wind_dir(wind_from + 1))
 	_speed_b = _button(vb, func(): _set_wind_speed(wind_speed_i + 1))
 	_depth_b = _button(vb, func(): _set_depth(depth_i + 1))
@@ -53,13 +77,20 @@ func _ready() -> void:
 	_moon_b = _button(vb, func():
 		sky.next_moon_phase()
 		_refresh())
+	_sound_b = _button(vb, func():
+		weather.set_sound(not weather.sound_on)
+		_refresh())
+	var horn_b := _button(vb, func(): pass)
+	horn_b.text = "汽笛を鳴らす (押している間・F キー)"
+	horn_b.button_down.connect(func(): weather.horn(true))
+	horn_b.button_up.connect(func(): weather.horn(false))
 	_note = Label.new()
 	_note.add_theme_font_size_override("font_size", 13)
 	_note.add_theme_color_override("font_color", Color(0.75, 0.85, 0.9))
 	_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_note.custom_minimum_size = Vector2(300, 0)
-	_note.text = "浅いと舵が効きにくく、旋回が大きくなり、速く走ると船体が沈み込みます。岸壁の近くでは船尾が岸壁へ吸い寄せられ、船首は離れます。"
-	vb.add_child(_note)
+	_note.text = "霧で視程が 2 km より悪いと、霧中信号として 2 分ごとに汽笛を自動で鳴らします。浅いと舵が効きにくく、旋回が大きくなり、速く走ると船体が沈み込みます。岸壁の近くでは船尾が岸壁へ吸い寄せられ、船首は離れます。"
+	outer.add_child(_note)
 	ocean.wind_dir_deg = _dir_deg(wind_from)
 	_refresh()
 
@@ -67,8 +98,9 @@ func _ready() -> void:
 func _button(parent: Control, cb: Callable) -> Button:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(300, 44)
-	b.add_theme_font_size_override("font_size", 17)
+	b.custom_minimum_size = Vector2(270, 44)
+	b.add_theme_font_size_override("font_size", 16)
+	b.clip_text = true
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.pressed.connect(cb)
 	parent.add_child(b)
@@ -91,6 +123,13 @@ func _set_wind_dir(i: int) -> void:
 func _set_wind_speed(i: int) -> void:
 	wind_speed_i = i % WIND_SPEEDS.size()
 	ocean.wind_override = WIND_SPEEDS[wind_speed_i]
+	_refresh()
+
+
+func _set_swell(i: int, from_i: int) -> void:
+	swell_i = i % SWELL_HS.size()
+	swell_from = from_i % COMPASS.size()
+	ocean.set_swell(SWELL_HS[swell_i], _dir_deg(swell_from))
 	_refresh()
 
 
@@ -123,6 +162,12 @@ func _set_quay(i: int) -> void:
 
 
 func _refresh() -> void:
+	_weather_b.text = "天気: %s" % weather.preset_name()
+	_auto_b.text = "天気の変化: %s" % ("自動で移り変わる" if weather.auto_change else "変えない")
+	var sh := SWELL_HS[swell_i]
+	_swell_b.text = "うねり: なし" if sh <= 0.0 else "うねり: 高さ %.1f m (周期 %.0f 秒)" % [sh, 9.0 + 1.5 * sh]
+	_swell_dir_b.text = "うねりの来る方位: %s" % COMPASS[swell_from]
+	_sound_b.text = "音 (雨・風・汽笛): %s" % ("入" if weather.sound_on else "切")
 	_dir_b.text = "風向: %sの風" % COMPASS[wind_from]
 	var ws := WIND_SPEEDS[wind_speed_i]
 	if ws < 0.0:
