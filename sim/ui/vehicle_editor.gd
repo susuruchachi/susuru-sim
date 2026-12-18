@@ -73,12 +73,24 @@ func _ready() -> void:
 	var back := _btn("◀ シミュレーターへ戻る")
 	back.pressed.connect(close)
 	bar.add_child(back)
-	for v in [["斜め", Vector2(0.6, -0.35)], ["横", Vector2(PI * 0.5, 0.0)], ["前", Vector2(PI, 0.0)], ["上", Vector2(PI * 0.5, -1.45)]]:
+	for v in [["斜め", Vector2(0.6, -0.35)], ["横", Vector2(PI * 0.5, 0.0)], ["前", Vector2(PI, 0.0)], ["上", Vector2(PI * 0.5, -PI * 0.5)]]:
 		var b := _btn(v[0])
 		var yp: Vector2 = v[1]
 		var orth: bool = v[0] != "斜め"  # 横・前・上は遠近なし (平行投影)
 		b.pressed.connect(func(): _cam.yaw = yp.x; _cam.pitch = yp.y; _cam.ortho = orth)
 		bar.add_child(b)
+	# 元に戻す・やり直し (Ctrl+Z / Ctrl+Y・Ctrl+Shift+Z も)
+	var undo := _btn("↶ 元に戻す")
+	undo.tooltip_text = "元に戻す (Ctrl+Z)"
+	undo.pressed.connect(func(): panel.undo())
+	bar.add_child(undo)
+	var redo := _btn("↷ やり直し")
+	redo.tooltip_text = "やり直し (Ctrl+Y / Ctrl+Shift+Z)"
+	redo.pressed.connect(func(): panel.redo())
+	bar.add_child(redo)
+	var upd := func(): undo.disabled = not panel.can_undo(); redo.disabled = not panel.can_redo()
+	panel.history_changed.connect(upd)
+	upd.call()
 	var hull := CheckBox.new()
 	hull.text = "物理の船体"
 	hull.focus_mode = Control.FOCUS_NONE
@@ -117,6 +129,20 @@ func _ready() -> void:
 	panel.funnel_tab.selected.connect(func(_i): _refresh_funnels())
 	get_viewport().size_changed.connect(_fit)
 	_fit()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible or not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	if not (event.ctrl_pressed or event.meta_pressed):
+		return
+	if event.keycode == KEY_Z and not event.shift_pressed:
+		panel.undo()
+	elif event.keycode == KEY_Y or (event.keycode == KEY_Z and event.shift_pressed):
+		panel.redo()
+	else:
+		return
+	get_viewport().set_input_as_handled()
 
 
 func _btn(t: String) -> Button:

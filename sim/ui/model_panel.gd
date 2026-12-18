@@ -16,6 +16,8 @@ signal lights_changed(area_w: float, emit_scale: float)
 signal funnels_changed
 ## 船橋 (ブリッジ) の目の位置が変わった (bridge_eye())
 signal bridge_changed
+## 元に戻す・やり直しの段数が変わった (ボタンの押せる・押せないを直す)
+signal history_changed
 
 const ACCENT := Color(0.55, 0.85, 1.0)
 
@@ -46,6 +48,12 @@ var _rerun := false
 var _record := VehicleLibrary.new_record()
 ## 保存した乗り物を開いたとき、モデルを読み込んだあとに使う設定
 var _cfg_pending := {}
+## 元に戻す・やり直し: 設定 (寸法・重さ・煙突・船橋・明かり・軸) の写しを変えるたびに積む
+var _hist: Array = []
+var _hist_i := -1
+var _hist_key := ""
+var _hist_t := 0
+var _hist_busy := false
 var _src_path := ""
 var _src_bytes := PackedByteArray()
 var _name: LineEdit
@@ -335,6 +343,8 @@ func _set_bridge_from(r: Dictionary) -> void:
 func _bridge_edited(save: bool) -> void:
 	_refresh_bridge()
 	bridge_changed.emit()
+	if save:
+		_hist_push("bridge")
 	if save and int(_record.get("rev", 0)) > 0 and spec and _record.get("bridge", []) != _bridge_record():
 		_record["bridge"] = _bridge_record()
 		await _store_record()
@@ -357,6 +367,7 @@ func _set_light_inputs(r: Dictionary) -> void:
 func axes_edited() -> void:
 	if spec == null or model == null:
 		return
+	_hist_push("axes")
 	if int(_record.get("rev", 0)) > 0 and _record.get("axes", {}) != ShipAppendages.overrides_to_dict(model):
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
@@ -367,6 +378,7 @@ func _lights_edited() -> void:
 	if _light_loading:
 		return
 	lights_changed.emit(_light_w.value, _light_emit.value)
+	_hist_push("lights")
 	var l := light_settings()
 	if int(_record.get("rev", 0)) > 0 and spec and _record.get("lights", {}) != l:
 		_record["lights"] = l
@@ -376,6 +388,8 @@ func _lights_edited() -> void:
 
 func _funnels_edited(save: bool) -> void:
 	funnels_changed.emit()
+	if save:
+		_hist_push("funnel%d" % funnel_tab.sel)
 	if save and int(_record.get("rev", 0)) > 0 and spec and _record.get("funnels", []) != funnel_tab.funnels:
 		_record["funnels"] = funnel_tab.funnels.duplicate(true)
 		await _store_record()
@@ -1089,6 +1103,9 @@ func _model_loaded(m: Node3D) -> void:
 	if nm > 0:
 		_info += ("\n" if _info != "" else "") + "色の画像から凹凸 (法線マップ) を %d 個の材質に作りました" % nm
 	analyzer = HullAnalyzer.from_model(m)
+	_hist.clear()  # 別のモデル: 前のモデルの設定には戻さない
+	_hist_i = -1
+	history_changed.emit()
 	_weight_mode = ""
 	if _cfg_pending.is_empty() and not ModelLoader.last_vehicle.is_empty():
 		# 書き出した乗り物 (.zip に vehicle.json) を読んだ: 名前と設定ごと、新しい乗り物として
@@ -1218,7 +1235,88 @@ func _finished() -> void:
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 		_refresh_list()
+	_hist_push("")
 	ship_requested.emit(s, model)
+
+
+# ======================================================================
+# 元に戻す・やり直し
+# ======================================================================
+
+func _snapshot() -> Dictionary:
+	return {"ship": _ship_settings(), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
+		"funnels": funnel_tab.funnels.duplicate(true), "bridge": _bridge_record()}
+
+
+## いまの設定を積む。key が同じ変更が続けて来たら (スライダーを動かしている間など) 1 段にまとめる
+func _hist_push(key: String) -> void:
+	if _hist_busy or spec == null or model == null:
+		return
+	var s := _snapshot()
+	if _hist_i >= 0 and var_to_str(_hist[_hist_i]) == var_to_str(s):
+		return
+	var now := Time.get_ticks_msec()
+	_hist.resize(_hist_i + 1)  # 戻したあとに変えたら、やり直しの分は捨てる
+	if key != "" and key == _hist_key and now - _hist_t < 700 and _hist_i > 0:
+		_hist[_hist_i] = s
+	else:
+		_hist.append(s)
+		_hist_i += 1
+		if _hist.size() > 100:
+			_hist.pop_front()
+			_hist_i -= 1
+	_hist_key = key
+	_hist_t = now
+	history_changed.emit()
+
+
+func can_undo() -> bool:
+	return _hist_i > 0
+
+
+func can_redo() -> bool:
+	return _hist_i + 1 < _hist.size()
+
+
+func undo() -> void:
+	_hist_go(-1)
+
+
+func redo() -> void:
+	_hist_go(1)
+
+
+func _hist_go(d: int) -> void:
+	var j := _hist_i + d
+	if j < 0 or j >= _hist.size() or model == null or spec == null:
+		return
+	var cur: Dictionary = _hist[_hist_i]
+	var s: Dictionary = _hist[j]
+	_hist_i = j
+	_hist_key = ""
+	_hist_busy = true
+	if var_to_str(cur["lights"]) != var_to_str(s["lights"]):
+		_set_light_inputs(s)
+		_lights_edited()
+	if var_to_str(cur["funnels"]) != var_to_str(s["funnels"]):
+		funnel_tab.set_funnels(s["funnels"], funnel_tab.mt)
+		_funnels_edited(true)
+	if var_to_str(cur["bridge"]) != var_to_str(s["bridge"]):
+		_set_bridge_from(s)
+		_bridge_edited(true)
+	var ship_changed := not _same_settings(cur["ship"], s["ship"])
+	if var_to_str(cur["axes"]) != var_to_str(s["axes"]):
+		ShipAppendages.overrides_from_dict(model, s["axes"])
+		if not ship_changed:
+			axes_edited()
+	if ship_changed:
+		_want = want_from_record(s)
+		_weight_mode = String(s["ship"].get("weight_mode", ""))
+		_kg.set_meta("user", _want["kg"] > 0.0)
+		_speed.set_meta("user", _want["speed_kn"] > 0.0)
+		_run()  # 計算が終わると保存・船の作り直しもされる
+	_hist_busy = false
+	history_changed.emit()
 
 
 static func describe(s: HullSpec) -> String:
