@@ -258,14 +258,15 @@ func _fill_reclaimed(rk: String) -> void:
 		return
 	_res[rk].masked = true
 	var img: Image = _res[rk].img
-	# 「値なし」(海) が無ければ足す所も無い
+	# 「値なし」(海) も低い所 (川になりうる、LandMask.RIVER_MAX_H 未満) も無ければ変える所は無い
+	# (R >= 128 は値なしか負の高さ、R = 0 で G < 4 は 10.24 m 未満)
 	var data := img.get_data()
-	var has_na := false
+	var low := false
 	for i in range(0, data.size(), 3):
-		if data[i] == 128 and data[i + 1] == 0 and data[i + 2] == 0:
-			has_na = true
+		if data[i] >= 128 or (data[i] == 0 and data[i + 1] < 4):
+			low = true
 			break
-	if not has_na:
+	if not low:
 		return
 	var url := _of_template.replace("{z}", p[1]).replace("{x}", p[2]).replace("{y}", p[3])
 	fetcher.fetch([url], ["of/%s/%s/%s.pbf" % [p[1], p[2], p[3]]], func(body: PackedByteArray, _i: int):

@@ -43,6 +43,37 @@ float hbil(vec2 t) {
 		mix(hdec(i + ivec2(0, 1)), hdec(i + ivec2(1, 1)), f.x), f.y);
 }
 
+// 陸なら 1、海なら 0 (画素 p)
+float landi(ivec2 p) {
+	return hdec(p) > 0.0 ? 1.0 : 0.0;
+}
+
+vec4 bspline(float f) {
+	float f2 = f * f;
+	float f3 = f2 * f;
+	return vec4(1.0 - 3.0 * f + 3.0 * f2 - f3, 3.0 * f3 - 6.0 * f2 + 4.0, -3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0, f3) / 6.0;
+}
+
+// 陸らしさ 0..1 (0.5 が海岸線)。陸/海を 3 次の B スプラインでならすので、海岸線が画素の階段にならず滑らかな曲線になる。
+// まわり 2x2 がみな同じなら答えは決まる (B スプラインの内側 2x2 の重みは 25/36 以上) ので、海岸のそばだけ 4x4 を読む
+float land_s(vec2 t) {
+	t -= 0.5;
+	ivec2 i = ivec2(floor(t));
+	vec2 f = fract(t);
+	float s4 = landi(i) + landi(i + ivec2(1, 0)) + landi(i + ivec2(0, 1)) + landi(i + ivec2(1, 1));
+	if (s4 == 0.0 || s4 == 4.0) {
+		return s4 * 0.25;
+	}
+	vec4 wx = bspline(f.x);
+	vec4 wy = bspline(f.y);
+	float s = 0.0;
+	for (int y = 0; y < 4; y++) {
+		vec4 r = vec4(landi(i + ivec2(-1, y - 1)), landi(i + ivec2(0, y - 1)), landi(i + ivec2(1, y - 1)), landi(i + ivec2(2, y - 1)));
+		s += wy[y] * dot(wx, r);
+	}
+	return s;
+}
+
 void vertex() {
 	vec2 tp = h_rect.xy + UV * h_rect.z;
 	float h = hbil(tp);
@@ -70,8 +101,7 @@ void vertex() {
 
 void fragment() {
 	vec2 tp = h_rect.xy + UV * h_rect.z;
-	float hc = hbil(tp);
-	if (hc <= 0.0 && v_h > -SHELF - 20.0) {
+	if (v_h > -SHELF - 20.0 && land_s(tp) < 0.5) {
 		discard;   // 海 (海面が見える)
 	}
 	float hx = (hbil(tp + vec2(1.0, 0.0)) - hbil(tp - vec2(1.0, 0.0))) / (2.0 * texel_m);
