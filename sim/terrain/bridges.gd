@@ -51,7 +51,7 @@ class Ground:
 static func build(data: PackedByteArray, size: float, gr: Ground) -> Array:
 	var layer := Mvt.read_lines(data, "transportation")
 	var ext := float(layer.extent)
-	var m := {v = PackedVector3Array(), n = PackedVector3Array(), c = PackedColorArray(), i = PackedInt32Array(), tw = [], named = []}
+	var m := {v = PackedVector3Array(), n = PackedVector3Array(), c = PackedColorArray(), i = PackedInt32Array(), tw = [], named = [], piers = [], spans = []}
 	var names := Mvt.read_lines(data, "transportation_name")
 	if names.has("features"):
 		var kn := size / float(names.extent)
@@ -74,6 +74,20 @@ static func build(data: PackedByteArray, size: float, gr: Ground) -> Array:
 		var lay := maxi(int(props.get("layer", 1)), 1)
 		for line in f.lines:
 			_bridge(line, ext, size, gr, cls, lay, m)
+	# 橋脚は最後に: 上下線・上下 2 段のどの道で主塔を立てても、主塔の間には立てない
+	for pr in m.piers:
+		var pp: Vector3 = pr[0]
+		var open := false
+		for sp in m.spans:
+			var a: Vector3 = sp[0]
+			var b: Vector3 = sp[1]
+			var ab := b - a
+			var t := (pp - a).dot(ab) / maxf(ab.length_squared(), 1.0)
+			if t > 0.0 and t < 1.0 and (a + ab * t).distance_to(pp) < 70.0:
+				open = true
+				break
+		if not open:
+			_box(m, pp, pr[1], pr[2], 1.4, pr[3], pr[4], CONCRETE)
 	if m.v.is_empty():
 		return []
 	var arr := []
@@ -152,23 +166,15 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		_quad(m, a0 - side - up, b0 - side - up, b0 + side - up, a0 + side - up, Vector3.DOWN, CONCRETE)
 		_quad(m, a0 + side, a0 + side - up, b0 + side - up, b0 + side, side.normalized(), CONCRETE)
 		_quad(m, a0 - side, b0 - side, b0 - side - up, a0 - side - up, -side.normalized(), CONCRETE)
-	# 主塔のある橋は、主塔の間に橋脚を立てない
-	var free: Array[Vector2] = []
 	# 主塔: 水の上が長い高速道路
 	if cls == "motorway" or cls == "trunk":
-		free = _towers(pts, s, gnd, y, ext0, ext1, hw, m)
+		_towers(pts, s, gnd, y, ext0, ext1, hw, m)
 	# 橋脚 (約 40 m ごと)
 	var next := 20.0
 	for i in n:
 		if s[i] < next:
 			continue
 		next = s[i] + 40.0
-		var open := false
-		for r in free:
-			if s[i] > r.x and s[i] < r.y:
-				open = true
-		if open:
-			continue
 		var g := gnd[i]
 		var bottom := g if g > 0.3 else -20.0
 		if y[i] - DECK - bottom < 3.0:
@@ -176,13 +182,12 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		var p := Vector3(pts[i].x, 0, pts[i].y)
 		var j := mini(i + 1, n - 1)
 		var d := Vector3(pts[j].x - pts[maxi(i - 1, 0)].x, 0, pts[j].y - pts[maxi(i - 1, 0)].y).normalized()
-		_box(m, p, d, minf(hw * 1.2, 7.0), 1.4, bottom, y[i] - DECK, CONCRETE)
+		m.piers.append([p, d, minf(hw * 1.2, 7.0), bottom, y[i] - DECK])
 
 
 ## 水の上の区間ごとに、長ければ主塔を 2 本 (区間の 23% と 77%、横浜ベイブリッジの比)
 static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat32Array, y: PackedFloat32Array,
-		ext0: float, ext1: float, hw: float, m: Dictionary) -> Array[Vector2]:
-	var free: Array[Vector2] = []
+		ext0: float, ext1: float, hw: float, m: Dictionary) -> void:
 	var n := pts.size()
 	var i := 0
 	while i < n:
@@ -224,7 +229,12 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 		var span: float = spec.span if not spec.is_empty() else lr * 0.54
 		var a0: float = r0 + lr * fr[0]
 		var a1: float = r0 + lr * fr[fr.size() - 1]
-		free.append(Vector2(a0 + 8.0, a1 - 8.0) if fr.size() > 1 else Vector2(a0 - span * 0.6, a0 + span * 0.6))
+		# 主塔の間 (世界の位置) を覚えておき、その下には橋脚を立てない
+		var e0 := (a0 + 8.0) if fr.size() > 1 else (a0 - span * 0.6)
+		var e1 := (a1 - 8.0) if fr.size() > 1 else (a0 + span * 0.6)
+		var w0 := _point_ext(pts, s, e0)
+		var w1 := _point_ext(pts, s, e1)
+		m.spans.append([Vector3(w0.x, 0, w0.y), Vector3(w1.x, 0, w1.y)])
 		var tops: Array[Vector3] = []
 		for f in fr:
 			var at: float = r0 + lr * f
@@ -283,7 +293,16 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 						var h2: Vector3 = heads[0 if sd < 0.0 else 1] - Vector3(0, dy, 0)
 						var ft: Vector3 = Vector3(foot.x, deck, foot.z) + side * sd * (2.0 if shape == 3 else hw)
 						_cable(m, h2, ft, TOWER)
-	return free
+
+
+## 線の上の距離 at の点。線の外は端の向きにまっすぐ延ばす
+static func _point_ext(pts: Array[Vector2], s: PackedFloat32Array, at: float) -> Vector2:
+	var n := pts.size()
+	if at < 0.0:
+		return pts[0] + (pts[0] - pts[1]).normalized() * -at
+	if at > s[n - 1]:
+		return pts[n - 1] + (pts[n - 1] - pts[n - 2]).normalized() * (at - s[n - 1])
+	return _point_at(pts, s, at)
 
 
 static func _index_at(s: PackedFloat32Array, at: float) -> int:
