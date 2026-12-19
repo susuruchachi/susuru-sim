@@ -21,6 +21,7 @@ uniform float skirt = 10.0;
 uniform float fight_k = 0.0;
 
 varying float v_h;
+varying vec2 v_wxz;
 // これより浅い海底は描かない (海面の上に置いて画素を捨てる)
 const float SHELF = 5.0;
 
@@ -94,12 +95,30 @@ void vertex() {
 	}
 	// 地球の丸み: 海面 (ocean.gdshader) と同じく、カメラから離れるほど下げる
 	vec3 wq = (MODEL_MATRIX * vec4(VERTEX.x, 0.0, VERTEX.z, 1.0)).xyz;
+	v_wxz = wq.xz;
 	vec2 dc = wq.xz - CAMERA_POSITION_WORLD.xz;
 	y -= dot(dc, dc) / (2.0 * 6371000.0);
 	VERTEX.y = y;
 }
 
+
+// 水を抜いた乾ドックの中 (MuseumShips が設定): a = 中心 x, z と長さの向き、 b = 長さ・幅の半分
+global uniform vec4 dry_a0;
+global uniform vec4 dry_b0;
+global uniform vec4 dry_a1;
+global uniform vec4 dry_b1;
+bool in_dry_box(vec2 p, vec4 a, vec4 b) {
+	vec2 d = p - a.xy;
+	return b.x > 0.0 && abs(dot(d, a.zw)) < b.x && abs(dot(d, vec2(-a.w, a.z))) < b.y;
+}
+bool in_dry(vec2 p) {
+	return in_dry_box(p, dry_a0, dry_b0) || in_dry_box(p, dry_a1, dry_b1);
+}
+
 void fragment() {
+	if (in_dry(v_wxz)) {
+		discard;   // 乾ドックの穴 (ドックの網が見える)
+	}
 	vec2 tp = h_rect.xy + UV * h_rect.z;
 	if (v_h > -SHELF - 20.0 && land_s(tp) < 0.5) {
 		discard;   // 海 (海面が見える)

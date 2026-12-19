@@ -19,11 +19,11 @@ const SHIPS: Array[Dictionary] = [
 		funnels = [[0.48, 4.2, 6.5, 11.0, Color(0.08, 0.08, 0.08), Color(0.9, 0.9, 0.88), Color(0.75, 0.1, 0.1)]],
 		masts = [[0.14, 26.0, 1], [0.84, 24.0, 1]]},
 	{id = "mikasa", name = "記念艦 三笠", info = "1902年 日露戦争の連合艦隊旗艦", lat = 35.285199, lon = 139.674336, hdg = 8.0,
-		L = 131.7, B = 23.2, T = 8.3, F = 6.5, hull = Color(0.4, 0.42, 0.43), stern = "cruiser", land = true, ofs = -1.0,
-		houses = [[0.24, 0.31, 6.0, 0.45, 2, null], [0.34, 0.62, 3.0, 0.75, 1, null], [0.7, 0.75, 4.0, 0.4, 1, null]],
-		funnels = [[0.4, 3.2, 4.5, 14.0, Color(0.42, 0.43, 0.44), Color(0.1, 0.1, 0.1)], [0.53, 3.2, 4.5, 14.0, Color(0.42, 0.43, 0.44), Color(0.1, 0.1, 0.1)]],
-		masts = [[0.29, 32.0, 2], [0.67, 30.0, 2]],
-		turrets = [[0.17, 9.0, 2, 0.0, 12.0], [0.84, 9.0, 2, 0.0, 12.0]], casemates = 7},
+		L = 126.0, B = 23.2, T = 8.3, F = 5.2, hull = Color(0.4, 0.42, 0.43), stern = "cruiser", land = true, ofs = -1.8,
+		houses = [[0.24, 0.31, 5.0, 0.42, 2, null], [0.34, 0.62, 2.6, 0.7, 1, null], [0.7, 0.75, 3.2, 0.36, 1, null]],
+		funnels = [[0.41, 3.0, 4.2, 11.0, Color(0.42, 0.43, 0.44), Color(0.1, 0.1, 0.1)], [0.53, 3.0, 4.2, 11.0, Color(0.42, 0.43, 0.44), Color(0.1, 0.1, 0.1)]],
+		masts = [[0.29, 26.0, 2], [0.67, 24.0, 2]],
+		turrets = [[0.17, 7.6, 2, 0.0, 10.0], [0.84, 7.6, 2, 0.0, 10.0]], casemates = 7},
 	{id = "queenmary", name = "クイーン・メリー", info = "1936年 キュナード・ラインの大西洋航路客船", lat = 33.752789, lon = -118.189632, hdg = 293.0,
 		L = 310.7, B = 36.1, T = 11.8, F = 16.0, hull = Color(0.06, 0.06, 0.07), band = Color(0.92, 0.92, 0.9), stern = "cruiser",
 		houses = [[0.19, 0.78, 9.0, 0.92, 3, null], [0.22, 0.72, 6.0, 0.82, 2, null], [0.2, 0.26, 18.0, 0.6, 5, null]],
@@ -50,6 +50,7 @@ const SHIPS: Array[Dictionary] = [
 		turrets = [[0.08, 3.0, 1, 0.5, 6.0], [0.9, 3.0, 1, 0.5, 6.0]]},
 	{id = "nomadic", name = "SS ノーマディック", info = "1911年 タイタニックへの連絡船 (ホワイト・スター・ライン)", lat = 54.606354, lon = -5.911165, hdg = 221.0,
 		L = 67.0, B = 11.3, T = 3.8, F = 4.0, hull = Color(0.06, 0.06, 0.07), band = Color(0.9, 0.9, 0.88), land = true, ofs = -3.0,
+		dock = {lat = 54.606454, lon = -5.911055, hdg = 39.7, L = 140.0, W = 22.0, depth = 8.5, blocks = 1.2},
 		houses = [[0.22, 0.82, 4.5, 0.96, 2, null], [0.3, 0.7, 3.0, 0.8, 1, null]],
 		funnels = [[0.5, 2.4, 3.2, 10.0, Color(0.8, 0.55, 0.25), Color(0.05, 0.05, 0.05)]],
 		masts = [[0.1, 15.0, 0]]},
@@ -116,7 +117,12 @@ func _ready() -> void:
 		mi.rotation.y = -deg_to_rad(d.hdg)
 		add_child(mi)
 		var a := deg_to_rad(d.hdg)
-		placed.append({d = d, node = mi, pos2 = Vector2(p.x, p.z), fwd2 = Vector2(sin(a), -cos(a))})
+		var e := {d = d, node = mi, pos2 = Vector2(p.x, p.z), fwd2 = Vector2(sin(a), -cos(a))}
+		if d.has("dock"):
+			e.dock_node = _make_dock(d.dock)
+			add_child(e.dock_node)
+		placed.append(e)
+	_set_dry()
 
 
 func _physics_process(delta: float) -> void:
@@ -129,13 +135,28 @@ func _physics_process(delta: float) -> void:
 		_ground_n += 1
 		for e in placed:
 			if e.d.get("land", false):
-				var h: float = terrain.height_at(e.node.position)
-				if not is_nan(h):
-					e.node.position.y = maxf(h, 0.0) + float(e.d.get("ofs", 0.0))
+				var hp: Vector3 = e.node.position
+				if e.has("dock_node"):
+					# ドックの中は地図の高さが低いので、横の岸壁の上で測る
+					hp = e.dock_node.position + e.dock_node.global_transform.basis.x * e.d.dock.W
+				var h: float = terrain.height_at(hp)
+				if is_nan(h):
+					continue
+				var y := maxf(h, 0.0)
+				if e.has("dock_node"):
+					# ドックの縁を地面に、船は底の盤木 (blocks) の上に
+					var dk: Dictionary = e.d.dock
+					e.dock_node.position.y = y
+					e.node.position.y = y - dk.depth + dk.blocks + e.d.T
+				else:
+					e.node.position.y = y + float(e.d.get("ofs", 0.0))
+				for m in e.get("user", []):
+					(m as Node3D).position.y = e.node.position.y
 	var pl: Ship = get_ship.call() if get_ship.is_valid() else null
 	if pl == null:
 		return
 	var pp := Vector2(pl.global_position.x, pl.global_position.z)
+	_load_user_models(pp)
 	var pf3 := -pl.global_transform.basis.z
 	var pf := Vector2(pf3.x, pf3.z).normalized()
 	var pl_len: float = pl.spec.length_overall if pl.spec else pl.hull_length
@@ -164,6 +185,136 @@ func _physics_process(delta: float) -> void:
 		pl.apply_impulse(Vector3(-nrm.x, 0.0, -nrm.y) * j, rel3)
 
 
+# ---------------------------------------------------------------- ドック
+
+## 水を抜いたドック (dock = {lat, lon, hdg, L, W, depth}) の穴の網。縁 = y 0 (あとで地面の高さへ)。
+## 壁は石の段 (古い乾ドックの階段状の壁)、入口の側は扉船 (ケーソン)
+static func _make_dock(dk: Dictionary) -> MeshInstance3D:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var L: float = dk.L
+	var W: float = dk.W
+	var D: float = dk.depth
+	var stone := Color(0.5, 0.48, 0.44)
+	var steps := 5
+	var floor_w := W * 0.55
+	for i in steps:
+		# 上から i 段目: 縁の幅 w0 → w1 へ、高さ y0 → y1 へ
+		var w0 := lerpf(W, floor_w, float(i) / steps) * 0.5
+		var w1 := lerpf(W, floor_w, float(i + 1) / steps) * 0.5
+		var y0 := -D * float(i) / steps
+		var y1 := -D * float(i + 1) / steps
+		var l0 := 0.5 * L - (W * 0.5 - w0)
+		var l1 := 0.5 * L - (W * 0.5 - w1)
+		var c := stone.darkened(0.05 * i)
+		for sx in [1.0, -1.0]:
+			# 横の壁 (立ち上がり) と段の踏み面
+			TrafficBuilder._quad(st, Vector3(sx * w0, y0, -l0), Vector3(sx * w0, y0, l0), Vector3(sx * w0, y1, l0), Vector3(sx * w0, y1, -l0), c, sx < 0.0)
+			TrafficBuilder._quad(st, Vector3(sx * w0, y1, -l0), Vector3(sx * w0, y1, l0), Vector3(sx * w1, y1, l1), Vector3(sx * w1, y1, -l1), c.lightened(0.05), sx < 0.0)
+		# 奥の壁 (-Z) と入口 (+Z)
+		for sz in [1.0, -1.0]:
+			TrafficBuilder._quad(st, Vector3(-w0, y0, sz * l0), Vector3(w0, y0, sz * l0), Vector3(w0, y1, sz * l0), Vector3(-w0, y1, sz * l0), c, sz < 0.0)
+			TrafficBuilder._quad(st, Vector3(-w0, y1, sz * l0), Vector3(w0, y1, sz * l0), Vector3(w1, y1, sz * l1), Vector3(-w1, y1, sz * l1), c.lightened(0.05), sz < 0.0)
+	var fl := 0.5 * L - (W * 0.5 - floor_w * 0.5)
+	TrafficBuilder._quad(st, Vector3(-floor_w * 0.5, -D, -fl), Vector3(floor_w * 0.5, -D, -fl), Vector3(floor_w * 0.5, -D, fl), Vector3(-floor_w * 0.5, -D, fl), Color(0.36, 0.35, 0.33), false)
+	# 扉船 (入口をふさぐ鉄の箱。海側に水)、盤木 (船を載せる台)
+	TrafficBuilder._box(st, Vector3(0, -D * 0.5 + 0.3, 0.5 * L - 2.0), Vector3(W, D + 0.6, 4.0), Color(0.22, 0.24, 0.26))
+	for i in 12:
+		TrafficBuilder._box(st, Vector3(0, -D + 0.6, -0.35 * L + i * 0.06 * L), Vector3(2.0, 1.2, 1.2), Color(0.3, 0.22, 0.15))
+	st.generate_normals()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = TrafficBuilder.material()
+	mi.position = Geo.to_world(dk.lat, dk.lon)
+	mi.rotation.y = -deg_to_rad(dk.hdg)
+	mi.visibility_range_end = 3000.0
+	return mi
+
+
+## 海面と地形に、ドックの穴の中を描かせない (近い順に 2 つまで)
+func _set_dry() -> void:
+	var docks: Array = []
+	for e in placed:
+		if e.d.has("dock"):
+			docks.append(e.d.dock)
+	docks.sort_custom(func(a, b): return Geo.to_world(a.lat, a.lon).length() < Geo.to_world(b.lat, b.lon).length())
+	for i in 2:
+		var va := Vector4.ZERO
+		var vb := Vector4.ZERO
+		if i < docks.size():
+			var dk: Dictionary = docks[i]
+			var p := Geo.to_world(dk.lat, dk.lon)
+			var a := deg_to_rad(dk.hdg)
+			va = Vector4(p.x, p.z, sin(a), -cos(a))
+			vb = Vector4(0.5 * dk.L - 0.3, 0.5 * dk.W - 0.3, 0, 0)
+		RenderingServer.global_shader_parameter_set("dry_a%d" % i, va)
+		RenderingServer.global_shader_parameter_set("dry_b%d" % i, vb)
+
+
+# ---------------------------------------------------------------- 自作モデル
+
+## 自分で作ったモデルに差し替える: user://museum_ships/<id>.glb (ほか読める形式・.zip も) を置くと、
+## 近づいた時 (USER_LOAD_DIST 以内) に読み込み、実物の全長に合わせて置く。
+## 重いモデルでも USER_NEAR より遠くでは軽いコードの形に切り替える (近くでだけ細かいモデルを描く)
+const USER_DIR := "user://museum_ships"
+const USER_LOAD_DIST := 4000.0
+const USER_NEAR := 1200.0
+var _user_tried := {}
+
+
+static func user_model_path(id: String) -> String:
+	if not DirAccess.dir_exists_absolute(USER_DIR):
+		DirAccess.make_dir_recursive_absolute(USER_DIR)
+		return ""
+	for ext in ["zip"] + Array(ModelLoader.supported_extensions()):
+		var p := "%s/%s.%s" % [USER_DIR, id, ext]
+		if FileAccess.file_exists(p):
+			return p
+	return ""
+
+
+func _load_user_models(pp: Vector2) -> void:
+	for e in placed:
+		var id: String = e.d.id
+		if _user_tried.has(id) or pp.distance_to(e.pos2) > USER_LOAD_DIST:
+			continue
+		_user_tried[id] = true
+		var path := user_model_path(id)
+		if path == "":
+			continue
+		var model := ModelLoader.load_model(path)
+		if model == null:
+			approached.emit("%s のモデルを読めませんでした: %s" % [e.d.name, ModelLoader.last_error])
+			continue
+		var an := HullAnalyzer.from_model(model)
+		var spec := an.analyze(false)
+		if spec == null:
+			model.queue_free()
+			continue
+		# 船首 -Z・水線 y 0 に向けた上で、実物の全長に合わせる
+		var k: float = e.d.L / maxf(spec.length_overall, 0.1)
+		var holder := Node3D.new()
+		holder.name = id + "_model"
+		holder.position = e.node.position
+		holder.rotation = e.node.rotation
+		holder.scale = Vector3.ONE * k
+		model.transform = spec.model_transform
+		holder.add_child(model)
+		add_child(holder)
+		_set_range(model, 0.0, USER_NEAR)
+		(e.node as MeshInstance3D).visibility_range_begin = USER_NEAR
+		e.user = [holder]
+		approached.emit("%s を自作モデルに差し替えました" % e.d.name)
+
+
+static func _set_range(n: Node, begin: float, end: float) -> void:
+	if n is GeometryInstance3D:
+		(n as GeometryInstance3D).visibility_range_begin = begin
+		(n as GeometryInstance3D).visibility_range_end = end
+	for c in n.get_children():
+		_set_range(c, begin, end)
+
+
 # ---------------------------------------------------------------- 組み立て
 
 static func build(d: Dictionary) -> MeshInstance3D:
@@ -189,7 +340,8 @@ static func build(d: Dictionary) -> MeshInstance3D:
 	for h in d.get("houses", []):
 		var z0: float = (h[0] - 0.5) * L
 		var z1: float = (h[1] - 0.5) * L
-		var col: Color = white if h[5] == null else h[5]
+		# 軍艦の上部構造は船体と同じ灰色
+		var col: Color = (d.hull.lightened(0.05) if d.has("turrets") else white) if h[5] == null else h[5]
 		var y0 := deck if h[3] > 0.7 or h[2] < 5.0 else deck + 0.0
 		# 細い (幅の割合が小さい) 上の段は、下の段の上に重ねる
 		for g in d.houses:
