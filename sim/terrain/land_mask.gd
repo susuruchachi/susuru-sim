@@ -51,6 +51,52 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 	return changed
 
 
+## 海外の Terrarium の高さ画像 img (256x256, RGB8) を、OpenStreetMap の水域で海岸線を決め直して地理院の形式に書き換える。
+## Terrarium は SRTM などの約 30 m 格子で、海岸線が粗く、浅瀬・港の水路が 0 m 以上 (= 陸) になっていることがある。
+## 水域 (海と、低い川・湖・運河・ドック。池やプールは陸のまま) の画素は「値なし」(= 海、深さは Bathymetry)、それ以外は陸 (0 m 以下なら FILL_H)。
+## pbf が空 (取れなかった) なら何もしない。書き換えたら true
+static func from_terrarium(img: Image, pbf: PackedByteArray, z: int) -> bool:
+	if pbf.is_empty():
+		return false
+	var wl := Mvt.read_polygons(pbf, "water")
+	var sea := PackedByteArray()
+	var river := PackedByteArray()
+	if wl.features.is_empty():
+		sea.resize(65536)
+		sea.fill(0)
+		river = sea
+	else:
+		sea = rasterize(wl, 256, func(p): return p.get("brunnel", "") != "tunnel" and p.get("class", "") == "ocean")
+		river = rasterize(wl, 256, func(p): return p.get("brunnel", "") != "tunnel" and p.get("class", "") in RIVER_CLASSES \
+				and int(p.get("intermittent", 0)) == 0)
+	var pier := PackedByteArray()
+	var tl := Mvt.read_polygons(pbf, "transportation")
+	if tl.features.is_empty():
+		pier.resize(65536)
+		pier.fill(0)
+	else:
+		var unit := Geo.tile_size(z) / float(tl.extent)
+		pier = rasterize(tl, 256, func(p): return p.get("class", "") == "pier", PIER_MIN_AREA / (unit * unit))
+	var src := img.get_data()
+	var out := PackedByteArray()
+	out.resize(src.size())
+	var fill := int(round(FILL_H * 100.0))
+	for i in 65536:
+		var h := src[i * 3] * 256.0 + src[i * 3 + 1] + src[i * 3 + 2] / 256.0 - 32768.0
+		var v: int
+		if pier[i] == 0 and (sea[i] or (river[i] and h < RIVER_MAX_H)):
+			v = NA
+		elif h <= 0.0:
+			v = fill
+		else:
+			v = int(round(h * 100.0))
+		out[i * 3] = (v >> 16) & 255
+		out[i * 3 + 1] = (v >> 8) & 255
+		out[i * 3 + 2] = v & 255
+	img.set_data(256, 256, false, Image.FORMAT_RGB8, out)
+	return true
+
+
 ## 層 (Mvt.read_polygons の結果) のうち keep(props) が真の多角形を n x n の格子に塗る (画素の中心で判定、巻き数が 0 でなければ 1)
 ## min_area: これより面積の小さい多角形 (外周の面積、層の座標の単位) は塗らない
 static func rasterize(layer: Dictionary, n: int, keep: Callable, min_area := 0.0) -> PackedByteArray:
