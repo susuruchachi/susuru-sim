@@ -161,6 +161,8 @@ func _ready() -> void:
 	traffic = Traffic.new()
 	traffic.name = "Traffic"
 	traffic.ocean = ocean
+	traffic.terrain = terrain
+	traffic.seamarks = seamarks
 	traffic.sky = sky
 	traffic.get_ship = func(): return ship
 	traffic.collided.connect(func(n, kn): hud.toast("%sと衝突しました（%.1f ノット）" % [n, kn]))
