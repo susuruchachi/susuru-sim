@@ -78,6 +78,7 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	physics_interpolation_mode = PHYSICS_INTERPOLATION_MODE_ON
 	if spec:
 		_apply_spec()
 	hydro.length = hull_length
@@ -317,6 +318,7 @@ func _guard_state() -> void:
 	angular_velocity = Vector3.ZERO
 	if _has_ok:
 		global_transform = _last_ok
+		reset_physics_interpolation()
 	elif not o.is_finite():
 		global_position = Vector3(0, 0, 0)
 

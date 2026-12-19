@@ -51,6 +51,12 @@ func _enter_tree() -> void:
 
 
 func _ready() -> void:
+	# 物理補間: 自船 (RigidBody) だけ描画フレームの間を補間する。物理 120/60 Hz と描画 30-50 fps だと
+	# 1 フレームに進む刻み数が 2・3 回と揺れ、旋回中の船橋視点で船がプルプル震えて見えたため。
+	# _process で動かすもの (他船・カメラ・UI など) は補間しない
+	get_tree().root.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	get_tree().physics_interpolation = true
+	Engine.physics_jitter_fix = 0.0
 	# 物理の回数/秒は画質に合わせて GraphicsQuality.apply が決める (低・スマホ・Web は 60、ほかは 120)
 	var place := Geo.load_place()
 	sky = SkyTime.new()
@@ -438,6 +444,7 @@ func start_at(p: Vector3) -> void:
 	PhysicsServer3D.body_set_state(ship.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
 	ship.linear_velocity = Vector3.ZERO
 	ship.angular_velocity = Vector3.ZERO
+	ship.reset_physics_interpolation()
 	ship.throttle_cmd = 0.0
 	ship.throttle = 0.0
 	ocean.track_wake(ship, ship.hull_beam, ship.hull_length)

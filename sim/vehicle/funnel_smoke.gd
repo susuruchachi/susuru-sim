@@ -160,7 +160,7 @@ func _process(delta: float) -> void:
 		return
 	var power := clampf(absf(get_power.call()), 0.0, 1.0)
 	var vel: Vector3 = get_velocity.call()
-	var xf := global_transform
+	var xf := get_global_transform_interpolated()
 	var mm := _mm.multimesh
 	for i in funnels.size():
 		var f: Dictionary = funnels[i]
