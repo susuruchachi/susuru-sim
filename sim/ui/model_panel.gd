@@ -48,6 +48,8 @@ var _rerun := false
 var _record := VehicleLibrary.new_record()
 ## 保存した乗り物を開いたとき、モデルを読み込んだあとに使う設定
 var _cfg_pending := {}
+## モデルを読んでから形の計算が終わるまで true
+var _settling := false
 ## 元に戻す・やり直し: 設定 (寸法・重さ・煙突・船橋・明かり・軸) の写しを変えるたびに積む
 var _hist: Array = []
 var _hist_i := -1
@@ -654,6 +656,9 @@ func _save(as_new: bool) -> void:
 	if model == null or spec == null:
 		_save_status.text = "先にモデルを開いて浮かべてください。"
 		return
+	if _settling:
+		_save_status.text = "船の形を計算中です。終わってから保存してください。"
+		return
 	if as_new:
 		var old := _record
 		_record = VehicleLibrary.new_record(old.get("kind", "ship"))
@@ -669,6 +674,8 @@ func _save(as_new: bool) -> void:
 
 
 func _store_record() -> void:
+	if _settling:
+		return  # 読み込み中: 画面の値 (spec・煙突の置き方) が前のモデルと混ざっている
 	_record["name"] = _name.text.strip_edges()
 	_record["kind"] = VehicleLibrary.KINDS.keys()[_kind.selected]
 	if String(_record.get("model", {}).get("sha256", "")) == "":
@@ -734,15 +741,18 @@ func _refresh_list() -> void:
 
 ## 保存した乗り物を開く (モデルが見つからなければ、同じファイルを開いてもらう)
 func open_record(r: Dictionary) -> void:
-	_record = r.duplicate(true)
-	_name.text = r.get("name", "")
-	_cfg_pending = _record
-	var m: Dictionary = r.get("model", {})
+	# _record・名前はモデルを読み終えてから入れ替える (_model_loaded)。
+	# 先に入れ替えると、読み込み・計算の間に前の船の保存が走り、前の船の煙突や設定でこの船を上書きしてしまう
+	var pend := r.duplicate(true)
+	_cfg_pending = pend
+	var m: Dictionary = pend.get("model", {})
 	var p := VehicleLibrary.model_path(m)
 	if p == "" and sync:
 		p = await sync.download_model(m)
+		if _cfg_pending != pend:
+			return  # 待っている間に別の乗り物・ファイルが開かれた
 		if p != "":
-			_record["model"]["copy"] = p
+			pend["model"]["copy"] = p
 	if p == "":
 		_save_status.text = "「%s」のモデル %s がこのデバイスに見つかりません。同じファイルを開くと、保存した設定で浮かべます。" % [r.get("name", ""), m.get("name", "")]
 		_status.text = _save_status.text
@@ -1103,6 +1113,7 @@ func _model_loaded(m: Node3D) -> void:
 	if nm > 0:
 		_info += ("\n" if _info != "" else "") + "色の画像から凹凸 (法線マップ) を %d 個の材質に作りました" % nm
 	analyzer = HullAnalyzer.from_model(m)
+	_settling = true  # 新しいモデルの形が出るまで保存しない (spec はまだ前のモデルのもの)
 	_hist.clear()  # 別のモデル: 前のモデルの設定には戻さない
 	_hist_i = -1
 	history_changed.emit()
@@ -1121,6 +1132,8 @@ func _model_loaded(m: Node3D) -> void:
 		_name.text = _record["name"]
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
+		_record = _cfg_pending
+		_name.text = String(_record.get("name", ""))
 		_want = want_from_record(_cfg_pending)
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
 		_set_light_inputs(_cfg_pending)
@@ -1211,6 +1224,7 @@ func _finished() -> void:
 		_status.text = "船体の形が作れませんでした (水に浮く部分が見つかりません)"
 		return
 	spec = s
+	_settling = false
 	ShipAppendages.measure(model, s)
 	funnel_tab.set_transform(s.model_transform, model_box())
 	_refresh_bridge()
