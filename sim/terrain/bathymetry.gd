@@ -8,6 +8,18 @@ extends Node
 const Z := 12
 const GMRT_URL := "https://www.gmrt.org/services/GridServer?minlongitude=%.6f&maxlongitude=%.6f&minlatitude=%.6f&maxlatitude=%.6f&format=geotiff&resolution=max&layer=topo"
 const EMOD_URL := "https://ows.emodnet-bathymetry.eu/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=emodnet__mean_2022&format=image/tiff&subset=Lat(%.6f,%.6f)&subset=Long(%.6f,%.6f)"
+## 港の中 (浚渫して深さを保っている航路・泊地) の最小水深 [m]。GMRT は港の中では粗い測深を
+## なめらかにした値しかなく (東京港で -2〜-8 m, 実際の航路は -12〜-16 m)、大きな船が通る
+## 航路で座礁してしまうため。範囲 = 緯度 lat0..lat1, 経度 lon0..lon1
+const PORTS: Array[Dictionary] = [
+	{name = "東京港", lat0 = 35.565, lat1 = 35.665, lon0 = 139.735, lon1 = 139.875, depth = 12.0},
+	{name = "川崎港", lat0 = 35.475, lat1 = 35.545, lon0 = 139.700, lon1 = 139.810, depth = 12.0},
+	{name = "横浜港", lat0 = 35.395, lat1 = 35.490, lon0 = 139.615, lon1 = 139.705, depth = 12.0},
+	{name = "千葉港", lat0 = 35.540, lat1 = 35.625, lon0 = 139.975, lon1 = 140.125, depth = 12.0},
+	{name = "横須賀港", lat0 = 35.270, lat1 = 35.300, lon0 = 139.640, lon1 = 139.690, depth = 10.0},
+	{name = "神戸港", lat0 = 34.630, lat1 = 34.705, lon0 = 135.170, lon1 = 135.300, depth = 12.0},
+	{name = "大阪港", lat0 = 34.595, lat1 = 34.680, lon0 = 135.370, lon1 = 135.450, depth = 12.0},
+]
 const ATTRIBUTION := "水深: GMRT (Ryan et al. 2009) / EMODnet Bathymetry"
 
 var fetcher: TileFetcher
@@ -50,9 +62,27 @@ func elevation_at(p: Vector3) -> float:
 	var fu := clampf(u - i, 0.0, 1.0)
 	var fv := clampf(v - j, 0.0, 1.0)
 	var d: PackedFloat32Array = r.data
-	var a := lerpf(d[j * w + i], d[j * w + i + 1], fu)
-	var b := lerpf(d[(j + 1) * w + i], d[(j + 1) * w + i + 1], fu)
-	return lerpf(a, b, fv)
+	# 陸の格子 (>= 0) は混ぜない。岸壁のそば (陸 +15 m と海 -10 m の間) が浅瀬になって
+	# 表示ではまだ余裕のある所で座礁していた。岸の当たりは地理院の陸 (縦の壁) に任せる
+	var vs := PackedFloat32Array([d[j * w + i], d[j * w + i + 1], d[(j + 1) * w + i], d[(j + 1) * w + i + 1]])
+	var ws := PackedFloat32Array([(1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv])
+	var sum := 0.0
+	var wsum := 0.0
+	for k in 4:
+		if vs[k] < 0.0:
+			sum += vs[k] * ws[k]
+			wsum += ws[k]
+	if wsum > 1e-4:
+		return sum / wsum
+	return lerpf(lerpf(vs[0], vs[1], fu), lerpf(vs[2], vs[3], fu), fv)
+
+
+## z12 のタイル (x, y) の記録 (state 2 なら w, h, data …)。無ければ取り始めて {} を返す
+func tile(x: int, y: int, request := true) -> Dictionary:
+	var r: Dictionary = _tiles.get("%d/%d" % [x, y], {})
+	if r.is_empty() and request:
+		_request(x, y)
+	return r
 
 
 func _request(x: int, y: int) -> void:
@@ -78,9 +108,58 @@ func _request(x: int, y: int) -> void:
 		if g.is_empty():
 			_tiles[key] = {state = 3}
 			return
-		# 値なし (陸や範囲外) を浅い 0 m に (NaN のまま補間しない)
 		var d: PackedFloat32Array = g.data
+		var w: int = g.w
+		var h: int = g.h
+		# GMRT は最後の行 (と列) が範囲外の値なし (NaN) で来ることがある。0 m にすると
+		# タイルの境目に浅い筋ができる (海図の等深線に横線が出た) ので切り落とす
+		while h > 2 and _row_nan(d, w, h - 1):
+			h -= 1
+		d.resize(w * h)
+		if w > 2 and _col_nan(d, w, h, w - 1):
+			var nd := PackedFloat32Array()
+			for j in h:
+				nd.append_array(d.slice(j * w, j * w + w - 1))
+			d = nd
+			w -= 1
+		g.w = w
+		g.h = h
+		# 値なし (陸や範囲外) を浅い 0 m に (NaN のまま補間しない)
 		for k in d.size():
 			if is_nan(d[k]) or d[k] < -12000.0 or d[k] > 9000.0:
 				d[k] = 0.0
+		_deepen_ports(d, w, h, lat0, lat1, lon0, lon1)
 		_tiles[key] = {state = 2, w = g.w, h = g.h, data = d, lat0 = lat0, lat1 = lat1, lon0 = lon0, lon1 = lon1})
+
+
+## 港の範囲の海の格子を、港の最小水深まで深くする (陸の格子はそのまま)
+static func _deepen_ports(d: PackedFloat32Array, w: int, h: int, lat0: float, lat1: float, lon0: float, lon1: float) -> void:
+	for port in PORTS:
+		if port.lat1 < lat0 or port.lat0 > lat1 or port.lon1 < lon0 or port.lon0 > lon1:
+			continue
+		var dep: float = -port.depth
+		for j in h:
+			var lat := lat1 - (j + 0.5) / h * (lat1 - lat0)
+			if lat < port.lat0 or lat > port.lat1:
+				continue
+			for i in w:
+				var lon := lon0 + (i + 0.5) / w * (lon1 - lon0)
+				if lon < port.lon0 or lon > port.lon1:
+					continue
+				var k := j * w + i
+				if d[k] < -1.0 and d[k] > dep:
+					d[k] = dep
+
+
+static func _row_nan(d: PackedFloat32Array, w: int, j: int) -> bool:
+	for i in w:
+		if not is_nan(d[j * w + i]):
+			return false
+	return true
+
+
+static func _col_nan(d: PackedFloat32Array, w: int, h: int, i: int) -> bool:
+	for j in h:
+		if not is_nan(d[j * w + i]):
+			return false
+	return true
