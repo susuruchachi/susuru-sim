@@ -22,11 +22,29 @@ var bridge_eye := Vector3.ZERO
 var look_yaw := 0.0
 var look_pitch := -0.05
 signal bridge_eye_changed
+## 双眼鏡 (船橋の視点だけ)。倍率はホイール・ピンチで変える
+var binoc := false
+var binoc_zoom := 7.0
+const BINOC_MIN := 2.0
+const BINOC_MAX := 20.0
+var _base_fov := 75.0
+signal binoc_changed
 
 
 func _ready() -> void:
 	far = 20000.0
 	near = 0.1
+	_base_fov = fov
+
+
+func set_binoc(on: bool) -> void:
+	binoc = on and bridge
+	binoc_changed.emit()
+
+
+func _zoom_binoc(k: float) -> void:
+	binoc_zoom = clampf(binoc_zoom * k, BINOC_MIN, BINOC_MAX)
+	binoc_changed.emit()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -49,7 +67,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			var o: Vector2 = _touches[other]
 			var before := o.distance_to(_touches[event.index])
 			var after := o.distance_to(event.position)
-			if bridge and before > 1.0 and after > 1.0:
+			if binoc and before > 1.0 and after > 1.0:
+				_zoom_binoc(after / before)
+			elif bridge and before > 1.0 and after > 1.0:
 				_raise_eye((after - before) * 0.02)
 			elif before > 1.0 and after > 1.0:
 				distance = clampf(distance * before / after, 4.0, 2000.0)
@@ -66,7 +86,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			and (event.button_mask & (MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_LEFT)):
 		_rotate_by(event.relative)
 	elif event is InputEventMouseButton and event.pressed:
-		if bridge and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		if binoc and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			_zoom_binoc(1.12 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.12)
+		elif bridge and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 			_raise_eye(0.5 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -0.5)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			distance = maxf(distance * 0.9, 4.0)
@@ -93,6 +115,8 @@ func _rotate_by(rel: Vector2) -> void:
 	# 計器の大きさに合わせて画面全体の倍率 (content_scale_factor) を変えても回る速さが変わらないように
 	rel *= get_window().content_scale_factor
 	if bridge:
+		if binoc:
+			rel /= binoc_zoom  # 拡大しているほどゆっくり (指の下の物が指に付いてくる)
 		look_yaw -= rel.x * 0.004
 		look_pitch = clampf(look_pitch - rel.y * 0.004, -1.2, 0.9)
 		return
@@ -104,13 +128,26 @@ func _rotate_by(rel: Vector2) -> void:
 func _process(_delta: float) -> void:
 	if target == null:
 		return
+	if not bridge and binoc:
+		set_binoc(false)
+	if binoc:
+		# 視野を倍率分せまく (tan で割る)。遠くを見るので手前の切り口も離して深さの精度を上げる
+		fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(_base_fov) * 0.5) / binoc_zoom))
+	else:
+		fov = _base_fov
 	if bridge:
 		projection = PROJECTION_PERSPECTIVE
-		near = 0.1
+		near = 1.0 if binoc else 0.1
 		# 物理の刻み (120/60 Hz) と描画の刻みがずれても揺れないよう、補間後の姿勢を使う
 		var xf := target.get_global_transform_interpolated()
 		global_position = xf * bridge_eye
-		global_basis = xf.basis.orthonormalized() * Basis(Vector3.UP, look_yaw) * Basis(Vector3.RIGHT, look_pitch)
+		if binoc:
+			# 双眼鏡は人が水平に構えるので、船の横揺れ・縦揺れを打ち消す (向きだけ船に付いていく)
+			var fw := -xf.basis.z
+			var ship_yaw := atan2(-fw.x, -fw.z)
+			global_basis = Basis(Vector3.UP, ship_yaw + look_yaw) * Basis(Vector3.RIGHT, look_pitch)
+		else:
+			global_basis = xf.basis.orthonormalized() * Basis(Vector3.UP, look_yaw) * Basis(Vector3.RIGHT, look_pitch)
 		return
 	# 手前の切り口を離れた視点ほど遠くに置き、遠くの深さの精度 (海岸と海面の重なり) を上げる
 	near = clampf(distance * 0.02, 0.1, 4.0)

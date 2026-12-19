@@ -15,6 +15,10 @@ const SET_RANGE := 9000.0
 const NEAR_R: Array[float] = [450.0, 750.0, 1150.0]
 ## 先に読んでおく余裕 [m] (船が進んでも読み込みが間に合うように)
 const LOAD_MARGIN := 350.0
+## 双眼鏡で覗いた建物を本物にする距離の上限 [m]
+const FOCUS_MAX := 8500.0
+const BLDG_H := 300.0
+const FOCUS_LEN := 2000.0
 const TEX_MAX: Array[int] = [512, 1024, 2048]
 ## スマホ・タブレットは画面の記憶が少ない (iPad で落ちた) ので写真を小さく
 const TEX_MAX_MOBILE: Array[int] = [256, 512, 1024]
@@ -41,6 +45,14 @@ const MASK_N := 256
 const MASK_SIZE := 4000.0
 var _mask_img: Image
 var _mask_tex: ImageTexture
+## 双眼鏡で覗いている所のまわりの印
+const MASK2_N := 192
+const MASK2_SIZE := 3200.0
+var _mask2_img: Image
+var _mask2_tex: ImageTexture
+## 双眼鏡で覗いている帯 (始まり x, z, 終わり x, z) と半径 (0 = なし)
+var focus := Vector4.ZERO
+var focus_r := 0.0
 var _job_id := 0
 var _timer := 0.0
 var _tick := 0
@@ -107,12 +119,21 @@ func _process(delta: float) -> void:
 	if cam.y > r * 1.5:
 		r = 0.0
 	RenderingServer.global_shader_parameter_set("plateau_r", r)
-	if r > 0.0:
-		for code in _sets:
-			var s: Dictionary = _sets[code]
-			if s.state != 1 or s.nodes.is_empty():
-				continue
+	_update_focus()
+	for code in _sets:
+		var s: Dictionary = _sets[code]
+		if s.state != 1 or s.nodes.is_empty():
+			continue
+		if r > 0.0:
 			_visit(code, s, 0, cam, r, shown)
+		if focus_r > 0.0:
+			# 帯に沿って半径おきに円で拾う
+			var fa := Vector2(focus.x, focus.y)
+			var fb := Vector2(focus.z, focus.w)
+			var n := ceili(fa.distance_to(fb) / focus_r)
+			for j in n + 1:
+				var c := fa.lerp(fb, float(j) / maxf(n, 1))
+				_visit(code, s, 0, Vector3(c.x, 0.0, c.y), focus_r, shown)
 	_update_mask(cam)
 	_watchdog()
 	_schedule()
@@ -121,7 +142,7 @@ func _process(delta: float) -> void:
 		if t.mi:
 			# 余裕の分 (半径の外) は読んでおくだけで描かない
 			# 表示の更新は 0.4 秒おきなので、半径より少し外まで描く (建物ごとの判定はシェーダー)
-			t.mi.visible = shown.has(key) and float(shown[key]) <= r + 120.0
+			t.mi.visible = shown.has(key) and float(shown[key]) <= 120.0
 		if shown.has(key) or t.get("want", 0) == _tick:
 			t.used = _tick
 		elif _tick - int(t.used) > 40 and t.state != 1 and not t.fetching:
@@ -138,9 +159,20 @@ func _update_mask(cam: Vector3) -> void:
 		_mask_img = Image.create(MASK_N, MASK_N, false, Image.FORMAT_L8)
 		_mask_tex = ImageTexture.create_from_image(_mask_img)
 		RenderingServer.global_shader_parameter_set("plateau_mask", _mask_tex)
-	var o := Vector2(snappedf(cam.x, 250.0), snappedf(cam.z, 250.0)) - Vector2(MASK_SIZE, MASK_SIZE) * 0.5
-	_mask_img.fill(Color.BLACK)
-	var k := float(MASK_N) / MASK_SIZE
+		_mask2_img = Image.create(MASK2_N, MASK2_N, false, Image.FORMAT_L8)
+		_mask2_tex = ImageTexture.create_from_image(_mask2_img)
+		RenderingServer.global_shader_parameter_set("plateau_mask2", _mask2_tex)
+	_paint_mask(_mask_img, _mask_tex, "plateau_mask_xf", Vector2(cam.x, cam.z), MASK_SIZE)
+	if focus_r > 0.0:
+		var c := (Vector2(focus.x, focus.y) + Vector2(focus.z, focus.w)) * 0.5
+		_paint_mask(_mask2_img, _mask2_tex, "plateau_mask2_xf", c, MASK2_SIZE)
+
+
+func _paint_mask(img: Image, tex: ImageTexture, xf_name: String, c: Vector2, size: float) -> void:
+	var o := c.snapped(Vector2(250.0, 250.0)) - Vector2(size, size) * 0.5
+	var n := img.get_width()
+	img.fill(Color.BLACK)
+	var k := float(n) / size
 	for key in _tiles:
 		var t: Dictionary = _tiles[key]
 		if t.state != 2 or t.mi == null:
@@ -152,11 +184,42 @@ func _update_mask(cam: Vector3) -> void:
 		var rect: Rect2 = s.nodes[int(parts[1])].rect
 		var a := ((rect.position - o) * k).floor()
 		var b := ((rect.end - o) * k).ceil()
-		var ri := Rect2i(Vector2i(a), Vector2i(b - a)).intersection(Rect2i(0, 0, MASK_N, MASK_N))
+		var ri := Rect2i(Vector2i(a), Vector2i(b - a)).intersection(Rect2i(0, 0, n, n))
 		if ri.size.x > 0 and ri.size.y > 0:
-			_mask_img.fill_rect(ri, Color.WHITE)
-	_mask_tex.update(_mask_img)
-	RenderingServer.global_shader_parameter_set("plateau_mask_xf", Vector4(o.x, o.y, 1.0 / MASK_SIZE, 0.0))
+			img.fill_rect(ri, Color.WHITE)
+	tex.update(img)
+	RenderingServer.global_shader_parameter_set(xf_name, Vector4(o.x, o.y, 1.0 / size, 0.0))
+
+
+## 双眼鏡を覗いていたら、視線が最初に陸の物 (地面から BLDG_H まで) に届いた所から
+## FOCUS_LEN 先までの帯を「覗いている所」にする (手前の低い埠頭の奥のビルも入るように)
+func _update_focus() -> void:
+	var cam := buildings.camera
+	focus = Vector4.ZERO
+	focus_r = 0.0
+	if cam.get("binoc") and buildings.terrain:
+		var o := cam.global_position
+		var dir := -cam.global_basis.z
+		var t := 100.0
+		while t < FOCUS_MAX:
+			var p := o + dir * t
+			var h := buildings.terrain.height_at(p)
+			# 地球の丸み (地形も海も遠くほど下がる) の分、視線を上げて比べる
+			var y := p.y + t * t / 12742000.0
+			if y < 0.0 and (is_nan(h) or h <= 0.0):
+				break  # 手前の海面を見ている
+			if not is_nan(h) and h > 0.0 and y < h + BLDG_H:
+				var hd := Vector2(dir.x, dir.z).normalized()
+				var t2 := minf(t + FOCUS_LEN, FOCUS_MAX)
+				# 半径 = 一番奥で見えている幅の半分 (少し余裕)
+				focus_r = clampf(t2 * tan(deg_to_rad(cam.fov) * 0.5) * 1.2, 120.0, 500.0)
+				var a := Vector2(p.x, p.z)
+				var b := Vector2(o.x, o.z) + hd * t2
+				focus = Vector4(a.x, a.y, b.x, b.y)
+				break
+			t += maxf(25.0, t * 0.02)
+	RenderingServer.global_shader_parameter_set("plateau_focus", focus)
+	RenderingServer.global_shader_parameter_set("plateau_focus_r", focus_r)
 
 
 ## 読み込んだタイルが多すぎたら、見えていない古いものから捨てる (記憶の上限)
@@ -290,7 +353,8 @@ func _visit(code: String, s: Dictionary, i: int, cam: Vector3, r: float, shown: 
 	if (n.ch.is_empty() or n.add) and not n.uri.is_empty():
 		var key := "%s/%d" % [code, i]
 		if _need(key, n, d):
-			shown[key] = d
+			# 半径からはみ出した長さ (双眼鏡の所と両方に入るなら短い方)
+			shown[key] = minf(float(shown.get(key, INF)), d - r)
 	for c in n.ch:
 		_visit(code, s, c, cam, r, shown)
 
