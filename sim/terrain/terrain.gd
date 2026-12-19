@@ -40,6 +40,10 @@ var _tick := 0
 var _timer := 0.0
 var _fight_k := 0.0
 var _label: Label
+## OpenFreeMap のベクトルタイルの URL ({z}/{x}/{y})。新しい埋立地を水域から足すのに使う (LandMask)
+var _of_template := ""
+## 埋立地を足すのは、この段から (粗いタイルは水域の形も粗い)
+const MASK_MIN_Z := 10
 
 
 func _ready() -> void:
@@ -54,6 +58,14 @@ func _ready() -> void:
 	# OpenGL は深さの精度が粗い (24 bit、手前ほど細かい)。Vulkan/Metal (Mobile) は反転 Z の浮動小数で十分細かい
 	_fight_k = 4.0 / 16777216.0 if GraphicsQuality.is_compat() else 0.0
 	set_quality(quality)
+	var day := Time.get_date_string_from_system().replace("-", "")
+	fetcher.fetch([Buildings.TILEJSON_URL], ["of/tilejson-%s.json" % day], func(body: PackedByteArray, _i: int):
+		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
+		if j is Dictionary and j.get("tiles", []).size() > 0:
+			_of_template = j.tiles[0]
+			for k in _res:
+				if _res[k].get("gsi", false) and _res[k].state == 2:
+					_fill_reclaimed(k))
 	var layer := CanvasLayer.new()
 	layer.layer = 5
 	add_child(layer)
@@ -234,6 +246,33 @@ func _on_height(body: PackedByteArray, src: int, rk: String, gsi_only: bool) -> 
 	_res[rk].img = img
 	_res[rk].tex = ImageTexture.create_from_image(img)
 	_res[rk].state = 2
+	if src == 0:
+		_fill_reclaimed(rk)
+
+
+## 地理院の標高に無い新しい埋立地 (羽田 D 滑走路など) を OpenStreetMap の水域から足す
+func _fill_reclaimed(rk: String) -> void:
+	var p := rk.split("/")
+	var z := int(p[1])
+	if _of_template.is_empty() or z < MASK_MIN_Z or _res[rk].get("masked", false):
+		return
+	_res[rk].masked = true
+	var img: Image = _res[rk].img
+	# 「値なし」(海) が無ければ足す所も無い
+	var data := img.get_data()
+	var has_na := false
+	for i in range(0, data.size(), 3):
+		if data[i] == 128 and data[i + 1] == 0 and data[i + 2] == 0:
+			has_na = true
+			break
+	if not has_na:
+		return
+	var url := _of_template.replace("{z}", p[1]).replace("{x}", p[2]).replace("{y}", p[3])
+	fetcher.fetch([url], ["of/%s/%s/%s.pbf" % [p[1], p[2], p[3]]], func(body: PackedByteArray, _i: int):
+		if body.is_empty() or not _res.has(rk) or _res[rk].img != img:
+			return
+		if LandMask.apply(img, body, z):
+			_res[rk].tex.update(img))
 
 
 func _on_img(body: PackedByteArray, _src: int, rk: String) -> void:
