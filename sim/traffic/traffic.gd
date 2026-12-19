@@ -6,6 +6,8 @@ extends Node3D
 ##   安全距離より小さく、最接近までの時間 TCPA が近い)。
 ##   行会い・相手が右舷側から横切る・追い越す ときは避航船として右へ変針 (必要なら減速)。
 ##   保持船でも、相手が避けずに近づきすぎたら右へ避ける (協力動作)。自船も他の船と同じく相手の 1 隻として扱う
+## - 陸・浅瀬を避ける: 進む先を地形の高さで調べ、陸に当たるなら当たらない針路へずらす
+## - 航路: 海図 (OpenSeaMap) の実在の航路 (推薦航路・分離通航帯・航路筋) があればその上を走らせる
 ## - 船同士・自船との衝突: 船体を 2D のカプセルとみなし、重なったら質量に応じた力積で押し合う
 
 signal collided(name: String, speed_kn: float)
@@ -16,6 +18,8 @@ const COUNTS: Array[int] = [0, 3, 6, 10, 16]
 const CFG := "user://traffic.cfg"
 
 var ocean: Ocean
+var terrain: Terrain
+var seamarks: Seamarks
 ## 今の自船を返す (読み込み直すと変わるので関数で)
 var get_ship: Callable
 var sky: SkyTime
@@ -28,6 +32,10 @@ var _frame := 0
 var _hit_cool := {}
 ## 出し始め・隻数を増やしたときは、見える距離にも散らばせる
 var _scatter := true
+## 出せる場所が見つからなかったときに次に試すまでの時間
+var _spawn_cool := 0.0
+## 船を走らせる実在の航路の種類 (向きのある分離通航帯の通航路は向きどおり、ほかは両方向)
+const LANE_TYPES: Array[String] = ["separation_lane", "recommended_track", "fairway", "navigation_line"]
 
 
 func _ready() -> void:
@@ -64,8 +72,10 @@ func _process(delta: float) -> void:
 	delta = minf(delta, 0.1)
 	var center := _p2(pl)
 	# 足りない分を出す (1 コマに 1 隻まで)。最初は見えるところにも散らばせる
+	_spawn_cool -= delta
 	if ships.size() < count:
-		_spawn(center, _scatter)
+		if _spawn_cool <= 0.0:
+			_spawn(center, _scatter)
 	else:
 		_scatter = false
 	_frame += 1
@@ -95,14 +105,20 @@ func _process(delta: float) -> void:
 			_hit_cool.erase(k)
 
 
-## 船を 1 隻出す。scatter なら航路の途中 (自船から見える距離) に置く
+## 船を 1 隻出す。scatter なら航路の途中 (自船から見える距離) に置く。
+## 実在の航路が近くにあればその上に、無ければ海の上だけを通る直線の航路に出す
 func _spawn(center: Vector2, scatter: bool) -> void:
 	var types := ["container", "container", "tanker", "bulk", "bulk", "ferry", "coaster", "coaster", "fishing", "fishing", "tug"]
 	var t: String = types[_rng.randi() % types.size()]
 	var s := TrafficShip.new()
 	s.name = "Traffic_%s" % t
 	s.setup(t, _rng)
-	for attempt in 12:
+	var ok := false
+	if not s.wander and _rng.randf() < 0.85:
+		ok = _spawn_on_lane(s, center, scatter)
+	for attempt in 16:
+		if ok:
+			break
 		var psi := _rng.randf() * TAU
 		var fwd := Vector2(sin(psi), -cos(psi))
 		var side := Vector2(-fwd.y, fwd.x)
@@ -111,18 +127,19 @@ func _spawn(center: Vector2, scatter: bool) -> void:
 			var c := center + Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(800.0, 3000.0 if scatter else SPAWN_R * 0.9)
 			s.pos = c
 			s.route = PackedVector2Array([c + Vector2.from_angle(_rng.randf() * TAU) * 600.0])
+			ok = _spot_ok(s, c) and _clear(c, s.route[0], s.draft)
 		else:
 			var a := center + side * off - fwd * SPAWN_R
 			var b := center + side * off + fwd * SPAWN_R
 			s.pos = a.lerp(b, _rng.randf_range(0.15, 0.85)) if scatter else a
 			s.route = PackedVector2Array([b])
-		# 自船や他の船の近くには出さない
-		var ok := s.pos.distance_to(center) > 700.0
-		for o in ships:
-			if s.pos.distance_to(o.pos) < 3.0 * (s.length + o.length):
-				ok = false
-		if ok:
-			break
+			# 航路の全部が海の上のときだけ
+			ok = _spot_ok(s, s.pos) and _clear(s.pos, b, s.draft)
+	if not ok:
+		# 陸ばかりの所: 少し待ってからまた試す
+		s.free()
+		_spawn_cool = 1.0
+		return
 	var to := s.route[0] - s.pos
 	s.psi = atan2(to.x, -to.y)
 	s.psi_cmd = s.psi
@@ -131,6 +148,109 @@ func _spawn(center: Vector2, scatter: bool) -> void:
 	add_child(s)
 	s.place(ocean, 1.0, true)
 	ships.append(s)
+
+
+## 出してよい場所か: 自船・他の船から離れていて、地形が読めていて海 (十分深い)
+func _spot_ok(s: TrafficShip, p: Vector2) -> bool:
+	if p.distance_to(_p2(_player())) < 700.0:
+		return false
+	for o in ships:
+		if p.distance_to(o.pos) < 3.0 * (s.length + o.length):
+			return false
+	if terrain != null and is_nan(terrain.height_at(Vector3(p.x, 0.0, p.y))):
+		return false
+	return _water(p, s.draft)
+
+
+## 海の上で、船が通れる深さか。地形がまだ無い所は通れるとみなす。
+## 地理院の海 (0 m) は深さがわからないので通れる、海底の深さがわかる所は喫水 + 余裕より深いこと
+func _water(p: Vector2, draft: float) -> bool:
+	if terrain == null:
+		return true
+	var h := terrain.height_at(Vector3(p.x, 0.0, p.y))
+	if is_nan(h):
+		return true
+	if h > 0.0:
+		return false
+	return h > -1.0 or -h > draft * 1.2 + 1.0
+
+
+## a から b まで海の上だけを通れるか (step m ごとに調べる)
+func _clear(a: Vector2, b: Vector2, draft: float, step := 60.0) -> bool:
+	var n := int(ceil(a.distance_to(b) / step))
+	for i in range(1, n + 1):
+		if not _water(a.lerp(b, float(i) / n), draft):
+			return false
+	return true
+
+
+## 実在の航路の上に出す。近くに航路が無ければ false
+func _spawn_on_lane(s: TrafficShip, center: Vector2, scatter: bool) -> bool:
+	if seamarks == null:
+		return false
+	var lanes: Array = []
+	for r in seamarks.all_marks()[1]:
+		var pts: PackedVector2Array = r.pts
+		# 閉じた線は航路の範囲 (面) なので走らせない
+		if r.type in LANE_TYPES and pts[0].distance_to(pts[-1]) > 1.0:
+			lanes.append(r)
+	if lanes.is_empty():
+		return false
+	# 航路を 200 m ごとに区切り、自船からの距離が合う点を集める
+	var cands: Array = []
+	var r_in := 700.0 if scatter else SPAWN_R * 0.75
+	for li in lanes.size():
+		var pts: PackedVector2Array = lanes[li].pts
+		for i in pts.size() - 1:
+			var n := maxi(int(pts[i].distance_to(pts[i + 1]) / 200.0), 1)
+			for k in n:
+				var p := pts[i].lerp(pts[i + 1], float(k) / n)
+				var d := p.distance_to(center)
+				if d > r_in and d < SPAWN_R:
+					cands.append([li, i, p])
+	for attempt in 8:
+		if cands.is_empty():
+			return false
+		var c: Array = cands[_rng.randi() % cands.size()]
+		var lane: Dictionary = lanes[c[0]]
+		var pts: PackedVector2Array = lane.pts
+		var seg: int = c[1]
+		var p: Vector2 = c[2]
+		# 進む向き: 通航路は線の向き、ほかはどちらでも。端から出すときは自船の方へ向かう向き
+		var fwd: bool = lane.type == "separation_lane" or _rng.randf() < 0.5
+		if not scatter and lane.type != "separation_lane":
+			var nxt := pts[seg + 1]
+			fwd = nxt.distance_to(center) < p.distance_to(center)
+		var route := PackedVector2Array()
+		if fwd:
+			route = pts.slice(seg + 1)
+		else:
+			route = pts.slice(0, seg + 1)
+			route.reverse()
+		# 両方向の航路は右側通行 (進む向きの右へずらす)。分離通航帯の中でも少しばらつかせる
+		var off := _rng.randf_range(80.0, 300.0) if lane.type != "separation_lane" else _rng.randf_range(-250.0, 250.0)
+		route = _offset(PackedVector2Array([p]) + route, off)
+		var start := route[0]
+		route = route.slice(1)
+		# 航路の終わりの先も同じ向きにしばらく進む (急に消えないように)
+		var last := route[-1]
+		var prev := route[-2] if route.size() >= 2 else start
+		route.append(last + (last - prev).normalized() * SPAWN_R * 1.5)
+		if _spot_ok(s, start) and _clear(start, route[0], s.draft):
+			s.pos = start
+			s.route = route
+			return true
+	return false
+
+
+## 線を右へ off [m] ずらす (各点で前後の向きの右)
+static func _offset(pts: PackedVector2Array, off: float) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in pts.size():
+		var d := pts[mini(i + 1, pts.size() - 1)] - pts[maxi(i - 1, 0)]
+		var n := Vector2(-d.y, d.x).normalized()
+		out.append(pts[i] + n * off)
+	return out
 
 
 ## 相手 (位置, 速度, 全長, 方位, 名前)
@@ -164,7 +284,11 @@ func _think(s: TrafficShip, pl: Ship) -> void:
 		return
 	# 目的地への針路
 	var goal := s.route[s.route_i]
-	if s.pos.distance_to(goal) < maxf(2.0 * s.length, 100.0):
+	# 避けていて通り過ぎた点 (次の区間の向きで見て後ろ) は飛ばす
+	var passed := false
+	if not s.wander and s.route_i + 1 < s.route.size():
+		passed = (s.pos - goal).dot(s.route[s.route_i + 1] - goal) > 0.0
+	if passed or s.pos.distance_to(goal) < maxf(2.0 * s.length, 100.0):
 		if s.wander:
 			s.route[0] = s.pos + Vector2.from_angle(_rng.randf() * TAU) * _rng.randf_range(300.0, 900.0)
 			goal = s.route[0]
@@ -231,7 +355,28 @@ func _think(s: TrafficShip, pl: Ship) -> void:
 		if good:
 			want = a
 	s.avoid = want
-	s.psi_cmd = wrapf(base + want, -PI, PI)
+	var head := wrapf(base + want, -PI, PI)
+	# 陸・浅瀬を避ける: 先が陸なら、陸に当たらない一番近い針路へ (同じなら右へ)
+	var ahead := clampf(maxf(s.u, 2.0) * 150.0, maxf(6.0 * s.length, 400.0), 1500.0)
+	if not _clear(s.pos, s.pos + Vector2(sin(head), -cos(head)) * ahead, s.draft):
+		var found := false
+		for deg in [15.0, 30.0, 45.0, 60.0, 80.0, 100.0, 125.0, 150.0, 180.0]:
+			for sgn in [1.0, -1.0]:
+				var h2: float = head + sgn * deg_to_rad(deg)
+				if _clear(s.pos, s.pos + Vector2(sin(h2), -cos(h2)) * ahead, s.draft):
+					head = wrapf(h2, -PI, PI)
+					found = true
+					break
+			if found:
+				break
+		# 曲がる間に陸へ近づくので減速。どこも陸ならほぼ止まって向きを変える
+		spd *= 0.6 if found else 0.15
+		if not found:
+			head = wrapf(s.psi + PI * 0.5, -PI, PI)
+		# 漁船は行き先を海の方へ選び直す
+		if s.wander:
+			s.route[0] = s.pos + Vector2(sin(head), -cos(head)) * 600.0
+	s.psi_cmd = head
 	s.u_cmd = spd
 
 
