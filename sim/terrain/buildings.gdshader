@@ -2,9 +2,22 @@ shader_type spatial;
 // 建物: 壁に階と窓の格子を描く (画像を使わない)。夜は窓の一部に明かりが灯る。
 // UV = 壁: (壁に沿った長さ, 地面からの高さ) [m] / 屋根: 水平の位置 [m]
 // UV2 = (建物の高さ [m], 屋根なら 1)。COLOR.rgb = 壁の色, COLOR.a = 建物ごとの乱数
+// CUSTOM0 = (建物の中心 x, z [タイル内 m], PLATEAU にもあるなら 1, 0)
 render_mode cull_back, specular_schlick_ggx;
 
 uniform float night = 0.0;
+// PLATEAU の本物の建物がある建物 (CUSTOM0.z = 1) は、カメラから plateau_r 以内なら描かない
+global uniform vec3 plateau_cam;
+global uniform float plateau_r;
+
+void vertex() {
+	if (CUSTOM0.z > 0.5) {
+		vec3 c = (MODEL_MATRIX * vec4(CUSTOM0.x, 0.0, CUSTOM0.y, 1.0)).xyz;
+		if (distance(c.xz, plateau_cam.xz) <= plateau_r) {
+			VERTEX = vec3(0.0);
+		}
+	}
+}
 
 float hash(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));

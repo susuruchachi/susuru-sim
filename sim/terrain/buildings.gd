@@ -166,7 +166,7 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array) -> void
 		return
 	var mesh := ArrayMesh.new()
 	if not arr.is_empty():
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 		mesh.surface_set_material(0, material)
 	if not br.is_empty():
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, br)
@@ -180,7 +180,7 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array) -> void
 
 
 ## ベクトルタイルの建物 → 網の配列 (別スレッドで呼ぶ)。ground = タイルの地面の高さ G x G
-## skip = PLATEAU の建物がある範囲 (タイルの中の座標 [m])。中心がそこにある建物は作らない
+## skip = PLATEAU の建物がある範囲 (タイルの中の座標 [m])。中心がそこにある建物は印を付け、近くではシェーダーが消す
 static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = []) -> Array:
 	var layer := Mvt.read_polygons(data, "building")
 	var ext := float(layer.extent)
@@ -191,6 +191,7 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 	var uv2s := PackedVector2Array()
 	var cols := PackedColorArray()
 	var idx := PackedInt32Array()
+	var custom := PackedFloat32Array()
 	for f in layer.features:
 		var props: Dictionary = f.props
 		if props.get("hide_3d", false):
@@ -209,13 +210,12 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 			c /= outer.size()
 			if c.x < 0 or c.y < 0 or c.x >= ext or c.y >= ext:
 				continue
-			var skipped := false
+			var covered := 0.0
 			for r in skip:
 				if (r as Rect2).has_point(c * k):
-					skipped = true
+					covered = 1.0
 					break
-			if skipped:
-				continue
+			var v_start := verts.size()
 			var seed := fmod(absf(sin(c.x * 12.9898 + c.y * 78.233)) * 43758.5453, 1.0)
 			var col: Color = PALETTE[int(seed * PALETTE.size()) % PALETTE.size()]
 			if tagcol is String:
@@ -235,6 +235,8 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 			# 屋根
 			var tri := Geometry2D.triangulate_polygon(outer)
 			if tri.is_empty():
+				for v in verts.size() - v_start:
+					custom.append_array([c.x * k, c.y * k, covered, 0.0])
 				continue
 			var b0 := verts.size()
 			for p in outer:
@@ -246,6 +248,8 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 			# 外周は y 下向きで時計回り = 上から見て時計回り。Godot の表は時計回り
 			for t in tri:
 				idx.append(b0 + t)
+			for v in verts.size() - v_start:
+				custom.append_array([c.x * k, c.y * k, covered, 0.0])
 	if verts.is_empty():
 		return []
 	var arr := []
@@ -255,6 +259,7 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 	arr[Mesh.ARRAY_TEX_UV] = uvs
 	arr[Mesh.ARRAY_TEX_UV2] = uv2s
 	arr[Mesh.ARRAY_COLOR] = cols
+	arr[Mesh.ARRAY_CUSTOM0] = custom
 	arr[Mesh.ARRAY_INDEX] = idx
 	return arr
 
