@@ -12,16 +12,30 @@ global uniform float plateau_r;
 // 読み込み済みの PLATEAU の範囲 (1 = あり)。xf = (左上 x, z, 1/一辺, -)
 global uniform sampler2D plateau_mask : filter_nearest;
 global uniform vec4 plateau_mask_xf;
+// 双眼鏡で覗いている帯 (始まり xz, 終わり xz)・半径とそこの読み込み済みの範囲
+global uniform vec4 plateau_focus;
+global uniform float plateau_focus_r;
+
+float seg_dist(vec2 p, vec4 s) {
+	vec2 ab = s.zw - s.xy;
+	float k = clamp(dot(p - s.xy, ab) / max(dot(ab, ab), 1.0), 0.0, 1.0);
+	return distance(p, s.xy + ab * k);
+}
+global uniform sampler2D plateau_mask2 : filter_nearest;
+global uniform vec4 plateau_mask2_xf;
+
+bool in_mask(sampler2D tex, vec4 xf, vec2 p) {
+	vec2 m = (p - xf.xy) * xf.z;
+	return m.x > 0.0 && m.y > 0.0 && m.x < 1.0 && m.y < 1.0 && textureLod(tex, m, 0.0).r > 0.5;
+}
 
 void vertex() {
 	if (CUSTOM0.z > 0.5) {
 		vec3 c = (MODEL_MATRIX * vec4(CUSTOM0.x, 0.0, CUSTOM0.y, 1.0)).xyz;
 		// PLATEAU 側 (半径 plateau_r まで出る) と少し重ねて、境目で両方消えないように
-		if (distance(c.xz, plateau_cam.xz) <= plateau_r - 30.0) {
-			vec2 m = (c.xz - plateau_mask_xf.xy) * plateau_mask_xf.z;
-			if (m.x > 0.0 && m.y > 0.0 && m.x < 1.0 && m.y < 1.0 && textureLod(plateau_mask, m, 0.0).r > 0.5) {
-				VERTEX = vec3(0.0);
-			}
+		if ((distance(c.xz, plateau_cam.xz) <= plateau_r - 30.0 && in_mask(plateau_mask, plateau_mask_xf, c.xz))
+				|| (seg_dist(c.xz, plateau_focus) <= plateau_focus_r - 30.0 && in_mask(plateau_mask2, plateau_mask2_xf, c.xz))) {
+			VERTEX = vec3(0.0);
 		}
 	}
 }

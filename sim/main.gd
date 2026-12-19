@@ -145,6 +145,8 @@ func _ready() -> void:
 	hud.ocean = ocean
 	hud.waterway = waterway
 	hud.view_requested.connect(_toggle_view)
+	hud.binoc_requested.connect(func(): cam.set_binoc(cam.bridge and not cam.binoc))
+	cam.binoc_changed.connect(func(): hud.set_binoc(cam.binoc, cam.binoc_zoom))
 	hud.sea_state_requested.connect(_set_sea_state)
 	hud.time_requested.connect(_next_time)
 	hud.quality_requested.connect(_next_quality)
@@ -170,6 +172,13 @@ func _ready() -> void:
 	traffic.get_ship = func(): return ship
 	traffic.collided.connect(func(n, kn): hud.toast("%sと衝突しました（%.1f ノット）" % [n, kn]))
 	add_child(traffic)
+
+	var museum := MuseumShips.new()
+	museum.name = "MuseumShips"
+	museum.terrain = terrain
+	museum.get_ship = func(): return ship
+	museum.approached.connect(func(t): hud.toast(t, 8.0))
+	add_child(museum)
 
 	_make_model_panel()
 	_make_env_panel()
@@ -326,6 +335,7 @@ const BRIDGE_CFG := "user://bridge_view.cfg"
 ## 外からの視点 ⇔ 船橋からの視点
 func _toggle_view() -> void:
 	cam.bridge = not cam.bridge
+	cam.set_binoc(false)
 	if cam.bridge:
 		cam.bridge_eye = _bridge_eye(ship)
 		cam.look_yaw = 0.0
@@ -604,6 +614,7 @@ func _update_building_night() -> void:
 	var night := 1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg())
 	buildings.set_night(night)
 	skyline.set_night(night)
+	RenderingServer.global_shader_parameter_set("town_night", night)
 	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
 	Seamarks.set_on(night)
 

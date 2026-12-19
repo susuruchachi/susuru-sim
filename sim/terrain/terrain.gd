@@ -259,6 +259,22 @@ func _set_height(rk: String, img: Image, src: int) -> void:
 	_res[rk].state = 2
 	if src == 0:
 		_fill_reclaimed(rk)
+	if _res[rk].get("enc", false):
+		_add_breakwaters(rk)
+
+
+## 細い防波堤 (高さの格子より細い) を VersaTiles の線から陸として足す (z14 のタイルだけ。より細かい段は z14 の高さを使う)
+func _add_breakwaters(rk: String) -> void:
+	var p := rk.split("/")
+	if int(p[1]) != HEIGHT_MAX_Z:
+		return
+	var img: Image = _res[rk].img
+	var url := Shelter.VT_URL.replace("{x}", p[2]).replace("{y}", p[3])
+	fetcher.fetch([url], ["vt/14/%s/%s.pbf" % [p[2], p[3]]], func(body: PackedByteArray, _i: int):
+		if not _res.has(rk) or _res[rk].img != img:
+			return
+		if LandMask.apply_breakwaters(img, body):
+			_res[rk].tex.update(img))
 
 
 ## 海外 (Terrarium) の細かいタイルは、OpenStreetMap の水域で海岸線を決め直してから使う (LandMask.from_terrarium)。

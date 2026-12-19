@@ -388,8 +388,25 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	return res;
 }
 
+
+// 水を抜いた乾ドックの中 (MuseumShips が設定): a = 中心 x, z と長さの向き、 b = 長さ・幅の半分
+global uniform vec4 dry_a0;
+global uniform vec4 dry_b0;
+global uniform vec4 dry_a1;
+global uniform vec4 dry_b1;
+bool in_dry_box(vec2 p, vec4 a, vec4 b) {
+	vec2 d = p - a.xy;
+	return b.x > 0.0 && abs(dot(d, a.zw)) < b.x && abs(dot(d, vec2(-a.w, a.z))) < b.y;
+}
+bool in_dry(vec2 p) {
+	return in_dry_box(p, dry_a0, dry_b0) || in_dry_box(p, dry_a1, dry_b1);
+}
+
 void fragment() {
 	vec2 x0 = v_x0;
+	if (in_dry(x0)) {
+		discard;
+	}
 	// 広い海面は、船のまわりの細かい海面がある四角の中を描かない
 	if (!u_is_near && u_near_rect.z > u_near_rect.x && x0.x > u_near_rect.x && x0.y > u_near_rect.y
 			&& x0.x < u_near_rect.z && x0.y < u_near_rect.w) {

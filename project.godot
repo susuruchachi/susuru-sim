@@ -47,19 +47,55 @@ anti_aliasing/quality/msaa_3d.web=0
 
 [shader_globals]
 
+dry_a0={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+dry_b0={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+dry_a1={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+dry_b1={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
 plateau_cam={
 "type": "vec3",
 "value": Vector3(0, 0, 0)
 }
+plateau_focus={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+plateau_focus_r={
+"type": "float",
+"value": 0.0
+}
 plateau_mask={
 "type": "sampler2D",
 "value": ""
+}
+plateau_mask2={
+"type": "sampler2D",
+"value": ""
+}
+plateau_mask2_xf={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
 }
 plateau_mask_xf={
 "type": "vec4",
 "value": Vector4(0, 0, 0, 0)
 }
 plateau_r={
+"type": "float",
+"value": 0.0
+}
+town_night={
 "type": "float",
 "value": 0.0
 }
