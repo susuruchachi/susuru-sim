@@ -164,6 +164,13 @@ func _ready() -> void:
 	traffic.collided.connect(func(n, kn): hud.toast("%sと衝突しました（%.1f ノット）" % [n, kn]))
 	add_child(traffic)
 
+	var museum := MuseumShips.new()
+	museum.name = "MuseumShips"
+	museum.terrain = terrain
+	museum.get_ship = func(): return ship
+	museum.approached.connect(func(t): hud.toast(t, 8.0))
+	add_child(museum)
+
 	_make_model_panel()
 	_make_env_panel()
 	var chart_layer := CanvasLayer.new()
