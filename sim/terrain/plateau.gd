@@ -36,6 +36,11 @@ var _sets := {}
 var _tiles := {}
 var _busy := 0
 var _jobs := {}
+## 読み込み済みの範囲の印 (カメラのまわり MASK_SIZE m 四方)
+const MASK_N := 256
+const MASK_SIZE := 4000.0
+var _mask_img: Image
+var _mask_tex: ImageTexture
 var _job_id := 0
 var _timer := 0.0
 var _tick := 0
@@ -108,13 +113,15 @@ func _process(delta: float) -> void:
 			if s.state != 1 or s.nodes.is_empty():
 				continue
 			_visit(code, s, 0, cam, r, shown)
+	_update_mask(cam)
 	_watchdog()
 	_schedule()
 	for key in _tiles.keys():
 		var t: Dictionary = _tiles[key]
 		if t.mi:
 			# 余裕の分 (半径の外) は読んでおくだけで描かない
-			t.mi.visible = shown.has(key) and float(shown[key]) <= r
+			# 表示の更新は 0.4 秒おきなので、半径より少し外まで描く (建物ごとの判定はシェーダー)
+			t.mi.visible = shown.has(key) and float(shown[key]) <= r + 120.0
 		if shown.has(key) or t.get("want", 0) == _tick:
 			t.used = _tick
 		elif _tick - int(t.used) > 40 and t.state != 1 and not t.fetching:
@@ -122,6 +129,34 @@ func _process(delta: float) -> void:
 				t.mi.queue_free()
 			_tiles.erase(key)
 	_limit_loaded(shown, q)
+
+
+## 読み込み済みの PLATEAU のタイルの範囲を印の画像に描く。OSM の箱はここだけ消える
+## (読み込み前の所で両方とも消えないように)
+func _update_mask(cam: Vector3) -> void:
+	if _mask_img == null:
+		_mask_img = Image.create(MASK_N, MASK_N, false, Image.FORMAT_L8)
+		_mask_tex = ImageTexture.create_from_image(_mask_img)
+		RenderingServer.global_shader_parameter_set("plateau_mask", _mask_tex)
+	var o := Vector2(snappedf(cam.x, 250.0), snappedf(cam.z, 250.0)) - Vector2(MASK_SIZE, MASK_SIZE) * 0.5
+	_mask_img.fill(Color.BLACK)
+	var k := float(MASK_N) / MASK_SIZE
+	for key in _tiles:
+		var t: Dictionary = _tiles[key]
+		if t.state != 2 or t.mi == null:
+			continue
+		var parts: PackedStringArray = (key as String).split("/")
+		var s: Dictionary = _sets.get(parts[0], {})
+		if s.is_empty():
+			continue
+		var rect: Rect2 = s.nodes[int(parts[1])].rect
+		var a := ((rect.position - o) * k).floor()
+		var b := ((rect.end - o) * k).ceil()
+		var ri := Rect2i(Vector2i(a), Vector2i(b - a)).intersection(Rect2i(0, 0, MASK_N, MASK_N))
+		if ri.size.x > 0 and ri.size.y > 0:
+			_mask_img.fill_rect(ri, Color.WHITE)
+	_mask_tex.update(_mask_img)
+	RenderingServer.global_shader_parameter_set("plateau_mask_xf", Vector4(o.x, o.y, 1.0 / MASK_SIZE, 0.0))
 
 
 ## 読み込んだタイルが多すぎたら、見えていない古いものから捨てる (記憶の上限)
