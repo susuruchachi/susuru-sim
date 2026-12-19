@@ -153,7 +153,8 @@ const TYPE_JA := {
 	"mooring": "係留施設", "harbour": "港", "berth": "バース", "anchorage": "錨地", "anchor_berth": "錨泊地",
 	"wreck": "沈船", "rock": "岩", "obstruction": "障害物", "small_craft_facility": "小型船の施設", "gate": "水門",
 	"bridge": "橋", "cable_submarine": "海底ケーブル", "pipeline_submarine": "海底パイプライン", "pile": "杭",
-	"restricted_area": "制限区域", "separation_zone": "分離帯", "separation_lane": "分離通航帯", "fairway": "航路",
+	"restricted_area": "制限区域", "separation_zone": "分離帯", "separation_line": "分離線", "separation_boundary": "分離通航帯の境界",
+	"separation_crossing": "交差水域", "separation_roundabout": "環状通航帯", "recommended_track": "推薦航路", "navigation_line": "導線", "separation_lane": "分離通航帯", "fairway": "航路",
 	"harbour_basin": "泊地", "pilot_boarding": "水先人乗船地点", "signal_station_traffic": "信号所", "rescue_station": "救難所",
 	"platform": "海上施設", "seaplane_landing_area": "水上機着水区域", "dredged_area": "浚渫区域", "dumping_ground": "投棄区域",
 }

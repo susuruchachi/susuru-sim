@@ -318,6 +318,7 @@ func _draw() -> void:
 				_draw_tile(layer, z, posmod(tx, n), ty, r)
 		if layer == "b" and show_depth and bathy != null and zoom >= DEPTH_MIN_ZOOM:
 			_draw_depth(c, ppt, z)
+	_draw_routes()
 	_draw_mark_names()
 	_draw_track()
 	_draw_others()
@@ -343,6 +344,38 @@ func _draw() -> void:
 
 
 # ---------------------------------------------------------------- 航路標識の名前
+
+## 航路 (分離通航帯・推薦航路など) を線で描く。OpenSeaMap の画像は大きく拡大すると航路の線が描かれていない
+func _draw_routes() -> void:
+	if seamarks == null or zoom < 9.0:
+		return
+	var col := Color(0.85, 0.1, 0.7)
+	var view := Rect2(Vector2.ZERO, size).grow(200.0)
+	for rt in seamarks.all_marks()[1]:
+		var pts := PackedVector2Array()
+		var any := false
+		for q: Vector2 in rt.pts:
+			var sp := _to_screen(Vector3(q.x, 0.0, q.y))
+			pts.append(sp)
+			any = any or view.has_point(sp)
+		if not any and pts.size() > 1 and not view.intersects(_bounds(pts)):
+			continue
+		var ty: String = rt.type
+		if ty == "separation_zone" and pts.size() >= 3 and Geometry2D.triangulate_polygon(pts).size() > 0:
+			draw_colored_polygon(pts, Color(col.r, col.g, col.b, 0.15))
+		if ty in ["separation_boundary", "fairway", "navigation_line"]:
+			for i in pts.size() - 1:
+				draw_dashed_line(pts[i], pts[i + 1], col, 2.0, 10.0)
+		else:
+			draw_polyline(pts, col * Color(1, 1, 1, 0.8), 3.0 if ty in ["separation_line", "separation_zone"] else 2.0)
+
+
+static func _bounds(pts: PackedVector2Array) -> Rect2:
+	var r := Rect2(pts[0], Vector2.ZERO)
+	for p in pts:
+		r = r.expand(p)
+	return r
+
 
 ## 画面の点に一番近い標識 (24 px 以内)
 func _mark_at(sp: Vector2):
