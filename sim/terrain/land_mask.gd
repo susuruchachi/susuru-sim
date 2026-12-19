@@ -4,12 +4,18 @@ extends RefCounted
 ## 標高タイルは古い測量なので、その後に海を埋めた所は「値なし」(= 海) になっている。
 ## OpenStreetMap の水域 (OpenFreeMap のベクトルタイル、層 water) で海でない所と、桟橋 (層 transportation の pier。
 ## クルーズターミナルのような杭の上の岸壁) を陸にする。
+## また、川・湖・運河 (水域のうち海でないもの) で低い所 (RIVER_MAX_H 未満) は標高タイルでは陸 (水面の高さ) なので、
+## 「値なし」(= 海) にして船が入れるようにする。
 
 ## 足した陸の高さ [m] (埋立地は海面から数 m)。terrain.gdshader はこの値 (401 = 4.01 m) で足した所を見分ける
 const FILL_H := 4.01
 const NA := 8388608
 ## これより小さい桟橋は足さない [m²] (ヨットハーバーの浮き桟橋などは陸にしない)
 const PIER_MIN_AREA := 3000.0
+## これより低い川・湖を海面の高さの水にする [m] (潮の入る下流。上流の高い川は海面とつながらないので陸のまま)
+const RIVER_MAX_H := 10.0
+## 海にする水域の種類 (OpenMapTiles の water 層の class)
+const RIVER_CLASSES := ["river", "lake", "dock", "canal"]
 
 
 ## 地理院の高さ画像 img (256x256, RGB8) の「値なし」のうち、水域 (pbf の water 層) でない画素を FILL_H にする。
@@ -22,12 +28,20 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 	var tl := Mvt.read_polygons(pbf, "transportation")
 	var unit := Geo.tile_size(z) / float(tl.extent)
 	var pier := rasterize(tl, 256, func(p): return p.get("class", "") == "pier", PIER_MIN_AREA / (unit * unit))
+	var river := rasterize(wl, 256, func(p): return p.get("brunnel", "") != "tunnel" and p.get("class", "") in RIVER_CLASSES \
+			and int(p.get("intermittent", 0)) == 0)
+	var na := Color8(128, 0, 0)
 	var fill := Color8(0, (int(round(FILL_H * 100.0)) >> 8) & 255, int(round(FILL_H * 100.0)) & 255)
 	var changed := false
 	for y in 256:
 		for x in 256:
 			var c := img.get_pixel(x, y)
-			if c.r8 * 65536 + c.g8 * 256 + c.b8 != NA:
+			var v := c.r8 * 65536 + c.g8 * 256 + c.b8
+			if v != NA:
+				# 低い川・湖は海にする (負の高さ = 2^24 から引いた値も低い所)
+				if river[y * 256 + x] and pier[y * 256 + x] == 0 and (v > NA or v < int(RIVER_MAX_H * 100.0)):
+					img.set_pixel(x, y, na)
+					changed = true
 				continue
 			if pier[y * 256 + x] == 0 and (water[y * 256 + x] or (x > 0 and water[y * 256 + x - 1]) or (x < 255 and water[y * 256 + x + 1]) \
 					or (y > 0 and water[(y - 1) * 256 + x]) or (y < 255 and water[(y + 1) * 256 + x])):
