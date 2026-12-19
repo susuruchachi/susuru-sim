@@ -10,15 +10,17 @@ const INDEX_PATH := "res://sim/terrain/plateau_index.json"
 const ATTRIBUTION := "建物: 国土交通省 Project PLATEAU (CC BY 4.0)"
 ## データの組 (区・市) を読む距離 [m]
 const SET_RANGE := 9000.0
-## 画質ごと: 細かいタイルに切り替える画面上の誤差 [px]、写真の一辺の上限 [px]、出す距離 [m]
-const SSE: Array[float] = [96.0, 56.0, 32.0]
+## 画質ごと: PLATEAU の建物を出す半径 [m] (その外は OSM の単純な箱の建物)、写真の一辺の上限 [px]
+## 半径の中は一番細かいタイルだけを使い、建物ごとに PLATEAU と箱を切り替える (シェーダーで)
+const NEAR_R: Array[float] = [450.0, 750.0, 1150.0]
+## 先に読んでおく余裕 [m] (船が進んでも読み込みが間に合うように)
+const LOAD_MARGIN := 350.0
 const TEX_MAX: Array[int] = [512, 1024, 2048]
 ## スマホ・タブレットは画面の記憶が少ない (iPad で落ちた) ので写真を小さく
 const TEX_MAX_MOBILE: Array[int] = [256, 512, 1024]
 ## 読み込んでおくタイルの上限 (見えていないものから捨てる)
 const MAX_LOADED: Array[int] = [80, 160, 260]
 const MAX_LOADED_MOBILE: Array[int] = [50, 90, 140]
-const RANGE: Array[float] = [2500.0, 4500.0, 7000.0]
 ## 同時に作る・取るタイルの数
 const MAX_BUSY := 2
 const MAX_FETCH := 4
@@ -33,10 +35,13 @@ var _sets := {}
 ## "code/番号" → {state: 0 取得中 1 解いている 2 済 -1 失敗, mi, used}
 var _tiles := {}
 var _busy := 0
+var _jobs := {}
+var _job_id := 0
 var _timer := 0.0
 var _tick := 0
 var _covers_ver := 0
-var _shared_mat: StandardMaterial3D
+var _shared_mat: ShaderMaterial
+var _shader: Shader
 
 
 func _ready() -> void:
@@ -45,9 +50,9 @@ func _ready() -> void:
 		var j = JSON.parse_string(f.get_as_text())
 		if j is Array:
 			_index = j
-	_shared_mat = StandardMaterial3D.new()
-	_shared_mat.albedo_color = Color(0.78, 0.77, 0.74)
-	_shared_mat.roughness = 0.9
+	_shader = load("res://sim/terrain/plateau.gdshader")
+	_shared_mat = ShaderMaterial.new()
+	_shared_mat.shader = _shader
 
 
 ## 世界の点 (x, z) が PLATEAU の建物のある所か (OSM の建物を出さないため)
@@ -80,6 +85,8 @@ func covers_version() -> int:
 
 
 func _process(delta: float) -> void:
+	if buildings and buildings.camera:
+		RenderingServer.global_shader_parameter_set("plateau_cam", buildings.camera.global_position)
 	_timer -= delta
 	if _timer > 0.0 or buildings == null or buildings.camera == null:
 		return
@@ -90,23 +97,27 @@ func _process(delta: float) -> void:
 	if _tick % 5 == 1:
 		_update_sets(cam)
 	var shown := {}
-	if cam.y < RANGE[q]:
-		var k := _sse_factor()
+	var r: float = NEAR_R[q]
+	# 高い所からは箱の建物だけ
+	if cam.y > r * 1.5:
+		r = 0.0
+	RenderingServer.global_shader_parameter_set("plateau_r", r)
+	if r > 0.0:
 		for code in _sets:
 			var s: Dictionary = _sets[code]
 			if s.state != 1 or s.nodes.is_empty():
 				continue
-			var r := _visit(code, s, 0, cam, k, q)
-			for key in r[1]:
-				shown[key] = true
+			_visit(code, s, 0, cam, r, shown)
+	_watchdog()
 	_schedule()
 	for key in _tiles.keys():
 		var t: Dictionary = _tiles[key]
 		if t.mi:
-			t.mi.visible = shown.has(key)
+			# 余裕の分 (半径の外) は読んでおくだけで描かない
+			t.mi.visible = shown.has(key) and float(shown[key]) <= r
 		if shown.has(key) or t.get("want", 0) == _tick:
 			t.used = _tick
-		elif _tick - int(t.used) > 25 and t.state != 1 and not t.fetching:
+		elif _tick - int(t.used) > 40 and t.state != 1 and not t.fetching:
 			if t.mi:
 				t.mi.queue_free()
 			_tiles.erase(key)
@@ -132,12 +143,6 @@ func _limit_loaded(shown: Dictionary, q: int) -> void:
 	for key in loaded.slice(0, extra):
 		_tiles[key].mi.queue_free()
 		_tiles.erase(key)
-
-
-func _sse_factor() -> float:
-	var cam := buildings.camera
-	var h := float(get_viewport().get_visible_rect().size.y) if get_viewport() else 720.0
-	return h / (2.0 * tan(deg_to_rad(cam.fov) * 0.5))
 
 
 # ---------------------------------------------------------------- データの組
@@ -232,49 +237,27 @@ func _update_covers(s: Dictionary) -> void:
 
 
 # ---------------------------------------------------------------- タイルの選び方
-## 節 i 以下で出すタイル。戻り値 [すべて出せたか, 出すタイルの鍵の列]
-func _visit(code: String, s: Dictionary, i: int, cam: Vector3, k: float, q: int, depth: int = 0) -> Array:
+## 節 i 以下で、半径 r (+ 余裕) にかかる一番細かいタイルを用意し、出せるものを shown に入れる
+func _visit(code: String, s: Dictionary, i: int, cam: Vector3, r: float, shown: Dictionary) -> void:
 	var n: Dictionary = s.nodes[i]
-	var r: Rect2 = n.rect
-	var d := _rect_dist(r, Vector2(cam.x, cam.z))
-	var dy := maxf(maxf(n.y0 - cam.y, cam.y - n.y1), 0.0)
-	d = sqrt(d * d + dy * dy)
-	if d > RANGE[q] and r.size.x > 0.0:
-		return [true, []]
+	var rect: Rect2 = n.rect
+	var d := _rect_dist(rect, Vector2(cam.x, cam.z))
+	if d > r + LOAD_MARGIN and rect.size.x > 0.0:
+		return
 	# 外部のタイルセット
 	if n.ext == 1:
 		n.ext = 3
 		_fetch_tileset(code, s, n.uri, i)
-		return [false, []]
-	if n.ext == 3 or n.ext == -1:
-		return [n.ext == -1, []]
-	var own_key := ""
-	var own_ok := true
-	if not n.uri.is_empty() and n.ext == 0:
-		own_key = "%s/%d" % [code, i]
-		# 近い順 (同じくらいなら粗いタイルから)
-		own_ok = _need(own_key, n, d * (1.0 + 0.3 * depth))
-	var refine: bool = not n.ch.is_empty() and n.ge * k / maxf(d, 1.0) > SSE[q]
-	if not refine:
-		if own_key.is_empty():
-			return [true, []]
-		return [own_ok, [own_key] if own_ok else []]
-	var shows: Array = []
-	var all_ok := true
+		return
+	if n.ext != 0:
+		return
+	# 細かい子があれば子へ (REPLACE の粗いタイルは大きな建物しか入っていない)。ADD は自分も
+	if (n.ch.is_empty() or n.add) and not n.uri.is_empty():
+		var key := "%s/%d" % [code, i]
+		if _need(key, n, d):
+			shown[key] = d
 	for c in n.ch:
-		var cr := _visit(code, s, c, cam, k, q, depth + 1)
-		all_ok = all_ok and cr[0]
-		shows.append_array(cr[1])
-	if n.add:
-		if own_ok and not own_key.is_empty():
-			shows.append(own_key)
-		return [all_ok and own_ok, shows]
-	if all_ok:
-		return [true, shows]
-	# 子がそろうまでは親を出す
-	if own_ok and not own_key.is_empty():
-		return [true, [own_key]]
-	return [false, shows]
+		_visit(code, s, c, cam, r, shown)
 
 
 ## タイルを用意する (取る順番は優先度の小さい順)。出せる状態なら true
@@ -331,19 +314,45 @@ func _fetch_tile(key: String) -> void:
 func _decode(key: String) -> void:
 	var t: Dictionary = _tiles[key]
 	t.state = 1
-	_busy += 1
+	_job_id += 1
+	var id := _job_id
+	_jobs[id] = {key = key, t0 = Time.get_ticks_msec()}
+	_busy = _jobs.size()
+	t.job = id
 	var data: PackedByteArray = t.data
 	t.erase("data")
 	var mobile := OS.has_feature("mobile")
 	var tex_max: int = (TEX_MAX_MOBILE if mobile else TEX_MAX)[buildings.quality]
 	WorkerThreadPool.add_task(func():
 		var res := parse_b3dm(data, tex_max, mobile)
-		_decoded.call_deferred(key, res))
+		_decoded.call_deferred(key, res, id))
 
 
-func _decoded(key: String, res: Dictionary) -> void:
+## 終わらない作業 (まれに別スレッドが戻らない) は見切って、もう一度読む
+func _watchdog() -> void:
+	var now := Time.get_ticks_msec()
+	for id in _jobs.keys():
+		var j: Dictionary = _jobs[id]
+		if now - int(j.t0) < 30000:
+			continue
+		_jobs.erase(id)
+		var t: Dictionary = _tiles.get(j.key, {})
+		if not t.is_empty() and t.get("job", -1) == id:
+			t.tries = int(t.get("tries", 0)) + 1
+			t.state = 0 if t.tries < 3 else -1
+	_busy = _jobs.size()
+
+
+func _job_done(id: int) -> void:
+	_jobs.erase(id)
+	_busy = _jobs.size()
+
+
+func _decoded(key: String, res: Dictionary, id: int) -> void:
+	if not _jobs.has(id):
+		return
 	if not _tiles.has(key) or res.is_empty():
-		_busy -= 1
+		_job_done(id)
 		if _tiles.has(key):
 			_tiles[key].state = -1
 		return
@@ -366,11 +375,13 @@ func _decoded(key: String, res: Dictionary) -> void:
 			dy[b] = maxf(g, 0.0) - c.y
 	WorkerThreadPool.add_task(func():
 		var arrs := build_meshes(res, dy)
-		_built.call_deferred(key, res, arrs))
+		_built.call_deferred(key, res, arrs, id))
 
 
-func _built(key: String, res: Dictionary, arrs: Array) -> void:
-	_busy -= 1
+func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
+	if not _jobs.has(id):
+		return
+	_job_done(id)
 	if not _tiles.has(key):
 		return
 	var t: Dictionary = _tiles[key]
@@ -381,15 +392,19 @@ func _built(key: String, res: Dictionary, arrs: Array) -> void:
 	var mesh := ArrayMesh.new()
 	var texs := {}
 	for a in arrs:
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a.arr)
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a.arr, [], {}, Mesh.ARRAY_CUSTOM_RG_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 		var img: Image = res.images.get(a.img, null)
 		var mat: Material = _shared_mat
 		if img:
 			if not texs.has(a.img):
-				var m := StandardMaterial3D.new()
-				m.albedo_texture = ImageTexture.create_from_image(img)
-				m.roughness = 0.9
-				m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+				# 画面の記憶を節約する圧縮 (使えない環境ではそのまま)。別スレッドで圧縮すると
+				# 圧縮が内部で使うスレッドと取り合って止まることがあるので、ここ (主スレッド) で行う
+				if img.get_width() >= 256 and not img.is_compressed():
+					img.compress(Image.COMPRESS_ETC2 if OS.has_feature("mobile") else Image.COMPRESS_S3TC, Image.COMPRESS_SOURCE_SRGB)
+				var m := ShaderMaterial.new()
+				m.shader = _shader
+				m.set_shader_parameter("tex", ImageTexture.create_from_image(img))
+				m.set_shader_parameter("has_tex", true)
 				texs[a.img] = m
 			mat = texs[a.img]
 		mesh.surface_set_material(mesh.get_surface_count() - 1, mat)
@@ -528,9 +543,6 @@ static func parse_b3dm(data: PackedByteArray, tex_max: int, mobile: bool) -> Dic
 		if img.get_format() != Image.FORMAT_RGB8 and img.get_format() != Image.FORMAT_RGBA8:
 			img.convert(Image.FORMAT_RGBA8)
 		img.generate_mipmaps()
-		# 画面の記憶を節約する圧縮 (使えない環境ではそのまま)
-		if img.get_width() >= 256:
-			img.compress(Image.COMPRESS_ETC2 if mobile else Image.COMPRESS_S3TC, Image.COMPRESS_SOURCE_SRGB)
 		images[ii] = img
 	return {anchor = anchor, prims = prims, images = images, centers = cmin}
 
@@ -671,6 +683,7 @@ static func _acc_f(gj: Dictionary, bin: PackedByteArray, ai: int) -> PackedFloat
 ## 地面に合わせて網の配列を作る (別スレッド)。dy = 建物ごとの上下のずれ
 static func build_meshes(res: Dictionary, dy: PackedFloat32Array) -> Array:
 	var out: Array = []
+	var centers: PackedVector3Array = res.centers
 	for pr in res.prims:
 		var verts: PackedVector3Array = pr.verts
 		var bid: PackedInt32Array = pr.batch
@@ -701,6 +714,15 @@ static func build_meshes(res: Dictionary, dy: PackedFloat32Array) -> Array:
 			for v in verts.size():
 				uvs[v] = Vector2(uv[v * 2], uv[v * 2 + 1])
 			arr[Mesh.ARRAY_TEX_UV] = uvs
+		# 建物の中心 (シェーダーが建物ごとに出す・出さないを決める)
+		var cc := PackedFloat32Array()
+		cc.resize(verts.size() * 2)
+		for v in verts.size():
+			var bi := bid[v] if v < bid.size() else 0
+			var c := centers[bi] if bi >= 0 and bi < centers.size() else verts[v]
+			cc[v * 2] = c.x
+			cc[v * 2 + 1] = c.z
+		arr[Mesh.ARRAY_CUSTOM0] = cc
 		arr[Mesh.ARRAY_INDEX] = idx
 		out.append({arr = arr, img = pr.img if uv.size() == verts.size() * 2 else -1})
 	return out
