@@ -154,11 +154,16 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	var skip: Array = []
 	for r in plateau.covers_in(Rect2(o.x, o.z, s, s)):
 		skip.append(Rect2((r as Rect2).position - Vector2(o.x, o.z), (r as Rect2).size))
+	# 保存船の外形 (地図では建物) は消す (船はコードで組み立てて置く)
+	var drop: Array = []
+	for c in MuseumShips.centers():
+		if Rect2(o.x, o.z, s, s).grow(MuseumShips.DROP_R).has_point(c):
+			drop.append(Rect2(c - Vector2(o.x, o.z), Vector2.ZERO).grow(MuseumShips.DROP_R))
 	t.state = 2
 	_busy += 1
 	var data: PackedByteArray = t.data
 	WorkerThreadPool.add_task(func():
-		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip)
+		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip, drop)
 		var br := Bridges.build(data, s, gr)
 		var lt := StreetLights.build(data, s, ground, G, lod != 0)
 		_done.call_deferred(key, x, y, lod, arr, br, lt))
@@ -200,7 +205,7 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array, lt: Arr
 
 ## ベクトルタイルの建物 → 網の配列 (別スレッドで呼ぶ)。ground = タイルの地面の高さ G x G
 ## skip = PLATEAU の建物がある範囲 (タイルの中の座標 [m])。中心がそこにある建物は印を付け、近くではシェーダーが消す
-static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = []) -> Array:
+static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = [], drop: Array = []) -> Array:
 	var layer := Mvt.read_polygons(data, "building")
 	var ext := float(layer.extent)
 	var k := size / ext
@@ -228,6 +233,12 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 				c += p
 			c /= outer.size()
 			if c.x < 0 or c.y < 0 or c.x >= ext or c.y >= ext:
+				continue
+			var dropped := false
+			for r in drop:
+				if (r as Rect2).has_point(c * k):
+					dropped = true
+			if dropped:
 				continue
 			var covered := 0.0
 			for r in skip:

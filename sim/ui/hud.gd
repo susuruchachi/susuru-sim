@@ -13,6 +13,7 @@ signal sea_state_requested(level: int)
 signal time_requested
 signal quality_requested
 signal view_requested
+signal binoc_requested
 
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
 const ACCENT := Color(0.0, 1.0, 0.8)
@@ -42,6 +43,9 @@ var _time_button: Button
 var _quality_button: Button
 var _view_button: Button
 var _nav_button: Button
+var _binoc_button: Button
+var _binoc_view: ColorRect
+var _binoc_label: Label
 var _help: Label
 
 
@@ -51,6 +55,7 @@ func _ready() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
+	_make_binoc_view()
 	_make_telemetry()
 	_make_top_buttons()
 
@@ -69,7 +74,7 @@ func _ready() -> void:
 	get_tree().root.size_changed.connect(_apply_ui_scale)
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  R 計器  [ ] 距離  M 海図  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -190,6 +195,10 @@ func _make_top_buttons() -> void:
 	_view_button = _top_button("視点: 外", Color(0.85, 0.75, 1.0))
 	_view_button.pressed.connect(func(): view_requested.emit())
 	hb.add_child(_view_button)
+	_binoc_button = _top_button("双眼鏡", Color(1.0, 0.9, 0.6))
+	_binoc_button.pressed.connect(func(): binoc_requested.emit())
+	_binoc_button.visible = false
+	hb.add_child(_binoc_button)
 	_nav_button = _top_button("計器: レーダー", Color(0.45, 1.0, 0.55))
 	_nav_button.pressed.connect(cycle_nav)
 	hb.add_child(_nav_button)
@@ -210,6 +219,46 @@ func cycle_nav() -> void:
 
 func set_view_name(bridge: bool) -> void:
 	_view_button.text = "視点: " + ("船橋" if bridge else "外")
+	_binoc_button.visible = bridge
+
+
+## 双眼鏡で覗いた形 (2 つの丸、外は黒) と倍率
+func _make_binoc_view() -> void:
+	_binoc_view = ColorRect.new()
+	_binoc_view.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_binoc_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_binoc_view.visible = false
+	var sh := Shader.new()
+	sh.code = """shader_type canvas_item;
+void fragment() {
+	vec2 px = 1.0 / SCREEN_PIXEL_SIZE;
+	vec2 p = (UV - 0.5) * px / px.y;   // 縦 = 1
+	float r = 0.47;
+	float dx = min(0.27, 0.5 * px.x / px.y - r);
+	float d = min(length(p - vec2(-dx, 0.0)), length(p - vec2(dx, 0.0)));
+	float a = smoothstep(r - 0.03, r, d);
+	// 縁を少し暗く (レンズの周辺減光)
+	a = max(a, smoothstep(r - 0.25, r, d) * 0.35);
+	COLOR = vec4(0.0, 0.0, 0.0, a);
+}"""
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	_binoc_view.material = m
+	_root.add_child(_binoc_view)
+	_binoc_label = Label.new()
+	_binoc_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_binoc_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_binoc_label.position.y -= 110
+	_binoc_label.add_theme_font_size_override("font_size", 20)
+	_binoc_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.6))
+	_binoc_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_binoc_view.add_child(_binoc_label)
+
+
+func set_binoc(on: bool, zoom: float) -> void:
+	_binoc_view.visible = on
+	_binoc_label.text = "%.0f×  (ホイール・2 本指で倍率)" % zoom
+	_binoc_button.text = "双眼鏡 %.0f×" % zoom if on else "双眼鏡"
 
 
 ## 上の段にボタンを足す (船のモデルなど)
@@ -329,6 +378,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_T: time_requested.emit()
 		KEY_G: quality_requested.emit()
 		KEY_V: view_requested.emit()
+		KEY_B: binoc_requested.emit()
 		KEY_R: cycle_nav()
 		KEY_BRACKETLEFT: nav.cycle_range(-1)
 		KEY_BRACKETRIGHT: nav.cycle_range(1)

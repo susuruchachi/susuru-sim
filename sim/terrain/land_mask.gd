@@ -39,7 +39,8 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 			var v := c.r8 * 65536 + c.g8 * 256 + c.b8
 			if v != NA:
 				# 低い川・湖は海にする (負の高さ = 2^24 から引いた値も低い所)
-				if river[y * 256 + x] and pier[y * 256 + x] == 0 and (v > NA or v < int(RIVER_MAX_H * 100.0)):
+				if river[y * 256 + x] and pier[y * 256 + x] == 0 and v != int(round(FILL_H * 100.0)) \
+						and (v > NA or v < int(RIVER_MAX_H * 100.0)):
 					img.set_pixel(x, y, na)
 					changed = true
 				continue
@@ -95,6 +96,57 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int) -> bool:
 		out[i * 3 + 2] = v & 255
 	img.set_data(256, 256, false, Image.FORMAT_RGB8, out)
 	return true
+
+
+## 防波堤・突堤 (VersaTiles z14 の pier_lines / pier_polygons、kind = breakwater / groyne) を、
+## 地理院の形式の高さ画像 img (z14 のタイル 1 枚、256x256) の海 (値なし) に FILL_H の陸として描く。
+## 標高の格子 (5〜8 m) より細い防波堤は高さタイルにも OpenStreetMap の海にも無いので、線を 2 画素の幅で塗る
+## (海岸線の B スプラインで 1 画素の線は途切れる)。変えたら true
+static func apply_breakwaters(img: Image, pbf: PackedByteArray) -> bool:
+	if pbf.is_empty():
+		return false
+	if pbf.size() > 2 and pbf[0] == 0x1f and pbf[1] == 0x8b:
+		pbf = pbf.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
+	var is_bw := func(p): return p.get("kind", "") in ["breakwater", "groyne"]
+	var mark := PackedByteArray()
+	mark.resize(65536)
+	mark.fill(0)
+	var pl := Mvt.read_polygons(pbf, "pier_polygons")
+	if not pl.features.is_empty():
+		var r := rasterize(pl, 256, is_bw)
+		for i in 65536:
+			mark[i] |= r[i]
+	var ll := Mvt.read_lines(pbf, "pier_lines")
+	if not ll.features.is_empty():
+		var k := 256.0 / float(ll.extent)
+		for f in ll.features:
+			if not is_bw.call(f.props):
+				continue
+			for line: PackedVector2Array in f.lines:
+				for i in line.size() - 1:
+					var a := line[i] * k
+					var b := line[i + 1] * k
+					var n := int(ceil(a.distance_to(b) * 2.0)) + 1
+					for st in n + 1:
+						var q := a.lerp(b, float(st) / n)
+						for o in [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(-0.5, 0.5), Vector2(0.5, 0.5)]:
+							var x := int(floor(q.x + o.x))
+							var y := int(floor(q.y + o.y))
+							if x >= 0 and y >= 0 and x < 256 and y < 256:
+								mark[y * 256 + x] = 1
+	var data := img.get_data()
+	var fill := int(round(FILL_H * 100.0))
+	var changed := false
+	for i in 65536:
+		if mark[i] == 0 or data[i * 3] != 128 or data[i * 3 + 1] != 0 or data[i * 3 + 2] != 0:
+			continue
+		data[i * 3] = 0
+		data[i * 3 + 1] = (fill >> 8) & 255
+		data[i * 3 + 2] = fill & 255
+		changed = true
+	if changed:
+		img.set_data(256, 256, false, Image.FORMAT_RGB8, data)
+	return changed
 
 
 ## 層 (Mvt.read_polygons の結果) のうち keep(props) が真の多角形を n x n の格子に塗る (画素の中心で判定、巻き数が 0 でなければ 1)
