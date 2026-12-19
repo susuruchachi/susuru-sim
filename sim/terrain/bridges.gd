@@ -14,6 +14,17 @@ const ASPHALT := Color(0.19, 0.19, 0.2)
 const CONCRETE := Color(0.6, 0.6, 0.58)
 const TOWER := Color(0.86, 0.87, 0.88)
 const STEP := 15.0
+## 有名な橋 (地図の名前で見分ける)。span: 中央径間 m、n: 塔の数、t: 0 斜張橋 / 1 吊り橋、
+## top: 塔の海面からの高さ、shape: _pylon の形
+const FAMOUS := {
+	"横浜ベイブリッジ": {span = 460.0, n = 2, t = 0, top = 172.0, shape = 0},
+	"鶴見つばさ橋": {span = 510.0, n = 1, t = 0, top = 183.0, shape = 2},
+	"レインボーブリッジ": {span = 570.0, n = 2, t = 1, top = 126.0, shape = 4},
+	"明石海峡大橋": {span = 1991.0, n = 2, t = 1, top = 298.0, shape = 4},
+	"多々羅大橋": {span = 890.0, n = 2, t = 0, top = 220.0, shape = 2},
+	"名港中央大橋": {span = 590.0, n = 2, t = 0, top = 195.0, shape = 1},
+	"白鳥大橋": {span = 720.0, n = 2, t = 1, top = 140.0, shape = 4},
+}
 
 
 ## 地面の高さ: タイルの中は細かい格子 g (G x G)、外は粗い格子 cg (CG x CG, タイルの -1..2 の範囲)
@@ -40,7 +51,19 @@ class Ground:
 static func build(data: PackedByteArray, size: float, gr: Ground) -> Array:
 	var layer := Mvt.read_lines(data, "transportation")
 	var ext := float(layer.extent)
-	var m := {v = PackedVector3Array(), n = PackedVector3Array(), c = PackedColorArray(), i = PackedInt32Array(), tw = []}
+	var m := {v = PackedVector3Array(), n = PackedVector3Array(), c = PackedColorArray(), i = PackedInt32Array(), tw = [], named = []}
+	var names := Mvt.read_lines(data, "transportation_name")
+	if names.has("features"):
+		var kn := size / float(names.extent)
+		for f in names.features:
+			var nm := str(f.props.get("name:ja", f.props.get("name", "")))
+			for key in FAMOUS:
+				if nm.begins_with(key):
+					for line in f.lines:
+						var pl := PackedVector2Array()
+						for q in line:
+							pl.append(q * kn)
+						m.named.append({spec = FAMOUS[key], pts = pl})
 	for f in layer.features:
 		var props: Dictionary = f.props
 		if props.get("brunnel", "") != "bridge":
@@ -129,12 +152,23 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		_quad(m, a0 - side - up, b0 - side - up, b0 + side - up, a0 + side - up, Vector3.DOWN, CONCRETE)
 		_quad(m, a0 + side, a0 + side - up, b0 + side - up, b0 + side, side.normalized(), CONCRETE)
 		_quad(m, a0 - side, b0 - side, b0 - side - up, a0 - side - up, -side.normalized(), CONCRETE)
+	# 主塔のある橋は、主塔の間に橋脚を立てない
+	var free: Array[Vector2] = []
+	# 主塔: 水の上が長い高速道路
+	if cls == "motorway" or cls == "trunk":
+		free = _towers(pts, s, gnd, y, ext0, ext1, hw, m)
 	# 橋脚 (約 40 m ごと)
 	var next := 20.0
 	for i in n:
 		if s[i] < next:
 			continue
 		next = s[i] + 40.0
+		var open := false
+		for r in free:
+			if s[i] > r.x and s[i] < r.y:
+				open = true
+		if open:
+			continue
 		var g := gnd[i]
 		var bottom := g if g > 0.3 else -20.0
 		if y[i] - DECK - bottom < 3.0:
@@ -143,14 +177,12 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		var j := mini(i + 1, n - 1)
 		var d := Vector3(pts[j].x - pts[maxi(i - 1, 0)].x, 0, pts[j].y - pts[maxi(i - 1, 0)].y).normalized()
 		_box(m, p, d, minf(hw * 1.2, 7.0), 1.4, bottom, y[i] - DECK, CONCRETE)
-	# 主塔: 水の上が長い高速道路
-	if cls == "motorway" or cls == "trunk":
-		_towers(pts, s, gnd, y, ext0, ext1, hw, m)
 
 
 ## 水の上の区間ごとに、長ければ主塔を 2 本 (区間の 23% と 77%、横浜ベイブリッジの比)
 static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat32Array, y: PackedFloat32Array,
-		ext0: float, ext1: float, hw: float, m: Dictionary) -> void:
+		ext0: float, ext1: float, hw: float, m: Dictionary) -> Array[Vector2]:
+	var free: Array[Vector2] = []
 	var n := pts.size()
 	var i := 0
 	while i < n:
@@ -163,46 +195,116 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 		var r0 := s[i] - (ext0 if i == 0 else 0.0)
 		var r1 := s[j] + (ext1 if j == n - 1 else 0.0)
 		var lr := r1 - r0
-		if lr > 500.0 and lr < 5000.0:
-			for f in [0.23, 0.77]:
-				var at: float = r0 + lr * f
-				if at < s[0] or at > s[n - 1]:
-					continue
-				var q := 0
-				while q + 1 < n and s[q + 1] < at:
-					q += 1
-				var q1 := mini(q + 1, n - 1)
-				var t := 0.0 if q1 == q else (at - s[q]) / (s[q1] - s[q])
-				var p2: Vector2 = pts[q].lerp(pts[q1], t)
-				var deck := lerpf(y[q], y[q1], t)
-				var d := Vector3(pts[q1].x - pts[q].x, 0, pts[q1].y - pts[q].y).normalized()
-				var side := Vector3(-d.z, 0, d.x)
-				var top := deck + lr * 0.14
-				var p := Vector3(p2.x, 0, p2.y)
-				# 上下線・上下 2 段で道が何本もある橋: 近くに立てた主塔があれば立てない
-				var dup := false
-				for o in m.tw:
-					if (o as Vector3).distance_to(p) < 150.0:
-						dup = true
-				if dup:
-					continue
-				m.tw.append(p)
-				# 上下線の真ん中に寄せるため、幅を広めに (片側 2 車線 × 2 + 中央)
-				hw = maxf(hw, 14.0)
-				for sg in [-1.0, 1.0]:
-					_box(m, p + side * sg * (hw + 2.5), d, 3.0, 4.0, -20.0, top, TOWER)
-				# 上の横梁と、床版の下の横梁
-				_box(m, p, side, hw + 4.0, 3.0, top - 5.0, top - 1.0, TOWER)
-				_box(m, p, side, hw + 4.0, 3.0, deck - DECK - 3.0, deck - DECK, TOWER)
-				# 斜めのケーブル (細い板、片側 6 本ずつ)
-				for sg in [-1.0, 1.0]:
-					for c in 6:
-						var off: float = (c + 1) * lr * 0.045
-						var foot: Vector3 = p + d * off * sg
-						var head := Vector3(p.x, top - 6.0 - c * 4.0, p.z)
-						for sd in [-1.0, 1.0]:
-							_cable(m, head + side * sd * (hw + 2.5), Vector3(foot.x, deck, foot.z) + side * sd * hw, TOWER)
 		i = j + 1
+		if lr < 450.0 or lr > 5000.0:
+			continue
+		# 有名な橋か (区間の真ん中が名前付きの線に近い)
+		var mid := _point_at(pts, s, clampf(r0 + lr * 0.5, s[0], s[n - 1]))
+		var spec := {}
+		for nl in m.named:
+			if _near_line(mid, nl.pts, 120.0):
+				spec = nl.spec
+		# 水の上の長さで決まる乱数: 同じ橋の 2 本の塔 (別タイルでも) は同じ形になる
+		var hsh := absi(hash(roundi(lr / 40.0)))
+		var fr: Array = [0.23, 0.77]
+		var shape := hsh / 10 % 4
+		var kind := 0
+		if spec.is_empty():
+			if lr < 500.0:
+				continue
+			# 短めの川の橋は多くが桁橋: 一部だけ斜張橋にする
+			if lr < 1200.0 and hsh % 10 < 6:
+				continue
+		else:
+			# 水上区間の真ん中に、本物の中央径間で塔を立てる
+			var hs: float = spec.span * 0.5 / lr
+			fr = [0.5] if spec.n == 1 else [0.5 - hs, 0.5 + hs]
+			shape = spec.shape
+			kind = spec.t
+		var span: float = spec.span if not spec.is_empty() else lr * 0.54
+		var a0: float = r0 + lr * fr[0]
+		var a1: float = r0 + lr * fr[fr.size() - 1]
+		free.append(Vector2(a0 + 8.0, a1 - 8.0) if fr.size() > 1 else Vector2(a0 - span * 0.6, a0 + span * 0.6))
+		var tops: Array[Vector3] = []
+		for f in fr:
+			var at: float = r0 + lr * f
+			if at < s[0] or at > s[n - 1]:
+				continue
+			var q := _index_at(s, at)
+			var q1 := mini(q + 1, n - 1)
+			var t := 0.0 if q1 == q else (at - s[q]) / (s[q1] - s[q])
+			var p2: Vector2 = pts[q].lerp(pts[q1], t)
+			var deck := lerpf(y[q], y[q1], t)
+			var d := Vector3(pts[q1].x - pts[q].x, 0, pts[q1].y - pts[q].y).normalized()
+			var side := Vector3(-d.z, 0, d.x)
+			var p := Vector3(p2.x, 0, p2.y)
+			# 上下線・上下 2 段で道が何本もある橋: 近くに立てた主塔があれば立てない
+			var dup := false
+			for o in m.tw:
+				if (o as Vector3).distance_to(p) < 150.0:
+					dup = true
+			if dup:
+				continue
+			m.tw.append(p)
+			# 主塔の床版からの高さ: 実物は中央径間の 0.2〜0.25 倍、最大でも 150 m ほど
+			# (ベイブリッジ 中央径間 460 m・海面から 172 m、つばさ橋 510 m・183 m)
+			var top: float = spec.top if not spec.is_empty() else deck + clampf(span * (0.19 + 0.05 * float(hsh % 7) / 6.0), 35.0, 140.0)
+			var above := top - deck
+			hw = maxf(hw, 14.0)
+			var heads: Array[Vector3] = _pylon(m, p, d, side, hw, deck, top, shape)
+			if kind == 1:
+				# 吊り橋: 主ケーブルとハンガー
+				var sgn := 1.0 if f < 0.5 else -1.0
+				for sd in 2:
+					var h: Vector3 = heads[sd]
+					var off := h - p - Vector3(0, top, 0)
+					# 中央径間 (放物線) と側径間 (アンカーまでまっすぐ)
+					var prev := h
+					var dip := above - 8.0
+					for c in range(1, 9):
+						var u := float(c) / 16.0
+						var sx := span * u
+						var cy := top - dip * (1.0 - pow(1.0 - 2.0 * u, 2.0))
+						var pt := p + d * sx * sgn + off + Vector3(0, cy, 0)
+						_cable(m, prev, pt, TOWER)
+						_cable(m, pt, Vector3(pt.x, deck, pt.z), TOWER)
+						prev = pt
+					var anc: Vector3 = p - d * sgn * minf(lr * fr[0], span * 0.4) + off + Vector3(0, deck, 0)
+					_cable(m, h, anc, TOWER)
+				continue
+			# 斜めのケーブル (細い板、片側 6 本ずつ)
+			var reach := minf(span * 0.42, above * 2.6)
+			for sg in [-1.0, 1.0]:
+				for c in 6:
+					var off2: float = (c + 1) / 6.0 * reach
+					var foot: Vector3 = p + d * off2 * sg
+					var dy := above * (0.08 + 0.05 * c)
+					for sd in [-1.0, 1.0]:
+						var h2: Vector3 = heads[0 if sd < 0.0 else 1] - Vector3(0, dy, 0)
+						var ft: Vector3 = Vector3(foot.x, deck, foot.z) + side * sd * (2.0 if shape == 3 else hw)
+						_cable(m, h2, ft, TOWER)
+	return free
+
+
+static func _index_at(s: PackedFloat32Array, at: float) -> int:
+	var q := 0
+	while q + 1 < s.size() and s[q + 1] < at:
+		q += 1
+	return q
+
+
+static func _point_at(pts: Array[Vector2], s: PackedFloat32Array, at: float) -> Vector2:
+	var q := _index_at(s, at)
+	var q1 := mini(q + 1, pts.size() - 1)
+	var t := 0.0 if q1 == q else clampf((at - s[q]) / (s[q1] - s[q]), 0.0, 1.0)
+	return pts[q].lerp(pts[q1], t)
+
+
+static func _near_line(p: Vector2, pl: PackedVector2Array, r: float) -> bool:
+	for k in pl.size() - 1:
+		if Geometry2D.get_closest_point_to_segment(p, pl[k], pl[k + 1]).distance_to(p) < r:
+			return true
+	return pl.size() == 1 and pl[0].distance_to(p) < r
 
 
 ## p から向き dir に陸を探す (最大 2 km)。見つかった距離、無ければ 2000
@@ -229,6 +331,57 @@ static func _quad(m: Dictionary, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
 		m.n.append(nrm)
 		m.c.append(col)
 	m.i.append_array([v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3])
+
+
+## 主塔を形ごとに作る。ケーブルを掛ける左右の頭の位置を返す
+## shape 0: H 型 / 1: A 型 / 2: 逆 Y 型 / 3: 一本柱 (中央分離帯に立てる)
+static func _pylon(m: Dictionary, p: Vector3, d: Vector3, side: Vector3, hw: float, deck: float, top: float, shape: int) -> Array[Vector3]:
+	var leg := hw + 2.5
+	var base := -20.0
+	var under := deck - DECK
+	match shape:
+		1:
+			var apex := Vector3(p.x, top, p.z)
+			for sg in [-1.0, 1.0]:
+				var foot: Vector3 = p + side * sg * (leg + 4.0) + Vector3(0, base, 0)
+				_beam(m, foot, apex, d, 2.5)
+			_box(m, p, side, leg + 4.0, 3.0, under - 3.0, under, TOWER)
+			var r: Array[Vector3] = [apex + Vector3(0, -2, 0), apex + Vector3(0, -2, 0)]
+			return r
+		2:
+			var fork := Vector3(p.x, deck + (top - deck) * 0.45, p.z)
+			for sg in [-1.0, 1.0]:
+				_beam(m, p + side * sg * (leg + 2.0) + Vector3(0, base, 0), fork, d, 2.5)
+			_box(m, p, d, 3.0, 3.0, fork.y - 2.0, top, TOWER)
+			_box(m, p, side, leg + 3.0, 3.0, under - 3.0, under, TOWER)
+			var r: Array[Vector3] = [Vector3(p.x, top - 1.0, p.z), Vector3(p.x, top - 1.0, p.z)]
+			return r
+		3:
+			_box(m, p, d, 3.5, 2.5, base, top, TOWER)
+			_box(m, p, side, leg, 3.0, under - 3.0, under, TOWER)
+			var r: Array[Vector3] = [Vector3(p.x, top - 1.0, p.z), Vector3(p.x, top - 1.0, p.z)]
+			return r
+		_:
+			for sg in [-1.0, 1.0]:
+				_box(m, p + side * sg * leg, d, 3.0, 4.0, base, top, TOWER)
+			_box(m, p, side, leg + 1.5, 3.0, top - 5.0, top - 1.0, TOWER)
+			_box(m, p, side, leg + 1.5, 3.0, under - 3.0, under, TOWER)
+			var r: Array[Vector3] = [p - side * leg + Vector3(0, top, 0), p + side * leg + Vector3(0, top, 0)]
+			return r
+
+
+## a (下) から b (上) への斜めの角柱。d は橋の向き、hs は太さの半分
+static func _beam(m: Dictionary, a: Vector3, b: Vector3, d: Vector3, hs: float) -> void:
+	var ax := (b - a).normalized()
+	var u := d - ax * d.dot(ax)
+	u = u.normalized() * hs
+	var v := ax.cross(u).normalized() * hs
+	var c: Array[Vector3] = [-u - v, u - v, u + v, -u + v]
+	for e in 4:
+		var c0 := c[e]
+		var c1 := c[(e + 1) % 4]
+		var nrm := (c0 + c1).normalized()
+		_quad(m, a + c0, a + c1, b + c1, b + c0, nrm, TOWER)
 
 
 ## 縦の箱: 中心 p (水平), 向き d の方へ半分の長さ hl, 横に半分の幅 hd, 高さ y0..y1
