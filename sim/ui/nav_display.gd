@@ -210,7 +210,7 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float, 
 	if seamarks:
 		var sp := Vector2(ship.global_position.x, ship.global_position.z)
 		for m in seamarks.all_marks()[0]:
-			if m.pos.distance_to(sp) < range_m:
+			if m.kind != "other" and m.pos.distance_to(sp) < range_m:
 				var big: float = 6.0 if m.kind == "lighthouse" else 2.5
 				_blip(c, r, _to_screen(m.pos, c, r, range_m, rot), maxf(px * 1.2, big * k), ec)
 	# 岸壁: 線に沿って点を打つ
@@ -424,6 +424,8 @@ func _draw_seamarks(c: Vector2, r: float, range_m: float, rot: float, fs: int) -
 	var s := maxf(3.0, r * 0.028)
 	var font := get_theme_default_font()
 	for m in all[0]:
+		if m.kind == "other":
+			continue
 		var d: float = m.pos.distance_to(sp)
 		if d > range_m * 1.45:
 			continue
@@ -443,8 +445,8 @@ func _draw_seamarks(c: Vector2, r: float, range_m: float, rot: float, fs: int) -
 			draw_polyline(dm + PackedVector2Array([dm[0]]), Color(0.1, 0.1, 0.1), 1.0)
 			if m.has("light"):
 				draw_circle(q + Vector2(s * 0.7, -s * 1.1), s * 0.55, Color(0.9, 0.1, 0.75, 0.7))
-		if m.name != "" and range_idx <= 3 and q.distance_to(c) < r * 0.9:
-			draw_string(font, q + Vector2(s * 1.2, s * 0.4), m.name, HORIZONTAL_ALIGNMENT_LEFT, -1, maxi(8, fs - 3), MAP_INK)
+		if range_idx <= 2 and q.distance_to(c) < r * 0.9:
+			draw_string(font, q + Vector2(s * 1.2, s * 0.4), Seamarks.label(m), HORIZONTAL_ALIGNMENT_LEFT, -1, maxi(8, fs - 3), MAP_INK)
 
 
 func _star(q: Vector2, s: float, col: Color) -> void:
