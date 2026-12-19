@@ -11,11 +11,12 @@ signal start_requested(p: Vector3)
 
 const BASE_URL := "https://cyberjapandata.gsi.go.jp/xyz/pale/%d/%d/%d.png"
 const BASE_URL_WORLD := "https://cyberjapandata.gsi.go.jp/xyz/std/%d/%d/%d.png"
-## 日本の外 (地理院タイルが細かい段で無いところ) は OSM 系の CARTO Voyager を使う
-const BASE_URL_OSM := "https://basemaps.cartocdn.com/rastertiles/voyager/%d/%d/%d.png"
+## 日本の外 (地理院タイルが細かい段で無いところ) は Esri World Street Map を使う (キー不要、JPEG、並びは z/y/x)
+## (CARTO はキーが要るようになり「API KEY REQUIRED」の絵が返ってきた)
+const BASE_URL_OSM := "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/%d/%d/%d"
 const SEAMARK_URL := "https://tiles.openseamap.org/seamark/%d/%d/%d.png"
 const ATTRIBUTION := "地図: 地理院タイル  航路標識: © OpenSeaMap contributors"
-const ATTRIBUTION_OSM := "地図: © OpenStreetMap contributors © CARTO  航路標識: © OpenSeaMap contributors"
+const ATTRIBUTION_OSM := "地図: Esri, HERE, Garmin, © OpenStreetMap contributors  航路標識: © OpenSeaMap contributors"
 const MIN_ZOOM := 5.0
 const MAX_ZOOM := 18.0
 const MAX_TEX := 300
@@ -467,9 +468,9 @@ func _want(layer: String, z: int, x: int, y: int, key: String) -> void:
 	var urls: Array
 	if layer == "b":
 		if _tile_in_japan(z, x, y):
-			urls = [BASE_URL % [z, x, y], BASE_URL_WORLD % [z, x, y], BASE_URL_OSM % [z, x, y]]
+			urls = [BASE_URL % [z, x, y], BASE_URL_WORLD % [z, x, y], BASE_URL_OSM % [z, y, x]]
 		else:
-			urls = [BASE_URL_OSM % [z, x, y]]
+			urls = [BASE_URL_OSM % [z, y, x]]
 	else:
 		if z < 9:
 			_tex[key] = false   # 航路標識は細かい段だけ
@@ -477,12 +478,12 @@ func _want(layer: String, z: int, x: int, y: int, key: String) -> void:
 		urls = [SEAMARK_URL % [z, x, y]]
 	var caches := []
 	for i in urls.size():
-		# OSM は地理院と別の場所に保存 (番号が同じでも混ざらない)
-		var sub: String = "bo" if urls[i] == BASE_URL_OSM % [z, x, y] else "%s%d" % [layer, i]
+		# Esri は地理院と別の場所に保存 (番号が同じでも混ざらない。bo は昔の CARTO で使わない)
+		var sub: String = "be" if urls[i] == BASE_URL_OSM % [z, y, x] else "%s%d" % [layer, i]
 		caches.append("chart/%s/%d/%d/%d.png" % [sub, z, x, y])
 	fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
 		var img := Image.new()
-		if body.size() > 0 and img.load_png_from_buffer(body) == OK:
+		if body.size() > 0 and (img.load_png_from_buffer(body) == OK or img.load_jpg_from_buffer(body) == OK):
 			_tex[key] = ImageTexture.create_from_image(img)
 		else:
 			_tex[key] = false
