@@ -427,7 +427,7 @@ func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
 	var mesh := ArrayMesh.new()
 	var texs := {}
 	for a in arrs:
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a.arr, [], {}, Mesh.ARRAY_CUSTOM_RG_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a.arr, [], {}, Mesh.ARRAY_CUSTOM_RGB_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 		var img: Image = res.images.get(a.img, null)
 		var mat: Material = _shared_mat
 		if img:
@@ -751,12 +751,14 @@ static func build_meshes(res: Dictionary, dy: PackedFloat32Array) -> Array:
 			arr[Mesh.ARRAY_TEX_UV] = uvs
 		# 建物の中心 (シェーダーが建物ごとに出す・出さないを決める)
 		var cc := PackedFloat32Array()
-		cc.resize(verts.size() * 2)
+		# (中心 x, 中心 z, 建物の一番低い所の y: 夜の窓の階の高さに使う)
+		cc.resize(verts.size() * 3)
 		for v in verts.size():
 			var bi := bid[v] if v < bid.size() else 0
 			var c := centers[bi] if bi >= 0 and bi < centers.size() else verts[v]
-			cc[v * 2] = c.x
-			cc[v * 2 + 1] = c.z
+			cc[v * 3] = c.x
+			cc[v * 3 + 1] = c.z
+			cc[v * 3 + 2] = c.y + (dy[bi] if bi >= 0 and bi < dy.size() else 0.0)
 		arr[Mesh.ARRAY_CUSTOM0] = cc
 		arr[Mesh.ARRAY_INDEX] = idx
 		out.append({arr = arr, img = pr.img if uv.size() == verts.size() * 2 else -1})
