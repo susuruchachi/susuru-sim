@@ -52,6 +52,7 @@ func _enter_tree() -> void:
 
 
 func _ready() -> void:
+	RenderGuard.start(self)
 	# 物理補間: 自船 (RigidBody) だけ描画フレームの間を補間する。物理 120/60 Hz と描画 30-50 fps だと
 	# 1 フレームに進む刻み数が 2・3 回と揺れ、旋回中の船橋視点で船がプルプル震えて見えたため。
 	# _process で動かすもの (他船・カメラ・UI など) は補間しない

@@ -25,7 +25,7 @@ static func is_mobile() -> bool:
 	return OS.has_feature("mobile") or OS.has_feature("web") or "--mobile" in OS.get_cmdline_user_args()
 
 
-## OpenGL (Compatibility) で描いているか (Web と Windows の既定。古い GPU でも動く)
+## OpenGL (Compatibility) で描いているか (Web の既定。Windows は Vulkan が使えない古い GPU のとき)
 static func is_compat() -> bool:
 	return RenderingServer.get_current_rendering_method() == "gl_compatibility"
 
