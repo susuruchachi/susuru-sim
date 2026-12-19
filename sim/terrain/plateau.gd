@@ -122,6 +122,10 @@ func _process(delta: float) -> void:
 			# 余裕の分 (半径の外) は読んでおくだけで描かない
 			# 表示の更新は 0.4 秒おきなので、半径より少し外まで描く (建物ごとの判定はシェーダー)
 			t.mi.visible = shown.has(key) and float(shown[key]) <= r + 120.0
+			# 影は近くのタイルだけ
+			if t.mi.visible:
+				t.mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if q > 0 and float(shown[key]) < Buildings.SHADOW_D \
+						else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if shown.has(key) or t.get("want", 0) == _tick:
 			t.used = _tick
 		elif _tick - int(t.used) > 40 and t.state != 1 and not t.fetching:
@@ -446,7 +450,7 @@ func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.position = res.anchor
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if buildings.quality > 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.visible = false
 	add_child(mi)
 	t.mi = mi

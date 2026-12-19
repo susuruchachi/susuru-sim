@@ -31,15 +31,10 @@ var _rg := PackedFloat32Array()
 var _img: Image
 var _tex: ImageTexture
 
-## 作っている途中: 0 = 休み, 1 = 陸を読む, 2 = 向きごとに計算
+## 作っている途中: 0 = 休み, 1 = 陸を読む, 2 = 計算を始める, 3 = 別のスレッドで計算中
 var _phase := 0
 var _row := 0
-var _dir_i := 0
 var _land := PackedByteArray()
-var _acc_r := PackedFloat32Array()
-var _acc_g := PackedFloat32Array()
-var _w_r := 0.0
-var _w_g := 0.0
 var _b_origin := Vector2.ZERO
 var _b_wind := 0.0
 var _b_swell := 0.0
@@ -60,7 +55,7 @@ func _process(delta: float) -> void:
 		1:
 			_read_land()
 		2:
-			_sweep_next()
+			_compute_async()
 
 
 func _needs_rebuild() -> bool:
@@ -85,14 +80,7 @@ func _start() -> void:
 	_pier_dirty = false
 	_land.resize(N * N)
 	_land.fill(0)
-	_acc_r.resize(N * N)
-	_acc_r.fill(0.0)
-	_acc_g.resize(N * N)
-	_acc_g.fill(0.0)
-	_w_r = 0.0
-	_w_g = 0.0
 	_row = 0
-	_dir_i = 0
 	_fetch_piers()
 	_phase = 1
 
@@ -116,31 +104,67 @@ const WIND_SPREAD: Array[float] = [-40.0, -20.0, 0.0, 20.0, 40.0]
 const WIND_W: Array[float] = [0.5, 1.0, 1.2, 1.0, 0.5]
 const SWELL_SPREAD: Array[float] = [-45.0, -30.0, -15.0, 0.0, 15.0, 30.0, 45.0]
 
-func _sweep_next() -> void:
-	var nwd := WIND_SPREAD.size()
-	if _dir_i < nwd:
-		var f := _sweep(deg_to_rad(_b_wind + WIND_SPREAD[_dir_i]), true)
-		var w: float = WIND_W[_dir_i]
+## 向きごとの計算とぼかしは重い (GDScript で数百万回のループ) ので別のスレッドで行い、終わったら反映する
+## (前は 1 フレームに 1 向き + 最後のぼかしを 1 フレームでしていて、数百 ms 止まることがあった)
+func _compute_async() -> void:
+	_phase = 3
+	var land := _land.duplicate()
+	var wind := _b_wind
+	var swell := _b_swell
+	var org := _b_origin
+	WorkerThreadPool.add_task(func():
+		var rg := Shelter.compute(land, wind, swell)
+		_apply.call_deferred(rg, org))
+
+
+static func compute(land: PackedByteArray, wind: float, swell: float) -> PackedFloat32Array:
+	var acc_r := PackedFloat32Array()
+	var acc_g := PackedFloat32Array()
+	acc_r.resize(N * N)
+	acc_g.resize(N * N)
+	var w_r := 0.0
+	var w_g := 0.0
+	for di in WIND_SPREAD.size():
+		var f := _sweep(land, deg_to_rad(wind + WIND_SPREAD[di]), true)
+		var w: float = WIND_W[di]
 		for k in N * N:
-			_acc_r[k] += w * sqrt(f[k] / F_REF)
-		_w_r += w
-	elif _dir_i < nwd + SWELL_SPREAD.size():
-		var a: float = SWELL_SPREAD[_dir_i - nwd]
-		var e := _sweep(deg_to_rad(_b_swell + a), false)
+			acc_r[k] += w * sqrt(f[k] / F_REF)
+		w_r += w
+	for a: float in SWELL_SPREAD:
+		var e := _sweep(land, deg_to_rad(swell + a), false)
 		var w := pow(cos(deg_to_rad(a)), 2.0)
 		for k in N * N:
-			_acc_g[k] += w * e[k]
-		_w_g += w
-	else:
-		_finish()
-		return
-	_dir_i += 1
+			acc_g[k] += w * e[k]
+		w_g += w
+	var r := PackedFloat32Array()
+	var g := PackedFloat32Array()
+	r.resize(N * N)
+	g.resize(N * N)
+	for k in N * N:
+		r[k] = acc_r[k] / maxf(w_r, 1e-6)
+		g[k] = acc_g[k] / maxf(w_g, 1e-6)
+	# 回折: うねりは波長 (100〜250 m) ほど回り込むので広くぼかす。風浪は少しだけ
+	# 防波堤の口から入った波は港の奥へ広がりながら弱まる (回折係数 0.1〜0.3 程度): 広くぼかした値の半分を下限にする
+	var r_wide := _blur(r, 8)
+	var g_wide := _blur(g, 8)
+	r = _blur(r, 1)
+	g = _blur(g, 3)
+	var rg := PackedFloat32Array()
+	rg.resize(N * N * 2)
+	# 格子の端 8 マスで 1 (外海) へなめらかにつなぐ (格子の外は弱めない)
+	for j in N:
+		for i in N:
+			var k := j * N + i
+			var e := clampf(minf(minf(i, j), minf(N - 1 - i, N - 1 - j)) / 8.0, 0.0, 1.0)
+			rg[k * 2] = lerpf(1.0, clampf(maxf(r[k], 0.5 * r_wide[k]), 0.0, 1.0), e)
+			rg[k * 2 + 1] = lerpf(1.0, clampf(maxf(maxf(g[k], 0.5 * g_wide[k]), G_MIN), 0.0, 1.0), e)
+	return rg
 
 
 ## 進む向き ang (ワールドの x, z の角度) の波について、各格子の上流の値を流し込む。
 ## fetch: 風上の水の長さ [m] (陸で 0 から、F_REF で頭打ち。格子の外 = 外海 = F_REF)
 ## そうでなければ外海が見通せるか (陸で 0、格子の外で 1。補間で少しずつにじむ)
-func _sweep(ang: float, fetch: bool) -> PackedFloat32Array:
+static func _sweep(land: PackedByteArray, ang: float, fetch: bool) -> PackedFloat32Array:
 	var v := PackedFloat32Array()
 	v.resize(N * N)
 	var d := Vector2(cos(ang), sin(ang))
@@ -155,7 +179,7 @@ func _sweep(ang: float, fetch: bool) -> PackedFloat32Array:
 		var up := ma - s
 		for b in N:
 			var k := b * N + ma if by_col else ma * N + b
-			if _land[k]:
+			if land[k]:
 				v[k] = 0.0
 				continue
 			var ub := b - slope
@@ -172,48 +196,31 @@ func _sweep(ang: float, fetch: bool) -> PackedFloat32Array:
 	return v
 
 
-func _finish() -> void:
-	var r := PackedFloat32Array()
-	var g := PackedFloat32Array()
-	r.resize(N * N)
-	g.resize(N * N)
-	for k in N * N:
-		r[k] = _acc_r[k] / maxf(_w_r, 1e-6)
-		g[k] = _acc_g[k] / maxf(_w_g, 1e-6)
-	# 回折: うねりは波長 (100〜250 m) ほど回り込むので広くぼかす。風浪は少しだけ
-	# 防波堤の口から入った波は港の奥へ広がりながら弱まる (回折係数 0.1〜0.3 程度): 広くぼかした値の半分を下限にする
-	var r_wide := _blur(r, 8)
-	var g_wide := _blur(g, 8)
-	r = _blur(r, 1)
-	g = _blur(g, 3)
-	for k in N * N:
-		r[k] = maxf(r[k], 0.5 * r_wide[k])
-		g[k] = maxf(maxf(g[k], 0.5 * g_wide[k]), G_MIN)
-	_rg.resize(N * N * 2)
-	if _img == null:
-		_img = Image.create(N, N, false, Image.FORMAT_RG8)
-	# 格子の端 8 マスで 1 (外海) へなめらかにつなぐ (格子の外は弱めない)
-	for j in N:
-		for i in N:
-			var k := j * N + i
-			var e := clampf(minf(minf(i, j), minf(N - 1 - i, N - 1 - j)) / 8.0, 0.0, 1.0)
-			var rr := lerpf(1.0, clampf(r[k], 0.0, 1.0), e)
-			var gg := lerpf(1.0, clampf(g[k], 0.0, 1.0), e)
-			_rg[k * 2] = rr
-			_rg[k * 2 + 1] = gg
-			_img.set_pixel(i, j, Color(rr, gg, 0.0))
+func _apply(rg: PackedFloat32Array, org: Vector2) -> void:
+	if not is_inside_tree():
+		return
+	_rg = rg
+	_img = Image.create_from_data(N, N, false, Image.FORMAT_RG8, _to_rg8(rg))
 	if _tex == null:
 		_tex = ImageTexture.create_from_image(_img)
 	else:
 		_tex.update(_img)
-	origin = _b_origin
+	origin = org
 	valid = true
 	_phase = 0
 	ocean.set_shelter(self, _tex, Vector4(origin.x, origin.y, 1.0 / (N * CELL), 1.0))
 
 
+static func _to_rg8(rg: PackedFloat32Array) -> PackedByteArray:
+	var b := PackedByteArray()
+	b.resize(rg.size())
+	for k in rg.size():
+		b[k] = int(roundf(rg[k] * 255.0))
+	return b
+
+
 ## (半径 rad マスの箱で) ぼかす。2 回かけて三角形に近い形にする
-func _blur(src: PackedFloat32Array, rad: int) -> PackedFloat32Array:
+static func _blur(src: PackedFloat32Array, rad: int) -> PackedFloat32Array:
 	var a := src
 	for pass_i in 2:
 		var h := PackedFloat32Array()

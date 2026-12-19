@@ -60,10 +60,10 @@ static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> voi
 	elif mobile:
 		msaa = Viewport.MSAA_2X if q == 2 else Viewport.MSAA_DISABLED
 	viewport.msaa_3d = msaa
-	# 物理の回数/秒。画質「低」とスマホ・タブレット・Web は 60 回 (古い PC では 120 回だと
-	# 物理だけで 1 コマの時間を使い切り、FPS が 13 → 35 と大きく変わった)。それ以外は 120 回
-	Engine.physics_ticks_per_second = 60 if (q == 0 or mobile) else 120
-	Engine.max_physics_steps_per_frame = 4 if (q == 0 or mobile) else 6
+	# 物理の回数/秒。「高」の PC だけ 120 回、ほかは 60 回 (古い PC では 120 回だと
+	# 物理だけで 1 コマの時間を使い切り、FPS が 13 → 35 と大きく変わった。自船は物理補間でなめらかに見える)
+	Engine.physics_ticks_per_second = 120 if (q == 2 and not mobile) else 60
+	Engine.max_physics_steps_per_frame = 6 if (q == 2 and not mobile) else 4
 	# ブラウザ (WebAssembly) では船体の水の力の計算が PC の約 3 倍遅い (1 回約 5 ms、iPad では約 10 ms) ので、
 	# 三角形を 3 組に分けて 1 ステップに 1 組ずつ計算する
 	Ship.hydro_every = 3 if (OS.has_feature("web") or "--web" in OS.get_cmdline_user_args()) else 1

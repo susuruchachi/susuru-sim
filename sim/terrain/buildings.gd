@@ -12,6 +12,8 @@ const RANGE: Array[float] = [2500.0, 4500.0, 7000.0]
 const NEAR: Array[float] = [1200.0, 2000.0, 3000.0]
 ## 遠くのタイルで出す建物の高さの下限 [m]
 const FAR_MIN_H := 15.0
+## 影を描くタイル (タイルの端までの距離 [m])
+const SHADOW_D := 400.0
 ## 地面の高さを測る格子 (タイルの一辺を G-1 等分)
 const G := 17
 const CG := 33
@@ -91,6 +93,10 @@ func _process(delta: float) -> void:
 				continue
 			var key := "%d/%d" % [x, y]
 			keep[key] = true
+			# 影は近くのタイルだけ (影の届く距離は 60〜200 m。遠くの建物まで影の絵に描くと重い)
+			if _tiles.has(key) and _tiles[key].mi:
+				_tiles[key].mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if quality > 0 and d < SHADOW_D \
+						else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var lod := 0 if d < NEAR[quality] else 1
 			_want(key, x, y, lod)
 	for k in _tiles.keys():
@@ -173,7 +179,7 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array) -> void
 		mesh.surface_set_material(mesh.get_surface_count() - 1, bridge_material)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if quality > 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.position = Geo.tile_origin(Z, x, y)
 	add_child(mi)
 	t.mi = mi

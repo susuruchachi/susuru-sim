@@ -29,6 +29,7 @@ var seamarks: Seamarks
 var chart: ChartPanel
 ## 建物 (OpenStreetMap)
 var buildings: Buildings
+var skyline: Skyline
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -123,6 +124,12 @@ func _ready() -> void:
 	buildings.camera = cam
 	buildings.quality = quality
 	add_child(buildings)
+	skyline = Skyline.new()
+	skyline.name = "Skyline"
+	skyline.terrain = terrain
+	skyline.camera = cam
+	skyline.quality = quality
+	add_child(skyline)
 	seamarks = Seamarks.new()
 	seamarks.name = "Seamarks"
 	seamarks.terrain = terrain
@@ -523,6 +530,7 @@ func _process(delta: float) -> void:
 	weather.quality = quality
 	terrain.set_quality(quality)
 	buildings.quality = quality
+	skyline.quality = quality
 	seamarks.quality = quality
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
@@ -540,6 +548,7 @@ func _next_quality() -> void:
 	weather.quality = quality
 	terrain.set_quality(quality)
 	buildings.quality = quality
+	skyline.quality = quality
 	seamarks.quality = quality
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
@@ -594,6 +603,7 @@ func _perf_log(delta: float) -> void:
 func _update_building_night() -> void:
 	var night := 1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg())
 	buildings.set_night(night)
+	skyline.set_night(night)
 	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
 	Seamarks.set_on(night)
 
