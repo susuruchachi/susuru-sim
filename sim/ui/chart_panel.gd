@@ -444,7 +444,14 @@ func _draw_depth_legend() -> void:
 
 
 func _draw_tile(layer: String, z: int, x: int, y: int, r: Rect2) -> void:
-	# 無ければ粗い段の画像の一部で代わりに描く
+	var t := tile_tex(layer, z, x, y)
+	if not t.is_empty():
+		draw_texture_rect_region(t[0], r, t[1])
+
+
+## タイルの画像 [Texture2D, 使う範囲] (無ければ取りに行き、粗い段の画像の一部で代わりにする。何も無ければ [])。
+## layer "b" = 地図、"s" = OpenSeaMap の航路標識。計器 (NavDisplay) の海図表示でも使う
+func tile_tex(layer: String, z: int, x: int, y: int) -> Array:
 	for up in range(0, 6 if layer == "b" else 1):
 		var zz := z - up
 		var key := "%s/%d/%d/%d" % [layer, zz, x >> up, y >> up]
@@ -453,9 +460,8 @@ func _draw_tile(layer: String, z: int, x: int, y: int, r: Rect2) -> void:
 		var t = _tex.get(key, null)
 		if t is Texture2D:
 			var f := 256.0 / float(1 << up)
-			var src := Rect2(Vector2(x & ((1 << up) - 1), y & ((1 << up) - 1)) * f, Vector2(f, f))
-			draw_texture_rect_region(t, r, src)
-			return
+			return [t, Rect2(Vector2(x & ((1 << up) - 1), y & ((1 << up) - 1)) * f, Vector2(f, f))]
+	return []
 
 
 func _want(layer: String, z: int, x: int, y: int, key: String) -> void:

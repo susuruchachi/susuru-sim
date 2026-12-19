@@ -195,16 +195,16 @@ func _make_top_buttons() -> void:
 	hb.add_child(_nav_button)
 
 
-## レーダー → GPS チャート → 隠す → レーダー
+## レーダー → GPS → 海図 → レーダー+海図 → 隠す → レーダー
 func cycle_nav() -> void:
 	if not nav.visible:
 		nav.visible = true
 		nav.mode = NavDisplay.Mode.RADAR
-	elif nav.mode == NavDisplay.Mode.RADAR:
-		nav.mode = NavDisplay.Mode.CHART
-	else:
+	elif nav.mode == NavDisplay.Mode.OVERLAY:
 		nav.visible = false
-	_nav_button.text = "計器: " + ("なし" if not nav.visible else "レーダー" if nav.mode == NavDisplay.Mode.RADAR else "GPS")
+	else:
+		nav.mode = (nav.mode + 1) as NavDisplay.Mode
+	_nav_button.text = "計器: " + ("なし" if not nav.visible else ["レーダー", "GPS", "海図", "重ね"][nav.mode])
 	nav.queue_redraw()
 
 

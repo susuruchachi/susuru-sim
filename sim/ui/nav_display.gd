@@ -6,7 +6,20 @@ extends Control
 ## radar_radius という変数があれば大きさ [m] に使う)、海面反射 (海況が高いほど近くがざらつく)。
 ## 描くのは線と点だけなので、古い Intel の内蔵 GPU でも軽い。
 
-enum Mode { RADAR, CHART }
+## CHART = GPS (線だけ)、ECDIS = 海図 (地図タイル + 航路標識 + 航路)、OVERLAY = 海図にレーダー映像と GPS を重ねる (船首上)
+enum Mode { RADAR, CHART, ECDIS, OVERLAY }
+
+const MASK_SHADER := """
+shader_type canvas_item;
+uniform vec2 u_c;
+uniform float u_r = 1e6;
+varying vec2 v_p;
+void vertex() { v_p = VERTEX; }
+void fragment() { if (distance(v_p, u_c) > u_r) discard; }
+"""
+const MAP_INK := Color(0.08, 0.12, 0.25)
+const ECHO := Color(1.0, 0.5, 0.0)
+const ROUTE := Color(0.85, 0.1, 0.7)
 
 const RANGES_NM: Array[float] = [0.25, 0.5, 0.75, 1.5, 3.0, 6.0, 12.0]
 const NM := 1852.0
@@ -18,6 +31,9 @@ const AMBER := Color(1.0, 0.75, 0.25)
 var mode := Mode.RADAR
 var ship: Ship
 var waterway: Waterway
+## 海図表示の地図タイル (ChartPanel の画像を共用) と航路標識
+var chart: ChartPanel
+var seamarks: Seamarks
 var sea_level := 2
 var range_idx := 2
 
@@ -32,6 +48,11 @@ var _rng := RandomNumberGenerator.new()
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_make_clutter()
+	# 丸い画面の外にはみ出す地図タイルを切る
+	var sh := Shader.new()
+	sh.code = MASK_SHADER
+	material = ShaderMaterial.new()
+	material.shader = sh
 
 
 func set_ship(s: Ship) -> void:
@@ -105,15 +126,22 @@ func _draw() -> void:
 	var c := sz * 0.5
 	# 枠と画面
 	draw_circle(c, r + 4.0, Color(0.12, 0.12, 0.13, 0.92))
-	var bg := Color(0.0, 0.07, 0.03, 0.92) if mode == Mode.RADAR else Color(0.05, 0.08, 0.14, 0.92)
+	var map := mode == Mode.ECDIS or mode == Mode.OVERLAY
+	var bg := Color(0.0, 0.07, 0.03, 0.92) if mode == Mode.RADAR else Color(0.80, 0.88, 0.95, 0.95) if map else Color(0.05, 0.08, 0.14, 0.92)
 	draw_circle(c, r, bg)
+	(material as ShaderMaterial).set_shader_parameter("u_c", c)
+	(material as ShaderMaterial).set_shader_parameter("u_r", r + 4.5)
 	if ship == null:
 		return
 	var range_m := RANGES_NM[range_idx] * NM
-	var col := GREEN if mode == Mode.RADAR else Color(0.6, 0.85, 1.0)
+	var col := GREEN if mode == Mode.RADAR else MAP_INK if map else Color(0.6, 0.85, 1.0)
 	var hdg := _heading()
-	var rot := hdg if mode == Mode.RADAR else 0.0
+	var rot := hdg if mode == Mode.RADAR or mode == Mode.OVERLAY else 0.0
 	var fs := maxi(9, int(r * 0.085))
+	if map:
+		_draw_tiles(c, r, range_m, rot)
+		draw_arc(c, r + 2.0, 0.0, TAU, 96, Color(0.12, 0.12, 0.13, 1.0), 4.5)
+		_draw_seamarks(c, r, range_m, rot, fs)
 
 	# 距離の輪 (4 本)
 	for k in range(1, 5):
@@ -130,8 +158,11 @@ func _draw() -> void:
 
 	if mode == Mode.RADAR:
 		_draw_radar(c, r, range_m, rot, hdg)
+	elif mode == Mode.OVERLAY:
+		_draw_radar(c, r, range_m, rot, hdg, true)
+		_draw_chart(font, c, r, range_m, fs, rot, false)
 	else:
-		_draw_chart(font, c, r, range_m, fs)
+		_draw_chart(font, c, r, range_m, fs, 0.0, mode == Mode.CHART)
 
 	# 船首線 (レーダーは真上、チャートは針路の向き)
 	var ha := hdg - rot
@@ -140,7 +171,7 @@ func _draw() -> void:
 	var info := ship.info()
 	draw_string(font, Vector2(c.x - r, c.y - r + fs), "%s NM" % _fmt_nm(RANGES_NM[range_idx]), HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
 	draw_string(font, Vector2(c.x + r - fs * 6, c.y - r + fs), "HDG %03d" % int(info.heading_deg), HORIZONTAL_ALIGNMENT_RIGHT, fs * 6, fs, col)
-	draw_string(font, Vector2(c.x - r, c.y + r - 2), "RADAR" if mode == Mode.RADAR else "GPS", HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col * Color(1, 1, 1, 0.7))
+	draw_string(font, Vector2(c.x - r, c.y + r - 2), ["RADAR", "GPS", "CHART", "RADAR+CHART"][mode], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col * Color(1, 1, 1, 0.7))
 	draw_string(font, Vector2(c.x + r - fs * 6, c.y + r - 2), "%.1f kn" % info.speed_kn, HORIZONTAL_ALIGNMENT_RIGHT, fs * 6, fs, col)
 
 
@@ -154,7 +185,7 @@ func _glow(bearing_screen: float) -> float:
 	return clampf(1.0 - age, 0.0, 1.0)
 
 
-func _blip(c: Vector2, r: float, p: Vector2, size_px: float) -> void:
+func _blip(c: Vector2, r: float, p: Vector2, size_px: float, col := GREEN) -> void:
 	var v := p - c
 	if v.length() > r:
 		return
@@ -162,18 +193,26 @@ func _blip(c: Vector2, r: float, p: Vector2, size_px: float) -> void:
 	var g := _glow(b)
 	if g <= 0.02:
 		return
-	draw_circle(p, size_px, Color(GREEN.r, GREEN.g, GREEN.b, 0.25 + 0.75 * g))
+	draw_circle(p, size_px, Color(col.r, col.g, col.b, 0.25 + 0.75 * g))
 
 
-func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float) -> void:
+func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float, over := false) -> void:
 	var k := r / range_m
 	var px := maxf(1.2, r * 0.012)
+	var ec := ECHO if over else GREEN
 	# 海面反射 (船からの距離・方位なので船首上でそのまま)
 	for e in _clutter:
 		if e.y > range_m:
 			continue
 		var p := c + Vector2(sin(e.x), -cos(e.x)) * e.y * k
-		_blip(c, r, p, px * 0.8)
+		_blip(c, r, p, px * 0.8, ec)
+	# ブイ・灯台 (鉄の塔はよく映る)
+	if seamarks:
+		var sp := Vector2(ship.global_position.x, ship.global_position.z)
+		for m in seamarks.all_marks()[0]:
+			if m.pos.distance_to(sp) < range_m:
+				var big: float = 6.0 if m.kind == "lighthouse" else 2.5
+				_blip(c, r, _to_screen(m.pos, c, r, range_m, rot), maxf(px * 1.2, big * k), ec)
 	# 岸壁: 線に沿って点を打つ
 	if waterway:
 		var step := maxf(range_m / 120.0, 4.0)
@@ -185,7 +224,7 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float) 
 			for i in n + 1:
 				var q := a.lerp(b, float(i) / maxf(n, 1))
 				if q.distance_to(sp) < range_m:
-					_blip(c, r, _to_screen(q, c, r, range_m, rot), px * 1.3)
+					_blip(c, r, _to_screen(q, c, r, range_m, rot), px * 1.3, ec)
 	# ほかの船・陸など
 	for nd in get_tree().get_nodes_in_group("radar_target"):
 		if nd == ship or not nd is Node3D:
@@ -194,23 +233,26 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float) 
 		var rr: Variant = nd.get("radar_radius")
 		var rad: float = rr if rr != null else 20.0
 		var p := _to_screen(Vector2(gp.x, gp.z), c, r, range_m, rot)
-		_blip(c, r, p, maxf(px * 1.5, rad * k))
+		_blip(c, r, p, maxf(px * 1.5, rad * k), ec)
 	# 掃引線と、その後ろの薄い扇
 	var su := Vector2(sin(_sweep), -cos(_sweep))
 	for i in 8:
 		var a := _sweep - i * 0.05
-		draw_line(c, c + Vector2(sin(a), -cos(a)) * r, Color(GREEN.r, GREEN.g, GREEN.b, 0.18 * (1.0 - i / 8.0)), 2.0)
-	draw_line(c, c + su * r, Color(GREEN.r, GREEN.g, GREEN.b, 0.9), 1.5)
-	draw_circle(c, 2.0, GREEN)
+		draw_line(c, c + Vector2(sin(a), -cos(a)) * r, Color(ec.r, ec.g, ec.b, 0.18 * (1.0 - i / 8.0)), 2.0)
+	draw_line(c, c + su * r, Color(ec.r, ec.g, ec.b, 0.9), 1.5)
+	draw_circle(c, 2.0, ec)
 
 
-func _draw_chart(font: Font, c: Vector2, r: float, range_m: float, fs: int) -> void:
+func _draw_chart(font: Font, c: Vector2, r: float, range_m: float, fs: int, rot := 0.0, grid := true) -> void:
 	var p := ship.global_position
 	# 緯度経度の格子 (レンジに合う間隔、分単位)
 	var ll := Geo.to_latlon(p)
 	var lat := ll.x
 	var mlon := 111320.0 * cos(deg_to_rad(lat))
 	var lon := ll.y
+	if not grid:
+		_draw_gps(font, c, r, range_m, fs, rot, lat, lon)
+		return
 	var grid_min: float = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0][range_idx]
 	var g := grid_min / 60.0
 	var gc := Color(0.6, 0.85, 1.0, 0.18)
@@ -230,8 +272,14 @@ func _draw_chart(font: Font, c: Vector2, r: float, range_m: float, fs: int) -> v
 		if h > 0.0:
 			draw_line(Vector2(x, c.y - h), Vector2(x, c.y + h), gc, 1.0)
 		lo += g
+	_draw_gps(font, c, r, range_m, fs, rot, lat, lon)
+
+
+## 岸壁・ほかの船・航跡・自船・位置の文字
+func _draw_gps(font: Font, c: Vector2, r: float, range_m: float, fs: int, rot: float, lat: float, lon: float) -> void:
+	var map := mode == Mode.ECDIS or mode == Mode.OVERLAY
 	# 岸壁 (陸の色)
-	if waterway:
+	if waterway and not map:
 		for w in waterway.walls:
 			var a := _to_screen(w.a, c, r, range_m, 0.0)
 			var b := _to_screen(w.b, c, r, range_m, 0.0)
@@ -243,13 +291,13 @@ func _draw_chart(font: Font, c: Vector2, r: float, range_m: float, fs: int) -> v
 		if nd == ship or not nd is Node3D:
 			continue
 		var gq: Vector3 = nd.global_position
-		var q := _to_screen(Vector2(gq.x, gq.z), c, r, range_m, 0.0)
+		var q := _to_screen(Vector2(gq.x, gq.z), c, r, range_m, rot)
 		if q.distance_to(c) < r:
-			draw_circle(q, 3.0, AMBER)
+			draw_circle(q, 3.0, AMBER if not map else Color(0.9, 0.35, 0.0))
 	# 航跡
 	var pts := PackedVector2Array()
 	for t in _track:
-		var q := _to_screen(t, c, r, range_m, 0.0)
+		var q := _to_screen(t, c, r, range_m, rot)
 		if q.distance_to(c) < r:
 			pts.append(q)
 		elif pts.size() >= 2:
@@ -262,11 +310,11 @@ func _draw_chart(font: Font, c: Vector2, r: float, range_m: float, fs: int) -> v
 		draw_polyline(pts, Color(1.0, 0.4, 0.8, 0.8), 1.5)
 	# 自船 (針路の向きの三角) と 6 分後の位置 (対地速力のベクトル)
 	var v := ship.linear_velocity
-	var vel := Vector2(v.x, v.z) * 360.0 * r / range_m
+	var vel := Vector2(v.x, v.z).rotated(-rot) * 360.0 * r / range_m
 	if vel.length() > r:
 		vel = vel.normalized() * r
 	draw_line(c, c + vel, AMBER, 1.5)
-	var hd := _heading()
+	var hd := _heading() - rot
 	var f := Vector2(sin(hd), -cos(hd))
 	var s := Vector2(-f.y, f.x)
 	var L := maxf(6.0, r * 0.06)
@@ -274,7 +322,7 @@ func _draw_chart(font: Font, c: Vector2, r: float, range_m: float, fs: int) -> v
 	# 位置・対地針路・対地速力
 	var cog := fposmod(rad_to_deg(atan2(v.x, -v.z)), 360.0)
 	var sog := Vector2(v.x, v.z).length() * 1.943844
-	var col := Color(0.75, 0.9, 1.0)
+	var col := Color(0.75, 0.9, 1.0) if not map else MAP_INK
 	var y0 := c.y + r * 0.42
 	draw_string(font, Vector2(c.x - r, y0), _dm(lat, "N", "S"), HORIZONTAL_ALIGNMENT_CENTER, r * 2.0, fs, col)
 	draw_string(font, Vector2(c.x - r, y0 + fs + 1), _dm(lon, "E", "W"), HORIZONTAL_ALIGNMENT_CENTER, r * 2.0, fs, col)
@@ -306,3 +354,103 @@ static func _clip(a: Vector2, b: Vector2, c: Vector2, r: float) -> PackedVector2
 	if t1 - t0 < 1e-4:
 		return PackedVector2Array()
 	return PackedVector2Array([a + d * t0, a + d * t1])
+
+
+# ---------------------------------------------------------------- 海図
+
+## 地図タイル (rot だけ回して描く)
+func _draw_tiles(c: Vector2, r: float, range_m: float, rot: float) -> void:
+	if chart == null:
+		return
+	var k := r / range_m
+	var z := 18
+	while z > 5 and Geo.tile_size(z) * k < 180.0:
+		z -= 1
+	var ts := Geo.tile_size(z)
+	var p := ship.global_position
+	var t := Geo.tile_at(z, p)
+	var n := 1 << z
+	var reach := int(ceil(r * 1.42 / (ts * k))) + 1
+	# 航路標識は OpenSeaMap の画像ではなく Seamarks の記号で描く (二重にならないよう地図だけ)
+	for layer in ["b"]:
+		for dy in range(-reach, reach + 1):
+			var ty := int(t.y) + dy
+			if ty < 0 or ty >= n:
+				continue
+			for dx in range(-reach, reach + 1):
+				var tx := int(t.x) + dx
+				var o := Geo.tile_origin(z, posmod(tx, n), ty)
+				o.x += (tx - posmod(tx, n)) * ts
+				var tl := Vector2(o.x - p.x, o.z - p.z) * k
+				if (tl + Vector2(ts * k, ts * k) * 0.5).length() > r + ts * k:
+					continue
+				var tex := chart.tile_tex(layer, z, posmod(tx, n), ty)
+				if tex.is_empty():
+					continue
+				# 回した四角を多角形で描く (draw_set_transform だと丸く切る shader の座標がずれる)
+				var t2: Texture2D = tex[0]
+				var src: Rect2 = tex[1]
+				var tsz := Vector2(t2.get_width(), t2.get_height())
+				var e := ts * k
+				var pts := PackedVector2Array()
+				var uvs := PackedVector2Array()
+				for q in [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]:
+					pts.append(c + (tl + q * e).rotated(-rot))
+					uvs.append((src.position + q * src.size) / tsz)
+				draw_polygon(pts, PackedColorArray([Color.WHITE]), uvs, t2)
+
+
+## 航路 (分離通航帯・推薦航路) とブイ・灯台の記号
+func _draw_seamarks(c: Vector2, r: float, range_m: float, rot: float, fs: int) -> void:
+	if seamarks == null:
+		return
+	var all := seamarks.all_marks()
+	var sp := Vector2(ship.global_position.x, ship.global_position.z)
+	for rt in all[1]:
+		var pts := PackedVector2Array()
+		for q in rt.pts:
+			pts.append(_to_screen(q, c, r, range_m, rot))
+		var ty: String = rt.type
+		if ty == "separation_zone" and pts.size() >= 3:
+			var col := Color(ROUTE.r, ROUTE.g, ROUTE.b, 0.18)
+			if Geometry2D.triangulate_polygon(pts).size() > 0:
+				draw_colored_polygon(pts, col)
+		var w := 2.0 if ty in ["separation_line", "separation_zone"] else 1.5
+		if ty in ["separation_boundary", "fairway", "navigation_line"]:
+			for i in pts.size() - 1:
+				draw_dashed_line(pts[i], pts[i + 1], ROUTE, w, 6.0)
+		else:
+			draw_polyline(pts, ROUTE * Color(1, 1, 1, 0.85), w)
+	var s := maxf(3.0, r * 0.028)
+	var font := get_theme_default_font()
+	for m in all[0]:
+		var d: float = m.pos.distance_to(sp)
+		if d > range_m * 1.45:
+			continue
+		var q := _to_screen(m.pos, c, r, range_m, rot)
+		var col := Seamarks.chart_colour(m)
+		if m.kind == "lighthouse":
+			draw_circle(q, s * 1.1, Color(0.9, 0.1, 0.75, 0.35))
+			_star(q, s * 1.3, Color(0.1, 0.1, 0.1))
+		elif m.kind == "light" or m.kind == "beacon":
+			draw_line(q, q + Vector2(0, -s * 2.2), Color(0.1, 0.1, 0.1), 1.5)
+			draw_circle(q, s * 0.45, Color(0.1, 0.1, 0.1))
+			if m.has("light"):
+				draw_circle(q + Vector2(s * 0.6, -s * 1.6), s * 0.6, Color(0.9, 0.1, 0.75, 0.7))
+		else:
+			var dm := PackedVector2Array([q + Vector2(0, -s * 1.4), q + Vector2(s * 0.7, 0), q + Vector2(0, s * 0.4), q + Vector2(-s * 0.7, 0)])
+			draw_colored_polygon(dm, col)
+			draw_polyline(dm + PackedVector2Array([dm[0]]), Color(0.1, 0.1, 0.1), 1.0)
+			if m.has("light"):
+				draw_circle(q + Vector2(s * 0.7, -s * 1.1), s * 0.55, Color(0.9, 0.1, 0.75, 0.7))
+		if m.name != "" and range_idx <= 3 and q.distance_to(c) < r * 0.9:
+			draw_string(font, q + Vector2(s * 1.2, s * 0.4), m.name, HORIZONTAL_ALIGNMENT_LEFT, -1, maxi(8, fs - 3), MAP_INK)
+
+
+func _star(q: Vector2, s: float, col: Color) -> void:
+	var pts := PackedVector2Array()
+	for i in 10:
+		var a := TAU * i / 10.0
+		var rr := s if i % 2 == 0 else s * 0.4
+		pts.append(q + Vector2(sin(a), -cos(a)) * rr)
+	draw_colored_polygon(pts, col)

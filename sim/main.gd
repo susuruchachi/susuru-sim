@@ -170,6 +170,8 @@ func _ready() -> void:
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
 	chart.start_requested.connect(start_at)
+	hud.nav.chart = chart
+	hud.nav.seamarks = seamarks
 	_moor_btn = hud.add_top_button("係留", Color(0.85, 0.75, 0.5))
 	_moor_btn.pressed.connect(toggle_mooring)
 	_make_place_menu(place)

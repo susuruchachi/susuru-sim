@@ -12,7 +12,12 @@ const MIRRORS: Array[String] = [
 	"https://overpass-api.de/api/interpreter?data=",
 	"https://overpass.private.coffee/api/interpreter?data=",
 ]
-const QUERY := "[out:json][timeout:60];(nwr[\"seamark:type\"~\"^(buoy_|beacon_|light_|landmark)\"]({b});nwr[\"man_made\"=\"lighthouse\"]({b}););out center tags;"
+const QUERY := "[out:json][timeout:60];(nwr[\"seamark:type\"~\"^(buoy_|beacon_|light_|landmark)\"]({b});nwr[\"man_made\"=\"lighthouse\"]({b}););out center tags;" \
+	+ "way[\"seamark:type\"]({b});out tags geom;"
+## ↑ 値で絞った way の問い合わせは mail.ru が 504 を返すので、seamark の way を全部取って ROUTE_TYPES で選ぶ
+const ROUTE_TYPES: Array[String] = ["separation_line", "separation_boundary", "separation_lane", "separation_zone",
+	"separation_crossing", "separation_roundabout", "fairway", "recommended_track", "navigation_line"]
+## 航路 (計器の海図に描く線): 分離通航帯の境界・分離線・分離帯、航路 (fairway)、推薦航路、導線
 ## 形を作る距離 [m]
 const NEAR_BUOY := 3000.0
 const NEAR_TOWER := 12000.0
@@ -29,6 +34,7 @@ var quality := 1
 ## タイル "x/y" → null (取得中) か {lights: MeshInstance3D, marks: Array}
 var _tiles := {}
 var _retry := {}
+var _inflight := false
 var _t_check := 0.0
 var _floating: Array = []
 static var _light_mat: ShaderMaterial
@@ -49,18 +55,23 @@ func _process(delta: float) -> void:
 
 ## カメラのまわり 3x3 のタイルを取る
 func _check_tiles() -> void:
+	# Overpass は同時に多く頼むと 504 を返すので 1 つずつ (カメラのいるタイルから)
+	if _inflight:
+		return
 	var c := Geo.tile_at(Z, camera.global_position)
-	for dy in range(-1, 2):
-		for dx in range(-1, 2):
-			var tx := int(c.x) + dx
-			var ty := int(c.y) + dy
-			var key := "%d/%d" % [tx, ty]
-			if _tiles.has(key):
-				continue
-			if _retry.get(key, 0.0) > Time.get_ticks_msec():
-				continue
-			_tiles[key] = null
-			_fetch(tx, ty, key)
+	for d: Vector2i in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+			Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+		var tx := int(c.x) + d.x
+		var ty := int(c.y) + d.y
+		var key := "%d/%d" % [tx, ty]
+		if _tiles.has(key):
+			continue
+		if _retry.get(key, 0.0) > Time.get_ticks_msec():
+			continue
+		_tiles[key] = null
+		_inflight = true
+		_fetch(tx, ty, key)
+		return
 
 
 func _fetch(tx: int, ty: int, key: String) -> void:
@@ -74,12 +85,13 @@ func _fetch(tx: int, ty: int, key: String) -> void:
 	var caches := []
 	for i in MIRRORS.size():
 		urls.append(MIRRORS[i] + q)
-		caches.append("sm/%d/%d/%d.json" % [Z, tx, ty])
+		caches.append("sm2/%d/%d/%d.json" % [Z, tx, ty])
 	terrain.fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
+		_inflight = false
 		var data = JSON.parse_string(body.get_string_from_utf8()) if not body.is_empty() else null
 		if not (data is Dictionary) or not data.has("elements"):
 			# 混んでいると 200 で HTML のエラーが返ることがある: 保存したものを消して後でやり直す
-			DirAccess.remove_absolute(ProjectSettings.globalize_path("user://tiles/sm/%d/%d/%d.json" % [Z, tx, ty]))
+			DirAccess.remove_absolute(ProjectSettings.globalize_path("user://tiles/sm2/%d/%d/%d.json" % [Z, tx, ty]))
 			_tiles.erase(key)
 			_retry[key] = Time.get_ticks_msec() + 60000
 			return
@@ -88,14 +100,46 @@ func _fetch(tx: int, ty: int, key: String) -> void:
 
 func _build_tile(key: String, elements: Array) -> void:
 	var marks: Array = []
+	var routes: Array = []
 	for el in elements:
+		if el.has("geometry"):
+			var pts := PackedVector2Array()
+			for g in el.geometry:
+				if g is Dictionary:
+					var w := Geo.to_world(g.lat, g.lon)
+					pts.append(Vector2(w.x, w.z))
+			var rty: String = el.get("tags", {}).get("seamark:type", "")
+			if pts.size() >= 2 and rty in ROUTE_TYPES:
+				routes.append({type = rty, pts = pts})
+			continue
 		var m := parse(el)
 		if not m.is_empty():
+			var w := Geo.to_world(m.lat, m.lon)
+			m.pos = Vector2(w.x, w.z)
 			marks.append(m)
 	var lights := _make_lights(marks)
 	if lights != null:
 		add_child(lights)
-	_tiles[key] = {lights = lights, marks = marks}
+	_tiles[key] = {lights = lights, marks = marks, routes = routes}
+
+
+## 計器用: 読み込んだ全タイルの標識と航路 ([marks, routes])
+func all_marks() -> Array:
+	var ms: Array = []
+	var rs: Array = []
+	for t in _tiles.values():
+		if t != null:
+			ms.append_array(t.marks)
+			rs.append_array(t.routes)
+	return [ms, rs]
+
+
+## 計器の点の色 (体の最初の色、無ければ光の色)
+static func chart_colour(m: Dictionary) -> Color:
+	var cols: Array = m.colours if not m.colours.is_empty() else _default_colours(m)
+	if m.kind == "lighthouse" or (m.kind == "light" and m.has("light")):
+		return Color(0.9, 0.1, 0.75)
+	return cols[0]
 
 
 ## OSM の要素 1 つを標識の記録にする (標識でなければ空)
@@ -303,7 +347,7 @@ static func tower_height(m: Dictionary, ground: float) -> float:
 		return m.height
 	var h: float = m.light.height if m.has("light") else 0.0
 	if m.kind == "lighthouse":
-		return clampf(h - ground, 8.0, 60.0) if h > 0.0 else 15.0
+		return clampf(h - ground, 8.0, 40.0) if h > 0.0 else 15.0
 	return clampf(h - ground, 4.0, 20.0) if h > 0.0 else 8.0
 
 
@@ -318,7 +362,7 @@ func _make_lights(marks: Array) -> MeshInstance3D:
 			continue
 		var L: Dictionary = m.light
 		var p := Geo.to_world(m.lat, m.lon)
-		var ground := maxf(terrain.height_at(p), 0.0) if m.kind in ["lighthouse", "light"] else 0.0
+		var ground := ground_at(p) if m.kind in ["lighthouse", "light"] else 0.0
 		p.y = light_height(m, ground)
 		var rng: float = L.range * 1852.0 if L.range > 0.0 else (20000.0 if m.kind == "lighthouse" else 5000.0)
 		var cols: Array = L.colours if not L.colours.is_empty() else [Color.WHITE]
@@ -346,6 +390,15 @@ func _make_lights(marks: Array) -> MeshInstance3D:
 
 # ---------------------------------------------------------------- 形
 
+## 塔の立つ地面の高さ: 岬の先の灯台は 10 m の標高の格子では崖の下の値になりやすいので、まわり 25 m の一番高い所
+func ground_at(p: Vector3) -> float:
+	var g := terrain.height_at(p)
+	for i in 8:
+		var a := TAU * i / 8.0
+		g = maxf(g, terrain.height_at(p + Vector3(cos(a), 0.0, sin(a)) * 25.0))
+	return maxf(g, 0.0)
+
+
 func _update_near() -> void:
 	var cam := camera.global_position
 	var scale: float = [0.6, 1.0, 1.4][clampi(quality, 0, 2)]
@@ -360,7 +413,7 @@ func _update_near() -> void:
 			var node: Node3D = m.get("node")
 			var ground := 0.0
 			if d < near and (m.kind == "lighthouse" or m.kind == "light"):
-				ground = maxf(terrain.height_at(p), 0.0)
+				ground = ground_at(p)
 				if ground < 0.5:
 					ground = 3.0   # 海の上 (防波堤の先): 堤の天端
 				# 地形のタイルが後から届いて地面の高さが変わったら作り直す
