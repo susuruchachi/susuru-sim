@@ -33,7 +33,8 @@ func busy() -> int:
 
 ## urls を順に試して、done(取れた中身 (取れなければ空), 何番目の url か) を呼ぶ。
 ## caches[i] は urls[i] の保存先 (CACHE_DIR からの相対)
-func fetch(urls: Array, caches: Array, done: Callable) -> void:
+## timeout: 1 回の通信を待つ秒数 (Overpass の大きな問い合わせは長め)
+func fetch(urls: Array, caches: Array, done: Callable, timeout := 20.0) -> void:
 	for i in caches.size():
 		var path := CACHE_DIR.path_join(caches[i])
 		if FileAccess.file_exists(path):
@@ -42,7 +43,7 @@ func fetch(urls: Array, caches: Array, done: Callable) -> void:
 	if offline:
 		done.call(PackedByteArray(), -1)
 		return
-	_queue.append({urls = urls, caches = caches.map(func(c): return CACHE_DIR.path_join(c)), i = 0, done = done})
+	_queue.append({urls = urls, caches = caches.map(func(c): return CACHE_DIR.path_join(c)), i = 0, done = done, timeout = timeout})
 	_pump()
 
 
@@ -63,7 +64,7 @@ func _start(job: Dictionary) -> void:
 		var out: String = ProjectSettings.globalize_path(cache + ".part")
 		DirAccess.make_dir_recursive_absolute(cache.get_base_dir())
 		var exe := "curl.exe" if OS.has_feature("windows") else "curl"
-		var pid := OS.create_process(exe, ["-sSf", "--max-time", "30", "-o", out, url])
+		var pid := OS.create_process(exe, ["-sSf", "--max-time", str(int(maxf(job.timeout + 10.0, 30.0))), "-o", out, url])
 		if pid <= 0:
 			job.i += 1
 			_start(job)
@@ -72,6 +73,7 @@ func _start(job: Dictionary) -> void:
 		set_process(true)
 		return
 	var h: HTTPRequest = _free.pop_back()
+	h.timeout = job.timeout
 	var cb := _on_done.bind(h, job)
 	h.request_completed.connect(cb, CONNECT_ONE_SHOT)
 	if h.request(url) != OK:
