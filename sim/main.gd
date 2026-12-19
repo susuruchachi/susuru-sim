@@ -604,6 +604,7 @@ func _perf_log(delta: float) -> void:
 func _update_building_night() -> void:
 	var night := 1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg())
 	buildings.set_night(night)
+	RenderingServer.global_shader_parameter_set("town_night", night)
 	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
 	Seamarks.set_on(night)
 

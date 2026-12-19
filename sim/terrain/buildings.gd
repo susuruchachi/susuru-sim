@@ -35,6 +35,8 @@ var _busy := 0
 ## 日本の都市の本物の建物 (PLATEAU)。その範囲では OSM の箱の建物を出さない
 var plateau: Plateau
 var _covers_ver := -1
+## 夜の街灯 (近くのタイルの分はここの子、遠くは z12 で StreetLights 自身が作る)
+var lights: StreetLights
 
 
 func _ready() -> void:
@@ -50,6 +52,10 @@ func _ready() -> void:
 	plateau.name = "Plateau"
 	plateau.buildings = self
 	add_child(plateau)
+	lights = StreetLights.new()
+	lights.name = "StreetLights"
+	lights.buildings = self
+	add_child(lights)
 	var day := Time.get_date_string_from_system().replace("-", "")
 	fetcher.fetch([TILEJSON_URL], ["of/tilejson-%s.json" % day], func(body: PackedByteArray, _i: int):
 		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
@@ -59,6 +65,7 @@ func _ready() -> void:
 
 func set_night(n: float) -> void:
 	material.set_shader_parameter("night", n)
+	lights.set_night(n)
 
 
 func _process(delta: float) -> void:
@@ -97,6 +104,8 @@ func _process(delta: float) -> void:
 		if not keep.has(k) and _tiles[k].state != 2:
 			if _tiles[k].mi:
 				_tiles[k].mi.queue_free()
+			if _tiles[k].lmi:
+				_tiles[k].lmi.queue_free()
 			_tiles.erase(k)
 
 
@@ -104,7 +113,7 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	if not _tiles.has(key):
 		if _template.is_empty():
 			return
-		_tiles[key] = {state = 0, lod = -1, mi = null, data = null}
+		_tiles[key] = {state = 0, lod = -1, mi = null, lmi = null, data = null}
 		var url := _template.replace("{z}", str(Z)).replace("{x}", str(x)).replace("{y}", str(y))
 		fetcher.fetch([url], ["of/%d/%d/%d.pbf" % [Z, x, y]], func(body: PackedByteArray, _i: int):
 			if not _tiles.has(key):
@@ -115,6 +124,8 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	var t: Dictionary = _tiles[key]
 	if t.mi:
 		t.mi.visible = true
+	if t.lmi:
+		t.lmi.visible = true
 	if t.state == 2 or t.data == null or t.lod == lod or _busy >= 2:
 		return
 	if (t.data as PackedByteArray).is_empty():
@@ -154,10 +165,11 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	WorkerThreadPool.add_task(func():
 		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip, drop)
 		var br := Bridges.build(data, s, gr)
-		_done.call_deferred(key, x, y, lod, arr, br))
+		var lt := StreetLights.build(data, s, ground, G, lod != 0)
+		_done.call_deferred(key, x, y, lod, arr, br, lt))
 
 
-func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array) -> void:
+func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array, lt: Array = []) -> void:
 	_busy -= 1
 	if not _tiles.has(key):
 		return
@@ -167,6 +179,13 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array) -> void
 	if t.mi:
 		t.mi.queue_free()
 		t.mi = null
+	if t.lmi:
+		t.lmi.queue_free()
+		t.lmi = null
+	if not lt.is_empty():
+		t.lmi = StreetLights.make_instance(lt, StreetLights.material())
+		t.lmi.position = Geo.tile_origin(Z, x, y)
+		lights.add_child(t.lmi)
 	if arr.is_empty() and br.is_empty():
 		return
 	var mesh := ArrayMesh.new()

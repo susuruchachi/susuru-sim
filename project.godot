@@ -79,3 +79,7 @@ plateau_r={
 "type": "float",
 "value": 0.0
 }
+town_night={
+"type": "float",
+"value": 0.0
+}
