@@ -24,6 +24,7 @@ var traffic: Traffic
 ## 実在の地形 (地図タイル)
 var terrain: Terrain
 var shelter: Shelter
+var seamarks: Seamarks
 ## 海図の画面 (M キー / 上の「海図」)
 var chart: ChartPanel
 ## 建物 (OpenStreetMap)
@@ -116,6 +117,13 @@ func _ready() -> void:
 	buildings.camera = cam
 	buildings.quality = quality
 	add_child(buildings)
+	seamarks = Seamarks.new()
+	seamarks.name = "Seamarks"
+	seamarks.terrain = terrain
+	seamarks.ocean = ocean
+	seamarks.camera = cam
+	seamarks.quality = quality
+	add_child(seamarks)
 	sky.changed.connect(_update_building_night)
 	_update_building_night()
 
@@ -502,6 +510,7 @@ func _process(delta: float) -> void:
 	weather.quality = quality
 	terrain.set_quality(quality)
 	buildings.quality = quality
+	seamarks.quality = quality
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):
@@ -518,6 +527,7 @@ func _next_quality() -> void:
 	weather.quality = quality
 	terrain.set_quality(quality)
 	buildings.quality = quality
+	seamarks.quality = quality
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	GraphicsQuality.save(quality)
 	if is_instance_valid(vehicle_lights):
@@ -569,7 +579,10 @@ func _perf_log(delta: float) -> void:
 
 ## 夜は建物の窓に明かりを点ける (日の入りから薄明の間に少しずつ)
 func _update_building_night() -> void:
-	buildings.set_night(1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg()))
+	var night := 1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg())
+	buildings.set_night(night)
+	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
+	Seamarks.set_on(night)
 
 
 ## 「場所」: 船を出す海を選ぶ (選ぶと世界を作り直す)
