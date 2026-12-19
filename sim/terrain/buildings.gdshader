@@ -9,12 +9,19 @@ uniform float night = 0.0;
 // PLATEAU の本物の建物がある建物 (CUSTOM0.z = 1) は、カメラから plateau_r 以内なら描かない
 global uniform vec3 plateau_cam;
 global uniform float plateau_r;
+// 読み込み済みの PLATEAU の範囲 (1 = あり)。xf = (左上 x, z, 1/一辺, -)
+global uniform sampler2D plateau_mask : filter_nearest;
+global uniform vec4 plateau_mask_xf;
 
 void vertex() {
 	if (CUSTOM0.z > 0.5) {
 		vec3 c = (MODEL_MATRIX * vec4(CUSTOM0.x, 0.0, CUSTOM0.y, 1.0)).xyz;
-		if (distance(c.xz, plateau_cam.xz) <= plateau_r) {
-			VERTEX = vec3(0.0);
+		// PLATEAU 側 (半径 plateau_r まで出る) と少し重ねて、境目で両方消えないように
+		if (distance(c.xz, plateau_cam.xz) <= plateau_r - 30.0) {
+			vec2 m = (c.xz - plateau_mask_xf.xy) * plateau_mask_xf.z;
+			if (m.x > 0.0 && m.y > 0.0 && m.x < 1.0 && m.y < 1.0 && textureLod(plateau_mask, m, 0.0).r > 0.5) {
+				VERTEX = vec3(0.0);
+			}
 		}
 	}
 }

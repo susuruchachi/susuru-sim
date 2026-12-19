@@ -51,6 +51,14 @@ plateau_cam={
 "type": "vec3",
 "value": Vector3(0, 0, 0)
 }
+plateau_mask={
+"type": "sampler2D",
+"value": ""
+}
+plateau_mask_xf={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
 plateau_r={
 "type": "float",
 "value": 0.0
