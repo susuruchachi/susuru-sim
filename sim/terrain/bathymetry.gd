@@ -128,8 +128,71 @@ func _request(x: int, y: int) -> void:
 		for k in d.size():
 			if is_nan(d[k]) or d[k] < -12000.0 or d[k] > 9000.0:
 				d[k] = 0.0
+		_remove_bridges(d, w, h)
 		_deepen_ports(d, w, h, lat0, lat1, lon0, lon1)
 		_tiles[key] = {state = 2, w = g.w, h = g.h, data = d, lat0 = lat0, lat1 = lat1, lon0 = lon0, lon1 = lon1})
+
+
+## 橋の跡を消す。GMRT の陸は衛星の地表の高さなので、海の上の橋 (レインボーブリッジなど) が
+## 細い陸の帯として入っていて、そのまわりの海も浅くならされている (橋の下で座礁した)。
+## 両側を海にはさまれた幅 THIN 格子以下の陸を見つけ、それと 2 格子以内を、まわりで一番深い値にする。
+## 本物の防波堤などは地理院の陸 (縦の壁) で当たるので、ここで消しても困らない
+const THIN := 4
+const NEAR := 2
+const WIN := 4
+
+static func _remove_bridges(d: PackedFloat32Array, w: int, h: int) -> void:
+	var thin := PackedByteArray()
+	thin.resize(w * h)
+	var any := false
+	var dirs := [Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, -1)]
+	for j in h:
+		for i in w:
+			if d[j * w + i] < 0.0:
+				continue
+			for dv in dirs:
+				if _sea_within(d, w, h, i, j, dv) and _sea_within(d, w, h, i, j, -dv):
+					thin[j * w + i] = 1
+					any = true
+					break
+	if not any:
+		return
+	# 細い陸と、その NEAR 格子以内
+	var mark := PackedByteArray()
+	mark.resize(w * h)
+	for j in h:
+		for i in w:
+			if thin[j * w + i] == 0:
+				continue
+			for y in range(maxi(j - NEAR, 0), mini(j + NEAR, h - 1) + 1):
+				for x in range(maxi(i - NEAR, 0), mini(i + NEAR, w - 1) + 1):
+					mark[y * w + x] = 1
+	var out := d.duplicate()
+	for j in h:
+		for i in w:
+			var k := j * w + i
+			if mark[k] == 0:
+				continue
+			var mn := 0.0
+			for y in range(maxi(j - WIN, 0), mini(j + WIN, h - 1) + 1):
+				for x in range(maxi(i - WIN, 0), mini(i + WIN, w - 1) + 1):
+					mn = minf(mn, d[y * w + x])
+			if mn < -1.0 and d[k] > mn:
+				out[k] = mn
+	for k in d.size():
+		d[k] = out[k]
+
+
+## (i, j) から dv の向きに THIN 格子以内に海 (< -1 m) があるか
+static func _sea_within(d: PackedFloat32Array, w: int, h: int, i: int, j: int, dv: Vector2i) -> bool:
+	for s in range(1, THIN + 1):
+		var x := i + dv.x * s
+		var y := j + dv.y * s
+		if x < 0 or y < 0 or x >= w or y >= h:
+			return false
+		if d[y * w + x] < -1.0:
+			return true
+	return false
 
 
 ## 港の範囲の海の格子を、港の最小水深まで深くする (陸の格子はそのまま)
