@@ -42,6 +42,12 @@ var whitecap_fraction := 0.0
 var quality := 1
 
 # 計算を速くするための成分波の表
+## 港・川で波を弱める地図 (Shelter)。null なら弱めない
+var shelter: Shelter
+## 成分波ごとの振幅の倍率 (_set_mult で今の点の値にする)
+var _m := PackedFloat32Array()
+## これ以降の成分波はうねり
+var _swell_first := 0
 var _dx := PackedFloat32Array()
 var _dz := PackedFloat32Array()
 var _k := PackedFloat32Array()
@@ -339,8 +345,10 @@ func wind_velocity() -> Vector3:
 func _rebuild_tables() -> void:
 	_h_cache.clear()
 	var n := waves.size()
-	for arr in [_dx, _dz, _k, _w, _a, _ph]:
+	for arr in [_dx, _dz, _k, _w, _a, _ph, _m]:
 		arr.resize(n)
+	_m.fill(1.0)
+	_swell_first = n - (2 if swell_hs > 0.0 else 0)
 	for i in n:
 		var w := waves[i]
 		var ang := deg_to_rad(w.x)
@@ -408,10 +416,10 @@ func _find_x0(x: float, z: float, iterations := 2) -> Vector2:
 		var m01 := 0.0
 		for i in _k.size():
 			var th := _k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i]
-			var ca := sc * _a[i] * cos(th)
+			var ca := sc * _a[i] * _m[i] * cos(th)
 			fx += ca * _dx[i]
 			fz += ca * _dz[i]
-			var q := sc * _a[i] * _k[i] * sin(th)
+			var q := sc * _a[i] * _m[i] * _k[i] * sin(th)
 			m00 -= q * _dx[i] * _dx[i]
 			m11 -= q * _dz[i] * _dz[i]
 			m01 -= q * _dx[i] * _dz[i]
@@ -555,6 +563,8 @@ func _push_params() -> void:
 	_param("u_waves", data)
 	_param("u_phases", phases)
 	_param("u_count", waves.size())
+	_param("u_swell_first", _swell_first)
+	_param("u_k_peak", _k[0] if _k.size() > 0 else 1.0)
 	_param("u_chop", choppiness)
 	_param("u_foam_j", _foam_j)
 	# 海面の傾きの分散 (Cox & Munk 1954): σ² = 0.003 + 0.00512·U。成分波で表した分を引いた残りがさざ波
@@ -606,6 +616,31 @@ func _update_near() -> void:
 	_param("u_coarse_step", step)
 
 
+## 港・川の波を弱める地図を使う (Shelter が作るたびに呼ぶ)。rect = (北西の x, z, 1/幅, 有効)
+func set_shelter(sh: Shelter, tex: Texture2D, rect: Vector4) -> void:
+	shelter = sh
+	_param("u_shelter", tex)
+	_param("u_shelter_rect", rect)
+	_h_cache.clear()
+
+
+## 成分波ごとの振幅の倍率を点 (x, z) の値にする (ocean.gdshader の shelter_mult と同じ式)。
+## 風浪: 吹送距離が短いと高さ R 倍で周期も短くなるので、ピークより長い成分ほど弱める (倍率 R/√(長さの比))。うねり: G 倍
+func _set_mult(x: float, z: float) -> void:
+	var n := _k.size()
+	if shelter == null:
+		_m.fill(1.0)
+		return
+	var rg := shelter.at(x, z)
+	for i in n:
+		_m[i] = rg.y if i >= _swell_first else minf(1.0, rg.x * sqrt(_k[i] / _k[0]))
+
+
+## 点 (x, z) の波の弱まり (R: 風浪, G: うねり。1 = 外海と同じ)
+func shelter_at(x: float, z: float) -> Vector2:
+	return shelter.at(x, z) if shelter else Vector2.ONE
+
+
 ## 位置 (x, z) の海面の高さ [m]
 func height_at(x: float, z: float) -> float:
 	if _k.is_empty():
@@ -616,10 +651,11 @@ func height_at(x: float, z: float) -> float:
 	var key := Vector2(x, z)
 	if _h_cache.has(key):
 		return _h_cache[key]
+	_set_mult(x, z)
 	var x0 := _find_x0(x, z)
 	var h := 0.0
 	for i in _k.size():
-		h += _a[i] * sin(_k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i])
+		h += _a[i] * _m[i] * sin(_k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i])
 	h *= wave_scale
 	_h_cache[key] = h
 	return h
@@ -636,14 +672,15 @@ func water_velocity_at(p: Vector3) -> Vector3:
 	var v := Vector3.ZERO
 	if _k.is_empty():
 		return v
+	_set_mult(p.x, p.z)
 	var x0 := _find_x0(p.x, p.z, 1)
 	var h := 0.0
 	for i in _k.size():
-		h += _a[i] * sin(_k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i])
+		h += _a[i] * _m[i] * sin(_k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i])
 	var depth := maxf(0.0, h * wave_scale - p.y)
 	for i in _k.size():
 		var ph := _k[i] * (_dx[i] * x0.x + _dz[i] * x0.y) - _w[i] * time + _ph[i]
-		var amp := _a[i] * wave_scale * _w[i] * exp(-_k[i] * depth)
+		var amp := _a[i] * _m[i] * wave_scale * _w[i] * exp(-_k[i] * depth)
 		var sn := sin(ph)
 		v.x += amp * _dx[i] * sn
 		v.z += amp * _dz[i] * sn
@@ -688,8 +725,9 @@ func sample_heights(pos: PackedVector3Array, need: PackedByteArray, x0: PackedVe
 	for arr in [kx, kz, ph, ah, cx, cz, qxx, qzz, qxz, gxs, gzs]:
 		arr.resize(nw)
 	var chop := maxf(choppiness, 0.0)
+	_set_mult_center(pos, need)
 	for j in nw:
-		var a := _a[j] * wave_scale
+		var a := _a[j] * _m[j] * wave_scale
 		kx[j] = _k[j] * _dx[j]
 		kz[j] = _k[j] * _dz[j]
 		ph[j] = _ph[j] - _w[j] * time
@@ -760,8 +798,9 @@ func sample_velocities(pos: PackedVector3Array, need: PackedByteArray, x0: Packe
 	var ay := PackedFloat64Array()
 	for arr in [kx, kz, ph, ax, az, ay]:
 		arr.resize(nw)
+	_set_mult_center(pos, need)
 	for j in nw:
-		var a := _a[j] * wave_scale * _w[j]
+		var a := _a[j] * _m[j] * wave_scale * _w[j]
 		kx[j] = _k[j] * _dx[j]
 		kz[j] = _k[j] * _dz[j]
 		ph[j] = _ph[j] - _w[j] * time
@@ -784,3 +823,19 @@ func sample_velocities(pos: PackedVector3Array, need: PackedByteArray, x0: Packe
 			vz += az[j] * sn
 			vy -= ay[j] * e * cos(th)
 		out_v[i] = Vector3(vx, vy, vz)
+
+
+## 点の集まり (船体) の真ん中で倍率を決める (船の長さより地図はゆっくり変わる)
+func _set_mult_center(pos: PackedVector3Array, need: PackedByteArray) -> void:
+	if shelter == null:
+		_m.fill(1.0)
+		return
+	var c := Vector3.ZERO
+	var n := 0
+	for i in pos.size():
+		if need[i] != 0:
+			c += pos[i]
+			n += 1
+	if n > 0:
+		c /= n
+	_set_mult(c.x, c.z)
