@@ -13,6 +13,11 @@ const SET_RANGE := 9000.0
 ## 画質ごと: 細かいタイルに切り替える画面上の誤差 [px]、写真の一辺の上限 [px]、出す距離 [m]
 const SSE: Array[float] = [96.0, 56.0, 32.0]
 const TEX_MAX: Array[int] = [512, 1024, 2048]
+## スマホ・タブレットは画面の記憶が少ない (iPad で落ちた) ので写真を小さく
+const TEX_MAX_MOBILE: Array[int] = [256, 512, 1024]
+## 読み込んでおくタイルの上限 (見えていないものから捨てる)
+const MAX_LOADED: Array[int] = [80, 160, 260]
+const MAX_LOADED_MOBILE: Array[int] = [50, 90, 140]
 const RANGE: Array[float] = [2500.0, 4500.0, 7000.0]
 ## 同時に作る・取るタイルの数
 const MAX_BUSY := 2
@@ -105,6 +110,28 @@ func _process(delta: float) -> void:
 			if t.mi:
 				t.mi.queue_free()
 			_tiles.erase(key)
+	_limit_loaded(shown, q)
+
+
+## 読み込んだタイルが多すぎたら、見えていない古いものから捨てる (記憶の上限)
+func _limit_loaded(shown: Dictionary, q: int) -> void:
+	var cap: int = (MAX_LOADED_MOBILE if OS.has_feature("mobile") else MAX_LOADED)[q]
+	var loaded: Array = []
+	for key in _tiles:
+		var t: Dictionary = _tiles[key]
+		if t.mi and not shown.has(key) and t.get("want", 0) != _tick:
+			loaded.append(key)
+	var extra := 0
+	for key in _tiles:
+		if _tiles[key].mi:
+			extra += 1
+	extra -= cap
+	if extra <= 0:
+		return
+	loaded.sort_custom(func(a, b): return int(_tiles[a].used) < int(_tiles[b].used))
+	for key in loaded.slice(0, extra):
+		_tiles[key].mi.queue_free()
+		_tiles.erase(key)
 
 
 func _sse_factor() -> float:
@@ -307,8 +334,8 @@ func _decode(key: String) -> void:
 	_busy += 1
 	var data: PackedByteArray = t.data
 	t.erase("data")
-	var tex_max: int = TEX_MAX[buildings.quality]
 	var mobile := OS.has_feature("mobile")
+	var tex_max: int = (TEX_MAX_MOBILE if mobile else TEX_MAX)[buildings.quality]
 	WorkerThreadPool.add_task(func():
 		var res := parse_b3dm(data, tex_max, mobile)
 		_decoded.call_deferred(key, res))
@@ -381,6 +408,9 @@ func _built(key: String, res: Dictionary, arrs: Array) -> void:
 ##  centers: 建物ごとの (中心 x, 一番低い y, 中心 z) (anchor からの相対)}
 static func parse_b3dm(data: PackedByteArray, tex_max: int, mobile: bool) -> Dictionary:
 	if data.size() < 28 or data.slice(0, 4).get_string_from_ascii() != "b3dm":
+		return {}
+	# 途中で切れたファイル (通信の途切れ・保存の失敗) は読まない
+	if data.decode_u32(8) != data.size():
 		return {}
 	var ftj := data.decode_u32(12)
 	var ftb := data.decode_u32(16)

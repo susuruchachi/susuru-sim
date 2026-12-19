@@ -34,7 +34,7 @@ const ROWS := [["Telegraph", Color(0.88, 0.95, 1.0)], ["Screw", Color(0.88, 0.95
 	["Roll", Color(0.67, 0.87, 1.0)], ["Pitch", Color(0.67, 0.87, 1.0)], ["Sea", Color(1.0, 0.91, 0.66)],
 	["Wind", Color(0.75, 1.0, 0.85)], ["Depth", Color(0.75, 1.0, 0.85)],
 	["FPS", Color(0.6, 0.7, 0.75)], ["CPU ms", Color(0.6, 0.7, 0.75)], ["Draw ms", Color(0.6, 0.7, 0.75)],
-	["Build", Color(0.6, 0.7, 0.75)]]
+	["Memory", Color(0.6, 0.7, 0.75)], ["Build", Color(0.6, 0.7, 0.75)]]
 var _body: Control
 var _since_update := 1.0
 var _sea_button: Button
@@ -374,6 +374,7 @@ func _process(delta: float) -> void:
 		"処理 %.1f  物理 %.1f" % [Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0],
 		"CPU %.1f  GPU %s  %s" % [RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid()) + RenderingServer.get_frame_setup_time_cpu(),
 			_gpu_text(), "GL" if GraphicsQuality.is_compat() else "VK"],
+		"%d MB  画像 %d MB" % [OS.get_static_memory_usage() >> 20, int(Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED)) >> 20],
 		("%d" % BuildInfo.BUILD) if BuildInfo.BUILD > 0 else "手元の版",
 	]
 	for n in vals.size():
