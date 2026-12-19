@@ -23,6 +23,7 @@ var weather: Weather
 var traffic: Traffic
 ## 実在の地形 (地図タイル)
 var terrain: Terrain
+var shelter: Shelter
 ## 海図の画面 (M キー / 上の「海図」)
 var chart: ChartPanel
 ## 建物 (OpenStreetMap)
@@ -103,6 +104,12 @@ func _ready() -> void:
 	terrain.view_range = cam.far
 	add_child(terrain)
 	ship.terrain = terrain
+	shelter = Shelter.new()
+	shelter.name = "Shelter"
+	shelter.terrain = terrain
+	shelter.ocean = ocean
+	shelter.target = ship
+	add_child(shelter)
 	buildings = Buildings.new()
 	buildings.name = "Buildings"
 	buildings.terrain = terrain
@@ -273,6 +280,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	old.queue_free()
 	add_child(s)
 	ship = s
+	shelter.target = s
 	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
 	water_fx.set_ship(s)

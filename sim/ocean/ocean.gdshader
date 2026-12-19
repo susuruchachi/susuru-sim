@@ -14,6 +14,11 @@ uniform int u_count = 0;
 uniform float u_time = 0.0;
 uniform float u_scale = 1.0;
 uniform float u_chop = 0.0;
+// 港・川で波を弱める地図 (Shelter): R = 風浪, G = うねりの倍率。rect = (北西の x, z, 1/幅, 有効なら 1)
+uniform sampler2D u_shelter : hint_default_white, filter_linear, repeat_disable;
+uniform vec4 u_shelter_rect = vec4(0.0);
+uniform int u_swell_first = 8;
+uniform float u_k_peak = 1.0;
 // 波を付ける範囲 (中心からの半分の幅 [m])。外は平らな遠景の板につながる
 uniform float u_patch_half = 300.0;
 // 広い海面の中心 (船のまわりの細かい海面も、波を弱める範囲を広い海面と同じにする)
@@ -94,11 +99,20 @@ void waves(vec2 x0, float fp, out float h, out vec2 disp, out vec2 grad, out vec
 	grad = vec2(0.0);
 	jac = vec3(0.0); // (∂Dx/∂x, ∂Dz/∂z, ∂Dx/∂z)
 	lost_var = 0.0;
+	vec2 sh = vec2(1.0);
+	if (u_shelter_rect.w > 0.5) {
+		vec2 uv = (x0 - u_shelter_rect.xy) * u_shelter_rect.z;
+		if (all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
+			sh = textureLod(u_shelter, uv, 0.0).rg;
+		}
+	}
 	for (int i = 0; i < 8; i++) {
 		if (i >= u_count) break;
 		vec4 w = u_waves[i];
 		float k = w.z;
 		float a = w.w * u_scale;
+		// 港・川: 風浪は吹送距離が短く長い成分ほど弱い (Ocean._set_mult と同じ式)、うねりは回り込んだ分だけ
+		a *= i >= u_swell_first ? sh.y : min(1.0, sh.x * sqrt(k / u_k_peak));
 		float f = 1.0 - smoothstep(0.5, 1.6, k * fp);
 		lost_var += (1.0 - f * f) * 0.5 * a * a * k * k;
 		a *= f;
