@@ -11,8 +11,11 @@ signal start_requested(p: Vector3)
 
 const BASE_URL := "https://cyberjapandata.gsi.go.jp/xyz/pale/%d/%d/%d.png"
 const BASE_URL_WORLD := "https://cyberjapandata.gsi.go.jp/xyz/std/%d/%d/%d.png"
+## 日本の外 (地理院タイルが細かい段で無いところ) は OSM 系の CARTO Voyager を使う
+const BASE_URL_OSM := "https://basemaps.cartocdn.com/rastertiles/voyager/%d/%d/%d.png"
 const SEAMARK_URL := "https://tiles.openseamap.org/seamark/%d/%d/%d.png"
 const ATTRIBUTION := "地図: 地理院タイル  航路標識: © OpenSeaMap contributors"
+const ATTRIBUTION_OSM := "地図: © OpenStreetMap contributors © CARTO  航路標識: © OpenSeaMap contributors"
 const MIN_ZOOM := 5.0
 const MAX_ZOOM := 18.0
 const MAX_TEX := 300
@@ -45,6 +48,7 @@ var _track_t := 0.0
 var _touches := {}
 var _dragging := false
 var _info: Label
+var _attr: Label
 var _follow_btn: Button
 var _redraw_t := 0.0
 ## 選んだ地点 (無ければ null)
@@ -117,6 +121,7 @@ func _ready() -> void:
 	no.pressed.connect(func(): _set_pick(null))
 	_pick_bar.add_child(no)
 	var at := Label.new()
+	_attr = at
 	at.text = ATTRIBUTION
 	at.add_theme_font_size_override("font_size", 11)
 	at.add_theme_color_override("font_color", Color(0.2, 0.2, 0.25))
@@ -311,6 +316,8 @@ func _draw() -> void:
 	_draw_scale()
 	var ll := Geo.to_latlon(center)
 	_info.text = "%s  %s   縮尺 1:%s" % [_fmt_lat(ll.x), _fmt_lon(ll.y), _fmt_scale()]
+	var jp := ll.y > 122.0 and ll.y < 154.0 and ll.x > 20.0 and ll.x < 46.5
+	_attr.text = ATTRIBUTION if jp else ATTRIBUTION_OSM
 	if show_depth and bathy != null:
 		if zoom < DEPTH_MIN_ZOOM:
 			_info.text += "\n水深: 拡大すると表示"
@@ -459,7 +466,10 @@ func _want(layer: String, z: int, x: int, y: int, key: String) -> void:
 		_tex.erase(_order.pop_front())
 	var urls: Array
 	if layer == "b":
-		urls = [BASE_URL % [z, x, y], BASE_URL_WORLD % [z, x, y]]
+		if _tile_in_japan(z, x, y):
+			urls = [BASE_URL % [z, x, y], BASE_URL_WORLD % [z, x, y], BASE_URL_OSM % [z, x, y]]
+		else:
+			urls = [BASE_URL_OSM % [z, x, y]]
 	else:
 		if z < 9:
 			_tex[key] = false   # 航路標識は細かい段だけ
@@ -467,7 +477,9 @@ func _want(layer: String, z: int, x: int, y: int, key: String) -> void:
 		urls = [SEAMARK_URL % [z, x, y]]
 	var caches := []
 	for i in urls.size():
-		caches.append("chart/%s%d/%d/%d/%d.png" % [layer, i, z, x, y])
+		# OSM は地理院と別の場所に保存 (番号が同じでも混ざらない)
+		var sub: String = "bo" if urls[i] == BASE_URL_OSM % [z, x, y] else "%s%d" % [layer, i]
+		caches.append("chart/%s/%d/%d/%d.png" % [sub, z, x, y])
 	fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
 		var img := Image.new()
 		if body.size() > 0 and img.load_png_from_buffer(body) == OK:
@@ -476,6 +488,14 @@ func _want(layer: String, z: int, x: int, y: int, key: String) -> void:
 			_tex[key] = false
 		if visible:
 			queue_redraw())
+
+
+## 地理院タイル (淡色・標準の細かい段) があるのは日本のまわりだけ。外では 404 になって何も出なかった
+static func _tile_in_japan(z: int, x: int, y: int) -> bool:
+	var n := float(1 << z)
+	var lon := (x + 0.5) / n * 360.0 - 180.0
+	var lat := rad_to_deg(atan(sinh(PI * (1.0 - 2.0 * (y + 0.5) / n))))
+	return lon > 122.0 and lon < 154.0 and lat > 20.0 and lat < 46.5
 
 
 func _draw_track() -> void:
