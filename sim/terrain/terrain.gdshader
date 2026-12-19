@@ -81,6 +81,13 @@ void fragment() {
 	vec3 col;
 	if (has_img) {
 		col = texture(img_tex, i_rect.xy + UV * i_rect.z).rgb;
+		if (gsi) {
+			// 標高タイルに無く足した埋立地 (LandMask, 4.01 m)。写真が古く海のまま (青みがかる) なら舗装の色にする
+			vec3 c = round(texelFetch(height_tex, clamp(ivec2(floor(tp)), ivec2(0), ivec2(255)), 0).rgb * 255.0);
+			if (c.r * 65536.0 + c.g * 256.0 + c.b == 401.0) {
+				col = mix(col, vec3(0.55, 0.55, 0.53), smoothstep(0.0, 0.04, col.b - col.r));
+			}
+		}
 		// 空中写真は上空の霞と撮影時の明るさを含む。地面の反射率 (0.05〜0.25) に近づけ、霞で失われた彩りを少し戻す
 		float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
 		col = max(mix(vec3(l), col, 1.25), vec3(0.0)) * 0.55;
