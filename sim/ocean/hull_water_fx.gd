@@ -181,7 +181,7 @@ func _process(delta: float) -> void:
 		return
 	var dt := minf(_dt_acc, 0.1)
 	_dt_acc = 0.0
-	var xf := ship.global_transform
+	var xf := ship.get_global_transform_interpolated()  # 見た目の船体 (物理補間後) に合わせる
 	var inv := xf.affine_inverse()
 	var com := xf * ship.center_of_mass
 	_paddle_spray(xf, ship.linear_velocity, dt)
