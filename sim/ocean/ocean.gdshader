@@ -264,42 +264,8 @@ void vertex() {
 	VERTEX = p - MODEL_MATRIX[3].xyz;
 }
 
-// 航跡の泡と、泡の筋で細かいさざ波が消える「なめらかな帯」
-float wake(vec2 p, out float slick, out vec2 wdir) {
-	slick = 0.0;
-	wdir = vec2(1.0, 0.0);
-	if (u_trail_n < 2 || p.x < u_wake_box.x || p.y < u_wake_box.y || p.x > u_wake_box.z || p.y > u_wake_box.w) {
-		return 0.0;
-	}
-	float best = 1e9;
-	float age = 0.0;
-	float spd = 0.0;
-	float ahead = 0.0;   // 船の中心より前にある距離 [m] (前は泡が無い)
-	float lat = 0.0;     // 帯の中心からの横位置 (進む向きの右が正)
-	vec2 band = vec2(0.5 * u_ship_size.x, 0.0);
-	for (int i = 0; i < TRAIL_MAX - 1; i++) {
-		if (i >= u_trail_n - 1) break;
-		vec4 a = u_trail[i];
-		vec4 b = u_trail[i + 1];
-		vec2 ab = b.xy - a.xy;
-		float l2 = max(dot(ab, ab), 1e-4);
-		float sr = dot(p - a.xy, ab) / l2;
-		float s = clamp(sr, 0.0, 1.0);
-		float d = distance(p, a.xy + ab * s);
-		if (d < best) {
-			best = d;
-			age = u_time - mix(a.z, b.z, s);
-			spd = mix(a.w, b.w, s);
-			ahead = i == 0 ? max(-sr, 0.0) * sqrt(l2) : 0.0;
-			wdir = ab / sqrt(l2);
-			// ab は新しい点から古い点 (後ろ) へ向くので、進む向きの右は (ab.y, -ab.x)
-			lat = dot(p - a.xy, vec2(ab.y, -ab.x)) / sqrt(l2);
-			band = mix(u_trail_band[i], u_trail_band[i + 1], s);
-			if (i == 0 && sr < 0.0) {
-				best = abs(lat);
-			}
-		}
-	}
+// 航跡の帯 1 本ぶん (航跡の点の列のうち、p にいちばん近い区間ひとつ) の泡と、なめらかな帯の強さ
+float wake_pass(vec2 p, float best, float age, float spd, float ahead, float lat, vec2 band, out float sl) {
 	float beam = u_ship_size.x;
 	float len = u_ship_size.y;
 	float behind = spd * age - ahead;   // 船の中心から後ろへの距離 (前なら負)
@@ -339,8 +305,73 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	// (帯が船の幅より太いときは、帯の縁から測る)
 	float arm = exp(-pow((best - (band.x - 0.5 * beam) - yk) / wk, 2.0)) * exp(-age / 9.0) * smoothstep(0.12, 0.35, fn) * moving
 		* smoothstep(0.3 * len, 0.7 * len, behind);
-	slick = (1.0 - smoothstep(wt, 1.8 * wt, best)) * exp(-age / 150.0) * moving * start;
+	sl = (1.0 - smoothstep(wt, 1.8 * wt, best)) * exp(-age / 150.0) * moving * start;
 	return max(turb, 0.85 * arm);
+}
+
+// 航跡の泡と、泡の筋で細かいさざ波が消える「なめらかな帯」
+// 旋回で自分の航跡を横切ると、p の近くを航跡が 2 回以上通る。いちばん近い区間ひとつだけで決めると、
+// 新しい帯と古い帯の真ん中で年齢・幅・向きがいきなり入れ替わり、帯がまっすぐ切れて見えた。
+// 点の列に沿って距離が極小になる区間 (= 航跡が p のそばを通るたび) ごとに強さを出し、いちばん強いものを使う
+float wake(vec2 p, out float slick, out vec2 wdir) {
+	slick = 0.0;
+	wdir = vec2(1.0, 0.0);
+	if (u_trail_n < 2 || p.x < u_wake_box.x || p.y < u_wake_box.y || p.x > u_wake_box.z || p.y > u_wake_box.w) {
+		return 0.0;
+	}
+	float res = 0.0;
+	float prev_d = 1e9;
+	bool pend = false;
+	float best = 1e9;
+	float age = 0.0;
+	float spd = 0.0;
+	float ahead = 0.0;   // 船の中心より前にある距離 [m] (前は泡が無い)
+	float lat = 0.0;     // 帯の中心からの横位置 (進む向きの右が正)
+	vec2 band = vec2(0.5 * u_ship_size.x, 0.0);
+	vec2 cdir = vec2(1.0, 0.0);
+	for (int i = 0; i < TRAIL_MAX - 1; i++) {
+		if (i >= u_trail_n - 1) break;
+		vec4 a = u_trail[i];
+		vec4 b = u_trail[i + 1];
+		vec2 ab = b.xy - a.xy;
+		float l2 = max(dot(ab, ab), 1e-4);
+		float sr = dot(p - a.xy, ab) / l2;
+		float s = clamp(sr, 0.0, 1.0);
+		float d = distance(p, a.xy + ab * s);
+		if (i == 0 && sr < 0.0) {
+			d = abs(dot(p - a.xy, vec2(ab.y, -ab.x)) / sqrt(l2));
+		}
+		// 距離が増えはじめたら、ひとつ前までの極小を 1 本の帯として数える
+		if (pend && d > prev_d + 1e-3) {
+			float sl;
+			float w = wake_pass(p, best, age, spd, ahead, lat, band, sl);
+			if (w > res) { res = w; wdir = cdir; }
+			slick = max(slick, sl);
+			pend = false;
+		}
+		if (!pend && d < prev_d) {
+			pend = true;
+			best = 1e9;
+		}
+		if (pend && d <= best) {
+			best = d;
+			age = u_time - mix(a.z, b.z, s);
+			spd = mix(a.w, b.w, s);
+			ahead = i == 0 ? max(-sr, 0.0) * sqrt(l2) : 0.0;
+			cdir = ab / sqrt(l2);
+			// ab は新しい点から古い点 (後ろ) へ向くので、進む向きの右は (ab.y, -ab.x)
+			lat = dot(p - a.xy, vec2(ab.y, -ab.x)) / sqrt(l2);
+			band = mix(u_trail_band[i], u_trail_band[i + 1], s);
+		}
+		prev_d = d;
+	}
+	if (pend) {
+		float sl;
+		float w = wake_pass(p, best, age, spd, ahead, lat, band, sl);
+		if (w > res) { res = w; wdir = cdir; }
+		slick = max(slick, sl);
+	}
+	return res;
 }
 
 void fragment() {
