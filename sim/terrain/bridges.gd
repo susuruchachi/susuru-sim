@@ -177,7 +177,6 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 				var deck := lerpf(y[q], y[q1], t)
 				var d := Vector3(pts[q1].x - pts[q].x, 0, pts[q1].y - pts[q].y).normalized()
 				var side := Vector3(-d.z, 0, d.x)
-				var top := deck + lr * 0.14
 				var p := Vector3(p2.x, 0, p2.y)
 				# 上下線・上下 2 段で道が何本もある橋: 近くに立てた主塔があれば立てない
 				var dup := false
@@ -187,21 +186,30 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 				if dup:
 					continue
 				m.tw.append(p)
-				# 上下線の真ん中に寄せるため、幅を広めに (片側 2 車線 × 2 + 中央)
+								# 水の上の長さで決まる乱数: 同じ橋の 2 本の塔 (別タイルでも) は同じ形になる
+				var hsh := absi(hash(roundi(lr / 40.0)))
+				# 短めの川の橋は多くが桁橋: 一部だけ斜張橋にする
+				if lr < 1200.0 and hsh % 10 < 6:
+					continue
+				# 主塔の床版からの高さ: 実物は中央径間の 0.2〜0.25 倍、最大でも 150 m ほど
+				# (ベイブリッジ 中央径間 460 m・海面から 172 m、つばさ橋 510 m・183 m)
+				var span := lr * 0.54
+				var above := clampf(span * (0.19 + 0.05 * float(hsh % 7) / 6.0), 35.0, 140.0)
+				var top := deck + above
 				hw = maxf(hw, 14.0)
-				for sg in [-1.0, 1.0]:
-					_box(m, p + side * sg * (hw + 2.5), d, 3.0, 4.0, -20.0, top, TOWER)
-				# 上の横梁と、床版の下の横梁
-				_box(m, p, side, hw + 4.0, 3.0, top - 5.0, top - 1.0, TOWER)
-				_box(m, p, side, hw + 4.0, 3.0, deck - DECK - 3.0, deck - DECK, TOWER)
+				var shape := hsh / 10 % 4
+				var heads: Array[Vector3] = _pylon(m, p, d, side, hw, deck, top, shape)
 				# 斜めのケーブル (細い板、片側 6 本ずつ)
+				var reach := minf(span * 0.42, above * 2.6)
 				for sg in [-1.0, 1.0]:
 					for c in 6:
-						var off: float = (c + 1) * lr * 0.045
+						var off: float = (c + 1) / 6.0 * reach
 						var foot: Vector3 = p + d * off * sg
-						var head := Vector3(p.x, top - 6.0 - c * 4.0, p.z)
+						var dy := above * (0.08 + 0.05 * c)
 						for sd in [-1.0, 1.0]:
-							_cable(m, head + side * sd * (hw + 2.5), Vector3(foot.x, deck, foot.z) + side * sd * hw, TOWER)
+							var h: Vector3 = heads[0 if sd < 0.0 else 1] - Vector3(0, dy, 0)
+							var ft: Vector3 = Vector3(foot.x, deck, foot.z) + side * sd * (2.0 if shape == 3 else hw)
+							_cable(m, h, ft, TOWER)
 		i = j + 1
 
 
@@ -232,6 +240,57 @@ static func _quad(m: Dictionary, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
 
 
 ## 縦の箱: 中心 p (水平), 向き d の方へ半分の長さ hl, 横に半分の幅 hd, 高さ y0..y1
+## 主塔を形ごとに作る。ケーブルを掛ける左右の頭の位置を返す
+## shape 0: H 型 / 1: A 型 / 2: 逆 Y 型 / 3: 一本柱 (中央分離帯に立てる)
+static func _pylon(m: Dictionary, p: Vector3, d: Vector3, side: Vector3, hw: float, deck: float, top: float, shape: int) -> Array[Vector3]:
+	var leg := hw + 2.5
+	var base := -20.0
+	var under := deck - DECK
+	match shape:
+		1:
+			var apex := Vector3(p.x, top, p.z)
+			for sg in [-1.0, 1.0]:
+				var foot: Vector3 = p + side * sg * (leg + 4.0) + Vector3(0, base, 0)
+				_beam(m, foot, apex, d, 2.5)
+			_box(m, p, side, leg + 4.0, 3.0, under - 3.0, under, TOWER)
+			var r: Array[Vector3] = [apex + Vector3(0, -2, 0), apex + Vector3(0, -2, 0)]
+			return r
+		2:
+			var fork := Vector3(p.x, deck + (top - deck) * 0.45, p.z)
+			for sg in [-1.0, 1.0]:
+				_beam(m, p + side * sg * (leg + 2.0) + Vector3(0, base, 0), fork, d, 2.5)
+			_box(m, p, d, 3.0, 3.0, fork.y - 2.0, top, TOWER)
+			_box(m, p, side, leg + 3.0, 3.0, under - 3.0, under, TOWER)
+			var r: Array[Vector3] = [Vector3(p.x, top - 1.0, p.z), Vector3(p.x, top - 1.0, p.z)]
+			return r
+		3:
+			_box(m, p, d, 3.5, 2.5, base, top, TOWER)
+			_box(m, p, side, leg, 3.0, under - 3.0, under, TOWER)
+			var r: Array[Vector3] = [Vector3(p.x, top - 1.0, p.z), Vector3(p.x, top - 1.0, p.z)]
+			return r
+		_:
+			for sg in [-1.0, 1.0]:
+				_box(m, p + side * sg * leg, d, 3.0, 4.0, base, top, TOWER)
+			_box(m, p, side, leg + 1.5, 3.0, top - 5.0, top - 1.0, TOWER)
+			_box(m, p, side, leg + 1.5, 3.0, under - 3.0, under, TOWER)
+			var r: Array[Vector3] = [p - side * leg + Vector3(0, top, 0), p + side * leg + Vector3(0, top, 0)]
+			return r
+
+
+## a (下) から b (上) への斜めの角柱。d は橋の向き、hs は太さの半分
+static func _beam(m: Dictionary, a: Vector3, b: Vector3, d: Vector3, hs: float) -> void:
+	var ax := (b - a).normalized()
+	var u := d - ax * d.dot(ax)
+	u = u.normalized() * hs
+	var v := ax.cross(u).normalized() * hs
+	var c: Array[Vector3] = [-u - v, u - v, u + v, -u + v]
+	for e in 4:
+		var c0 := c[e]
+		var c1 := c[(e + 1) % 4]
+		var nrm := (c0 + c1).normalized()
+		_quad(m, a + c0, a + c1, b + c1, b + c0, nrm, TOWER)
+
+
 static func _box(m: Dictionary, p: Vector3, d: Vector3, hl: float, hd: float, y0: float, y1: float, col: Color) -> void:
 	var s := Vector3(-d.z, 0, d.x)
 	var c: Array[Vector3] = []
