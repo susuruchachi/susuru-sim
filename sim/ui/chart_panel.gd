@@ -27,6 +27,12 @@ const DEPTH_MIN_ZOOM := 9.0      # これより広域では水深を描かない
 const DEPTH_FETCH_MAX := 40      # 1 画面で新しく取りにいく水深タイルの上限
 
 var bathy: Bathymetry
+## 航路標識 (名前の表示とタップで選ぶのに使う)
+var seamarks: Seamarks
+## タップで選んだ標識 (null = なし)
+var _sel = null
+## これより拡大すると全部の標識の名前を出す
+const NAME_ZOOM := 15.0
 var show_depth := true
 var _dtex := {}                  # "x/y" → ImageTexture (false = 描く物なし)
 var _dqueue: Array[Vector2i] = []
@@ -156,6 +162,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	if seamarks != null:
+		seamarks.focus = center if visible and zoom >= 11.0 else null
 	var s: Node3D = get_ship.call() if get_ship.is_valid() else null
 	if s:
 		_track_t -= delta
@@ -227,7 +235,12 @@ func _gui_input(event: InputEvent) -> void:
 			_press_move = 0.0
 		elif _press_move >= 0.0 and _press_move < 8.0:
 			_hover = null
-			_set_pick(_to_world(event.position))
+			# 記号 (ブイ・灯台・港など) の上なら名前を出す。それ以外は地点を選ぶ
+			_sel = _mark_at(event.position)
+			if _sel != null:
+				_set_pick(null)
+			else:
+				_set_pick(_to_world(event.position))
 			_press_move = -1.0
 		accept_event()
 		return
@@ -305,6 +318,7 @@ func _draw() -> void:
 				_draw_tile(layer, z, posmod(tx, n), ty, r)
 		if layer == "b" and show_depth and bathy != null and zoom >= DEPTH_MIN_ZOOM:
 			_draw_depth(c, ppt, z)
+	_draw_mark_names()
 	_draw_track()
 	_draw_others()
 	_draw_ship()
@@ -326,6 +340,59 @@ func _draw() -> void:
 			if _hover != null:
 				_info.text += "\nカーソルの所  " + _depth_str(_hover)
 			_draw_depth_legend()
+
+
+# ---------------------------------------------------------------- 航路標識の名前
+
+## 画面の点に一番近い標識 (24 px 以内)
+func _mark_at(sp: Vector2):
+	if seamarks == null:
+		return null
+	var best = null
+	var bd := 24.0
+	for m in seamarks.all_marks()[0]:
+		var d := _to_screen(Vector3(m.pos.x, 0.0, m.pos.y)).distance_to(sp)
+		if d < bd:
+			bd = d
+			best = m
+	return best
+
+
+func _draw_mark_names() -> void:
+	if seamarks == null:
+		return
+	var font := get_theme_default_font()
+	var fs := 13
+	var rect := Rect2(Vector2(-50, -20), size + Vector2(100, 40))
+	if zoom >= NAME_ZOOM:
+		for m in seamarks.all_marks()[0]:
+			if m == _sel:
+				continue
+			var q := _to_screen(Vector3(m.pos.x, 0.0, m.pos.y))
+			if rect.has_point(q):
+				var t := Seamarks.label(m)
+				# 記号の下の中央 (OpenSeaMap の画像の灯質の文字は右に出るので重ならないよう)
+				var at := q + Vector2(-font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x * 0.5, 22)
+				draw_string_outline(font, at, t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 4, Color(1, 1, 1, 0.9))
+				draw_string(font, at, t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.15, 0.1, 0.35))
+	if _sel != null:
+		var q := _to_screen(Vector3(_sel.pos.x, 0.0, _sel.pos.y))
+		var lines := [Seamarks.label(_sel)]
+		lines.append_array(Seamarks.describe(_sel).split("\n"))
+		if lines.size() > 1 and lines[1] == lines[0]:
+			lines.remove_at(1)
+		var w := 0.0
+		for l in lines:
+			w = maxf(w, font.get_string_size(l, HORIZONTAL_ALIGNMENT_LEFT, -1, fs + 3).x)
+		var h := lines.size() * (fs + 7) + 8
+		var box := Rect2(q + Vector2(14, -h - 6), Vector2(w + 16, h))
+		box.position.x = clampf(box.position.x, 4, size.x - box.size.x - 4)
+		box.position.y = clampf(box.position.y, 4, size.y - box.size.y - 4)
+		draw_arc(q, 13.0, 0.0, TAU, 24, Color(0.9, 0.1, 0.6), 2.5, true)
+		draw_rect(box, Color(1, 1, 1, 0.93))
+		draw_rect(box, Color(0.3, 0.2, 0.5), false, 1.5)
+		for i in lines.size():
+			draw_string(font, box.position + Vector2(8, 4 + (i + 1) * (fs + 7) - 4), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs + 3 if i == 0 else fs + 1, Color(0.1, 0.1, 0.2))
 
 
 # ---------------------------------------------------------------- 水深

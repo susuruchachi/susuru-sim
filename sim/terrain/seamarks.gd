@@ -10,9 +10,8 @@ const Z := 10
 const MIRRORS: Array[String] = [
 	"https://maps.mail.ru/osm/tools/overpass/api/interpreter?data=",
 	"https://overpass-api.de/api/interpreter?data=",
-	"https://overpass.private.coffee/api/interpreter?data=",
 ]
-const QUERY := "[out:json][timeout:60];(nwr[\"seamark:type\"~\"^(buoy_|beacon_|light_|landmark)\"]({b});nwr[\"man_made\"=\"lighthouse\"]({b}););out center tags;" \
+const QUERY := "[out:json][timeout:60];(nwr[\"seamark:type\"]({b});nwr[\"man_made\"=\"lighthouse\"]({b}););out center tags;" \
 	+ "way[\"seamark:type\"]({b});out tags geom;"
 ## ↑ 値で絞った way の問い合わせは mail.ru が 504 を返すので、seamark の way を全部取って ROUTE_TYPES で選ぶ
 const ROUTE_TYPES: Array[String] = ["separation_line", "separation_boundary", "separation_lane", "separation_zone",
@@ -35,6 +34,8 @@ var quality := 1
 var _tiles := {}
 var _retry := {}
 var _inflight := false
+## 海図で見ている所 (Vector3、null = なし)。そのまわりのタイルも取る
+var focus = null
 var _t_check := 0.0
 var _floating: Array = []
 static var _light_mat: ShaderMaterial
@@ -58,7 +59,15 @@ func _check_tiles() -> void:
 	# Overpass は同時に多く頼むと 504 を返すので 1 つずつ (カメラのいるタイルから)
 	if _inflight:
 		return
-	var c := Geo.tile_at(Z, camera.global_position)
+	var centers := [Geo.tile_at(Z, camera.global_position)]
+	if focus != null:
+		centers.append(Geo.tile_at(Z, focus))
+	for c: Vector2 in centers:
+		if _fetch_around(c):
+			return
+
+
+func _fetch_around(c: Vector2) -> bool:
 	for d: Vector2i in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
 			Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
 		var tx := int(c.x) + d.x
@@ -71,7 +80,8 @@ func _check_tiles() -> void:
 		_tiles[key] = null
 		_inflight = true
 		_fetch(tx, ty, key)
-		return
+		return true
+	return false
 
 
 func _fetch(tx: int, ty: int, key: String) -> void:
@@ -85,15 +95,15 @@ func _fetch(tx: int, ty: int, key: String) -> void:
 	var caches := []
 	for i in MIRRORS.size():
 		urls.append(MIRRORS[i] + q)
-		caches.append("sm2/%d/%d/%d.json" % [Z, tx, ty])
+		caches.append("sm3/%d/%d/%d.json" % [Z, tx, ty])
 	terrain.fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
 		_inflight = false
 		var data = JSON.parse_string(body.get_string_from_utf8()) if not body.is_empty() else null
 		if not (data is Dictionary) or not data.has("elements"):
 			# 混んでいると 200 で HTML のエラーが返ることがある: 保存したものを消して後でやり直す
-			DirAccess.remove_absolute(ProjectSettings.globalize_path("user://tiles/sm2/%d/%d/%d.json" % [Z, tx, ty]))
+			DirAccess.remove_absolute(ProjectSettings.globalize_path("user://tiles/sm3/%d/%d/%d.json" % [Z, tx, ty]))
 			_tiles.erase(key)
-			_retry[key] = Time.get_ticks_msec() + 60000
+			_retry[key] = Time.get_ticks_msec() + 20000
 			return
 		_build_tile(key, data.elements))
 
@@ -134,6 +144,56 @@ func all_marks() -> Array:
 	return [ms, rs]
 
 
+const TYPE_JA := {
+	"buoy_lateral": "側面標識 (浮標)", "buoy_cardinal": "方位標識 (浮標)", "buoy_isolated_danger": "孤立障害標識 (浮標)",
+	"buoy_safe_water": "安全水域標識 (浮標)", "buoy_special_purpose": "特殊標識 (浮標)", "buoy_installation": "浮標",
+	"beacon_lateral": "側面標識 (立標)", "beacon_cardinal": "方位標識 (立標)", "beacon_isolated_danger": "孤立障害標識 (立標)",
+	"beacon_safe_water": "安全水域標識 (立標)", "beacon_special_purpose": "特殊標識 (立標)",
+	"light_major": "灯台", "light_minor": "灯台 (小)", "light_float": "灯浮標", "light_vessel": "灯船", "landmark": "目標物",
+	"mooring": "係留施設", "harbour": "港", "berth": "バース", "anchorage": "錨地", "anchor_berth": "錨泊地",
+	"wreck": "沈船", "rock": "岩", "obstruction": "障害物", "small_craft_facility": "小型船の施設", "gate": "水門",
+	"bridge": "橋", "cable_submarine": "海底ケーブル", "pipeline_submarine": "海底パイプライン", "pile": "杭",
+	"restricted_area": "制限区域", "separation_zone": "分離帯", "separation_lane": "分離通航帯", "fairway": "航路",
+	"harbour_basin": "泊地", "pilot_boarding": "水先人乗船地点", "signal_station_traffic": "信号所", "rescue_station": "救難所",
+	"platform": "海上施設", "seaplane_landing_area": "水上機着水区域", "dredged_area": "浚渫区域", "dumping_ground": "投棄区域",
+}
+
+
+## 海図に出す名前 (名前が無ければ種類)
+static func label(m: Dictionary) -> String:
+	var ty: String = TYPE_JA.get(m.type, m.type.replace("_", " "))
+	if m.type == "" and m.kind == "lighthouse":
+		ty = "灯台"
+	return m.name if m.name != "" else ty
+
+
+## 詳しい説明 (種類、灯質など) 「Fl(2) R 8s 20m 13M」
+static func describe(m: Dictionary) -> String:
+	var ty: String = TYPE_JA.get(m.type, "灯台" if m.kind == "lighthouse" else m.type.replace("_", " "))
+	if m.category != "":
+		ty += " " + {"port": "左舷", "starboard": "右舷", "north": "北", "south": "南", "east": "東", "west": "西"}.get(m.category, m.category)
+	var out := ty
+	if m.has("light"):
+		var L: Dictionary = m.light
+		var ch: String = ["F", "Fl", "LFl", "Q", "VQ", "Iso", "Oc", "Mo"][L.ch]
+		if L.alt:
+			ch = "Al." + ch
+		if L.group > 1:
+			ch += "(%d)" % L.group
+		var cs := ""
+		for c: Color in L.colours:
+			var lc := _light_colour(c)
+			cs += "R" if lc.g < 0.3 else "G" if lc.r < 0.3 else "Y" if lc.b < 0.3 else "W"
+		out += "\n%s %s" % [ch, cs]
+		if L.period > 0.0:
+			out += " %ss" % str(L.period).trim_suffix(".0")
+		if L.height > 0.0:
+			out += " %dm" % int(L.height)
+		if L.range > 0.0:
+			out += " %sM" % str(L.range).trim_suffix(".0")
+	return out
+
+
 ## 計器の点の色 (体の最初の色、無ければ光の色)
 static func chart_colour(m: Dictionary) -> Color:
 	var cols: Array = m.colours if not m.colours.is_empty() else _default_colours(m)
@@ -168,7 +228,10 @@ static func parse(el: Dictionary) -> Dictionary:
 	elif st.begins_with("light_"):
 		kind = "light"
 	if kind == "":
-		return {}
+		# 港・係留所・錨地・沈船など: 形は作らず、海図で名前を出すだけ
+		if st == "":
+			return {}
+		kind = "other"
 	var m := {kind = kind, type = st, lat = lat, lon = lon}
 	m.shape = t.get("seamark:%s:shape" % st, "")
 	m.colours = _colours(t.get("seamark:%s:colour" % st, t.get("seamark:landmark:colour", t.get("building:colour", ""))))
@@ -358,7 +421,7 @@ func _make_lights(marks: Array) -> MeshInstance3D:
 	st.set_custom_format(1, SurfaceTool.CUSTOM_RGBA_FLOAT)
 	var n := 0
 	for m in marks:
-		if not m.has("light"):
+		if not m.has("light") or m.kind == "other":
 			continue
 		var L: Dictionary = m.light
 		var p := Geo.to_world(m.lat, m.lon)
@@ -407,6 +470,8 @@ func _update_near() -> void:
 		if tile == null:
 			continue
 		for m in tile.marks:
+			if m.kind == "other":
+				continue
 			var p := Geo.to_world(m.lat, m.lon)
 			var near: float = (NEAR_BUOY if m.kind == "buoy" or m.kind == "beacon" else NEAR_TOWER) * scale
 			var d := Vector2(p.x - cam.x, p.z - cam.z).length()
