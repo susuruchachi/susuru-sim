@@ -17,6 +17,8 @@ const PLACES: Array[Dictionary] = [
 	{name = "ドーバー海峡", lat = 51.05, lon = 1.45},
 	{name = "ダブリン湾", lat = 53.34, lon = -6.12},
 	{name = "ベルファスト湾", lat = 54.69, lon = -5.75},
+	{name = "リバプール港 (マージー川)", lat = 53.405, lon = -3.005},
+	{name = "サウサンプトン港", lat = 50.88, lon = -1.39},
 	{name = "クライド湾 (アラン島沖)", lat = 55.62, lon = -5.00},
 ]
 

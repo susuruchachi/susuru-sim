@@ -19,6 +19,9 @@ const PORTS: Array[Dictionary] = [
 	{name = "横須賀港", lat0 = 35.270, lat1 = 35.300, lon0 = 139.640, lon1 = 139.690, depth = 10.0},
 	{name = "神戸港", lat0 = 34.630, lat1 = 34.705, lon0 = 135.170, lon1 = 135.300, depth = 12.0},
 	{name = "大阪港", lat0 = 34.595, lat1 = 34.680, lon0 = 135.370, lon1 = 135.450, depth = 12.0},
+	{name = "ベルファスト港", lat0 = 54.600, lat1 = 54.670, lon0 = -5.940, lon1 = -5.840, depth = 10.0},
+	{name = "リバプール港", lat0 = 53.380, lat1 = 53.480, lon0 = -3.080, lon1 = -2.950, depth = 12.0},
+	{name = "サウサンプトン港", lat0 = 50.840, lat1 = 50.920, lon0 = -1.450, lon1 = -1.330, depth = 12.0},
 ]
 const ATTRIBUTION := "水深: GMRT (Ryan et al. 2009) / EMODnet Bathymetry"
 

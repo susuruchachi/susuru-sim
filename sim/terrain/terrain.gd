@@ -63,9 +63,13 @@ func _ready() -> void:
 		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
 		if j is Dictionary and j.get("tiles", []).size() > 0:
 			_of_template = j.tiles[0]
-			for k in _res:
+			for k in _res.keys():
 				if _res[k].get("gsi", false) and _res[k].state == 2:
-					_fill_reclaimed(k))
+					_fill_reclaimed(k)
+				elif k.begins_with("h/") and _res[k].state == 2 and not _res[k].get("enc", false) \
+						and int(k.split("/")[1]) >= MASK_MIN_Z:
+					# 水域を知る前に来た海外のタイルは取り直す (海岸線を決め直す)
+					_res.erase(k))
 	var layer := CanvasLayer.new()
 	layer.layer = 5
 	add_child(layer)
@@ -243,11 +247,35 @@ func _on_height(body: PackedByteArray, src: int, rk: String, gsi_only: bool) -> 
 		return
 	img.convert(Image.FORMAT_RGB8)
 	_res[rk].gsi = src == 0
+	_res[rk].enc = src == 0
+	if src == 1 and _relocate_coast(rk, img):
+		return
+	_set_height(rk, img, src)
+
+
+func _set_height(rk: String, img: Image, src: int) -> void:
 	_res[rk].img = img
 	_res[rk].tex = ImageTexture.create_from_image(img)
 	_res[rk].state = 2
 	if src == 0:
 		_fill_reclaimed(rk)
+
+
+## 海外 (Terrarium) の細かいタイルは、OpenStreetMap の水域で海岸線を決め直してから使う (LandMask.from_terrarium)。
+## 取りに行ったら true (済んだら _set_height)。水域が取れなければ Terrarium のまま
+func _relocate_coast(rk: String, img: Image) -> bool:
+	var p := rk.split("/")
+	var z := int(p[1])
+	if _of_template.is_empty() or z < MASK_MIN_Z:
+		return false
+	var url := _of_template.replace("{z}", p[1]).replace("{x}", p[2]).replace("{y}", p[3])
+	fetcher.fetch([url], ["of/%s/%s/%s.pbf" % [p[1], p[2], p[3]]], func(body: PackedByteArray, _i: int):
+		if not _res.has(rk) or _res[rk].state != 1:
+			return
+		if LandMask.from_terrarium(img, body, z):
+			_res[rk].enc = true
+		_set_height(rk, img, 1))
+	return true
 
 
 ## 地理院の標高に無い新しい埋立地 (羽田 D 滑走路など) を OpenStreetMap の水域から足す
@@ -323,7 +351,7 @@ func _make_tile(key: String) -> MeshInstance3D:
 	var span := 256.0 / float(1 << hd)
 	var mask := (1 << hd) - 1
 	m.set_shader_parameter("height_tex", hr.tex)
-	m.set_shader_parameter("gsi", hr.gsi)
+	m.set_shader_parameter("gsi", hr.get("enc", false))
 	m.set_shader_parameter("h_rect", Vector3((x & mask) * span, (y & mask) * span, span))
 	m.set_shader_parameter("texel_m", Geo.tile_size(z - hd) / 256.0)
 	m.set_shader_parameter("skirt", s * 0.02 + 2.0)
@@ -416,7 +444,7 @@ func _land_height_at(p: Vector3) -> float:
 		var px := (t - t.floor()) * 256.0 - Vector2(0.5, 0.5)
 		var i0 := Vector2i(px.floor())
 		var f := px - px.floor()
-		var g: bool = r.gsi
+		var g: bool = r.get("enc", false)
 		var h00 := _hpix(img, i0, g)
 		var h10 := _hpix(img, i0 + Vector2i(1, 0), g)
 		var h01 := _hpix(img, i0 + Vector2i(0, 1), g)

@@ -434,6 +434,9 @@ func _check_start(delta: float) -> void:
 		return
 	_start_check -= delta
 	var o := ship.global_position
+	# 粗いタイル (海外の Terrarium は海岸線が粗い) では決めない
+	if not terrain.has_fine_height(o, Terrain.MASK_MIN_Z):
+		return
 	var h := terrain.height_at(o)
 	if is_nan(h) or h <= 0.0:
 		return
