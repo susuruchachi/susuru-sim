@@ -86,6 +86,18 @@ func _decode(bytes: PackedByteArray) -> Dictionary:
 
 
 # ---------------------------------------------------------------- 基本の読み取り
+## 壊れた・途中で切れたデータの数をそのまま信じると、巨大な配列を確保して
+## 記憶が足りずに落ちる (iPad など)。1 タイルにありえない数なら読むのをやめる
+const COUNT_MAX := 4000000
+
+
+func _sane(n: int) -> bool:
+	if n < 0 or n > COUNT_MAX or n > b.size() * 64:
+		bad = true
+		return false
+	return true
+
+
 func _u8() -> int:
 	if pos >= b.size():
 		bad = true
@@ -219,6 +231,8 @@ func _symbols(n: int, comps: int) -> PackedInt32Array:
 
 func _sym_table(num: int, prec: int) -> Array:
 	var probs := PackedInt32Array()
+	if not _sane(num):
+		return []
 	probs.resize(num)
 	var i := 0
 	while i < num:
@@ -385,6 +399,8 @@ func _edgebreaker() -> bool:
 			push_warning("Draco: valence Edgebreaker は未対応")
 		return false
 	nv = n_enc_v + n_split
+	if not _sane(nf) or not _sane(nv) or not _sane(n_sym):
+		return false
 	cv.resize(nf * 3)
 	cv.fill(-1)
 	opp.resize(nf * 3)
@@ -738,6 +754,8 @@ func _sequential_connectivity() -> bool:
 	nf = _var()
 	var npts := _var()
 	var meth := _u8()
+	if not _sane(nf) or not _sane(npts):
+		return false
 	c2p.resize(nf * 3)
 	if meth == 0:
 		var s := _symbols(nf * 3, 1)

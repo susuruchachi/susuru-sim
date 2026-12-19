@@ -290,10 +290,35 @@ func _physics_process(delta: float) -> void:
 	_follow_commands(delta)
 	if ocean == null:
 		return
+	_guard_state()
 	_apply_water_forces()
 	if terrain:
 		grounding.apply(self, terrain, delta)
 	mooring.apply(self, terrain, delta)
+
+
+## 力が発散して速度・位置が異常な値になったら、最後の正常な状態へ戻す
+## (そのままだと遠くの地形タイルを大量に求めたりして落ちる)
+var _last_ok := Transform3D()
+var _has_ok := false
+
+
+func _guard_state() -> void:
+	var v := linear_velocity
+	var w := angular_velocity
+	var o := global_position
+	var ok := v.is_finite() and w.is_finite() and o.is_finite() and v.length() < 80.0 and w.length() < 6.0
+	if ok:
+		_last_ok = global_transform
+		_has_ok = true
+		return
+	push_warning("Ship: 異常な速度・位置 (v=%s w=%s) を検出、直前の状態に戻す" % [v, w])
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	if _has_ok:
+		global_transform = _last_ok
+	elif not o.is_finite():
+		global_position = Vector3(0, 0, 0)
 
 
 func _follow_commands(delta: float) -> void:

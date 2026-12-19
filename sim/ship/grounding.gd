@@ -124,7 +124,9 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 			ashore = true
 		else:
 			n = Vector3(-gx, 1.0, -gz).normalized()
-			pen = (h - p.y) * n.y
+			# 水深のタイルが後から読み込まれると海底が急に上がることがある。
+			# めり込みをそのまま力にすると船が吹き飛ぶ (値が発散して落ちる) ので上限を
+			pen = minf((h - p.y) * n.y, MAX_PEN)
 			aground = true
 		var r := p - com
 		var vel := body.linear_velocity + body.angular_velocity.cross(r)
