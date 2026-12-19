@@ -1,0 +1,676 @@
+class_name Plateau
+extends Node3D
+## 日本の都市の本物の建物 (国土交通省 PLATEAU の 3D Tiles)。写真の貼られた LOD2 の建物を、
+## 見ている所の近くは細かく、遠くは粗いタイルで出す (3D Tiles の geometricError による選び方)。
+## 中身は b3dm (glTF + Draco 圧縮 + webp の写真)。Draco は Draco (sim/io/draco.gd) で解く。
+## PLATEAU のある所では OpenStreetMap の箱の建物を出さない (Buildings が covered() を見る)。
+## 高さは各建物の一番低い所を地形の高さに合わせる (PLATEAU は楕円体高、地形は標高のため)。
+
+const INDEX_PATH := "res://sim/terrain/plateau_index.json"
+const ATTRIBUTION := "建物: 国土交通省 Project PLATEAU (CC BY 4.0)"
+## データの組 (区・市) を読む距離 [m]
+const SET_RANGE := 9000.0
+## 画質ごと: 細かいタイルに切り替える画面上の誤差 [px]、写真の一辺の上限 [px]、出す距離 [m]
+const SSE: Array[float] = [96.0, 56.0, 32.0]
+const TEX_MAX: Array[int] = [512, 1024, 2048]
+const RANGE: Array[float] = [2500.0, 4500.0, 7000.0]
+## 同時に作る・取るタイルの数
+const MAX_BUSY := 2
+const MAX_FETCH := 4
+## 地球の楕円体 (GRS80 ≒ WGS84)
+const A := 6378137.0
+const E2 := 0.00669438002290
+
+var buildings: Buildings
+var _index: Array = []
+## code → {state: 0 取得中 1 済 -1 失敗, base, nodes: Array[Dictionary], covers: Array[Rect2]}
+var _sets := {}
+## "code/番号" → {state: 0 取得中 1 解いている 2 済 -1 失敗, mi, used}
+var _tiles := {}
+var _busy := 0
+var _timer := 0.0
+var _tick := 0
+var _covers_ver := 0
+var _shared_mat: StandardMaterial3D
+
+
+func _ready() -> void:
+	var f := FileAccess.open(INDEX_PATH, FileAccess.READ)
+	if f:
+		var j = JSON.parse_string(f.get_as_text())
+		if j is Array:
+			_index = j
+	_shared_mat = StandardMaterial3D.new()
+	_shared_mat.albedo_color = Color(0.78, 0.77, 0.74)
+	_shared_mat.roughness = 0.9
+
+
+## 世界の点 (x, z) が PLATEAU の建物のある所か (OSM の建物を出さないため)
+func covered(p: Vector2) -> bool:
+	for code in _sets:
+		var s: Dictionary = _sets[code]
+		if s.state != 1 or not (s.bounds as Rect2).has_point(p):
+			continue
+		for r in s.covers:
+			if (r as Rect2).has_point(p):
+				return true
+	return false
+
+
+## 範囲 (世界の xz) と重なる PLATEAU の覆い (Buildings が別スレッドで使う写し)
+func covers_in(rect: Rect2) -> Array:
+	var out: Array = []
+	for code in _sets:
+		var s: Dictionary = _sets[code]
+		if s.state != 1 or not (s.bounds as Rect2).intersects(rect):
+			continue
+		for r in s.covers:
+			if (r as Rect2).intersects(rect):
+				out.append(r)
+	return out
+
+
+func covers_version() -> int:
+	return _covers_ver
+
+
+func _process(delta: float) -> void:
+	_timer -= delta
+	if _timer > 0.0 or buildings == null or buildings.camera == null:
+		return
+	_timer = 0.4
+	_tick += 1
+	var cam := buildings.camera.global_position
+	var q: int = buildings.quality
+	if _tick % 5 == 1:
+		_update_sets(cam)
+	var shown := {}
+	if cam.y < RANGE[q]:
+		var k := _sse_factor()
+		for code in _sets:
+			var s: Dictionary = _sets[code]
+			if s.state != 1 or s.nodes.is_empty():
+				continue
+			var r := _visit(code, s, 0, cam, k, q)
+			for key in r[1]:
+				shown[key] = true
+	_schedule()
+	for key in _tiles.keys():
+		var t: Dictionary = _tiles[key]
+		if t.mi:
+			t.mi.visible = shown.has(key)
+		if shown.has(key) or t.get("want", 0) == _tick:
+			t.used = _tick
+		elif _tick - int(t.used) > 25 and t.state != 1 and not t.fetching:
+			if t.mi:
+				t.mi.queue_free()
+			_tiles.erase(key)
+
+
+func _sse_factor() -> float:
+	var cam := buildings.camera
+	var h := float(get_viewport().get_visible_rect().size.y) if get_viewport() else 720.0
+	return h / (2.0 * tan(deg_to_rad(cam.fov) * 0.5))
+
+
+# ---------------------------------------------------------------- データの組
+func _update_sets(cam: Vector3) -> void:
+	var ll := Geo.to_latlon(cam)
+	for e in _index:
+		var r: Array = e.r
+		var code: String = e.c
+		var rect := _rect_ll(r[0], r[1], r[2], r[3])
+		var d := _rect_dist(rect, Vector2(cam.x, cam.z))
+		if d > SET_RANGE:
+			continue
+		if _sets.has(code):
+			continue
+		var s := {state = 0, base = (e.u as String).get_base_dir(), nodes = [], covers = [], bounds = rect}
+		_sets[code] = s
+		_fetch_tileset(code, s, e.u, -1)
+	if ll == Vector2.ZERO:
+		return
+
+
+static func _rect_ll(w: float, s: float, e: float, n: float) -> Rect2:
+	var a := Geo.to_world(s, w)
+	var b := Geo.to_world(n, e)
+	return Rect2(Vector2(a.x, b.z), Vector2(b.x - a.x, a.z - b.z))
+
+
+static func _rect_dist(r: Rect2, p: Vector2) -> float:
+	var dx := maxf(maxf(r.position.x - p.x, p.x - r.end.x), 0.0)
+	var dy := maxf(maxf(r.position.y - p.y, p.y - r.end.y), 0.0)
+	return Vector2(dx, dy).length()
+
+
+func _cache_name(url: String) -> String:
+	return "plateau/%s.%s" % [url.md5_text(), url.get_extension()]
+
+
+## tileset.json を取って節の表に加える。parent >= 0 なら外部タイルセットとしてその子にする
+func _fetch_tileset(code: String, s: Dictionary, url: String, parent: int) -> void:
+	buildings.fetcher.fetch([url], [_cache_name(url)], func(body: PackedByteArray, _i: int):
+		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
+		if not (j is Dictionary) or not j.has("root"):
+			if parent < 0:
+				s.state = -1
+			else:
+				s.nodes[parent].ext = -1
+			return
+		var base := url.get_base_dir()
+		var first: int = s.nodes.size()
+		_add_node(s, j.root, base, "REPLACE")
+		if parent >= 0:
+			s.nodes[parent].ch = PackedInt32Array([first])
+			s.nodes[parent].ext = 2
+		else:
+			s.state = 1
+		_update_covers(s))
+
+
+func _add_node(s: Dictionary, n: Dictionary, base: String, refine: String) -> int:
+	var i: int = s.nodes.size()
+	var bv: Dictionary = n.get("boundingVolume", {})
+	var node := {ge = float(n.get("geometricError", 0.0)), uri = "", ch = PackedInt32Array(), ext = 0,
+		add = String(n.get("refine", refine)).to_upper() == "ADD", rect = Rect2(), y0 = 0.0, y1 = 0.0}
+	if bv.has("region"):
+		var r: Array = bv.region
+		node.rect = _rect_ll(rad_to_deg(r[0]), rad_to_deg(r[1]), rad_to_deg(r[2]), rad_to_deg(r[3]))
+		node.y0 = float(r[4]) - 40.0
+		node.y1 = float(r[5])
+	var c = n.get("content", null)
+	if c is Dictionary:
+		var u: String = c.get("uri", c.get("url", ""))
+		if not u.is_empty():
+			node.uri = u if u.begins_with("http") else base.path_join(u)
+			if node.uri.get_extension().to_lower() == "json":
+				node.ext = 1
+	s.nodes.append(node)
+	var kids := PackedInt32Array()
+	for ch in n.get("children", []):
+		kids.append(_add_node(s, ch, base, "ADD" if node.add else "REPLACE"))
+	s.nodes[i].ch = kids
+	return i
+
+
+## 覆い = 中身を持つ一番細かい節の範囲 (そこに PLATEAU の建物がある)
+func _update_covers(s: Dictionary) -> void:
+	var covers: Array = []
+	for n in s.nodes:
+		if n.ch.is_empty() and not n.uri.is_empty() and n.ext == 0 and n.rect.size.x > 0.0:
+			covers.append(n.rect)
+	s.covers = covers
+	_covers_ver += 1
+
+
+# ---------------------------------------------------------------- タイルの選び方
+## 節 i 以下で出すタイル。戻り値 [すべて出せたか, 出すタイルの鍵の列]
+func _visit(code: String, s: Dictionary, i: int, cam: Vector3, k: float, q: int, depth: int = 0) -> Array:
+	var n: Dictionary = s.nodes[i]
+	var r: Rect2 = n.rect
+	var d := _rect_dist(r, Vector2(cam.x, cam.z))
+	var dy := maxf(maxf(n.y0 - cam.y, cam.y - n.y1), 0.0)
+	d = sqrt(d * d + dy * dy)
+	if d > RANGE[q] and r.size.x > 0.0:
+		return [true, []]
+	# 外部のタイルセット
+	if n.ext == 1:
+		n.ext = 3
+		_fetch_tileset(code, s, n.uri, i)
+		return [false, []]
+	if n.ext == 3 or n.ext == -1:
+		return [n.ext == -1, []]
+	var own_key := ""
+	var own_ok := true
+	if not n.uri.is_empty() and n.ext == 0:
+		own_key = "%s/%d" % [code, i]
+		# 近い順 (同じくらいなら粗いタイルから)
+		own_ok = _need(own_key, n, d * (1.0 + 0.3 * depth))
+	var refine: bool = not n.ch.is_empty() and n.ge * k / maxf(d, 1.0) > SSE[q]
+	if not refine:
+		if own_key.is_empty():
+			return [true, []]
+		return [own_ok, [own_key] if own_ok else []]
+	var shows: Array = []
+	var all_ok := true
+	for c in n.ch:
+		var cr := _visit(code, s, c, cam, k, q, depth + 1)
+		all_ok = all_ok and cr[0]
+		shows.append_array(cr[1])
+	if n.add:
+		if own_ok and not own_key.is_empty():
+			shows.append(own_key)
+		return [all_ok and own_ok, shows]
+	if all_ok:
+		return [true, shows]
+	# 子がそろうまでは親を出す
+	if own_ok and not own_key.is_empty():
+		return [true, [own_key]]
+	return [false, shows]
+
+
+## タイルを用意する (取る順番は優先度の小さい順)。出せる状態なら true
+func _need(key: String, n: Dictionary, prio: float) -> bool:
+	var t: Dictionary = _tiles.get(key, {})
+	if t.is_empty():
+		t = {state = 0, mi = null, used = _tick, want = _tick, prio = prio, url = n.uri, fetching = false}
+		_tiles[key] = t
+	t.want = _tick
+	t.prio = prio
+	return t.state == 2 or t.state == -1
+
+
+## 取る・解くを優先度の順に始める
+func _schedule() -> void:
+	var waiting: Array = []
+	var decodable: Array = []
+	var fetching := 0
+	for key in _tiles:
+		var t: Dictionary = _tiles[key]
+		if t.state != 0:
+			continue
+		if t.has("data"):
+			decodable.append(key)
+		elif t.fetching:
+			fetching += 1
+		elif t.want == _tick:
+			waiting.append(key)
+	var by_prio := func(a, b): return _tiles[a].prio < _tiles[b].prio
+	if fetching < MAX_FETCH and not waiting.is_empty():
+		waiting.sort_custom(by_prio)
+		for key in waiting.slice(0, MAX_FETCH - fetching):
+			_fetch_tile(key)
+	if _busy < MAX_BUSY and not decodable.is_empty():
+		decodable.sort_custom(by_prio)
+		for key in decodable.slice(0, MAX_BUSY - _busy):
+			_decode(key)
+
+
+func _fetch_tile(key: String) -> void:
+	var t: Dictionary = _tiles[key]
+	t.fetching = true
+	var url: String = t.url
+	buildings.fetcher.fetch([url], [_cache_name(url)], func(body: PackedByteArray, _i: int):
+		t.fetching = false
+		if not _tiles.has(key):
+			return
+		if body.is_empty():
+			t.state = -1
+			return
+		t.data = body)
+
+
+func _decode(key: String) -> void:
+	var t: Dictionary = _tiles[key]
+	t.state = 1
+	_busy += 1
+	var data: PackedByteArray = t.data
+	t.erase("data")
+	var tex_max: int = TEX_MAX[buildings.quality]
+	var mobile := OS.has_feature("mobile")
+	WorkerThreadPool.add_task(func():
+		var res := parse_b3dm(data, tex_max, mobile)
+		_decoded.call_deferred(key, res))
+
+
+func _decoded(key: String, res: Dictionary) -> void:
+	if not _tiles.has(key) or res.is_empty():
+		_busy -= 1
+		if _tiles.has(key):
+			_tiles[key].state = -1
+		return
+	# 建物ごとの地面の高さ (地形がまだなら楕円体高 - おおよそのジオイド高)
+	var anchor: Vector3 = res.anchor
+	var centers: PackedVector3Array = res.centers
+	var terrain := buildings.terrain
+	var dy := PackedFloat32Array()
+	dy.resize(centers.size())
+	for b in centers.size():
+		var c := centers[b]
+		if c.y == INF:
+			continue
+		var g := NAN
+		if terrain:
+			g = terrain.height_at(anchor + Vector3(c.x, 0, c.z))
+		if is_nan(g):
+			dy[b] = -37.0
+		else:
+			dy[b] = maxf(g, 0.0) - c.y
+	WorkerThreadPool.add_task(func():
+		var arrs := build_meshes(res, dy)
+		_built.call_deferred(key, res, arrs))
+
+
+func _built(key: String, res: Dictionary, arrs: Array) -> void:
+	_busy -= 1
+	if not _tiles.has(key):
+		return
+	var t: Dictionary = _tiles[key]
+	t.state = 2
+	if arrs.is_empty():
+		_schedule()
+		return
+	var mesh := ArrayMesh.new()
+	var texs := {}
+	for a in arrs:
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a.arr)
+		var img: Image = res.images.get(a.img, null)
+		var mat: Material = _shared_mat
+		if img:
+			if not texs.has(a.img):
+				var m := StandardMaterial3D.new()
+				m.albedo_texture = ImageTexture.create_from_image(img)
+				m.roughness = 0.9
+				m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+				texs[a.img] = m
+			mat = texs[a.img]
+		mesh.surface_set_material(mesh.get_surface_count() - 1, mat)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = res.anchor
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if buildings.quality > 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visible = false
+	add_child(mi)
+	t.mi = mi
+	_schedule()
+
+
+# ---------------------------------------------------------------- b3dm → 網 (別スレッド)
+## b3dm を解く。{anchor: 世界の点, prims: [{pos, nrm, uv, batch, idx, img}], images: {番号: Image},
+##  centers: 建物ごとの (中心 x, 一番低い y, 中心 z) (anchor からの相対)}
+static func parse_b3dm(data: PackedByteArray, tex_max: int, mobile: bool) -> Dictionary:
+	if data.size() < 28 or data.slice(0, 4).get_string_from_ascii() != "b3dm":
+		return {}
+	var ftj := data.decode_u32(12)
+	var ftb := data.decode_u32(16)
+	var btj := data.decode_u32(20)
+	var btb := data.decode_u32(24)
+	var ft = JSON.parse_string(data.slice(28, 28 + ftj).get_string_from_utf8()) if ftj > 0 else {}
+	var glb := data.slice(28 + ftj + ftb + btj + btb)
+	if glb.size() < 20 or glb.slice(0, 4).get_string_from_ascii() != "glTF":
+		return {}
+	var jl := glb.decode_u32(12)
+	var gj = JSON.parse_string(glb.slice(20, 20 + jl).get_string_from_utf8())
+	if not (gj is Dictionary):
+		return {}
+	var bin := PackedByteArray()
+	var off := 20 + jl
+	if off + 8 <= glb.size():
+		var bl := glb.decode_u32(off)
+		bin = glb.slice(off + 8, off + 8 + bl)
+	# 中心 (地球中心の座標)
+	var rtc := Vector3.ZERO
+	var rtcd := [0.0, 0.0, 0.0]
+	var ext: Dictionary = gj.get("extensions", {})
+	if ext.has("CESIUM_RTC"):
+		rtcd = ext.CESIUM_RTC.center
+	elif ft is Dictionary and ft.has("RTC_CENTER"):
+		rtcd = ft.RTC_CENTER
+	var cx := float(rtcd[0])
+	var cy := float(rtcd[1])
+	var cz := float(rtcd[2])
+	# 中心の緯度経度・楕円体高
+	var lon := atan2(cy, cx)
+	var p := sqrt(cx * cx + cy * cy)
+	var lat := atan2(cz, p * (1.0 - E2))
+	for it in 5:
+		var nn := A / sqrt(1.0 - E2 * sin(lat) * sin(lat))
+		lat = atan2(cz + E2 * nn * sin(lat), p)
+	var nn2 := A / sqrt(1.0 - E2 * sin(lat) * sin(lat))
+	var h0 := p / cos(lat) - nn2
+	if p < 1000.0:
+		return {}
+	var anchor := Geo.to_world(rad_to_deg(lat), rad_to_deg(lon))
+	var m := cos(deg_to_rad(Geo.origin_lat)) / cos(lat)
+	# glTF (y 上) → 3D Tiles (z 上) → 東・北・上 → 世界 (x 東, y 上, -z 北)
+	var east := Vector3(-sin(lon), cos(lon), 0.0)
+	var north := Vector3(-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat))
+	var up := Vector3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat))
+	rtc = Vector3(cx, cy, cz)
+	var nbatch := int(ft.get("BATCH_LENGTH", 0)) if ft is Dictionary else 0
+	var cmin := PackedVector3Array()
+	cmin.resize(maxi(nbatch, 1))
+	var csum := PackedVector3Array()
+	csum.resize(cmin.size())
+	var ccnt := PackedInt32Array()
+	ccnt.resize(cmin.size())
+	for b in cmin.size():
+		cmin[b] = Vector3(0, INF, 0)
+	var prims: Array = []
+	var used_imgs := {}
+	for mesh in gj.get("meshes", []):
+		for pr in mesh.get("primitives", []):
+			if int(pr.get("mode", 4)) != 4:
+				continue
+			var att := _prim_arrays(gj, bin, pr)
+			if att.is_empty():
+				continue
+			var pos: PackedFloat32Array = att.pos
+			var nv := pos.size() / 3
+			var verts := PackedVector3Array()
+			verts.resize(nv)
+			var bid: PackedInt32Array = att.batch
+			for v in nv:
+				# glTF (x, y, z) → 3D Tiles (x, -z, y)
+				var g := Vector3(pos[v * 3], -pos[v * 3 + 2], pos[v * 3 + 1])
+				var e := g.dot(east)
+				var nrt := g.dot(north)
+				var u := g.dot(up) + h0
+				var w := Vector3(e * m, u, -nrt * m)
+				verts[v] = w
+				var bi := bid[v] if v < bid.size() else 0
+				if bi < 0 or bi >= cmin.size():
+					bi = 0
+				if w.y < cmin[bi].y:
+					cmin[bi].y = w.y
+				csum[bi] += w
+				ccnt[bi] += 1
+			var norms := PackedVector3Array()
+			var nr: PackedFloat32Array = att.nrm
+			if nr.size() == nv * 3:
+				norms.resize(nv)
+				for v in nv:
+					var g := Vector3(nr[v * 3], -nr[v * 3 + 2], nr[v * 3 + 1])
+					norms[v] = Vector3(g.dot(east), g.dot(up), -g.dot(north)).normalized()
+			var img_i := -1
+			var mi := int(pr.get("material", -1))
+			if mi >= 0 and mi < gj.get("materials", []).size():
+				var pbr: Dictionary = gj.materials[mi].get("pbrMetallicRoughness", {})
+				if pbr.has("baseColorTexture"):
+					img_i = _tex_image(gj, int(pbr.baseColorTexture.index))
+			if img_i >= 0:
+				used_imgs[img_i] = true
+			prims.append({verts = verts, norms = norms, uv = att.uv, batch = bid, idx = att.idx, img = img_i})
+	for b in cmin.size():
+		if ccnt[b] > 0:
+			var c := csum[b] / float(ccnt[b])
+			cmin[b] = Vector3(c.x, cmin[b].y, c.z)
+	var images := {}
+	for ii in used_imgs:
+		var img := _load_image(gj, bin, ii)
+		if img == null:
+			continue
+		var sz := maxi(img.get_width(), img.get_height())
+		if sz > tex_max:
+			var f := float(tex_max) / float(sz)
+			img.resize(maxi(int(img.get_width() * f), 1), maxi(int(img.get_height() * f), 1), Image.INTERPOLATE_BILINEAR)
+		if img.get_format() != Image.FORMAT_RGB8 and img.get_format() != Image.FORMAT_RGBA8:
+			img.convert(Image.FORMAT_RGBA8)
+		img.generate_mipmaps()
+		# 画面の記憶を節約する圧縮 (使えない環境ではそのまま)
+		if img.get_width() >= 256:
+			img.compress(Image.COMPRESS_ETC2 if mobile else Image.COMPRESS_S3TC, Image.COMPRESS_SOURCE_SRGB)
+		images[ii] = img
+	return {anchor = anchor, prims = prims, images = images, centers = cmin}
+
+
+static func _tex_image(gj: Dictionary, ti: int) -> int:
+	var texs: Array = gj.get("textures", [])
+	if ti < 0 or ti >= texs.size():
+		return -1
+	var t: Dictionary = texs[ti]
+	var e: Dictionary = t.get("extensions", {})
+	for k in ["EXT_texture_webp", "KHR_texture_basisu"]:
+		if e.has(k):
+			return int(e[k].source)
+	return int(t.get("source", -1))
+
+
+static func _load_image(gj: Dictionary, bin: PackedByteArray, ii: int) -> Image:
+	var ims: Array = gj.get("images", [])
+	if ii < 0 or ii >= ims.size():
+		return null
+	var im: Dictionary = ims[ii]
+	if not im.has("bufferView"):
+		return null
+	var bytes := _view(gj, bin, int(im.bufferView))
+	var img := Image.new()
+	var mime: String = im.get("mimeType", "")
+	var err := ERR_FILE_UNRECOGNIZED
+	if mime == "image/webp":
+		err = img.load_webp_from_buffer(bytes)
+	elif mime == "image/png":
+		err = img.load_png_from_buffer(bytes)
+	else:
+		err = img.load_jpg_from_buffer(bytes)
+	return img if err == OK else null
+
+
+static func _view(gj: Dictionary, bin: PackedByteArray, vi: int) -> PackedByteArray:
+	var bv: Dictionary = gj.bufferViews[vi]
+	var o := int(bv.get("byteOffset", 0))
+	return bin.slice(o, o + int(bv.byteLength))
+
+
+## 1 つの primitive の値 (Draco でもそのままでも)。{pos, nrm, uv, batch, idx}
+static func _prim_arrays(gj: Dictionary, bin: PackedByteArray, pr: Dictionary) -> Dictionary:
+	var ex: Dictionary = pr.get("extensions", {})
+	var out := {pos = PackedFloat32Array(), nrm = PackedFloat32Array(), uv = PackedFloat32Array(), batch = PackedInt32Array(), idx = PackedInt32Array()}
+	if ex.has("KHR_draco_mesh_compression"):
+		var dc: Dictionary = ex.KHR_draco_mesh_compression
+		var r := Draco.decode(_view(gj, bin, int(dc.bufferView)))
+		if r.is_empty():
+			return {}
+		var am: Dictionary = dc.attributes
+		var atts: Dictionary = r.attributes
+		for name in am:
+			var uid := int(am[name])
+			if not atts.has(uid):
+				continue
+			var v = atts[uid].values
+			match name:
+				"POSITION":
+					out.pos = v if v is PackedFloat32Array else PackedFloat32Array(v)
+				"NORMAL":
+					out.nrm = v if v is PackedFloat32Array else PackedFloat32Array(v)
+				"TEXCOORD_0":
+					out.uv = v if v is PackedFloat32Array else PackedFloat32Array(v)
+				"_BATCHID", "_FEATURE_ID_0":
+					out.batch = v if v is PackedInt32Array else PackedInt32Array(v)
+		out.idx = r.indices
+	else:
+		var a: Dictionary = pr.get("attributes", {})
+		if not a.has("POSITION"):
+			return {}
+		out.pos = _acc_f(gj, bin, int(a.POSITION))
+		if a.has("NORMAL"):
+			out.nrm = _acc_f(gj, bin, int(a.NORMAL))
+		if a.has("TEXCOORD_0"):
+			out.uv = _acc_f(gj, bin, int(a.TEXCOORD_0))
+		for k in ["_BATCHID", "_FEATURE_ID_0"]:
+			if a.has(k):
+				var f := _acc_f(gj, bin, int(a[k]))
+				var bi := PackedInt32Array()
+				bi.resize(f.size())
+				for i in f.size():
+					bi[i] = int(f[i])
+				out.batch = bi
+		if pr.has("indices"):
+			var f := _acc_f(gj, bin, int(pr.indices))
+			var ix := PackedInt32Array()
+			ix.resize(f.size())
+			for i in f.size():
+				ix[i] = int(f[i])
+			out.idx = ix
+		else:
+			var ix := PackedInt32Array()
+			for i in out.pos.size() / 3:
+				ix.append(i)
+			out.idx = ix
+	if out.pos.is_empty() or out.idx.is_empty():
+		return {}
+	return out
+
+
+## glTF の accessor を float の列で読む
+static func _acc_f(gj: Dictionary, bin: PackedByteArray, ai: int) -> PackedFloat32Array:
+	var acc: Dictionary = gj.accessors[ai]
+	var out := PackedFloat32Array()
+	if not acc.has("bufferView"):
+		return out
+	var bv: Dictionary = gj.bufferViews[int(acc.bufferView)]
+	var nc: int = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}.get(acc.type, 1)
+	var ct := int(acc.componentType)
+	var cs: int = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}.get(ct, 4)
+	var o := int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+	var stride := int(bv.get("byteStride", nc * cs))
+	var n := int(acc.count)
+	out.resize(n * nc)
+	for i in n:
+		for c in nc:
+			var q := o + i * stride + c * cs
+			var v := 0.0
+			match ct:
+				5126:
+					v = bin.decode_float(q)
+				5125:
+					v = bin.decode_u32(q)
+				5123:
+					v = bin.decode_u16(q)
+				5122:
+					v = bin.decode_s16(q)
+				5121:
+					v = bin[q]
+				5120:
+					v = bin.decode_s8(q)
+			out[i * nc + c] = v
+	return out
+
+
+## 地面に合わせて網の配列を作る (別スレッド)。dy = 建物ごとの上下のずれ
+static func build_meshes(res: Dictionary, dy: PackedFloat32Array) -> Array:
+	var out: Array = []
+	for pr in res.prims:
+		var verts: PackedVector3Array = pr.verts
+		var bid: PackedInt32Array = pr.batch
+		for v in verts.size():
+			var bi := bid[v] if v < bid.size() else 0
+			if bi >= 0 and bi < dy.size():
+				verts[v].y += dy[bi]
+			else:
+				verts[v].y += dy[0] if dy.size() > 0 else 0.0
+		# glTF は反時計回りが表、Godot は時計回りが表
+		var src: PackedInt32Array = pr.idx
+		var idx := PackedInt32Array()
+		idx.resize(src.size())
+		for t in src.size() / 3:
+			idx[t * 3] = src[t * 3]
+			idx[t * 3 + 1] = src[t * 3 + 2]
+			idx[t * 3 + 2] = src[t * 3 + 1]
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = verts
+		var norms: PackedVector3Array = pr.norms
+		if norms.size() == verts.size():
+			arr[Mesh.ARRAY_NORMAL] = norms
+		var uv: PackedFloat32Array = pr.uv
+		if pr.img >= 0 and uv.size() == verts.size() * 2:
+			var uvs := PackedVector2Array()
+			uvs.resize(verts.size())
+			for v in verts.size():
+				uvs[v] = Vector2(uv[v * 2], uv[v * 2 + 1])
+			arr[Mesh.ARRAY_TEX_UV] = uvs
+		arr[Mesh.ARRAY_INDEX] = idx
+		out.append({arr = arr, img = pr.img if uv.size() == verts.size() * 2 else -1})
+	return out

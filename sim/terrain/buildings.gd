@@ -32,6 +32,9 @@ var _template := ""
 var _tiles := {}
 var _timer := 0.0
 var _busy := 0
+## 日本の都市の本物の建物 (PLATEAU)。その範囲では OSM の箱の建物を出さない
+var plateau: Plateau
+var _covers_ver := -1
 
 
 func _ready() -> void:
@@ -43,6 +46,10 @@ func _ready() -> void:
 	fetcher = TileFetcher.new()
 	fetcher.offline = DisplayServer.get_name() == "headless" or "--no-terrain" in OS.get_cmdline_user_args()
 	add_child(fetcher)
+	plateau = Plateau.new()
+	plateau.name = "Plateau"
+	plateau.buildings = self
+	add_child(plateau)
 	var day := Time.get_date_string_from_system().replace("-", "")
 	fetcher.fetch([TILEJSON_URL], ["of/tilejson-%s.json" % day], func(body: PackedByteArray, _i: int):
 		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
@@ -70,6 +77,11 @@ func _process(delta: float) -> void:
 	var a := Geo.tile_at(Z, cam - Vector3(rng, 0, rng))
 	var b := Geo.tile_at(Z, cam + Vector3(rng, 0, rng))
 	var keep := {}
+	# PLATEAU の範囲が増えたら OSM の建物を作り直す
+	if plateau.covers_version() != _covers_ver:
+		_covers_ver = plateau.covers_version()
+		for k in _tiles:
+			_tiles[k].lod = -1
 	var s := Geo.tile_size(Z)
 	for y in range(int(a.y), int(b.y) + 1):
 		for x in range(int(a.x), int(b.x) + 1):
@@ -128,11 +140,14 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 		for i in CG:
 			var h := terrain.height_at(o + Vector3(s * (3.0 * i / (CG - 1) - 1.0), 0, s * (3.0 * j / (CG - 1) - 1.0))) if terrain else 0.0
 			gr.cg[j * CG + i] = 0.0 if is_nan(h) else h
+	var skip: Array = []
+	for r in plateau.covers_in(Rect2(o.x, o.z, s, s)):
+		skip.append(Rect2((r as Rect2).position - Vector2(o.x, o.z), (r as Rect2).size))
 	t.state = 2
 	_busy += 1
 	var data: PackedByteArray = t.data
 	WorkerThreadPool.add_task(func():
-		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H)
+		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip)
 		var br := Bridges.build(data, s, gr)
 		_done.call_deferred(key, x, y, lod, arr, br))
 
@@ -165,7 +180,8 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array) -> void
 
 
 ## ベクトルタイルの建物 → 網の配列 (別スレッドで呼ぶ)。ground = タイルの地面の高さ G x G
-static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float) -> Array:
+## skip = PLATEAU の建物がある範囲 (タイルの中の座標 [m])。中心がそこにある建物は作らない
+static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = []) -> Array:
 	var layer := Mvt.read_polygons(data, "building")
 	var ext := float(layer.extent)
 	var k := size / ext
@@ -192,6 +208,13 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 				c += p
 			c /= outer.size()
 			if c.x < 0 or c.y < 0 or c.x >= ext or c.y >= ext:
+				continue
+			var skipped := false
+			for r in skip:
+				if (r as Rect2).has_point(c * k):
+					skipped = true
+					break
+			if skipped:
 				continue
 			var seed := fmod(absf(sin(c.x * 12.9898 + c.y * 78.233)) * 43758.5453, 1.0)
 			var col: Color = PALETTE[int(seed * PALETTE.size()) % PALETTE.size()]

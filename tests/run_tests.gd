@@ -335,6 +335,7 @@ func _run() -> void:
 	test_model_bulb_and_appendages()
 	test_rudder_prop_parts()
 	test_gizmo()
+	test_draco()
 	test_collada()
 	test_auto_normal_map()
 	await test_restricted_water()
@@ -1305,3 +1306,30 @@ func test_mooring() -> void:
 	await steps(2)
 	check("係留: 岸が遠いと断る", ship.mooring.moor(ship, g) != "")
 	world.queue_free()
+
+
+## PLATEAU の 3D Tiles の Draco 圧縮: 公式の解き方 (DracoPy) と同じ三角形になること
+func test_draco() -> void:
+	var cases := [
+		["res://tests/data/draco_plain.drc", 49, Vector3(-305224.85, -198423.11, 109979.21), Vector2.ZERO],
+		["res://tests/data/draco_uv.drc", 279, Vector3(-14196.61, -427.55, -4793.65), Vector2(395.645, 464.531)],
+	]
+	for c in cases:
+		var r := Draco.decode(FileAccess.get_file_as_bytes(c[0]))
+		if r.is_empty():
+			check("Draco " + c[0].get_file(), false, "解けない")
+			continue
+		var idx: PackedInt32Array = r.indices
+		var pos: PackedFloat32Array = r.attributes[0].values
+		var sum := Vector3.ZERO
+		var uvsum := Vector2.ZERO
+		var uv := PackedFloat32Array()
+		for u in r.attributes:
+			if r.attributes[u].type == 3:
+				uv = r.attributes[u].values
+		for i in idx:
+			sum += Vector3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2])
+			if not uv.is_empty():
+				uvsum += Vector2(uv[i * 2], uv[i * 2 + 1])
+		check("Draco %s" % c[0].get_file(), idx.size() / 3 == c[1] and sum.distance_to(c[2]) < 0.5 and uvsum.distance_to(c[3]) < 0.01,
+			"面 %d, 位置の和 %s, UV の和 %s" % [idx.size() / 3, sum, uvsum])
