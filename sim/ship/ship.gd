@@ -42,6 +42,11 @@ var rudder := 0.0     # -1 〜 1 (正 = 右へ曲がる)
 @export var engine_rate := 0.25
 ## 舵取機の速さ [度/秒]
 @export var steering_gear_deg_s := 20.0
+## アジポッド (旋回式の電気推進ポッド): true なら舵の代わりに推進器ごと向きを変える。
+## rudder (-1 〜 1) はポッドの向き ±180° (正 = 船尾を左へ押して右へ曲がる)。
+var azipod := false
+## ポッドが回る速さ [度/秒] (本物は 1 分に 2 回転ほど)
+@export var pod_slew_deg_s := 12.0
 var hydro := HullHydrodynamics.new()
 ## 三角形ごとの水の力 (一番重い計算) で、各三角形を何ステップに 1 回計算し直すか。
 ## 三角形を組に分けて 1 ステップに 1 組ずつ計算するので、重さは毎ステップ均等になる。
@@ -327,8 +332,14 @@ func _follow_commands(delta: float) -> void:
 	throttle_cmd = clampf(throttle_cmd, -0.5, 1.0)
 	rudder_cmd = clampf(rudder_cmd, -1.0, 1.0)
 	throttle = move_toward(throttle, throttle_cmd, engine_rate * delta)
-	# 舵取機: 舵輪の指示へ一定の速さで追いつく
-	rudder = move_toward(rudder, rudder_cmd, steering_gear_deg_s / max_rudder_deg * delta)
+	# 舵取機: 舵輪の指示へ一定の速さで追いつく (ポッドは旋回の速さで)
+	var rate := pod_slew_deg_s / 180.0 if azipod else steering_gear_deg_s / max_rudder_deg
+	rudder = move_toward(rudder, rudder_cmd, rate * delta)
+
+
+## 舵角 (またはポッドの向き) [度]
+func rudder_angle_deg() -> float:
+	return rudder * (180.0 if azipod else max_rudder_deg)
 
 
 ## 水の力をまとめて加える。
@@ -381,8 +392,18 @@ func _apply_water_forces() -> void:
 	_last_thrust = m.last_thrust
 	var delta := deg_to_rad(max_rudder_deg) * rudder
 	var rud := Vector3.ZERO
+	# アジポッド: 推力の向きを変える (横の力は船尾で効いて回頭させる)。ポッドの支柱は舵 0° の板として働く
+	var y_pod := 0.0
+	var n_pod := 0.0
+	if azipod:
+		var th := PI * rudder
+		y_pod = -x_p * sin(th)
+		x_p *= cos(th)
+		n_pod = -_prop_pos.z * y_pod
+		delta = 0.0
 	if ocean.signed_height(rud_world) < 0.0:
 		rud = m.rudder_forces(u, v, r, delta, n)
+	rud += Vector3(0.0, y_pod, n_pod)
 
 	# 船体中央まわり → 重心まわり (x_G = 重心の前方へのずれ)
 	# 4) 浅い水・岸壁・風
@@ -476,7 +497,7 @@ func info() -> Dictionary:
 		"pitch_deg": rad_to_deg(e.x),
 		"throttle": throttle,
 		"rudder": rudder,
-		"rudder_deg": rudder * max_rudder_deg,
+		"rudder_deg": rudder_angle_deg(),
 		"throttle_cmd": throttle_cmd,
 		"thrust_kN": _last_thrust / 1000.0,
 		"rpm": _rps * 60.0,

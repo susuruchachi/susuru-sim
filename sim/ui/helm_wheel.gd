@@ -1,13 +1,25 @@
 class_name HelmWheel
 extends Control
-## 古典的な木の舵輪と、その上の舵角計。shipsim と同じ見た目・操作。
+## 舵輪と、その上の舵角計。shipsim と同じ見た目・操作。デザインは BridgeConfig.WHEELS:
+##   classic: 古典的な木の舵輪 (縁に刻印)、handle: ハンドル型 (現代の舵輪、文字なし)、
+##   azipod: アジポッド用の旋回レバー (方位の目盛り、水色の線が今のポッドの向き。±180° まで回せる)
 ## 指で回した角度のまま止まる (本物の舵輪と同じ。手を離しても戻らない)。
 ## 舵は舵取機の速さで舵輪の指示へ追いつき、舵角計に実際の舵角が出る。
 ## 舵輪のどこでもダブルタップすると舵中央 (ミジップ, 0°) に戻る。
 
-## 片側いっぱいまで回す角度 [度]。1周半で舵いっぱい (shipsim の「軽く」と同じ)
-const LOCK_DEG := 540.0
-const CENTER_RATE := 1080.0
+## 片側いっぱいまで回す角度 [度]。古典的な舵輪は 1周半で舵いっぱい (shipsim の「軽く」と同じ)、
+## ハンドル型は 3/4 周、アジポッドのレバーはポッドの向きそのもの (±180°)
+const LOCK := {"classic": 540.0, "handle": 270.0, "azipod": 180.0}
+const CHROME := Color(0.8, 0.83, 0.87)
+const CHROME_DARK := Color(0.4, 0.44, 0.49)
+const ORANGE := Color(1.0, 0.62, 0.1)
+
+## 人が舵輪を回した (自動操船を切る)
+signal manual
+
+var design := "classic"
+var LOCK_DEG := 540.0
+var CENTER_RATE := 1080.0
 ## ダブルタップの判定: 2回のタップの間隔 [秒]、1回のタップの長さ [秒]・動いてよい距離 [px]
 const DOUBLE_TAP_SEC := 0.45
 const TAP_SEC := 0.35
@@ -38,6 +50,26 @@ var _shown_rudder := 999.0
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	custom_minimum_size = Vector2(60, 70)
+	BridgeConfig.load_cfg()
+	set_design(BridgeConfig.wheel)
+
+
+func set_design(d: String) -> void:
+	var cmd := command()
+	design = d
+	LOCK_DEG = LOCK.get(d, 540.0)
+	CENTER_RATE = LOCK_DEG * 2.0
+	wheel_deg = cmd * LOCK_DEG
+	if ship:
+		ship.azipod = d == "azipod"
+	queue_redraw()
+
+
+## 自動操船が舵輪を回す (cmd: -1 〜 1)
+func set_auto(cmd: float) -> void:
+	_centering = false
+	wheel_deg = clampf(cmd, -1.0, 1.0) * LOCK_DEG
+	queue_redraw()
 
 
 ## 舵輪の指示 (-1 〜 1)
@@ -48,6 +80,7 @@ func command() -> float:
 ## キーボードで回す (dir: -1 左 / +1 右)
 func turn_by_key(dir: float, delta: float) -> void:
 	_centering = false
+	manual.emit()
 	wheel_deg = clampf(wheel_deg + dir * LOCK_DEG * 1.2 * delta, -LOCK_DEG, LOCK_DEG)
 	queue_redraw()
 
@@ -64,6 +97,7 @@ func _process(delta: float) -> void:
 			_centering = false
 		queue_redraw()
 	if ship:
+		ship.azipod = design == "azipod"
 		ship.rudder_cmd = command()
 		if absf(ship.rudder - _shown_rudder) > 0.001:
 			_shown_rudder = ship.rudder
@@ -112,6 +146,7 @@ func _gui_input(event: InputEvent) -> void:
 		if _time - _last_tap < DOUBLE_TAP_SEC and pos.distance_to(_last_tap_pos) < _wheel_radius() * 0.6:
 			_last_tap = -10.0
 			_drag = -2
+			manual.emit()
 			midships()
 			return
 		_drag = idx
@@ -137,6 +172,8 @@ func _gui_input(event: InputEvent) -> void:
 			_last_angle = a
 			# 中心のすぐ近くは角度が暴れるので回さない
 			if pos.distance_to(c) > _wheel_radius() * 0.15:
+				if absf(d) > 0.5:
+					manual.emit()
 				wheel_deg = clampf(wheel_deg + d, -LOCK_DEG, LOCK_DEG)
 				queue_redraw()
 		accept_event()
@@ -151,9 +188,14 @@ func _draw() -> void:
 	var font := get_theme_default_font()
 	var c := _wheel_center()
 	var r := _wheel_radius()
+	if design == "azipod":
+		_draw_azipod(font, c, r)
+		return
 	_draw_gauge(font, Vector2(c.x, c.y - r * 1.2), r * 0.5)
-
 	var rot := deg_to_rad(wheel_deg)
+	if design == "handle":
+		_draw_handle(c, r, rot)
+		return
 	# 8本のスポーク (縁の外に握り)
 	for i in 8:
 		var a := rot + TAU * i / 8.0
@@ -181,6 +223,71 @@ func _draw() -> void:
 	draw_circle(c, r * 0.15, BRASS)
 	draw_circle(c, r * 0.08, BRASS_DARK)
 	draw_circle(c + Vector2(-0.04, -0.04) * r, r * 0.04, BRASS_LIGHT)
+
+
+## ハンドル型 (現代の舵輪): クロームの 3 本スポーク、革巻きの黒い握り、上の目印 (オレンジ)。文字は無し
+func _draw_handle(c: Vector2, r: float, rot: float) -> void:
+	var R := r * 0.9
+	for k in 3:
+		var a := rot + deg_to_rad(90.0 + 120.0 * k)
+		var d := Vector2(sin(a), -cos(a))
+		draw_line(c + d * R * 0.2, c + d * R * 0.9, CHROME_DARK, r * 0.1, true)
+		draw_line(c + d * R * 0.2, c + d * R * 0.9, CHROME, r * 0.065, true)
+	draw_arc(c, R * 0.94, 0.0, TAU, 72, Color(0.02, 0.02, 0.02), R * 0.22, true)
+	draw_arc(c, R * 0.94, 0.0, TAU, 72, Color(0.17, 0.17, 0.17), R * 0.12, true)
+	draw_arc(c, R * 0.97, rot + PI * 1.1, rot + PI * 1.6, 24, Color(1, 1, 1, 0.12), R * 0.04, true)
+	# 革巻きの縫い目
+	for i in 48:
+		var a := rot + TAU * i / 48.0
+		var d := Vector2(sin(a), -cos(a))
+		var d2 := Vector2(sin(a + 0.05), -cos(a + 0.05))
+		draw_line(c + d * R * 0.86, c + d2 * R * 1.02, Color(1, 1, 1, 0.08), 1.0)
+	# 上の目印
+	var up := Vector2(sin(rot), -cos(rot))
+	var sd := Vector2(-up.y, up.x)
+	draw_colored_polygon(PackedVector2Array([c + up * R * 0.83 + sd * r * 0.03, c + up * R * 1.05 + sd * r * 0.03,
+		c + up * R * 1.05 - sd * r * 0.03, c + up * R * 0.83 - sd * r * 0.03]), ORANGE)
+	# ハブ
+	draw_circle(c, R * 0.25, CHROME)
+	draw_circle(c, R * 0.18, Color(0.1, 0.12, 0.14))
+	draw_circle(c + Vector2(-0.06, -0.08) * R, R * 0.05, Color(1, 1, 1, 0.18))
+
+
+## アジポッド用の旋回レバー: 方位の目盛り (0〜360)、水色の線が今のポッドの向き (レバーに遅れて付いてくる)
+func _draw_azipod(font: Font, c: Vector2, r: float) -> void:
+	var R := r * 0.92
+	draw_circle(c, R * 1.12, Color(0.1, 0.12, 0.145))
+	draw_arc(c, R * 1.12, 0.0, TAU, 72, Color(0.27, 0.31, 0.35), 2.0, true)
+	var fs := int(r * 0.13)
+	for d in range(0, 360, 10):
+		var a := deg_to_rad(d)
+		var dir := Vector2(sin(a), -cos(a))
+		var major := d % 30 == 0
+		draw_line(c + dir * R * (0.9 if major else 0.96), c + dir * R * 1.05, Color(0.6, 0.64, 0.68), 2.0 if major else 1.0, true)
+		if d % 90 == 0:
+			_text_c(font, str(d), c + dir * R * 0.74, fs, Color(0.81, 0.84, 0.86))
+	_text_c(font, "AZIMUTH", c + Vector2(0, R * 0.42), int(r * 0.11), Color(0.43, 0.48, 0.53))
+	var deg := 0.0
+	if ship:
+		deg = ship.rudder_angle_deg()
+		var a := deg_to_rad(deg)
+		draw_line(c, c + Vector2(sin(a), -cos(a)) * R * 0.82, Color(0.0, 1.0, 0.8), 3.0, true)
+	_text_c(font, "POD %+.0f°" % deg, c + Vector2(0, -R * 1.32), int(r * 0.16), Color(0.0, 1.0, 0.8))
+	# レバー
+	var la := deg_to_rad(wheel_deg)
+	var ld := Vector2(sin(la), -cos(la))
+	var ls := Vector2(-ld.y, ld.x)
+	draw_line(c, c + ld * R * 0.95, CHROME_DARK, r * 0.07, true)
+	draw_line(c, c + ld * R * 0.95, CHROME, r * 0.045, true)
+	draw_colored_polygon(PackedVector2Array([c + ld * R * 0.82 + ls * r * 0.1, c + ld * R * 1.04 + ls * r * 0.1,
+		c + ld * R * 1.04 - ls * r * 0.1, c + ld * R * 0.82 - ls * r * 0.1]), ORANGE)
+	draw_circle(c, R * 0.16, CHROME)
+	draw_circle(c + Vector2(-0.04, -0.05) * R, R * 0.05, Color(1, 1, 1, 0.4))
+
+
+func _text_c(font: Font, text: String, p: Vector2, fs: int, col: Color) -> void:
+	var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	draw_string(font, p + Vector2(-w * 0.5, fs * 0.35), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
 
 
 ## 舵角計: 左 PORT (赤)、右 STBD (緑)、針は実際の舵角

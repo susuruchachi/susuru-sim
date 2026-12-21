@@ -45,7 +45,11 @@ var _time := 0.0
 
 var _rain_snd: AudioStreamPlayer
 var _wind_snd: AudioStreamPlayer
-var _horn: AudioStreamPlayer
+var _horns: Array[AudioStreamPlayer] = []
+var _horn_strike: AudioStreamPlayer
+var _horn_key := ""
+var _horn_pitch := 1.0
+var _horn_strike_t := 0.0
 var _horn_on := false
 var _horn_vol := 0.0
 var _horn_auto := 0.0     # 霧中信号の次まで [s]
@@ -59,6 +63,7 @@ func _ready() -> void:
 	preset = clampi(int(cfg.get_value("weather", "preset", 0)), 0, PRESETS.size() - 1)
 	auto_change = bool(cfg.get_value("weather", "auto", false))
 	sound_on = bool(cfg.get_value("weather", "sound", true))
+	ShipSounds.muted = not sound_on
 	var p: Array = PRESETS[preset]
 	cloud = p[1]; trans = p[2]; rain = p[3]; visibility = p[4]; gust = p[5]
 	_build_rain()
@@ -81,6 +86,7 @@ func set_auto(on: bool) -> void:
 
 func set_sound(on: bool) -> void:
 	sound_on = on
+	ShipSounds.muted = not on
 	_save()
 
 
@@ -222,18 +228,6 @@ func _build_sounds() -> void:
 		wind_s[i] = b
 	_rain_snd = _player(_loop_wav(rain_s), "Master")
 	_wind_snd = _player(_loop_wav(wind_s), "Master")
-	# 汽笛: 基本 110 Hz、倍音つきの太い音 (蒸気・空気の汽笛らしく奇数倍音を強め)
-	var per := RATE / 110   # 1 周期のサンプル数 (200)
-	var horn_s := PackedFloat32Array()
-	horn_s.resize(per * 11)
-	var amps := [1.0, 0.55, 0.7, 0.3, 0.4, 0.18, 0.2, 0.1]
-	for i in horn_s.size():
-		var t := float(i) / per * TAU
-		var s := 0.0
-		for h in amps.size():
-			s += amps[h] * sin(t * (h + 1))
-		horn_s[i] = s * 0.3
-	_horn = _player(_loop_wav(horn_s, false), _horn_bus())
 
 
 func _horn_bus() -> String:
@@ -318,14 +312,55 @@ func _update_sound(delta: float) -> void:
 		if _horn_seq_t >= _sum(_horn_seq):
 			_horn_seq = []
 	var want := 1.0 if (_horn_on or seq_on) and sound_on else 0.0
-	# 鳴り始め 0.15 秒、鳴り終わり 0.5 秒で音量を変える
-	_horn_vol = move_toward(_horn_vol, want, delta / (0.15 if want > _horn_vol else 0.5))
 	if ship != null:
-		# 基本の高さ: 長さ 200 m 以上 70〜200 Hz、75〜200 m 130〜350 Hz、それより短い 250〜700 Hz
-		var l := ship.hull_length
-		var f := 110.0 if l >= 200.0 else (180.0 if l >= 75.0 else 320.0)
-		_horn.pitch_scale = f / 110.0 * (1.0 + 0.004 * sin(_time * 5.0))
-	_set_loop(_horn, _horn_vol, _horn.pitch_scale)
+		_update_horn(ship, want, delta)
+
+
+## 汽笛の音 (種類・音程は BridgeConfig)。種類ごとに鳴り始めのせり上がり・鳴り終わりの下がり方を付ける
+func _update_horn(ship: Ship, want: float, delta: float) -> void:
+	var notes := BridgeConfig.horn_midi(ship.hull_length)
+	var T: Dictionary = ShipSounds.HORN_TYPES[BridgeConfig.horn_type]
+	var key := BridgeConfig.horn_type + str(notes)
+	if key != _horn_key:
+		_horn_key = key
+		for p in _horns:
+			p.queue_free()
+		_horns.clear()
+		if _horn_strike:
+			_horn_strike.queue_free()
+			_horn_strike = null
+		if T.get("strike", false):
+			_horn_strike = _player(ShipSounds.strike(BridgeConfig.horn_type, notes[0]), _horn_bus())
+			_horn_strike.max_polyphony = 4
+			_horn_strike.volume_db = 0.0
+		else:
+			var loop := ShipSounds.horn_loop(BridgeConfig.horn_type)
+			for m in notes:
+				var p := _player(loop, _horn_bus())
+				p.set_meta("f", ShipSounds.midi_hz(m) / ShipSounds.HORN_BASE)
+				_horns.append(p)
+	if _horn_strike:
+		# 号鐘・ゴング: 押している間くり返し打つ
+		_horn_strike_t -= delta
+		if want > 0.5 and _horn_strike_t <= 0.0:
+			_horn_strike_t = T["period"]
+			_horn_strike.play()
+		elif want < 0.5:
+			_horn_strike_t = minf(_horn_strike_t, 0.0)
+		return
+	if want > 0.5 and _horn_vol < 0.003:
+		_horn_pitch = T["rise"]
+	var tau: float = T["attack"] if want > _horn_vol else T["release"]
+	_horn_vol = lerpf(_horn_vol, want, 1.0 - exp(-delta / tau))
+	if want > 0.5:
+		_horn_pitch = lerpf(_horn_pitch, 1.0, 1.0 - exp(-delta / maxf(T["attack"] * 1.6, 0.04)))
+	else:
+		_horn_pitch = lerpf(_horn_pitch, T["fall"], 1.0 - exp(-delta / maxf(T["release"], 0.05)))
+	var vol := _horn_vol / sqrt(float(_horns.size()))
+	for i in _horns.size():
+		var p := _horns[i]
+		var f: float = p.get_meta("f")
+		_set_loop(p, vol, f * _horn_pitch * (1.0 + 0.004 * sin(_time * (5.0 + i))))
 
 
 static func _sum(a: Array) -> float:
