@@ -8,6 +8,8 @@ extends Control
 
 ## 選んだ地点 (世界の点) から出発したい
 signal start_requested(p: Vector3)
+## 選んだ地点へ自動航行したい
+signal autopilot_requested(p: Vector3)
 
 const BASE_URL := "https://cyberjapandata.gsi.go.jp/xyz/pale/%d/%d/%d.png"
 const BASE_URL_WORLD := "https://cyberjapandata.gsi.go.jp/xyz/std/%d/%d/%d.png"
@@ -124,6 +126,15 @@ func _ready() -> void:
 			start_requested.emit(_pick)
 		_set_pick(null))
 	_pick_bar.add_child(go)
+	var ap := _button("ここへ自動航行")
+	ap.add_theme_color_override("font_color", Color(0.0, 0.85, 0.7))
+	ap.pressed.connect(func():
+		if _pick != null:
+			visible = false
+			follow = true
+			autopilot_requested.emit(_pick)
+		_set_pick(null))
+	_pick_bar.add_child(ap)
 	var no := _button("取り消し")
 	no.pressed.connect(func(): _set_pick(null))
 	_pick_bar.add_child(no)

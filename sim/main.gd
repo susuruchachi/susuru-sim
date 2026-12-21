@@ -19,6 +19,8 @@ var vehicle_lights: VehicleLights
 ## 煙突の煙 (無ければ null)
 var funnel_smoke: FunnelSmoke
 var weather: Weather
+var autopilot: Autopilot
+var bridge_panel: BridgePanel
 ## ほかの船 (AI 船)
 var traffic: Traffic
 ## 実在の地形 (地図タイル)
@@ -185,6 +187,7 @@ func _ready() -> void:
 
 	_make_model_panel()
 	_make_env_panel()
+	_make_bridge_panel()
 	var chart_layer := CanvasLayer.new()
 	chart_layer.layer = 20
 	add_child(chart_layer)
@@ -195,6 +198,9 @@ func _ready() -> void:
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
 	chart.start_requested.connect(start_at)
+	chart.autopilot_requested.connect(func(p):
+		autopilot.go_to(p)
+		hud.toast("自動航行を始めます: " + autopilot.status))
 	hud.nav.chart = chart
 	hud.nav.seamarks = seamarks
 	chart.seamarks = seamarks
@@ -271,8 +277,34 @@ func _make_env_panel() -> void:
 	hud.add_child(env_panel)
 	var b := hud.add_top_button("天候・海", Color(0.6, 0.95, 0.75))
 	b.pressed.connect(func():
+		if bridge_panel:
+			bridge_panel.visible = false
 		env_panel.visible = not env_panel.visible
 		pass)
+
+
+func _make_bridge_panel() -> void:
+	autopilot = Autopilot.new()
+	autopilot.name = "Autopilot"
+	autopilot.get_ship = func(): return ship
+	autopilot.telegraph = hud.telegraph
+	autopilot.wheel = hud.wheel
+	autopilot.terrain = terrain
+	add_child(autopilot)
+	bridge_panel = BridgePanel.new()
+	bridge_panel.autopilot = autopilot
+	bridge_panel.telegraph = hud.telegraph
+	bridge_panel.wheel = hud.wheel
+	bridge_panel.weather = weather
+	bridge_panel.get_ship = func(): return ship
+	bridge_panel.visible = false
+	bridge_panel.position = Vector2(10, 62)
+	hud.add_child(bridge_panel)
+	var b := hud.add_top_button("操船", Color(1.0, 0.8, 0.45))
+	b.pressed.connect(func():
+		env_panel.visible = false
+		bridge_panel.visible = not bridge_panel.visible)
+	hud.autopilot = autopilot
 
 
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
@@ -505,6 +537,20 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		toggle_mooring()
 		get_viewport().set_input_as_handled()
 		return
+	if event is InputEventKey and event.pressed and not event.echo and autopilot:
+		match event.keycode:
+			KEY_P:
+				autopilot.set_mode(Autopilot.Mode.OFF if autopilot.mode != Autopilot.Mode.OFF else Autopilot.Mode.HEADING)
+				hud.toast("自動操船: " + autopilot.mode_name())
+			KEY_COMMA:
+				autopilot.nudge(-1.0)
+			KEY_PERIOD:
+				autopilot.nudge(1.0)
+			_:
+				pass
+		if event.keycode in [KEY_P, KEY_COMMA, KEY_PERIOD]:
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventKey and event.keycode == KEY_F and not event.echo:
 		weather.horn(event.pressed)
 		get_viewport().set_input_as_handled()

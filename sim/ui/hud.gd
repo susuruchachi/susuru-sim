@@ -24,13 +24,14 @@ var sea_level := 2
 var telegraph: Telegraph
 var wheel: HelmWheel
 var nav: NavDisplay
+var autopilot: Autopilot
 var waterway: Waterway
 ## UiScale.current() の結果 (表示用)
 var ui_scale := {}
 
 var _root: Control
 var _values: Array[Label] = []
-const ROWS := [["Telegraph", Color(0.88, 0.95, 1.0)], ["Screw", Color(0.88, 0.95, 1.0)],
+const ROWS := [["Autopilot", Color(0.0, 1.0, 0.8)], ["Telegraph", Color(0.88, 0.95, 1.0)], ["Screw", Color(0.88, 0.95, 1.0)],
 	["Speed", Color(0.88, 0.95, 1.0)], ["Rudder", Color(0.88, 0.95, 1.0)], ["Heading", Color(0.88, 0.95, 1.0)],
 	["Roll", Color(0.67, 0.87, 1.0)], ["Pitch", Color(0.67, 0.87, 1.0)], ["Sea", Color(1.0, 0.91, 0.66)],
 	["Wind", Color(0.75, 1.0, 0.85)], ["Depth", Color(0.75, 1.0, 0.85)],
@@ -74,7 +75,7 @@ func _ready() -> void:
 	get_tree().root.size_changed.connect(_apply_ui_scale)
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -273,6 +274,7 @@ func set_ship(s: Ship) -> void:
 	ship = s
 	telegraph.ship = s
 	wheel.ship = s
+	wheel.set_design(wheel.design)
 	nav.set_ship(s)
 
 
@@ -410,6 +412,7 @@ func _process(delta: float) -> void:
 	_since_update = 0.0
 	var i := ship.info()
 	var vals := [
+		autopilot.mode_name() if autopilot else "—",
 		Telegraph.JP[telegraph.order] + ("" if telegraph.answer == telegraph.order else "（応答待ち）"),
 		"%+d%%   %.1f kN" % [int(i.throttle * 100.0), i.thrust_kN],
 		"%.1f kn" % i.speed_kn,
