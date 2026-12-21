@@ -42,6 +42,8 @@ var _hover = null
 var _pick_depth: Label
 
 var get_ship: Callable
+## 自動航行でこれから通る道 (世界の x,z の点の列) を返す
+var get_route: Callable
 ## 地図の真ん中 (世界の点) と倍率 (地図タイルの段、小数つき)
 var center := Vector3.ZERO
 var zoom := 13.0
@@ -332,6 +334,7 @@ func _draw() -> void:
 	_draw_routes()
 	_draw_mark_names()
 	_draw_track()
+	_draw_route()
 	_draw_others()
 	_draw_ship()
 	if _pick != null:
@@ -626,6 +629,22 @@ func _draw_track() -> void:
 	if s:
 		pts.append(_to_screen(s.global_position))
 	draw_polyline(pts, Color(0.85, 0.2, 0.6, 0.85), 2.0, true)
+
+
+## 自動航行の道 (水色の点線と変針点)
+func _draw_route() -> void:
+	if not get_route.is_valid():
+		return
+	var r: PackedVector2Array = get_route.call()
+	if r.size() < 2:
+		return
+	var pts := PackedVector2Array()
+	for p in r:
+		pts.append(_to_screen(Vector3(p.x, 0, p.y)))
+	for i in pts.size() - 1:
+		draw_dashed_line(pts[i], pts[i + 1], Color(0.0, 0.75, 0.7), 3.0, 10.0, true)
+	for i in range(1, pts.size()):
+		draw_circle(pts[i], 5.0 if i < pts.size() - 1 else 8.0, Color(0.0, 0.6, 0.55))
 
 
 func _draw_others() -> void:

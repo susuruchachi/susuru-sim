@@ -48,7 +48,7 @@ static func find_quay(ship: Ship, ground: Object) -> Dictionary:
 
 
 ## 船の横腹 (左 s=-1 / 右 s=1、船首からの前後位置 z) から真横に岸までの距離 [m]。無ければ INF
-static func side_gap(ship: Ship, ground: Object, s: float, z: float) -> float:
+static func side_gap(ship: Ship, ground: Object, s: float, z: float, search := SEARCH) -> float:
 	var xf := ship.global_transform
 	var half := ship.hull_beam * 0.5
 	var out := (xf.basis.x * s * Vector3(1, 0, 1)).normalized()
@@ -56,7 +56,7 @@ static func side_gap(ship: Ship, ground: Object, s: float, z: float) -> float:
 	o.y = 0.0
 	var prev := 0.0
 	var d := 0.0
-	while d <= SEARCH:
+	while d <= search:
 		var h: float = ground.height_at(o + out * d)
 		if not is_nan(h) and h > 0.0:
 			# 1 m の間を二分して海岸線 (高さ 0) を探す
@@ -71,7 +71,7 @@ static func side_gap(ship: Ship, ground: Object, s: float, z: float) -> float:
 					a = m
 			return maxf(0.5 * (a + b), 0.0)
 		prev = d
-		d += 1.0
+		d += 1.0 if d < 60.0 else 3.0
 	return INF
 
 

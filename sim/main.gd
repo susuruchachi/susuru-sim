@@ -197,6 +197,7 @@ func _ready() -> void:
 	chart.bathy = terrain.bathy
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
+	chart.get_route = func(): return autopilot.remaining_route()
 	chart.start_requested.connect(start_at)
 	chart.autopilot_requested.connect(func(p):
 		autopilot.go_to(p)
@@ -290,6 +291,7 @@ func _make_bridge_panel() -> void:
 	autopilot.telegraph = hud.telegraph
 	autopilot.wheel = hud.wheel
 	autopilot.terrain = terrain
+	autopilot.seamarks = seamarks
 	add_child(autopilot)
 	bridge_panel = BridgePanel.new()
 	bridge_panel.autopilot = autopilot
