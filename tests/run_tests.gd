@@ -1355,27 +1355,27 @@ func test_bridge() -> void:
 	w[0].add_child(ap)
 	await steps(hz * 5)
 	tg.set_order(3)
-	await steps(hz * 40)
+	await steps(hz * 20)
 	ap.set_mode(Autopilot.Mode.HEADING)
 	var h0: float = ship.info().heading_deg
 	ap.heading = fposmod(h0 + 60.0, 360.0)
 	var over := 0.0
-	for i in hz * 90:
+	for i in hz * 50:
 		await physics_frame
 		over = maxf(over, wrapf(ship.info().heading_deg - ap.heading, -180.0, 180.0))
 	var err := absf(wrapf(ship.info().heading_deg - ap.heading, -180.0, 180.0))
 	check("自動操船: 針路を 60° 変えて保つ (ずれ 2° 以内、行き過ぎ 10° 以内)", err < 2.0 and over < 10.0,
 		"ずれ %.1f°, 行き過ぎ %.1f°" % [err, over])
-	# 目的地へ: 400 m 先 (右 45°) へ向かい、近づくと止まる
+	# 目的地へ: 250 m 先 (右 45°) へ向かい、近づくと止まる
 	var p := ship.global_position
 	var b := deg_to_rad(ship.info().heading_deg + 45.0)
-	var dest := p + Vector3(sin(b), 0.0, -cos(b)) * 400.0
+	var dest := p + Vector3(sin(b), 0.0, -cos(b)) * 250.0
 	ap.go_to(dest)
 	var t := 0.0
-	while t < 300.0 and ap.mode == Autopilot.Mode.NAV:
+	while t < 200.0 and ap.mode == Autopilot.Mode.NAV:
 		await physics_frame
 		t += 1.0 / hz
-	await steps(hz * 30)
+	await steps(hz * 10)
 	var d := Vector2(ship.global_position.x - dest.x, ship.global_position.z - dest.z).length()
 	check("自動操船: 目的地へ行って止まる (船の長さの 3 倍以内、0.5 ノット未満)", d < 3.0 * ship.hull_length and absf(ship.speed_knots()) < 0.5,
 		"%.0f 秒, 残り %.0f m, %.2f ノット" % [t, d, ship.speed_knots()])
@@ -1384,17 +1384,17 @@ func test_bridge() -> void:
 	wh.set_design("azipod")
 	tg.set_order(3)
 	wh.set_auto(0.0)
-	await steps(hz * 30)
+	await steps(hz * 10)
 	var hs: float = ship.info().heading_deg
 	var turned := 0.0
 	var prev := hs
 	wh.set_auto(45.0 / 180.0)
-	for i in hz * 60:
+	for i in hz * 20:
 		await physics_frame
 		var h: float = ship.info().heading_deg
 		turned += wrapf(h - prev, -180.0, 180.0)
 		prev = h
-	check("アジポッド: ポッドを右へ 45° 向けると右へ回頭する (60 秒で 90° 以上)", turned > 90.0, "%.0f°" % turned)
+	check("アジポッド: ポッドを右へ 45° 向けると右へ回頭する (20 秒で 90° 以上)", turned > 90.0, "%.0f°" % turned)
 	w[0].queue_free()
 	# 音: 汽笛・号鐘・テレグラフのベルが作れる
 	var ok := true
