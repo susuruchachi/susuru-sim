@@ -85,6 +85,8 @@ jobs:
           ./godot --headless --path . --export-release Android build/android/susuru-sim.apk
           test -f build/android/susuru-sim.apk
           ls -la build/android
+      - name: iPad / iPhone の更新の案内ページ
+        run: cp ci/ios.html build/web/ios.html
       - name: Export Windows
         run: |
           mkdir -p build/windows/SusuruSim
@@ -213,7 +215,7 @@ jobs:
           notes="main の最新 (${GITHUB_SHA::7}) から自動で作ったスマホ・タブレット・パソコン用アプリ。
           - Windows: susuru-sim-win64.zip を展開して SusuruSim.exe (以後はアプリが自分で更新)
           - Android: susuru-sim.apk をダウンロードして開く
-          - iPad / iPhone: SideStore のソースに https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/sidestore.json を追加 (または SusuruSim.ipa を iloader などで)
+          - iPad / iPhone: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/ios.html を開く。SideStore のソースに https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/sidestore.json を追加 (または SusuruSim.ipa を iloader などで)
           - Web 版: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
           if gh release view latest >/dev/null 2>&1; then
             gh release edit latest --notes "$notes" --prerelease

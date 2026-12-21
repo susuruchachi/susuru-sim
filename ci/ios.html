@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Susuru Sim を iPad / iPhone で更新</title>
+<style>
+body{font:17px/1.7 -apple-system,"Hiragino Sans",sans-serif;background:#0a1a28;color:#e8f2f8;max-width:560px;margin:0 auto;padding:24px 20px}
+h1{font-size:22px}a.b{display:block;padding:14px;margin:14px 0;border-radius:10px;text-align:center;text-decoration:none;color:#fff;background:#1e6fb8;font-weight:600}
+a.s{background:#24425a}p{margin:8px 0}a{color:#7cc4ff}
+</style></head><body>
+<h1>Susuru Sim を更新</h1>
+<p id="v">最新のビルドを確認しています…</p>
+<a class="b" id="i" href="#">SideStore で最新版を入れる</a>
+<p>今のアプリに上書きで入ります。先にアプリを消さないでください（保存した船が消えます）。</p>
+<a class="b s" id="s" href="#">SideStore にソースを追加する</a>
+<p>SideStore の一覧に更新が出ないときは、「My Apps」の画面を下に引っ張ると確認し直します。</p>
+<p><a id="d" href="https://github.com/susuruchachi/susuru-sim/releases/tag/latest">SideStore を使わないとき（IPA のダウンロード）</a></p>
+<script>
+const src = new URL("sidestore.json", location.href).href;
+document.getElementById("s").href = "sidestore://source?url=" + encodeURIComponent(src);
+const set = u => document.getElementById("i").href = "sidestore://install?url=" + encodeURIComponent(u);
+set("https://github.com/susuruchachi/susuru-sim/releases/download/latest/SusuruSim.ipa");
+fetch(src, {cache: "no-store"}).then(r => r.json()).then(j => {
+  const v = j.apps[0].versions[0];
+  set(v.downloadURL);
+  document.getElementById("v").textContent = "最新: " + v.version + "（" + new Date(v.date).toLocaleString("ja-JP") + "）";
+}).catch(() => document.getElementById("v").textContent = "最新のビルド番号を確認できませんでした。下のボタンはそのまま使えます。");
+</script></body></html>

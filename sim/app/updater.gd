@@ -4,7 +4,8 @@ extends CanvasLayer
 ## GitHub のリリース「latest」にある version.json (CI が置く) のビルド番号と、
 ## このアプリのビルド番号 (BuildInfo.BUILD) をくらべる。
 ##   Android: 「更新する」で新しい APK をダウンロード → 開くと上書きインストール
-##   iPad / iPhone: iloader で入れ直すよう知らせ、ダウンロードページを開ける
+##   iPad / iPhone: 「更新する」で SideStore に新しい IPA を渡す (ソースの一覧の更新を待たない)。
+##            SideStore がなければ案内のページを開く
 ##   Windows: 「更新する」で新しい zip をダウンロードして中の exe を取り出し、
 ##            アプリを閉じたあとに小さな PowerShell の手順で exe を入れ替えて起動し直す
 ## Web 版はページを開き直すだけで最新になるので確認しない。
@@ -20,6 +21,8 @@ const WIN_EXE_NAME := "SusuruSim.exe"
 ## Windows は OS の証明書が古いと GitHub に繋がらないことがある (古いドライバ・更新の止まった PC)。
 ## Mozilla のルート証明書 (curl.se/ca/cacert.pem) を同梱して使う
 const CA_BUNDLE := "res://assets/certs/ca-bundle.crt"
+## iPad / iPhone の更新の案内 (ci/ios.html)
+const IOS_PAGE := "https://susuruchachi.github.io/susuru-sim/ios.html"
 const RELEASE_PAGE := "https://github.com/" + REPO + "/releases/tag/latest"
 ## アプリに戻ってきたときに確かめ直す間隔 [秒]
 const RECHECK_SEC := 1800.0
@@ -140,7 +143,7 @@ func _show(remote: int, message: String) -> void:
 	elif OS.has_feature("windows"):
 		how = "「更新する」で新しい版をダウンロードし、終わると自動で入れ替えて起動し直します（約 40 MB）。"
 	else:
-		how = "パソコンの iloader で新しい SusuruSim.ipa を入れ直すと更新できます。"
+		how = "「更新する」で SideStore が開き、新しい版が上書きで入ります。SideStore がないときは案内のページが開きます。"
 	body.text = ("変更: " + message + "\n\n" if message != "" else "") + how
 	vb.add_child(body)
 	_status = Label.new()
@@ -163,7 +166,7 @@ func _show(remote: int, message: String) -> void:
 		_panel.queue_free()
 		_panel = null)
 	hb.add_child(later)
-	var can_update := OS.has_feature("android") or (OS.has_feature("windows") and _win_can_replace())
+	var can_update := OS.has_feature("android") or OS.has_feature("ios") or (OS.has_feature("windows") and _win_can_replace())
 	var go := _button("更新する" if can_update else "ダウンロードページを開く")
 	go.pressed.connect(func():
 		if OS.has_feature("windows") and can_update:
@@ -171,11 +174,20 @@ func _show(remote: int, message: String) -> void:
 			go.disabled = true
 			_win_download()
 			return
-		OS.shell_open(APK_URL if OS.has_feature("android") else RELEASE_PAGE)
+		if OS.has_feature("ios"):
+			if OS.shell_open(ios_install_url(remote)) != OK:
+				OS.shell_open(IOS_PAGE)
+		else:
+			OS.shell_open(APK_URL if OS.has_feature("android") else RELEASE_PAGE)
 		_dismissed_build = remote
 		_panel.queue_free()
 		_panel = null)
 	hb.add_child(go)
+
+
+## SideStore に IPA のダウンロードとインストールを頼む URL
+static func ios_install_url(build: int) -> String:
+	return "sidestore://install?url=" + (BASE + "SusuruSim-%d.ipa" % build).uri_encode()
 
 
 func _button(text: String) -> Button:
