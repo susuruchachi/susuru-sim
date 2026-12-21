@@ -2,7 +2,9 @@ class_name Autopilot
 extends Node
 ## 自動操船。舵輪とテレグラフを自動で動かす (画面の舵輪・テレグラフがそのまま動く)。
 ##   HEADING: 決めた針路を保つ (オートパイロット)。舵角 = 針路のずれ × K − 回頭の速さ × D (PD 制御)
-##   NAV: 海図で選んだ目的地へ向かう。先の海を扇形に調べて陸・浅瀬をよけ、近づくと減速して止まる
+##   NAV: 海図で選んだ目的地へ向かう。実在の航路 (LaneRouter) に沿った道順で走り、先の海を扇形に調べて
+##        陸・浅瀬をよけ、近づくと減速して止まる。目的地が岸壁のそばなら岸壁と平行に止まり、
+##        タグボート (ShipTugs、60 m 以上の船) が押して着岸させる。係留中に出発するとタグが引き離してから走り出す
 ## 舵輪を手で回す (A/D キー・ドラッグ) と自動操船は切れる。
 
 enum Mode { OFF, HEADING, NAV }
@@ -14,6 +16,8 @@ var telegraph: Telegraph
 var wheel: HelmWheel
 ## Terrain (height_at) か null
 var terrain: Object
+## 実在の航路 (Seamarks.all_marks) か null
+var seamarks: Seamarks
 
 var mode := Mode.OFF
 ## 保つ針路 [度、真方位]
@@ -30,6 +34,20 @@ var _slow := false
 var _arrived := false
 var _last_o := 99
 
+enum Phase { SAIL, UNBERTH, BERTH }
+var phase := Phase.SAIL
+var router := LaneRouter.new()
+## これから通る点 (世界の x,z)。最後は止まる点
+var route: PackedVector2Array = []
+var _wp := 0
+var _routes_n := -1
+var _replan_t := 0.0
+## 目的地が岸壁のそば: 岸壁の向き (止まる点から岸壁への向き) と、止まるときの船首の向き
+var _quay_n := Vector2.ZERO
+var _berth_dir := Vector2.ZERO
+var tugs: ShipTugs
+var _on_lanes := false
+
 
 func _ready() -> void:
 	wheel.manual.connect(func():
@@ -42,15 +60,20 @@ func ship() -> Ship:
 	return get_ship.call() if get_ship.is_valid() else null
 
 
-func set_mode(m: Mode) -> void:
+func set_mode(m: Mode, msg := "") -> void:
 	mode = m
+	if m != Mode.NAV:
+		route = PackedVector2Array()
+		if tugs and tugs.job != ShipTugs.Job.NONE:
+			tugs.cancel()
+		phase = Phase.SAIL
 	_avoid = 0.0
 	_arrived = false
 	var s := ship()
 	if m == Mode.HEADING and s:
 		heading = roundf(s.info().heading_deg)
 	if m == Mode.OFF:
-		status = "手動"
+		status = msg if msg != "" else "手動"
 	changed.emit()
 
 
@@ -66,6 +89,100 @@ func go_to(p: Vector3) -> void:
 	target = Vector3(p.x, 0.0, p.z)
 	set_mode(Mode.NAV)
 	_last_o = 99
+	var sh := ship()
+	if sh == null:
+		return
+	_find_berth(sh)
+	_plan(sh)
+	phase = Phase.SAIL
+	# 係留中なら索を放して岸壁から離れる (大きな船はタグボートで引き離す)
+	if sh.mooring.moored:
+		var side := sh.mooring.side
+		sh.mooring.release()
+		if ShipTugs.wanted(sh):
+			phase = Phase.UNBERTH
+			_ensure_tugs(sh)
+			tugs.unberth(side)
+			telegraph.set_order(Telegraph.STANDBY)
+
+
+func _ensure_tugs(sh: Ship) -> void:
+	if tugs == null:
+		tugs = ShipTugs.new()
+		tugs.name = "Tugs"
+		add_child(tugs)
+		tugs.finished.connect(_tugs_done)
+	tugs.ship = sh
+	tugs.terrain = terrain
+
+
+func _tugs_done(ok: bool) -> void:
+	status = tugs.status
+	if phase == Phase.UNBERTH:
+		phase = Phase.SAIL
+		_last_o = 99
+	elif phase == Phase.BERTH:
+		phase = Phase.SAIL
+		telegraph.set_order(Telegraph.FWE if ok else 0)
+		set_mode(Mode.OFF, tugs.status)
+
+
+## 目的地のまわり 200 m に岸 (陸) があれば、岸壁に着ける。止まる点は岸壁から船幅の 2.5 倍沖
+func _find_berth(sh: Ship) -> void:
+	_quay_n = Vector2.ZERO
+	if terrain == null:
+		return
+	var t := Vector2(target.x, target.z)
+	var best := INF
+	var hits := []
+	for k in 36:
+		var a := TAU * k / 36.0
+		var dir := Vector2(sin(a), -cos(a))
+		var d := 2.0
+		while d < 200.0:
+			var h: float = terrain.height_at(Vector3(t.x + dir.x * d, 0.0, t.y + dir.y * d))
+			if not is_nan(h) and h > 0.0:
+				hits.append([d, dir])
+				best = minf(best, d)
+				break
+			d += 2.0 if d < 60.0 else 5.0
+	# 一番近い岸の向き (同じくらい近い向きを平均して、岸の線に直角な向きにする)
+	for hd in hits:
+		if hd[0] <= best + 6.0:
+			_quay_n += hd[1]
+	_quay_n = _quay_n.normalized()
+	if _quay_n == Vector2.ZERO:
+		return
+	var B := sh.hull_beam
+	var off := B * 0.5 + (maxf(2.0 * B, 20.0) if ShipTugs.wanted(sh) else maxf(B, 6.0))
+	var q := t + _quay_n * best
+	var stop := q - _quay_n * off
+	target = Vector3(stop.x, 0.0, stop.y)
+	# 岸壁に沿う向きのうち、来る向きに近い方
+	var tan := Vector2(-_quay_n.y, _quay_n.x)
+	var from := Vector2(sh.global_position.x, sh.global_position.z)
+	if tan.dot(stop - from) < 0.0:
+		tan = -tan
+	_berth_dir = tan
+
+
+func _plan(sh: Ship) -> void:
+	var from := Vector2(sh.global_position.x, sh.global_position.z)
+	var to := Vector2(target.x, target.z)
+	router.terrain = terrain
+	router.draft = sh.hull_depth + sh.design_waterline
+	var routes: Array = seamarks.all_marks()[1] if seamarks else []
+	_routes_n = routes.size()
+	route = router.plan(routes, from, to)
+	_on_lanes = route.size() > 1
+	# 岸壁に着けるときは、手前で岸壁と平行に入る点を足す
+	if _quay_n != Vector2.ZERO:
+		var pre := to - _berth_dir * maxf(3.0 * sh.hull_length, 150.0)
+		var hp: float = terrain.height_at(Vector3(pre.x, 0.0, pre.y))
+		if (is_nan(hp) or hp <= 0.0) and (route.size() == 1 or route[-2].distance_to(to) > pre.distance_to(to)):
+			route.insert(route.size() - 1, pre)
+	_wp = 0
+	_replan_t = 20.0
 
 
 static func bearing(from: Vector3, to: Vector3) -> float:
@@ -101,13 +218,31 @@ func _steer(s: Ship, want: float, hdg: float) -> void:
 
 
 func _navigate(s: Ship, hdg: float, delta: float) -> float:
+	if phase != Phase.SAIL:
+		# タグボートが動かしている間は機関を止め、舵は中央
+		status = tugs.status if tugs else ""
+		if _last_o != 0 and phase == Phase.BERTH:
+			_last_o = 0
+			telegraph.set_order(0)
+		return hdg
 	var p := s.global_position
 	var flat := Vector3(p.x, 0.0, p.z)
 	var dist := flat.distance_to(target)
 	var L := maxf(s.hull_length, 10.0)
-	var brg := bearing(flat, target)
 	var kn := s.speed_knots()
-	# 速さ: 遠くは巡航、船の長さの 10 倍で半速、4 倍で微速、1.5 倍で止める (行き足が残っていれば微速後進で止める)
+	# 航路が後から読み込まれたら、道順を決め直す (まだ最初の区間のうち)
+	_replan_t -= delta
+	if _replan_t <= 0.0:
+		_replan_t = 20.0
+		if seamarks and _wp == 0 and seamarks.all_marks()[1].size() != _routes_n and dist > 3000.0:
+			_plan(s)
+	# 次の点へ: 近づいた (船の長さの 2 倍か 150 m) か、通り過ぎたら次へ
+	var wp := Vector3(route[_wp].x, 0.0, route[_wp].y) if _wp < route.size() else target
+	while _wp < route.size() - 1 and flat.distance_to(wp) < clampf(2.0 * L, 30.0, 150.0):
+		_wp += 1
+		wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
+	var brg := bearing(flat, wp)
+	# 速さ: 遠くは巡航、船の長さの 10 倍で半速、4 倍で微速、1.5 倍で止める (行き足が残っていれば後進で止める)
 	var o := cruise
 	if dist < 1.5 * L + 3.0 * maxf(kn, 0.0) or _arrived:
 		if not _arrived:
@@ -115,14 +250,17 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 			status = "目的地に着きました。行き足を止めています"
 		o = (-2 if kn > 3.0 else -1) if kn > 0.45 else (1 if kn < -0.8 else 0)
 		if absf(kn) < 0.5:
-			if telegraph.order != 0:
-				telegraph.set_order(0)
-			status = "目的地に着きました (停止)"
-			set_mode.call_deferred(Mode.HEADING)
+			o = 0
+			if _quay_n != Vector2.ZERO:
+				_start_berth(s)
+			else:
+				status = "目的地に着きました (停止)"
+				set_mode.call_deferred(Mode.HEADING)
 		if o != _last_o:
 			_last_o = o
 			telegraph.set_order(o)
-		return hdg
+		# 岸壁に着けるときは岸壁と平行に
+		return _dir_deg(_berth_dir) if _quay_n != Vector2.ZERO else hdg
 	elif dist < 4.0 * L + 6.0 * kn:
 		o = 1
 	elif dist < 10.0 * L:
@@ -133,13 +271,42 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	if o != _last_o:
 		_last_o = o
 		telegraph.set_order(o)
-	# 先の海を調べる (1 秒に 2 回): 目的地の方向に近い順に、陸・浅瀬にかからない針路を探す
+	# 先の海を調べる (1 秒に 2 回): 次の点の方向に近い順に、陸・浅瀬にかからない針路を探す
+	var leg := flat.distance_to(wp)
 	_scan_t -= delta
 	if _scan_t <= 0.0:
 		_scan_t = 0.5
-		_scan(s, flat, brg, minf(dist, maxf(6.0 * L, 600.0)))
-	status = "目的地へ %s  針路 %03d°%s" % [_fmt(dist), roundi(fposmod(brg + _avoid, 360.0)), "  (陸・浅瀬をよけています)" if absf(_avoid) > 0.5 else ""]
+		_scan(s, flat, brg, minf(leg, maxf(6.0 * L, 600.0)))
+	var lane := "航路に沿って " if _on_lanes and _wp < route.size() - 1 else ""
+	status = "%s目的地へ %s  針路 %03d°%s" % [lane, _fmt(dist), roundi(fposmod(brg + _avoid, 360.0)), "  (陸・浅瀬をよけています)" if absf(_avoid) > 0.5 else ""]
 	return fposmod(brg + _avoid, 360.0)
+
+
+## 海図に描く、これから通る道 (自船の位置から)
+func remaining_route() -> PackedVector2Array:
+	var s := ship()
+	if mode != Mode.NAV or s == null or route.is_empty():
+		return PackedVector2Array()
+	var out := PackedVector2Array([Vector2(s.global_position.x, s.global_position.z)])
+	out.append_array(route.slice(_wp))
+	return out
+
+
+static func _dir_deg(d: Vector2) -> float:
+	return fposmod(rad_to_deg(atan2(d.x, -d.y)), 360.0)
+
+
+## 止まったら岸壁へ寄せる: 大きな船はタグボート、小さな船は自分で索を取ってウインチで寄せる
+func _start_berth(s: Ship) -> void:
+	var r := s.global_transform.basis.x
+	var side := signf(Vector2(r.x, r.z).dot(_quay_n))
+	if ShipTugs.wanted(s):
+		phase = Phase.BERTH
+		_ensure_tugs(s)
+		tugs.berth(side)
+		return
+	var err := s.mooring.moor(s, terrain)
+	set_mode.call_deferred(Mode.OFF, "着岸しました (係留索を取りました)" if err == "" else "目的地に着きました (停止)。" + err)
 
 
 func _scan(s: Ship, p: Vector3, brg: float, look: float) -> void:

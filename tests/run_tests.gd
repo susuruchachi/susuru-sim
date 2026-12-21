@@ -345,6 +345,8 @@ func _run() -> void:
 	await test_grounding()
 	await test_mooring()
 	await test_bridge()
+	test_lane_router()
+	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
@@ -1417,3 +1419,83 @@ func _horn_ok(L: float, lo: float, hi: float) -> bool:
 	var f := ShipSounds.midi_hz(BridgeConfig.horn_midi(L).min())
 	BridgeConfig.horn_shift = saved
 	return f >= lo and f <= hi
+
+
+## 自動航行の道順: 実在の航路 (分離通航帯は線の向きだけ) を使う
+func test_lane_router() -> void:
+	var lane := {"type": "separation_lane", "pts": PackedVector2Array([Vector2(0, -1000), Vector2(0, -9000)])}
+	var r := LaneRouter.new()
+	var go := r.plan([lane], Vector2(600, 0), Vector2(600, -10000))
+	var on := 0
+	for p in go:
+		if absf(p.x) < 1.0:
+			on += 1
+	var back := r.plan([lane], Vector2(600, -10000), Vector2(600, 0))
+	check("自動航行の道順: 航路の向きに進むときは航路に乗り、逆向きでは使わない", on >= 2 and back.size() == 1,
+		"行き %d 点 (航路の上 %d)、帰り %d 点" % [go.size(), on, back.size()])
+	var t0 := Time.get_ticks_usec()
+	var many := []
+	for k in 40:
+		var pts := PackedVector2Array()
+		for j in 30:
+			pts.append(Vector2(k * 700.0, -j * 600.0))
+		many.append({"type": "fairway", "pts": pts})
+	r.plan(many, Vector2(-500, 0), Vector2(27000, -17000))
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	check("自動航行の道順: 航路 40 本 (約 2000 点) でも 1 秒以内に決まる", ms < 1000.0, "%.0f ms" % ms)
+
+
+## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す
+func test_tugs() -> void:
+	var world := Node3D.new()
+	root.add_child(world)
+	var ocean := Ocean.new()
+	ocean.set_sea_state(0)
+	ocean.wind_override = 0.0
+	world.add_child(ocean)
+	var ship := Ship.new()
+	ship.hull_length = 80.0
+	ship.hull_beam = 14.0
+	ship.hull_depth = 7.0
+	ship.hull_freeboard = 4.0
+	ship.design_waterline = -2.0
+	ship.center_of_mass_y = -2.5
+	ship.max_thrust = 400000.0
+	ship.propeller_diameter = 3.0
+	ship.rudder_area = 10.0
+	ship.rudder_span = 4.0
+	ship.hull_tris = HullBuilder.build(80.0, 14.0, 7.0, 4.0)
+	ship.ocean = ocean
+	ship.position = Vector3(0, 1.0, 0)
+	world.add_child(ship)
+	var edge := ship.hull_beam * 0.5 + 45.0
+	var g := FakeGround.new()
+	g.f = func(p: Vector3) -> float: return 3.0 if p.x > edge else -20.0
+	ship.terrain = g
+	var tugs := ShipTugs.new()
+	tugs.ship = ship
+	tugs.terrain = g
+	world.add_child(tugs)
+	await steps(120 * 5)
+	var res := [null]
+	tugs.finished.connect(func(ok): res[0] = ok)
+	tugs.berth(1.0)
+	var t := 0.0
+	while res[0] == null and t < 400.0:
+		await physics_frame
+		t += 1.0 / 120.0
+	var gap := ShipMooring.side_gap(ship, g, 1.0, 0.0, 100.0)
+	check("タグボート: 岸壁へ押して係留する (隙間 45 m → 4 m 未満、向きはそのまま)", res[0] == true and ship.mooring.moored and gap < 4.0
+		and absf(rad_to_deg(ship.global_rotation.y)) < 5.0,
+		"%.0f 秒, 隙間 %.1f m, 向き %.1f°" % [t, gap, rad_to_deg(ship.global_rotation.y)])
+	ship.mooring.release()
+	res[0] = null
+	tugs.unberth(1.0)
+	t = 0.0
+	while res[0] == null and t < 400.0:
+		await physics_frame
+		t += 1.0 / 120.0
+	gap = ShipMooring.side_gap(ship, g, 1.0, 0.0, 200.0)
+	check("タグボート: 離岸で岸壁から引き離す (船幅の 2 倍以上)", res[0] == true and gap > 2.0 * ship.hull_beam,
+		"%.0f 秒, 隙間 %.1f m" % [t, gap])
+	world.queue_free()
