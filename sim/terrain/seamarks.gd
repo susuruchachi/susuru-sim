@@ -39,6 +39,17 @@ var focus = null
 var _t_check := 0.0
 var _floating: Array = []
 static var _light_mat: ShaderMaterial
+static var _lamp_mat: ShaderMaterial
+static var _beam_mat: ShaderMaterial
+## 夜の明るさ (set_on)
+static var _night := 0.0
+## 灯器の位置 (make_mark の中で各形が決める): (下端, 上端, 半径)
+static var _lamp := Vector3.ZERO
+## 雨・霧 (光の筋の見え方と霧信号に使う)
+var weather: Weather
+## 霧信号を鳴らしている標識
+var _fog_marks: Array = []
+static var _fog_streams := {}
 static var _body_mat: StandardMaterial3D
 static var _glass_mat: StandardMaterial3D
 
@@ -51,7 +62,9 @@ func _process(delta: float) -> void:
 		_t_check = 1.0
 		_check_tiles()
 		_update_near()
+		_update_haze()
 	_bob()
+	_update_fog_signals()
 
 
 ## カメラのまわり 3x3 のタイルを取る
@@ -193,7 +206,32 @@ static func describe(m: Dictionary) -> String:
 			out += " %dm" % int(L.height)
 		if L.range > 0.0:
 			out += " %sM" % str(L.range).trim_suffix(".0")
+		if rotating(m):
+			out += " (回転灯)"
+	if m.get("racon", "") != "":
+		out += "\nレーコン (%s)" % m.racon
+	if m.get("reflector", false):
+		out += "\nレーダー反射器"
+	if m.has("fog"):
+		out += "\n霧信号: %s" % FOG_JA.get(m.fog.cat, m.fog.cat)
+		if m.fog.period > 0.0:
+			out += " %ss" % str(m.fog.period).trim_suffix(".0")
+	if m.get("ais", false):
+		out += "\nAIS 航路標識"
 	return out
+
+
+const FOG_JA := {"horn": "ホーン", "diaphone": "ダイアフォン", "siren": "サイレン", "whistle": "ホイッスル", "bell": "鐘", "gong": "ゴング", "explosive": "爆発音", "reed": "リード"}
+## 霧信号の種類 → 音 (ShipSounds.HORN_TYPES)
+const FOG_SOUND := {"horn": "tyfon", "diaphone": "diaphone", "siren": "siren", "whistle": "electric", "reed": "nautophone", "bell": "bell", "gong": "gong"}
+
+
+## 回転するレンズの灯台 (閃光は光の束が回って来たときに見える)。小さな灯台・灯浮標は LED の明滅
+static func rotating(m: Dictionary) -> bool:
+	if m.kind != "lighthouse" or not m.has("light"):
+		return false
+	var L: Dictionary = m.light
+	return L.period > 0.0 and (L.ch == Ch.FL or L.ch == Ch.LFL)
 
 
 ## 計器の点の色 (体の最初の色、無ければ光の色)
@@ -268,6 +306,22 @@ static func parse(el: Dictionary) -> Dictionary:
 			height = t.get(lp + "height", "0").to_float(),
 			range = t.get(lp + "range", "0").to_float(),
 		}
+	# 多機能の標識 (タグにあるものだけ): レーコン、レーダー反射器、霧信号、AIS
+	if t.get("seamark:radar_transponder:category", "") in ["racon", "ramark", "leading"]:
+		m.racon = t.get("seamark:radar_transponder:group", "").strip_edges().to_upper()
+		if m.racon == "":
+			m.racon = "-"
+	if t.get("seamark:radar_reflector", "") == "yes":
+		m.reflector = true
+	if t.has("seamark:fog_signal:category") or t.get("seamark:fog_signal", "") == "yes":
+		var fg: String = t.get("seamark:fog_signal:group", "1")
+		var fn := 0
+		for x in fg.split("+", false):
+			fn += maxi(x.to_int(), 0)
+		m.fog = {cat = t.get("seamark:fog_signal:category", "horn"), period = t.get("seamark:fog_signal:period", "0").to_float(),
+			group = clampi(fn if fn > 0 else 1, 1, 5)}
+	if "ais" in t.get("seamark:radio_station:category", "") or t.has("seamark:radio_station:mmsi"):
+		m.ais = true
 	return m
 
 
@@ -319,19 +373,15 @@ static func _light_colour(c: Color) -> Color:
 		return Color(0.2, 1.0, 0.45)
 	if c.r > 0.8 and c.g > 0.6 and c.b < 0.2:
 		return Color(1.0, 0.8, 0.2)
-	if c.b > 0.5:
+	if c.b > 0.5 and c.r < 0.3:   # 白 (0.9, 0.9, 0.88) を青にしないよう
 		return Color(0.3, 0.5, 1.0)
 	return Color(1.0, 0.95, 0.85)
 
 
 # ---------------------------------------------------------------- 光
 
-const LIGHT_SHADER := """
-shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
-uniform float u_on = 0.0;
-// CUSTOM0 = (灯質, 群の数, 周期, 位相)、CUSTOM1 = (光達距離 [m], 交互の 2 色目 rgb)
-varying vec4 v_col;
+## 明滅の計算 (光の点・灯器で共通)。灯質 chx >= 16 は回転灯: 光の束が自分の方を向いたときに光る
+const FLASH_GLSL := """
 float lit(float t, int ch, float n, float P) {
 	if (ch == 0) return 1.0;
 	if (ch == 5) return step(mod(t, max(P, 1.0)), 0.5 * max(P, 1.0));
@@ -349,24 +399,61 @@ float lit(float t, int ch, float n, float P) {
 	float f = (k < nn && mod(tt, st) < on) ? 1.0 : 0.0;
 	return ch == 6 ? 1.0 - f : f;
 }
+// (明るさ, 2 色目を使うか)。phi = 灯から見た自分の方位 (北 0、時計回り)
+vec2 light_state(float t, float chx, float n, float P, bool alt, float phi) {
+	int ch = int(chx + 0.5);
+	if (ch >= 16) {
+		ch -= 16;
+		float on = ch == 2 ? 2.0 : clamp(P * 0.05, 0.3, 1.0);
+		float st = ch == 2 ? 3.5 : 1.5;
+		float nn = max(n, 1.0);
+		if (alt && nn < 2.0) { nn = 2.0; st = P * 0.5; }
+		float th = 6.2831853 * t / P;
+		float d = 6.2831853 * st / P;
+		float w = 3.14159265 * on / P;
+		float best = 0.0;
+		float idx = 0.0;
+		for (int k = 0; k < 8; k++) {
+			if (float(k) >= nn) break;
+			float df = abs(mod(th - float(k) * d - phi + 3.14159265, 6.2831853) - 3.14159265);
+			float b = smoothstep(w * 1.5, w * 0.2, df);
+			if (b > best) { best = b; idx = float(k); }
+		}
+		return vec2(max(best, 0.03), alt ? mod(idx, 2.0) : 0.0);
+	}
+	float second = 0.0;
+	if (alt) {
+		float st = ch == 2 ? 3.5 : 1.5;
+		float per = max(P, 2.0 * st);
+		second = mod(floor(mod(t, per) / st), 2.0);
+	}
+	return vec2(lit(t, ch, n, P), second);
+}
+"""
+
+const LIGHT_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
+uniform float u_on = 0.0;
+// CUSTOM0 = (灯質, 群の数, 周期, 位相)、CUSTOM1 = (光達距離 [m], 交互の 2 色目 rgb)
+varying vec4 v_col;
+#FLASH
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 tc = CAMERA_POSITION_WORLD - wp;
+	float phi = atan(-tc.x, tc.z) + 3.14159265;
+	// 自分の灯器の形に隠れないよう、少しカメラの方へ出す
+	wp += normalize(tc) * min(3.0, length(tc) * 0.5);
 	vec2 dc = wp.xz - CAMERA_POSITION_WORLD.xz;
 	float d = length(dc);
 	wp.y -= dot(dc, dc) / (2.0 * 6371000.0);
 	float rng = CUSTOM1.x;
 	float fade = 1.0 - smoothstep(rng * 0.8, rng * 1.2, d);
-	int ch = int(CUSTOM0.x + 0.5);
 	float t = TIME + CUSTOM0.w;
-	float l = lit(t, ch, CUSTOM0.y, CUSTOM0.z);
+	vec2 ls = light_state(t, CUSTOM0.x, CUSTOM0.y, CUSTOM0.z, CUSTOM1.y >= 0.0, phi);
 	v_col = COLOR;
-	if (CUSTOM1.y >= 0.0) {
-		// 交互光: 明滅ごとに色を替える
-		float st = ch == 2 ? 3.5 : 1.5;
-		float per = max(CUSTOM0.z, 2.0 * st);
-		if (mod(floor(mod(t, per) / st), 2.0) > 0.5) v_col.rgb = CUSTOM1.yzw;
-	}
-	v_col.a = l * fade * u_on;
+	if (ls.y > 0.5) v_col.rgb = CUSTOM1.yzw;
+	v_col.a = ls.x * fade * u_on;
 	vec4 p = PROJECTION_MATRIX * (VIEW_MATRIX * vec4(wp, 1.0));
 	float big = clamp(rng / 40000.0, 0.0, 1.0);
 	float px = mix(8.0 + 6.0 * big, 2.5 + 2.5 * big, clamp(d / max(rng, 1.0), 0.0, 1.0));
@@ -380,19 +467,107 @@ void fragment() {
 }
 """
 
+## 灯器 (レンズ・LED) の形そのものを光らせる。双眼鏡で拡大しても光っている所が見える
+const LAMP_SHADER := """
+shader_type spatial;
+render_mode unshaded, shadows_disabled;
+uniform float u_on = 0.0;
+varying vec4 v_p;
+varying vec4 v_c2;
+varying vec3 v_col;
+#FLASH
+void vertex() {
+	v_p = CUSTOM0;
+	v_c2 = CUSTOM1;
+	v_col = COLOR.rgb;
+}
+void fragment() {
+	vec3 tc = CAMERA_POSITION_WORLD - NODE_POSITION_WORLD;
+	float phi = atan(-tc.x, tc.z) + 3.14159265;
+	vec2 ls = light_state(TIME + v_p.w, v_p.x, v_p.y, v_p.z, v_c2.x > 0.5, phi);
+	vec3 c = ls.y > 0.5 ? v_c2.yzw : v_col;
+	// 昼は暗いガラス、夜は灯の色 (消えている間も少し色が残る)
+	vec3 glass = vec3(0.10, 0.13, 0.15) + c * 0.08;
+	float rim = 1.0 - abs(dot(normalize(NORMAL), normalize(VIEW)));
+	ALBEDO = mix(glass, c * (0.35 + 3.5 * ls.x) + rim * c * 0.3, u_on);
+}
+"""
+
+## 回る灯台の光の筋 (湿った空気・雨・霧で光が散って見える)。円すいの網を TIME で回す
+const BEAM_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
+uniform float u_haze = 0.0;
+varying float v_along;
+void vertex() {
+	float th = 6.2831853 * (TIME + UV2.y) / UV2.x;
+	float c = cos(th);
+	float s = sin(th);
+	VERTEX.xz = vec2(VERTEX.x * c - VERTEX.z * s, VERTEX.x * s + VERTEX.z * c);
+	NORMAL.xz = vec2(NORMAL.x * c - NORMAL.z * s, NORMAL.x * s + NORMAL.z * c);
+	v_along = UV.x;
+}
+void fragment() {
+	float e = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	float f = (1.0 - v_along) * (1.0 - v_along);
+	ALBEDO = COLOR.rgb * u_haze * e * e * e * f * 0.3;
+}
+"""
+
+
 
 static func light_material() -> ShaderMaterial:
 	if _light_mat == null:
-		var sh := Shader.new()
-		sh.code = LIGHT_SHADER
-		_light_mat = ShaderMaterial.new()
-		_light_mat.shader = sh
+		_light_mat = _shader_mat(LIGHT_SHADER)
 	return _light_mat
+
+
+static func _shader_mat(code: String) -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = code.replace("#FLASH", FLASH_GLSL)
+	var mt := ShaderMaterial.new()
+	mt.shader = sh
+	return mt
+
+
+static func lamp_material() -> ShaderMaterial:
+	if _lamp_mat == null:
+		_lamp_mat = _shader_mat(LAMP_SHADER)
+		_lamp_mat.set_shader_parameter("u_on", _night)
+	return _lamp_mat
+
+
+static func beam_material() -> ShaderMaterial:
+	if _beam_mat == null:
+		_beam_mat = _shader_mat(BEAM_SHADER)
+	return _beam_mat
 
 
 ## 夜の明るさ 0〜1
 static func set_on(v: float) -> void:
+	_night = v
 	light_material().set_shader_parameter("u_on", v)
+	lamp_material().set_shader_parameter("u_on", v)
+
+
+## 光の筋の濃さ: 夜だけ。晴れでも湿った空気で少し、雨・霧ほど濃い
+func _update_haze() -> void:
+	var wet := 0.12
+	if weather != null:
+		wet = clampf(0.12 + 0.9 * weather.rain + 0.9 * (1.0 - clampf(weather.visibility / 25000.0, 0.0, 1.0)), 0.0, 1.0)
+	beam_material().set_shader_parameter("u_haze", _night * wet)
+
+
+## 灯の頂点データ: CUSTOM0 = (灯質 (+16 で回転灯), 群, 周期, 位相)、CUSTOM1 = (交互の 2 色目があれば 1 / 光達距離, rgb)
+static func flash_params(m: Dictionary) -> Array:
+	var L: Dictionary = m.light
+	var cols: Array = L.colours if not L.colours.is_empty() else [Color.WHITE]
+	var c1 := _light_colour(cols[0])
+	var c2 := Color(-1, 0, 0)
+	if L.alt and cols.size() > 1:
+		c2 = _light_colour(cols[1])
+	var phase := fposmod(m.lat * 7919.0 + m.lon * 104729.0, 30.0)
+	return [c1, c2, Color(L.ch + (16 if rotating(m) else 0), L.group, L.period, phase)]
 
 
 ## 光の高さ (平均海面から) [m]
@@ -435,16 +610,13 @@ func _make_lights(marks: Array) -> MeshInstance3D:
 			anchor = p
 		p.y = light_height(m, ground)
 		var rng: float = L.range * 1852.0 if L.range > 0.0 else (20000.0 if m.kind == "lighthouse" else 5000.0)
-		var cols: Array = L.colours if not L.colours.is_empty() else [Color.WHITE]
-		var c1 := _light_colour(cols[0])
-		var c2 := Color(-1, 0, 0)
-		if L.alt and cols.size() > 1:
-			c2 = _light_colour(cols[1])
-		var phase := fposmod(m.lat * 7919.0 + m.lon * 104729.0, 30.0)
+		var fp := flash_params(m)
+		var c1: Color = fp[0]
+		var c2: Color = fp[1]
 		for uv in [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 0), Vector2(1, 1), Vector2(0, 1)]:
 			st.set_color(c1)
 			st.set_uv(uv)
-			st.set_custom(0, Color(L.ch, L.group, L.period, phase))
+			st.set_custom(0, fp[2])
 			st.set_custom(1, Color(rng, c2.r, c2.g, c2.b))
 			st.add_vertex(p - anchor)
 		n += 1
@@ -474,6 +646,7 @@ func _update_near() -> void:
 	var cam := camera.global_position
 	var scale: float = [0.6, 1.0, 1.4][clampi(quality, 0, 2)]
 	_floating.clear()
+	var fogs: Array = []
 	for tile in _tiles.values():
 		if tile == null:
 			continue
@@ -507,6 +680,71 @@ func _update_near() -> void:
 				node = null
 			if node != null and m.kind == "buoy" and d < 1500.0:
 				_floating.append(node)
+			if node != null and m.has("fog") and d < 4000.0:
+				fogs.append(m)
+	# 遠くなった霧信号の音を止める
+	for m in _fog_marks:
+		if not m in fogs and m.get("fog_player") != null:
+			if is_instance_valid(m.fog_player):
+				m.fog_player.queue_free()
+			m.fog_player = null
+	_fog_marks = fogs
+
+
+## 霧信号: 視程が 2 km より悪いと、タグの周期・回数どおりに鳴らす (ホーン類は 2 秒鳴らして 2 秒休む)
+func _update_fog_signals() -> void:
+	if _fog_marks.is_empty():
+		return
+	var foggy := weather != null and weather.sound_on and weather.visibility < 2000.0
+	var now := Time.get_ticks_msec() / 1000.0
+	for m in _fog_marks:
+		var node: Node3D = m.get("node")
+		if node == null or not is_instance_valid(node):
+			continue
+		var p: AudioStreamPlayer3D = m.get("fog_player")
+		if not foggy:
+			if p != null and is_instance_valid(p):
+				p.volume_db = -80.0
+			continue
+		var kind: String = FOG_SOUND.get(m.fog.cat, "tyfon")
+		var strike: bool = ShipSounds.HORN_TYPES[kind].get("strike", false)
+		if p == null or not is_instance_valid(p):
+			p = AudioStreamPlayer3D.new()
+			p.stream = _fog_stream(kind)
+			p.bus = "Horn" if AudioServer.get_bus_index("Horn") >= 0 else "Master"
+			p.unit_size = 120.0
+			p.max_distance = 5000.0
+			p.position = Vector3(0, _lamp_y(m), 0)
+			p.pitch_scale = 1.0 if strike else ShipSounds.midi_hz(ShipSounds.horn_notes(kind)[0]) / ShipSounds.HORN_BASE
+			p.volume_db = -80.0
+			node.add_child(p)
+			m.fog_player = p
+			m.fog_was = false
+		var n: int = m.fog.group
+		var per: float = m.fog.period if m.fog.period > 0.0 else 30.0
+		per = maxf(per, n * 4.0)
+		var t := fposmod(now + fposmod(m.lat * 977.0 + m.lon * 331.0, per), per)
+		var on := t < n * 4.0 and fposmod(t, 4.0) < 2.0
+		if strike:
+			if on and not m.fog_was:
+				p.volume_db = 0.0
+				p.play()
+		else:
+			p.volume_db = 0.0 if on else -80.0
+			if not p.playing:
+				p.play()
+		m.fog_was = on
+
+
+static func _fog_stream(kind: String) -> AudioStream:
+	if not _fog_streams.has(kind):
+		var strike: bool = ShipSounds.HORN_TYPES[kind].get("strike", false)
+		_fog_streams[kind] = ShipSounds.strike(kind, ShipSounds.horn_notes(kind)[0]) if strike else ShipSounds.horn_loop(kind)
+	return _fog_streams[kind]
+
+
+static func _lamp_y(m: Dictionary) -> float:
+	return 3.0 if m.kind == "buoy" else 6.0
 
 
 ## ブイを波に乗せる
@@ -548,6 +786,7 @@ static func make_mark(m: Dictionary, ground := 0.0) -> Node3D:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var cols: Array = m.colours if not m.colours.is_empty() else _default_colours(m)
 	var top := 0.0
+	_lamp = Vector3.ZERO
 	match m.kind:
 		"buoy":
 			top = _buoy(st, m, cols)
@@ -557,6 +796,10 @@ static func make_mark(m: Dictionary, ground := 0.0) -> Node3D:
 			top = h
 		_:
 			top = _tower(st, m, cols, tower_height(m, ground))
+	if m.has("light") and _lamp == Vector3.ZERO:
+		# 頂に小さな灯器を載せ、トップマークはその上に
+		_lamp = Vector3(top, top + 0.45, 0.22)
+		top += 0.5
 	_topmark(st, m.topmark, m.topmark_colours if not m.topmark_colours.is_empty() else cols, top)
 	st.generate_normals()
 	var mi := MeshInstance3D.new()
@@ -565,7 +808,86 @@ static func make_mark(m: Dictionary, ground := 0.0) -> Node3D:
 	var root := Node3D.new()
 	root.name = m.name if m.name != "" else m.type
 	root.add_child(mi)
+	if m.has("light"):
+		root.add_child(_make_lamp(m, _lamp))
+		if rotating(m):
+			root.add_child(_make_beams(m, _lamp))
 	return root
+
+
+## 灯器: 灯室のガラスの所を覆う円柱 (頂点に明滅の値)
+static func _make_lamp(m: Dictionary, lp: Vector3) -> MeshInstance3D:
+	var fp := flash_params(m)
+	var c2: Color = fp[1]
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_custom_format(0, SurfaceTool.CUSTOM_RGBA_FLOAT)
+	st.set_custom_format(1, SurfaceTool.CUSTOM_RGBA_FLOAT)
+	var seg := 12
+	for i in seg:
+		var a0 := TAU * i / seg
+		var a1 := TAU * (i + 1) / seg
+		var p00 := Vector3(cos(a0) * lp.z, lp.x, sin(a0) * lp.z)
+		var p01 := Vector3(cos(a1) * lp.z, lp.x, sin(a1) * lp.z)
+		var p10 := Vector3(cos(a0) * lp.z, lp.y, sin(a0) * lp.z)
+		var p11 := Vector3(cos(a1) * lp.z, lp.y, sin(a1) * lp.z)
+		for v in [p00, p11, p10, p00, p01, p11]:
+			st.set_color(fp[0])
+			st.set_custom(0, fp[2])
+			st.set_custom(1, Color(1.0 if c2.r >= 0.0 else 0.0, c2.r, c2.g, c2.b))
+			st.set_normal(Vector3(v.x, 0.0, v.z).normalized())
+			st.add_vertex(v)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = lamp_material()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
+## 光の筋: パネルごとに細い円すい。向きは光の点 (light_state) と同じ式で回る
+static func _make_beams(m: Dictionary, lp: Vector3) -> MeshInstance3D:
+	var L: Dictionary = m.light
+	var fp := flash_params(m)
+	var P: float = L.period
+	var st_t := 3.5 if L.ch == Ch.LFL else 1.5
+	var nn := maxi(L.group, 1)
+	if L.alt and nn < 2:
+		nn = 2
+		st_t = P * 0.5
+	var d := TAU * st_t / P
+	var len := 1600.0
+	var spread := 0.05
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var seg := 8
+	var y := (lp.x + lp.y) * 0.5
+	for k in mini(nn, 8):
+		var col: Color = fp[0]
+		if L.alt and k % 2 == 1 and fp[1].r >= 0.0:
+			col = fp[1]
+		var b := Basis(Vector3.UP, -(-k * d))   # 北 (-Z) から時計回りに -k*d
+		for i in seg:
+			var a0 := TAU * i / seg
+			var a1 := TAU * (i + 1) / seg
+			var r0 := lp.z
+			var r1 := len * spread
+			var q := [Vector3(cos(a0) * r0, sin(a0) * r0, 0.0), Vector3(cos(a1) * r0, sin(a1) * r0, 0.0),
+				Vector3(cos(a0) * r1, sin(a0) * r1, -len), Vector3(cos(a1) * r1, sin(a1) * r1, -len)]
+			var uvx := [0.0, 0.0, 1.0, 1.0]
+			for idx in [0, 3, 2, 0, 1, 3]:
+				var v: Vector3 = q[idx]
+				var ang := a0 if idx == 0 or idx == 2 else a1
+				st.set_color(col)
+				st.set_uv(Vector2(uvx[idx], 0.0))
+				st.set_uv2(Vector2(P, fp[2].a))
+				st.set_normal(b * Vector3(cos(ang), sin(ang), 0.0))
+				st.add_vertex(b * v + Vector3(0, y, 0))
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = beam_material()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.extra_cull_margin = len
+	return mi
 
 
 static func _default_colours(m: Dictionary) -> Array:
@@ -603,6 +925,7 @@ static func _buoy(st: SurfaceTool, m: Dictionary, cols: Array) -> float:
 	_bands(st, 1.4, 1.4, -1.0, 0.8, [cols[0]], "")
 	_bands(st, 0.55, 0.3, 0.8, 3.7, cols, m.pattern)
 	_bands(st, 0.18, 0.18, 3.7, 4.2, [_colour("black")], "")
+	_lamp = Vector3(3.72, 4.18, 0.19)
 	return 4.3
 
 
@@ -619,6 +942,7 @@ static func _tower(st: SurfaceTool, m: Dictionary, cols: Array, h: float) -> flo
 	_bands(st, r1 * 1.35, r1 * 1.35, body, body + 0.25, [_colour("grey")], "")
 	# 灯室: 細い柱と黒い屋根 (ガラスの代わりに暗い色)
 	_bands(st, r1 * 0.85, r1 * 0.85, body + 0.25, h - 0.3, [Color(0.12, 0.16, 0.18)], "")
+	_lamp = Vector3(body + 0.3, h - 0.35, r1 * 0.86)
 	_bands(st, r1 * 0.95, 0.1, h - 0.3, h + lan * 0.35, [_colour("red") if big else _colour("black")], "")
 	return h + lan * 0.35
 

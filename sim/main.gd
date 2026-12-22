@@ -168,6 +168,7 @@ func _ready() -> void:
 	weather.quality = quality
 	weather.get_ship = func(): return ship
 	weather.message.connect(func(t): hud.toast(t))
+	seamarks.weather = weather
 	add_child(weather)
 
 	traffic = Traffic.new()
