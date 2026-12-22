@@ -1691,14 +1691,18 @@ func test_route_shoal() -> void:
 	r.terrain = FakeShoal.new()
 	r.water = AllWater.new()
 	r.draft = 8.0
-	var lane := {"type": "recommended_track", "pts": PackedVector2Array([Vector2(0, -500), Vector2(0, -9500)])}
+	# 世界の航路網の線が浅瀬の上を通っている (航路網は粗く、浚渫した航路筋ではない)
+	var lane := {"type": "net", "builtin": true, "net": true, "one_way": false, "step": 400.0,
+		"pts": PackedVector2Array([Vector2(0, -500), Vector2(0, -9500)])}
 	var go := r.plan([lane], Vector2.ZERO, Vector2(0, -10000))
 	var ok := go.size() >= 2
 	var a := Vector2.ZERO
+	r._no_corr = true
 	for b in go:
 		ok = ok and r._clear(a, b, 20.0)
 		a = b
-	check("浅瀬の上を通る航路の線があっても、道順は浅瀬をよける", ok, "%d 点" % go.size())
+	r._no_corr = false
+	check("浅瀬の上を通る航路網の線があっても、道順は浅瀬をよける", ok, "%d 点" % go.size())
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す
