@@ -17,9 +17,11 @@ const ON_LANE := 0.75
 ## 航路の外は 1.5 倍に数える (航路があれば少し遠回りでも航路を通る。本物の船も航路に乗る)
 const OFF_LANE := 1.5
 ## 細い川・運河を探す格子の大きさ [m]
-const FINE_CELL := 25.0
+const FINE_CELL := 30.0
 
 var terrain: Object
+## 水域の地図 (WaterMap)。あれば陸・水はこちらで調べる (地形が読み込まれていない遠くの川も分かる)
+var water: WaterMap
 var draft := 5.0
 
 var _pts: PackedVector2Array = []
@@ -35,7 +37,7 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_build(routes)
 	var n := _pts.size()
 	var direct := from.distance_to(to)
-	if n == 0:
+	if n == 0 and water == null:
 		return avoid_land(from, PackedVector2Array([to]))
 	var S := n
 	var T := n + 1
@@ -49,9 +51,20 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_adj.append([])
 	_link_end(S, from, true)
 	_link_end(T, to, false)
-	# まっすぐ (陸にかかるなら高く数える。選ばれたら後で陸をよける道に直す)
-	_adj[S].append([T, direct * (OFF_LANE if _clear(from, to) else OFF_LANE * 2.0)])
+	# まっすぐ。陸にかかるなら、水域の地図があれば川・水路をたどる道の長さで数える
+	# (川の上流へ行くのに、わざわざ海へ出て航路を回らない)。地図が無ければ高く数え、選ばれたら後で陸をよける
+	var water_path := PackedVector2Array()
+	var dcost := direct * OFF_LANE
+	if not _clear(from, to):
+		dcost *= 2.0
+		if water != null:
+			water_path = detour(from, to)
+			if water_path.size() > 1:
+				dcost = _length(from, water_path) * OFF_LANE
+	_adj[S].append([T, dcost])
 	var path := _astar(S, T)
+	if path.size() == 2 and water_path.size() > 1:
+		return water_path
 	var out := PackedVector2Array()
 	for i in path.slice(1):
 		if out.is_empty() or out[-1].distance_to(_pts[i]) > 1.0:
@@ -63,7 +76,7 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 
 ## 道の各区間が陸・浅瀬にかかっていたら、そこを海の上だけを通る道 (格子の A*) に置き換える
 func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
-	if terrain == null or path.is_empty():
+	if (terrain == null and water == null) or path.is_empty():
 		return path
 	var out := PackedVector2Array()
 	var a := from
@@ -88,7 +101,7 @@ func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
 	if cs <= FINE_CELL or (d.size() > 1 and _path_clear(a, d)):
 		return d
 	# 細かい格子は広い海で升が増えすぎないよう、目的地へ強く引っ張る (重み 2 の A*)
-	return _grid_path(a, b, FINE_CELL, 2.0, 120000)
+	return _grid_path(a, b, FINE_CELL, 2.0, 300000)
 
 
 ## 道がどこも陸にかからないか (10 m ごと。粗い格子の道が細い川の角を切っていないか調べる)
@@ -169,7 +182,21 @@ func _grid_path(a: Vector2, b: Vector2, cs: float, hw: float, cap: int) -> Packe
 	return out
 
 
+static func _length(a: Vector2, path: PackedVector2Array) -> float:
+	var l := 0.0
+	for b in path:
+		l += a.distance_to(b)
+		a = b
+	return l
+
+
 func _blocked(q: Vector2) -> bool:
+	if water != null:
+		var w := water.water_at(q)
+		if w >= 0:
+			return w == 0
+	if terrain == null:
+		return false
 	var h: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
 	if is_nan(h):
 		return false
@@ -303,7 +330,7 @@ func _near(p: Vector2, r: float, far := false) -> Array:
 
 ## a から b まで陸・浅瀬にかからないか (20 m ごと、長い区間は粗く、多くて 400 点。高さの分からない所は海とみなす)
 func _clear(a: Vector2, b: Vector2, step := 0.0) -> bool:
-	if terrain == null:
+	if terrain == null and water == null:
 		return true
 	var l := a.distance_to(b)
 	if step <= 0.0:

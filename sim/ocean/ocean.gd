@@ -106,7 +106,8 @@ func _ready() -> void:
 	_near_material.set_shader_parameter("u_is_near", true)
 	_build_shader()
 	_param("detail_normal", _make_detail_normal())
-	_param("foam_tex", _make_foam_texture())
+	_foam_tex = _make_foam_texture()
+	_param("foam_tex", _foam_tex)
 	_mesh_instance = MeshInstance3D.new()
 	_mesh_instance.material_override = _material
 	_mesh_instance.extra_cull_margin = 50.0

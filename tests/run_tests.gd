@@ -217,6 +217,18 @@ func _run() -> void:
 	check("船側の波の源が船側の喫水線にある", absf(absf(side_local.x) - 0.5 * fship.hull_beam) < 0.3 * fship.hull_beam,
 		"x %.2f m (幅の半分 %.2f m)" % [side_local.x, 0.5 * fship.hull_beam])
 	check("進むと船首で水が盛り上がる", fx._eta[b_bow] > 0.05, "%.2f m" % fx._eta[b_bow])
+	# 船首波の高さは喫水で頭打ち (速さを上げても水の壁にならない)、膜は船体の面より外を通って外へ開く
+	fship.linear_velocity = -fship.global_transform.basis.z * 40.0
+	for i in 6: fx._process(0.1)
+	var eta_hi := 0.0
+	for v in fx._eta: eta_hi = maxf(eta_hi, absf(v))
+	check("とても速くても船首波・船側のくぼみが喫水の半分を超えない", eta_hi <= 0.5 * fx._draft, "%.2f m (喫水 %.2f m)" % [eta_hi, fx._draft])
+	var inside := 0
+	for i in range(0, 2 * BowSheet.ROWS * BowSheet.STEPS):
+		var q := fx.sheet.point(i)
+		if absf(q.x) < fx.sheet.half_breadth(q.z, q.y) - 0.01: inside += 1
+	var top_x := absf(fx.sheet.point(fx.sheet.edge_index(1, 0.7)).x)
+	check("船首の水の膜が出て、船体にめり込まず外へ開く", fx.sheet.visible and inside == 0 and top_x > 0.5, "めり込み %d 点、縁の横位置 %.2f m" % [inside, top_x])
 	# 船首を下げて甲板の縁を水面より下へ
 	fship.freeze = true
 	fship.global_transform = Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-25.0)), Vector3(0, -0.5, 0))
@@ -385,6 +397,7 @@ func _run() -> void:
 	test_route_land()
 	test_route_river()
 	await test_floating_origin()
+	test_route_water_map()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -1567,6 +1580,37 @@ func test_route_river() -> void:
 			a = b
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	check("細い川の奥から海へ出る道も川筋に沿って引く", ok and ms < 5000.0, "%d 点, %.0f ms" % [n, ms])
+
+
+class FakeWater extends WaterMap:
+	## z > 0 が海。幅 120 m の川が北へ 40 km、途中 (z = -20 km) から東へ 15 km の支流
+	func water_at(q: Vector2) -> int:
+		if q.y > 0.0:
+			return 1
+		var inr := (absf(q.x) < 60.0 and q.y > -40000.0) or (absf(q.y + 20000.0) < 60.0 and q.x > -60.0 and q.x < 15000.0)
+		return 1 if inr else 0
+
+
+## 水域の地図があれば、地形が読み込まれていない遠くの川の奥へも川をたどる。
+## 支流から本流の上流へは、海へ出て航路を回らずに川を上る
+func test_route_water_map() -> void:
+	var r := LaneRouter.new()
+	r.water = FakeWater.new()
+	var lane := {"type": "fairway", "pts": PackedVector2Array([Vector2(-5000, 2000), Vector2(5000, 2000)])}
+	var t0 := Time.get_ticks_usec()
+	var up := r.plan([lane], Vector2(14000, -20000), Vector2(0, -39000))
+	var inland := r.plan([lane], Vector2(4000, 3000), Vector2(14500, -20000))
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	var ok := up.size() >= 2 and inland.size() >= 2
+	var sea := false
+	for pair in [[Vector2(14000, -20000), up], [Vector2(4000, 3000), inland]]:
+		var a: Vector2 = pair[0]
+		for b: Vector2 in pair[1]:
+			ok = ok and r._clear(a, b, 10.0)
+			a = b
+	for b in up:
+		sea = sea or b.y > -1000.0
+	check("水域の地図で遠くの川の奥へも川をたどり、上流へは海へ出ずに上る", ok and not sea, "%d / %d 点, %.0f ms" % [up.size(), inland.size(), ms])
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す

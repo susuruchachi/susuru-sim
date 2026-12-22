@@ -214,7 +214,8 @@ vec4 hullfx(vec2 p, out vec2 disp) {
 		float decay = mix(1.0, exp(-back / max(0.12 * u_ship_size.y, 1.0)), fw);
 		float en = max(elln * mix(1.0, 0.65, fw) * (1.0 + fw * back / max(0.1 * u_ship_size.y, 1.0)), 1.6 * u_near_cell);
 		float g1 = exp(-rn * rn / (en * en));
-		float ec = 0.5 * en;
+		// 高い山ほど裾を広く (外側の面の傾きがおよそ 60° を超える水の壁にしない)
+		float ec = max(0.5 * en, 0.45 * max(a.z, 0.0));
 		float g2 = exp(-abs(rn) / ec);
 		float wn = mix(g1, g2, fw);
 		float dwn = mix(-2.0 * rn / (en * en) * g1, -sign(rn) / ec * g2, fw);
@@ -222,7 +223,10 @@ vec4 hullfx(vec2 p, out vec2 disp) {
 		float w = wn * et * decay;
 		h += a.z * w;
 		g += a.z * decay * (n * dwn * et + t * wn * (-2.0 * rt / (ell * ell)) * et);
-		f += b.z * w;
+		// 船首の山は頂だけでなく外側の面も、崩れ落ちる水で白い
+		// (後ろへ伸びた先では山ほど幅を広げない。広げると船の幅の半分ほどが一面の白になる)
+		float ef = max(1.1 * elln + 0.09 * back, u_near_cell);
+		f += b.z * max(w, 0.8 * fw * exp(-rn * rn / (ef * ef)) * et * decay);
 		// (傾き出しの傾きが大きいと海面の格子が折り返して裏が見えるので、頂の尖りの幅で抑える)
 		disp += n * (fw * min(0.5 * max(a.z, 0.0), 0.15 * ec) * w);
 		sw += w;
