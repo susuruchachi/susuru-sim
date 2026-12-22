@@ -7,7 +7,10 @@
   marnet_searoute.geojson (Eurostat SeaRoute / ORNL の航路網)。北極の航路は外す。
 - 東京湾: 海上交通安全法施行令 別表第一 の浦賀水道航路・中ノ瀬航路 (灯台からの方位・距離) から
   中心線を作る。浦賀水道は右側通行で上り下りの 2 本、中ノ瀬航路は北向きだけ。
-- 港へ入る道: 国土地理院の標高タイル (dem_png) で陸を調べ、陸から離れた所を通る道を A* で探す。
+- 港へ入る道: OpenStreetMap の水域 (OpenFreeMap のベクトルタイル、層 water。新しい埋立地も入っている) で
+  陸を調べ、陸から離れた所を通る道を A* で探す。通る点 (実際の航路の入口など) を順にたどる。
+  (地理院の標高タイルは古い測量で、羽田 D 滑走路などの埋立地が海になっているので使わない)
+  pip install mapbox-vector-tile が要る。
 
 出力: {"lanes": [{"n": 名前, "t": 種類, "o": 一方通行, "p": [lon, lat, ...]}], "net": [[lon, lat, ...], ...]}
 """
@@ -85,31 +88,48 @@ def tile_xy(lat, lon, z=Z):
     return x, y
 
 
+def fetch(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "susuru-sim-tools/1.0"})
+    return urllib.request.urlopen(req, timeout=60).read()
+
+
 def load_land():
+    """OpenStreetMap の水域でない所を陸とする (地図の画素 1 枚 = z12 の 1/256 タイル ≒ 31 m)"""
+    import mapbox_vector_tile
+    from PIL import ImageDraw
     x0, y1 = tile_xy(LAT0, LON0)
     x1, y0 = tile_xy(LAT1, LON1)
     tx0, tx1, ty0, ty1 = int(x0), int(x1), int(y0), int(y1)
     W, H = (tx1 - tx0 + 1) * 256, (ty1 - ty0 + 1) * 256
     land = np.zeros((H, W), bool)
     os.makedirs(CACHE, exist_ok=True)
+    tj = json.loads(fetch("https://tiles.openfreemap.org/planet"))
+    tmpl = tj["tiles"][0]
     for ty in range(ty0, ty1 + 1):
         for tx in range(tx0, tx1 + 1):
-            f = os.path.join(CACHE, "%d_%d.png" % (tx, ty))
+            f = os.path.join(CACHE, "of_%d_%d.pbf" % (tx, ty))
             if not os.path.exists(f):
-                url = "https://cyberjapandata.gsi.go.jp/xyz/dem_png/%d/%d/%d.png" % (Z, tx, ty)
-                try:
-                    data = urllib.request.urlopen(url, timeout=30).read()
-                except Exception:
-                    data = b""   # タイルが無い = 海
-                open(f, "wb").write(data)
+                url = tmpl.replace("{z}", str(Z)).replace("{x}", str(tx)).replace("{y}", str(ty))
+                open(f, "wb").write(fetch(url))
             data = open(f, "rb").read()
-            if not data:
-                continue
-            a = np.asarray(Image.open(io.BytesIO(data)).convert("RGB")).astype(np.int64)
-            v = a[..., 0] * 65536 + a[..., 1] * 256 + a[..., 2]
-            nodata = v == 8388608
-            h = np.where(v >= 8388608, v - 16777216, v) * 0.01
-            land[(ty - ty0) * 256:(ty - ty0 + 1) * 256, (tx - tx0) * 256:(tx - tx0 + 1) * 256] = (~nodata) & (h > 0.0)
+            img = Image.new("L", (256, 256), 0)
+            dr = ImageDraw.Draw(img)
+            t = mapbox_vector_tile.decode(data) if data else {}
+            water = t.get("water", {"features": [], "extent": 4096})
+            ext = water.get("extent", 4096)
+            for ft in water["features"]:
+                if ft["properties"].get("brunnel") == "tunnel":
+                    continue
+                g = ft["geometry"]
+                polys = g["coordinates"] if g["type"] == "MultiPolygon" else [g["coordinates"]] if g["type"] == "Polygon" else []
+                for poly in polys:
+                    for k, ring in enumerate(poly):
+                        # mapbox_vector_tile は y が上向き (y_coord_down=False)
+                        xy = [(px * 256 / ext, 256 - py * 256 / ext) for px, py in ring]
+                        if len(xy) >= 3:
+                            dr.polygon(xy, fill=255 if k == 0 else 0)
+            a = np.asarray(img) < 128
+            land[(ty - ty0) * 256:(ty - ty0 + 1) * 256, (tx - tx0) * 256:(tx - tx0 + 1) * 256] = a
     return land, tx0, ty0
 
 
@@ -225,7 +245,7 @@ CONNECTORS = [
     ("中ノ瀬西側 (北から浦賀水道へ)", [NAKA_N, WEST_OF_NAKANOSE, DOWN[0]]),
     ("横浜港 → 浦賀水道", [(35.438, 139.690), WEST_OF_NAKANOSE]),
     ("川崎港", [NAKA_N, (35.495, 139.765)]),
-    ("東京港", [NAKA_N, (35.590, 139.810)]),
+    ("東京港", [NAKA_N, (35.500, 139.845), (35.560, 139.845), (35.590, 139.810)]),
     ("千葉港", [NAKA_N, (35.580, 140.060)]),
     ("木更津港", [NAKA_N, (35.375, 139.885)]),
     ("横須賀港", [DOWN[0], (35.300, 139.680)]),
