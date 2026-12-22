@@ -16,11 +16,10 @@ a.s{background:#24425a}p{margin:8px 0}a{color:#7cc4ff}
 <script>
 const src = new URL("sidestore.json", location.href).href;
 document.getElementById("s").href = "sidestore://source?url=" + encodeURIComponent(src);
-const set = u => document.getElementById("i").href = "sidestore://install?url=" + encodeURIComponent(u);
-set("https://github.com/susuruchachi/susuru-sim/releases/download/latest/SusuruSim.ipa");
+// SideStore はファイル名をバンドル ID とみなして中身と照合するので、この名前の IPA を使う
+document.getElementById("i").href = "sidestore://install?url=" + encodeURIComponent("https://github.com/susuruchachi/susuru-sim/releases/download/latest/io.github.susuruchachi.susurusim.ipa");
 fetch(src, {cache: "no-store"}).then(r => r.json()).then(j => {
   const v = j.apps[0].versions[0];
-  set(v.downloadURL);
   document.getElementById("v").textContent = "最新: " + v.version + "（" + new Date(v.date).toLocaleString("ja-JP") + "）";
 }).catch(() => document.getElementById("v").textContent = "最新のビルド番号を確認できませんでした。下のボタンはそのまま使えます。");
 </script></body></html>

@@ -232,6 +232,9 @@ jobs:
           # SideStore 用: ビルドごとに固定名の IPA (ソースの version と必ず一致させる)。古いものは 3 個だけ残す
           cp out/ios-ipa/SusuruSim.ipa "out/SusuruSim-$GITHUB_RUN_NUMBER.ipa"
           gh release upload latest "out/SusuruSim-$GITHUB_RUN_NUMBER.ipa" --clobber
+          # sidestore://install 用: SideStore は URL のファイル名をバンドル ID とみなして中身と照合するので、同じ名前にする
+          cp out/ios-ipa/SusuruSim.ipa out/io.github.susuruchachi.susurusim.ipa
+          gh release upload latest out/io.github.susuruchachi.susurusim.ipa --clobber
           gh release view latest --json assets --jq '.assets[].name' | grep -E '^SusuruSim-[0-9]+\.ipa$' \
             | sort -t- -k2 -n | head -n -3 | while read -r a; do gh release delete-asset latest "$a" -y; done
           # Web 版にも同じものを置く (アプリはまずこちらを見る)
