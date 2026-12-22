@@ -23,6 +23,8 @@ const FAMOUS := {
 	"明石海峡大橋": {span = 1991.0, n = 2, t = 1, top = 298.0, shape = 4},
 	"多々羅大橋": {span = 890.0, n = 2, t = 0, top = 220.0, shape = 2},
 	"名港中央大橋": {span = 590.0, n = 2, t = 0, top = 195.0, shape = 1},
+	# 首都高 6 号向島線・荒川と中川の間。一面吊りの S 字斜張橋、塔 2 本 (65 m / 29 m)、最大支間 220 m
+	"かつしかハープ橋": {span = 220.0, n = 2, t = 0, top = 0.0, above = [65.0, 29.0], shape = 3},
 	"白鳥大橋": {span = 720.0, n = 2, t = 1, top = 140.0, shape = 4},
 }
 
@@ -194,7 +196,7 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 		var r1 := s[j] + (ext1 if j == n - 1 else 0.0)
 		var lr := r1 - r0
 		i = j + 1
-		if lr < 450.0 or lr > 5000.0:
+		if lr < 80.0 or lr > 5000.0:
 			continue
 		# 有名な橋か (区間の真ん中が名前付きの線に近い)
 		var mid := _point_at(pts, s, clampf(r0 + lr * 0.5, s[0], s[n - 1]))
@@ -202,6 +204,8 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 		for nl in m.named:
 			if _near_line(mid, nl.pts, 120.0):
 				spec = nl.spec
+		if spec.is_empty() and lr < 450.0:
+			continue
 		# 水の上の長さで決まる乱数: 同じ橋の 2 本の塔 (別タイルでも) は同じ形になる
 		var hsh := absi(hash(roundi(lr / 40.0)))
 		var fr: Array = [0.23, 0.77]
@@ -250,6 +254,9 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 			# 主塔の床版からの高さ: 実物は中央径間の 0.2〜0.25 倍、最大でも 150 m ほど
 			# (ベイブリッジ 中央径間 460 m・海面から 172 m、つばさ橋 510 m・183 m)
 			var top: float = spec.top if not spec.is_empty() else deck + clampf(span * (0.19 + 0.05 * float(hsh % 7) / 6.0), 35.0, 140.0)
+			# 塔ごとに床版からの高さが決まっている橋 (かつしかハープ橋: 65 m と 29 m)
+			if spec.has("above"):
+				top = deck + float(spec.above[fr.find(f)])
 			var above := top - deck
 			hw = maxf(hw, 14.0)
 			var heads: Array[Vector3] = _pylon(m, p, d, side, hw, deck, top, shape)
