@@ -248,7 +248,9 @@ func _plan(sh: Ship) -> void:
 			note.emit("この船は大きすぎてパナマ運河の閘門に入れません")
 	var routes: Array = seamarks.all_marks()[1] if seamarks else []
 	_routes_n = routes.size()
-	route = router.plan(routes + SeaRoutes.routes_for(from, to, cp), from, to)
+	# ブイ・立標のルールどおりに通る門をつないだ道 (港の中の航路筋)
+	var buoys: Array = BuoyChannels.routes(seamarks.all_marks()[0]) if seamarks else []
+	route = router.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
 	_on_lanes = route.size() > 1
 	# 岸壁に着けるときは、手前で岸壁と平行に入る点を足す
 	if _quay_n != Vector2.ZERO:

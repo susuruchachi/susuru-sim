@@ -18,6 +18,10 @@ const ON_LANE := 0.75
 const OFF_LANE := 1.5
 ## 細い川・運河を探す格子の大きさ [m]
 const FINE_CELL := 30.0
+## 航路筋とみなす幅 (片側) [m]
+const CORRIDOR := 150.0
+## 出発点・目的地のそばで浅瀬を見ない範囲 [m]
+const END_FREE := 1500.0
 
 var terrain: Object
 ## 水域の地図 (WaterMap)。あれば陸・水はこちらで調べる (地形が読み込まれていない遠くの川も分かる)
@@ -31,11 +35,15 @@ var _adj: Array = []         # 点ごとの [[行き先, 重み付きの長さ],
 var _grid := {}              # Vector2i(1 km) → [点]
 var _grid_far := {}          # Vector2i(50 km) → [点] (遠くまで探すとき)
 var _line: PackedInt32Array = []   # 点ごとの航路の番号
+var _no_corr := false
+var _ends: Array = []        # [出発点, 目的地]
+var _corr := {}              # Vector2i(500 m) → [[a, b], ...] 航路筋の線分
 var _nojoin: PackedByteArray = []  # 1 = 乗り換え線を作らない点 (世界の航路網)
 
 
 ## routes: Seamarks.all_marks()[1] と SeaRoutes.routes_for() を足したもの。from → to の道 (世界の x,z の点の列。最後が to)。航路を使わないなら [to]
 func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
+	_ends = [from, to]
 	_build(routes)
 	var n := _pts.size()
 	var direct := from.distance_to(to)
@@ -60,7 +68,10 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	if not _clear(from, to):
 		dcost *= 2.0
 		if water != null:
-			water_path = detour(from, to)
+			# 比べるためだけなので軽く (見つからなければ航路を使う。区間ごとの陸よけは後で細かくやる)
+			# 近くに航路が無い (川の奥どうしなど) ときだけ、見つかるまで探す。航路があれば 0.15 秒だけ探す
+			var inland := _near(from, LINK).size() <= 0 or _near(to, LINK).size() <= 0
+			water_path = detour(from, to, 300000, -1 if inland else 150000)
 			if water_path.size() > 1:
 				dcost = _length(from, water_path) * OFF_LANE
 	_adj[S].append([T, dcost])
@@ -97,9 +108,11 @@ func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
 
 ## a → b を海の上だけで行く道 (a は含まず b で終わる)。見つからなければ [b]。
 ## まず粗い格子で探し、見つからなければ (細い川・運河) 25 m の格子で探す
-func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
+func detour(a: Vector2, b: Vector2, cap := 300000, budget_us := -1) -> PackedVector2Array:
 	var d := Detour.new(self, a, b)
-	d.step(-1)
+	d.fine_cap = cap
+	if not d.step(budget_us):
+		return PackedVector2Array([b])   # 時間内に見つからなかった
 	return d.path
 
 
@@ -120,6 +133,8 @@ class Detour:
 	var _cs := 0.0
 	var _hw := 1.0
 	var _cap := 0
+	## 細かい格子で探す升の数の上限
+	var fine_cap := 300000
 	var _w := 0
 	var _h := 0
 	var _org := Vector2.ZERO
@@ -269,7 +284,7 @@ class Detour:
 	## 細かい格子は広い海で升が増えすぎないよう、目的地へ強く引っ張る (重み 2 の A*)
 	func _go_fine() -> void:
 		_fine = true
-		_start(FINE_CELL, 2.0, 300000)
+		_start(FINE_CELL, 2.0, fine_cap)
 
 
 static func _length(a: Vector2, path: PackedVector2Array) -> float:
@@ -283,16 +298,60 @@ static func _length(a: Vector2, path: PackedVector2Array) -> float:
 func _blocked(q: Vector2) -> bool:
 	if canal and PanamaCanal.on_channel(q):
 		return false   # 運河の航路・閘室
-	if water != null:
-		var w := water.water_at(q)
-		if w >= 0:
-			return w == 0
-	if terrain == null:
-		return false
-	var h: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
-	if is_nan(h):
-		return false
-	return h > 0.0 or (h <= -1.0 and -h < draft * 1.2 + 1.0)
+	var shallow := false
+	var wa := water.water_at(q) if water != null else -1
+	if wa >= 0:
+		if wa == 0:
+			return true
+		# 水域でも浅瀬 (海底の深さが喫水に足りない所) は通らない。陸の高さは見ない (川は標高が水面の高さのことがある)
+		if terrain == null:
+			return false
+		var hb: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
+		shallow = not is_nan(hb) and hb <= -1.0 and -hb < draft * 1.2 + 1.0
+	else:
+		if terrain == null:
+			return false
+		var h: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
+		if is_nan(h):
+			return false
+		if h > 0.0:
+			return true
+		shallow = h <= -1.0 and -h < draft * 1.2 + 1.0
+	# 航路筋 (ブイの門・航路の線のすぐそば) は浚渫して深さを保っている。水深のデータは粗く (100 m 前後の格子)
+	# 幅 200 m ほどの浚渫した航路は浅く見えるので、そこは浅瀬とみなさない
+	# 出発点・目的地のそば (END_FREE 以内) は浅く見えても通る (船は今そこに浮かんでいる / 岸壁の前は浚渫してある)
+	if shallow:
+		for e in _ends:
+			if q.distance_to(e) < END_FREE:
+				return false
+	return shallow and (_no_corr or not _in_corridor(q))
+
+
+## 航路筋 (航路の線・ブイの門をつなぐ線) から CORRIDOR [m] 以内か
+func _in_corridor(q: Vector2) -> bool:
+	var c := Vector2i(floori(q.x / 500.0), floori(q.y / 500.0))
+	for x in range(c.x - 1, c.x + 2):
+		for y in range(c.y - 1, c.y + 2):
+			for sg in _corr.get(Vector2i(x, y), []):
+				if Geometry2D.get_closest_point_to_segment(q, sg[0], sg[1]).distance_to(q) < CORRIDOR:
+					return true
+	return false
+
+
+func _add_corridor(a: Vector2, b: Vector2) -> void:
+	var l := a.distance_to(b)
+	if l > 20000.0:
+		return
+	var seen := {}
+	for i in ceili(l / 250.0) + 1:
+		var q := a.lerp(b, minf(1.0, i * 250.0 / maxf(l, 1.0)))
+		var c := Vector2i(floori(q.x / 500.0), floori(q.y / 500.0))
+		if seen.has(c):
+			continue
+		seen[c] = true
+		if not _corr.has(c):
+			_corr[c] = []
+		_corr[c].append([a, b])
 
 
 ## 出発点 (out) / 目的地を近くの航路の点とつなぐ。15 km 以内に無ければ (大洋の真ん中など)、もっと遠くまで探す
@@ -321,6 +380,7 @@ func _build(routes: Array) -> void:
 	_grid_far = {}
 	_line = PackedInt32Array()
 	_nojoin = PackedByteArray()
+	_corr = {}
 	var joints := {}
 	var li := 0
 	for r in routes:
@@ -333,6 +393,16 @@ func _build(routes: Array) -> void:
 			continue   # 閉じた線は航路の範囲 (面)
 		var one_way: bool = r.get("one_way", r.type == "separation_lane")
 		var net: bool = r.get("net", false)
+		if r.type == "buoy_channel":
+			# ブイの門どうしの線が陸・浅瀬 (航路筋の外) を横切るなら使わない (浅瀬の両側の門をつないでしまった線)
+			_no_corr = true
+			var ok := _clear(pts[0], pts[-1], 50.0)
+			_no_corr = false
+			if not ok:
+				continue
+		if r.type in LANE_TYPES or r.type == "buoy_channel":
+			for k in pts.size() - 1:
+				_add_corridor(pts[k], pts[k + 1])
 		var step: float = r.get("step", STEP)
 		li += 1
 		var prev := -1
@@ -359,7 +429,7 @@ func _build(routes: Array) -> void:
 				continue
 			if cnt >= 4:
 				break
-			if _clear(_pts[i], _pts[j]):
+			if _clear(_pts[i], _pts[j], 60.0):
 				_adj[i].append([j, _pts[i].distance_to(_pts[j]) * OFF_LANE * 1.02])
 				cnt += 1
 

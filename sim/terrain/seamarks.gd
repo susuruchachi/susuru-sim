@@ -165,7 +165,8 @@ static func label(m: Dictionary) -> String:
 	var ty: String = TYPE_JA.get(m.type, m.type.replace("_", " "))
 	if m.type == "" and m.kind == "lighthouse":
 		ty = "灯台"
-	return m.name if m.name != "" else ty
+	# 名前の字がまだ出せないとき (フォントを取得中・通信なし) は種類を出す
+	return m.name if m.name != "" and Glyphs.can_show(m.name) else ty
 
 
 ## 詳しい説明 (種類、灯質など) 「Fl(2) R 8s 20m 13M」
@@ -240,7 +241,9 @@ static func parse(el: Dictionary) -> Dictionary:
 	m.category = t.get("seamark:%s:category" % st, "")
 	m.topmark = t.get("seamark:topmark:shape", "")
 	m.topmark_colours = _colours(t.get("seamark:topmark:colour", ""))
-	m.name = t.get("seamark:name", t.get("name", ""))
+	# 現地の文字 (ハングルやアラビア文字など) だけなら、読める日本語名・英語名を先に使う
+	m.name = Glyphs.pick([t.get("seamark:name", ""), t.get("name:ja", ""), t.get("name", ""), t.get("seamark:name:en", ""),
+		t.get("name:en", ""), t.get("int_name", "")])
 	m.height = float(t.get("height", "0").to_float())
 	# 光 (seamark:light:* か seamark:light:1:*)
 	var lp := "seamark:light:"
