@@ -4,6 +4,10 @@ extends Node
 ## Windows でセキュリティソフトが HTTPS を検査していて Godot の通信が通らないときは curl.exe で取る。
 
 const MAX_PARALLEL := 6
+## 同時に取る数 (add_child の前に変える)
+var max_parallel := MAX_PARALLEL
+## true: 新しく頼まれたものから取る (海図: 今見ている所を先に。古い頼みは後回し)
+var newest_first := false
 const CACHE_DIR := "user://tiles"
 
 ## {urls: Array, caches: Array, i: 試している番号, done: Callable}
@@ -19,7 +23,7 @@ var offline := false
 
 
 func _ready() -> void:
-	for i in MAX_PARALLEL:
+	for i in max_parallel:
 		var h := HTTPRequest.new()
 		h.timeout = 20.0
 		Updater._use_bundled_ca(h)
@@ -34,7 +38,8 @@ func busy() -> int:
 ## urls を順に試して、done(取れた中身 (取れなければ空), 何番目の url か) を呼ぶ。
 ## caches[i] は urls[i] の保存先 (CACHE_DIR からの相対)
 ## timeout: 1 回の通信を待つ秒数 (Overpass の大きな問い合わせは長め)
-func fetch(urls: Array, caches: Array, done: Callable, timeout := 20.0) -> void:
+## keep: 取り始める直前に呼ばれ、false なら取らずに dropped を呼んで捨てる (もう見ていない所)
+func fetch(urls: Array, caches: Array, done: Callable, timeout := 20.0, keep := Callable(), dropped := Callable()) -> void:
 	for i in caches.size():
 		var path := CACHE_DIR.path_join(caches[i])
 		if FileAccess.file_exists(path):
@@ -43,13 +48,17 @@ func fetch(urls: Array, caches: Array, done: Callable, timeout := 20.0) -> void:
 	if offline:
 		done.call(PackedByteArray(), -1)
 		return
-	_queue.append({urls = urls, caches = caches.map(func(c): return CACHE_DIR.path_join(c)), i = 0, done = done, timeout = timeout})
+	_queue.append({urls = urls, caches = caches.map(func(c): return CACHE_DIR.path_join(c)), i = 0, done = done, timeout = timeout, keep = keep, dropped = dropped})
 	_pump()
 
 
 func _pump() -> void:
-	while not _queue.is_empty() and _running < MAX_PARALLEL:
-		var job: Dictionary = _queue.pop_front()
+	while not _queue.is_empty() and _running < max_parallel:
+		var job: Dictionary = _queue.pop_back() if newest_first else _queue.pop_front()
+		if job.keep.is_valid() and not job.keep.call():
+			if job.dropped.is_valid():
+				job.dropped.call()
+			continue
 		_running += 1
 		_start(job)
 
