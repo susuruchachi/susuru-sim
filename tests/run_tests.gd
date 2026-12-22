@@ -381,6 +381,8 @@ func _run() -> void:
 	await test_mooring()
 	await test_bridge()
 	test_lane_router()
+	test_sea_routes()
+	test_route_land()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -1486,6 +1488,53 @@ func test_lane_router() -> void:
 	r.plan(many, Vector2(-500, 0), Vector2(27000, -17000))
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	check("自動航行の道順: 航路 40 本 (約 2000 点) でも 1 秒以内に決まる", ms < 1000.0, "%.0f ms" % ms)
+
+
+## 組み込みの航路: 最初の位置から大黒ふ頭へは港への道を通り、遠く (シンガポール) へは世界の航路網を通る
+func test_sea_routes() -> void:
+	var r := LaneRouter.new()
+	var from := Vector2.ZERO
+	var dk := Geo.to_world(35.452, 139.688)
+	var to := Vector2(dk.x, dk.z)
+	var t0 := Time.get_ticks_usec()
+	var go := r.plan(SeaRoutes.routes_for(from, to), from, to)
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	var dev := 0.0
+	for p in go:
+		dev = maxf(dev, absf((to - from).normalized().cross(p - from)))
+	check("組み込みの航路: 大黒ふ頭へは港への道を通る (まっすぐではない)", go.size() >= 2 and dev > 300.0,
+		"%d 点, 直線から最大 %.0f m, %.0f ms" % [go.size(), dev, ms])
+	var sg := Geo.to_world(1.25, 103.8)
+	var to2 := Vector2(sg.x, sg.z)
+	t0 = Time.get_ticks_usec()
+	var far := r.plan(SeaRoutes.routes_for(from, to2), from, to2)
+	ms = (Time.get_ticks_usec() - t0) / 1000.0
+	check("組み込みの航路: シンガポールへは世界の航路網を通り、3 秒以内に決まる", far.size() >= 6 and ms < 3000.0,
+		"%d 点, %.0f ms" % [far.size(), ms])
+
+
+class FakeLand:
+	## x -3..3 km, z -6..-4 km が陸 (高さ 10 m)、ほかは深い海
+	func height_at(p: Vector3) -> float:
+		return 10.0 if absf(p.x) < 3000.0 and p.z < -4000.0 and p.z > -6000.0 else -50.0
+
+
+## 道順は最初から陸をよける (航路が無くても、航路網の線が陸にかかっていても)
+func test_route_land() -> void:
+	var r := LaneRouter.new()
+	r.terrain = FakeLand.new()
+	var t0 := Time.get_ticks_usec()
+	var go := r.plan([], Vector2.ZERO, Vector2(0, -10000))
+	var lane := {"type": "fairway", "pts": PackedVector2Array([Vector2(500, -1000), Vector2(500, -9000)])}
+	var go2 := r.plan([lane], Vector2.ZERO, Vector2(0, -10000))
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	var ok := go.size() >= 2 and go2.size() >= 2
+	for path in [go, go2]:
+		var a := Vector2.ZERO
+		for b in path:
+			ok = ok and r.clear(a, b)
+			a = b
+	check("道順は最初から陸をよける", ok, "%d 点 / 航路あり %d 点, %.0f ms" % [go.size(), go2.size(), ms])
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す

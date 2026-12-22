@@ -361,6 +361,7 @@ func _draw() -> void:
 
 ## 航路 (分離通航帯・推薦航路など) を線で描く。OpenSeaMap の画像は大きく拡大すると航路の線が描かれていない
 func _draw_routes() -> void:
+	_draw_sea_routes()
 	if seamarks == null or zoom < 9.0:
 		return
 	var col := Color(0.85, 0.1, 0.7)
@@ -382,6 +383,29 @@ func _draw_routes() -> void:
 				draw_dashed_line(pts[i], pts[i + 1], col, 2.0, 10.0)
 		else:
 			draw_polyline(pts, col * Color(1, 1, 1, 0.8), 3.0 if ty in ["separation_line", "separation_zone"] else 2.0)
+
+
+## アプリに入れてある航路 (SeaRoutes): 世界の航路網は細い線、決まった航路と港への道は橙の線
+func _draw_sea_routes() -> void:
+	var view := Rect2(Vector2.ZERO, size).grow(100.0)
+	for n in SeaRoutes.net():
+		var b: Rect2 = n.box
+		var a := _to_screen(Vector3(b.position.x, 0.0, b.position.y))
+		var c := _to_screen(Vector3(b.end.x, 0.0, b.end.y))
+		if not view.intersects(Rect2(a, Vector2.ZERO).expand(c)):
+			continue
+		_poly_world(n.pts, Color(0.2, 0.5, 0.9, 0.55), 1.5)
+	if zoom < 8.0:
+		return
+	for l in SeaRoutes.lanes():
+		_poly_world(l.pts, Color(1.0, 0.55, 0.1, 0.85), 2.5)
+
+
+func _poly_world(w: PackedVector2Array, col: Color, width: float) -> void:
+	var pts := PackedVector2Array()
+	for q in w:
+		pts.append(_to_screen(Vector3(q.x, 0.0, q.y)))
+	draw_polyline(pts, col, width)
 
 
 static func _bounds(pts: PackedVector2Array) -> Rect2:
