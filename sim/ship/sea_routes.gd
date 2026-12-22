@@ -1,0 +1,81 @@
+class_name SeaRoutes
+extends RefCounted
+## アプリに入れてある航路 (sim/data/sea_routes.json。作り方は tools/make_sea_routes.py)。
+##   lanes: 決まった航路 (東京湾の浦賀水道・中ノ瀬航路と、港へ入る道など)。地域を足すときはここに足す
+##   net:   世界の航路網 (searoute / Eurostat SeaRoute の marnet。大洋・海峡・運河を結ぶ線)
+## 緯度経度で持っていて、使うときに今の原点の世界座標 (x, z) に直す。LaneRouter にそのまま渡せる形で返す。
+
+const PATH := "res://sim/data/sea_routes.json"
+
+static var _data = null
+static var _origin := Vector2(INF, INF)
+static var _lanes: Array = []   # [{type, pts, one_way, builtin, name}]
+static var _net: Array = []     # [{pts, box}]
+
+
+static func _load() -> void:
+	if _data == null:
+		var j = load(PATH)
+		_data = j.data if j is JSON and j.data is Dictionary else {}
+	var o := Vector2(Geo.origin_lat, Geo.origin_lon)
+	if o == _origin:
+		return
+	_origin = o
+	_lanes = []
+	_net = []
+	for l in _data.get("lanes", []):
+		for pts in _conv(l.p):
+			_lanes.append({"type": l.t, "pts": pts, "one_way": l.o, "builtin": true, "name": l.n})
+	for p in _data.get("net", []):
+		for pts in _conv(p):
+			var box := Rect2(pts[0], Vector2.ZERO)
+			for q in pts:
+				box = box.expand(q)
+			_net.append({"pts": pts, "box": box})
+
+
+## [lon, lat, ...] → 世界の (x, z) の線。経度は原点の ±180° に直し、その境目をまたぐ所で線を切る
+static func _conv(a: Array) -> Array:
+	var out := []
+	var cur := PackedVector2Array()
+	var prev := NAN
+	for i in range(0, a.size() - 1, 2):
+		var lon := wrapf(float(a[i]), Geo.origin_lon - 180.0, Geo.origin_lon + 180.0)
+		if not is_nan(prev) and absf(lon - prev) > 180.0:
+			if cur.size() >= 2:
+				out.append(cur)
+			cur = PackedVector2Array()
+		prev = lon
+		var w := Geo.to_world(float(a[i + 1]), lon)
+		cur.append(Vector2(w.x, w.z))
+	if cur.size() >= 2:
+		out.append(cur)
+	return out
+
+
+## 決まった航路 (全部)
+static func lanes() -> Array:
+	_load()
+	return _lanes
+
+
+## 世界の航路網の線 [{pts, box}]
+static func net() -> Array:
+	_load()
+	return _net
+
+
+## from → to の道順を探すのに使う航路 (LaneRouter.plan に渡す形)。航路網は二つの点の周りだけ
+static func routes_for(from: Vector2, to: Vector2) -> Array:
+	_load()
+	var d := from.distance_to(to)
+	var box := Rect2(from, Vector2.ZERO).expand(to).grow(maxf(200000.0, d * 0.4))
+	var out := []
+	for l in _lanes:
+		out.append(l)
+	# 遠いほど粗く分ける (A* の点を増やしすぎない)
+	var step := clampf(d / 60.0, 5000.0, 50000.0)
+	for n in _net:
+		if box.intersects(n.box):
+			out.append({"type": "net", "pts": n.pts, "one_way": false, "builtin": true, "net": true, "step": step})
+	return out

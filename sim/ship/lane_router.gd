@@ -23,10 +23,12 @@ var draft := 5.0
 var _pts: PackedVector2Array = []
 var _adj: Array = []         # 点ごとの [[行き先, 重み付きの長さ], ...]
 var _grid := {}              # Vector2i(1 km) → [点]
+var _grid_far := {}          # Vector2i(50 km) → [点] (遠くまで探すとき)
 var _line: PackedInt32Array = []   # 点ごとの航路の番号
+var _nojoin: PackedByteArray = []  # 1 = 乗り換え線を作らない点 (世界の航路網)
 
 
-## routes: Seamarks.all_marks()[1]。from → to の道 (世界の x,z の点の列。最後が to)。航路を使わないなら [to]
+## routes: Seamarks.all_marks()[1] と SeaRoutes.routes_for() を足したもの。from → to の道 (世界の x,z の点の列。最後が to)。航路を使わないなら [to]
 func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_build(routes)
 	var n := _pts.size()
@@ -39,60 +41,85 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_pts.append(to)
 	_line.append(-1)
 	_line.append(-2)
+	_nojoin.append(1)
+	_nojoin.append(1)
 	_adj.append([])
 	_adj.append([])
-	var near_s := _near(from, LINK)
-	var near_t := _near(to, LINK)
-	var cnt := 0
-	for i in near_s.slice(0, MAX_LINKS * 2):
-		if cnt < MAX_LINKS and _clear(from, _pts[i]):
-			_adj[S].append([i, from.distance_to(_pts[i]) * OFF_LANE])
-			cnt += 1
-	cnt = 0
-	for i in near_t.slice(0, MAX_LINKS * 2):
-		if cnt < MAX_LINKS and _clear(_pts[i], to):
-			_adj[i].append([T, _pts[i].distance_to(to) * OFF_LANE])
-			cnt += 1
+	_link_end(S, from, true)
+	_link_end(T, to, false)
 	# まっすぐ (陸は Autopilot が先読みでよける)
 	_adj[S].append([T, direct * OFF_LANE])
 	var path := _astar(S, T)
 	var out := PackedVector2Array()
 	for i in path.slice(1):
-		out.append(_pts[i])
+		if out.is_empty() or out[-1].distance_to(_pts[i]) > 1.0:
+			out.append(_pts[i])
 	if out.is_empty():
 		out.append(to)
 	return _simplify(out)
+
+
+## 出発点 (out) / 目的地を近くの航路の点とつなぐ。15 km 以内に無ければ (大洋の真ん中など)、もっと遠くまで探す
+func _link_end(e: int, p: Vector2, out: bool) -> void:
+	var n := _pts.size() - 2
+	for r in [LINK, 100000.0, 400000.0]:
+		var cnt := 0
+		for i in _near(p, r, r > LINK).slice(0, MAX_LINKS * 2):
+			if i >= n or cnt >= MAX_LINKS:
+				continue
+			if r > LINK or _clear(p, _pts[i]):
+				var d := p.distance_to(_pts[i]) * OFF_LANE
+				if out:
+					_adj[e].append([i, d])
+				else:
+					_adj[i].append([e, d])
+				cnt += 1
+		if cnt > 0:
+			return
 
 
 func _build(routes: Array) -> void:
 	_pts = PackedVector2Array()
 	_adj = []
 	_grid = {}
+	_grid_far = {}
 	_line = PackedInt32Array()
+	_nojoin = PackedByteArray()
+	var joints := {}
 	var li := 0
 	for r in routes:
-		if not (r.type in LANE_TYPES):
+		# builtin: SeaRoutes の航路 (端は同じ点どうしでつながる)。net: 世界の航路網 (どの点もつながり、乗り換え線は作らない)
+		var builtin: bool = r.get("builtin", false)
+		if not builtin and not (r.type in LANE_TYPES):
 			continue
 		var pts: PackedVector2Array = r.pts
-		if pts.size() < 2 or pts[0].distance_to(pts[-1]) < 1.0:
+		if pts.size() < 2 or (not builtin and pts[0].distance_to(pts[-1]) < 1.0):
 			continue   # 閉じた線は航路の範囲 (面)
-		var one_way: bool = r.type == "separation_lane"
+		var one_way: bool = r.get("one_way", r.type == "separation_lane")
+		var net: bool = r.get("net", false)
+		var step: float = r.get("step", STEP)
 		li += 1
 		var prev := -1
 		for k in pts.size() - 1:
-			var m := maxi(1, ceili(pts[k].distance_to(pts[k + 1]) / STEP))
+			var m := maxi(1, ceili(pts[k].distance_to(pts[k + 1]) / step))
 			for j in m:
-				var id := _add(pts[k].lerp(pts[k + 1], float(j) / m), li)
+				var id: int
+				if j == 0 and (net or (builtin and k == 0)):
+					id = _joint(pts[k], li, joints, net)
+				else:
+					id = _add(pts[k].lerp(pts[k + 1], float(j) / m), li, net)
 				if prev >= 0:
 					_link(prev, id, one_way)
 				prev = id
-		_link(prev, _add(pts[-1], li), one_way)
+		_link(prev, _joint(pts[-1], li, joints, net) if builtin else _add(pts[-1], li), one_way)
 	# 近い航路どうしをつなぐ (乗り換え)
 	var n := _pts.size()
 	for i in n:
+		if _nojoin[i]:
+			continue
 		var cnt := 0
 		for j in _near(_pts[i], JOIN):
-			if _line[j] == _line[i] or _has_edge(i, j):
+			if _nojoin[j] or _line[j] == _line[i] or _has_edge(i, j):
 				continue
 			if cnt >= 4:
 				break
@@ -101,15 +128,30 @@ func _build(routes: Array) -> void:
 				cnt += 1
 
 
-func _add(p: Vector2, line := 0) -> int:
+## 同じ場所の点は一つにまとめる (航路どうしが端でつながる)
+func _joint(p: Vector2, line: int, joints: Dictionary, nojoin: bool) -> int:
+	var key := Vector2i(roundi(p.x), roundi(p.y))
+	if joints.has(key):
+		return joints[key]
+	var id := _add(p, line, nojoin)
+	joints[key] = id
+	return id
+
+
+func _add(p: Vector2, line := 0, nojoin := false) -> int:
 	_pts.append(p)
 	_line.append(line)
+	_nojoin.append(1 if nojoin else 0)
 	_adj.append([])
 	var id := _pts.size() - 1
 	var c := Vector2i(floori(p.x / 1000.0), floori(p.y / 1000.0))
 	if not _grid.has(c):
 		_grid[c] = []
 	_grid[c].append(id)
+	var cf := Vector2i(floori(p.x / 50000.0), floori(p.y / 50000.0))
+	if not _grid_far.has(cf):
+		_grid_far[cf] = []
+	_grid_far[cf].append(id)
 	return id
 
 
@@ -127,13 +169,15 @@ func _has_edge(a: int, b: int) -> bool:
 	return false
 
 
-func _near(p: Vector2, r: float) -> Array:
+func _near(p: Vector2, r: float, far := false) -> Array:
 	var out := []
-	var c0 := Vector2i(floori((p.x - r) / 1000.0), floori((p.y - r) / 1000.0))
-	var c1 := Vector2i(floori((p.x + r) / 1000.0), floori((p.y + r) / 1000.0))
+	var cs := 50000.0 if far else 1000.0
+	var gr: Dictionary = _grid_far if far else _grid
+	var c0 := Vector2i(floori((p.x - r) / cs), floori((p.y - r) / cs))
+	var c1 := Vector2i(floori((p.x + r) / cs), floori((p.y + r) / cs))
 	for x in range(c0.x, c1.x + 1):
 		for y in range(c0.y, c1.y + 1):
-			for i in _grid.get(Vector2i(x, y), []):
+			for i in gr.get(Vector2i(x, y), []):
 				if _pts[i].distance_to(p) <= r:
 					out.append(i)
 	out.sort_custom(func(a, b): return _pts[a].distance_squared_to(p) < _pts[b].distance_squared_to(p))

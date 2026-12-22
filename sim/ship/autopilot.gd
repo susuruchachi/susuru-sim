@@ -175,7 +175,7 @@ func _plan(sh: Ship) -> void:
 	router.draft = sh.hull_depth + sh.design_waterline
 	var routes: Array = seamarks.all_marks()[1] if seamarks else []
 	_routes_n = routes.size()
-	route = router.plan(routes, from, to)
+	route = router.plan(routes + SeaRoutes.routes_for(from, to), from, to)
 	_on_lanes = route.size() > 1
 	# 岸壁に着けるときは、手前で岸壁と平行に入る点を足す
 	if _quay_n != Vector2.ZERO:
