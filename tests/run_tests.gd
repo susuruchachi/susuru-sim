@@ -409,6 +409,7 @@ func _run() -> void:
 	test_route_water_map()
 	test_buoy_channels()
 	test_route_shoal()
+	test_route_breakwater()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -2261,6 +2262,24 @@ func test_panama_canal() -> void:
 	check("運河: 離れると元の海面に戻る", PanamaCanal.datum == 0.0 and not PanamaCanal.near)
 	Geo.origin_lat = lat0
 	Geo.origin_lon = lon0
+
+
+## 細い防波堤 (水域の地図にも格子にも入らない幅) を横切らずに、端を回る
+func test_route_breakwater() -> void:
+	var w := AllWater.new()
+	var a3 := Vector3(-1500, 0, -2000)
+	var b3 := Vector3(1000, 0, -2000)
+	w.add_walls(PackedVector2Array([Geo.tile_at(14, a3), Geo.tile_at(14, b3)]))
+	var r := LaneRouter.new()
+	r.water = w
+	var go := r.plan([], Vector2(0, 0), Vector2(0, -4000))
+	var prev := Vector2.ZERO
+	var cross := 0
+	for p in go:
+		if w.wall_cross(prev, p):
+			cross += 1
+		prev = p
+	check("細い防波堤を横切らずに端を回る", cross == 0 and go.size() > 1 and w.wall_near(Vector2(0, -2010)) and not w.wall_near(Vector2(0, -2100)), "%d 点, 横切り %d" % [go.size(), cross])
 
 
 ## 旋回円の内側にある曲がり角は届かないので通ったことにする (パナマでぐるぐる回った)

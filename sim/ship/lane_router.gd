@@ -298,6 +298,13 @@ static func _length(a: Vector2, path: PackedVector2Array) -> float:
 func _blocked(q: Vector2) -> bool:
 	if canal and PanamaCanal.on_channel(q):
 		return false   # 運河の航路・閘室
+	# 細い防波堤 (水域の地図にも地形の格子にも入らない) のそばは通らない
+	if water != null and water.wall_near(q):
+		var far := true
+		for e in _ends:
+			far = far and q.distance_to(e) > 60.0
+		if far:
+			return true
 	var shallow := false
 	var wa := water.water_at(q) if water != null else -1
 	if wa >= 0:
@@ -497,6 +504,8 @@ func _clear(a: Vector2, b: Vector2, step := 0.0) -> bool:
 	var l := a.distance_to(b)
 	if step <= 0.0:
 		step = clampf(l / 400.0, 20.0, 100.0)
+	if water != null and water.wall_cross(a, b):
+		return false
 	var n := clampi(ceili(l / step), 1, 400)
 	for i in range(1, n):
 		if _blocked(a.lerp(b, float(i) / n)):

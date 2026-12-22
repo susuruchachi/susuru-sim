@@ -601,7 +601,10 @@ func _scan(s: Ship, p: Vector3, brg: float, look: float) -> void:
 
 func _clear(p: Vector3, b: float, look: float, draft: float) -> bool:
 	var dir := Vector3(sin(deg_to_rad(b)), 0.0, -cos(deg_to_rad(b)))
-	var n := clampi(int(look / 60.0), 4, 20)
+	# 細い防波堤 (幅 20 m ほど) を飛び越さないよう細かく調べ、防波堤の線とも交わりを見る
+	if router.water and router.water.wall_cross(Vector2(p.x, p.z), Vector2(p.x + dir.x * look, p.z + dir.z * look)):
+		return false
+	var n := clampi(int(look / 15.0), 4, 100)
 	for i in range(1, n + 1):
 		var q := p + dir * look * float(i) / n
 		if PanamaCanal.near and PanamaCanal.on_channel(Vector2(q.x, q.z)):
