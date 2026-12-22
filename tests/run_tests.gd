@@ -401,6 +401,7 @@ func _run() -> void:
 	await test_panama_canal()
 	test_route_water_map()
 	test_buoy_channels()
+	test_route_shoal()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -1671,6 +1672,33 @@ func test_buoy_channels() -> void:
 				hit += 1
 				break
 	check("ブイの組の真ん中 (門) を順に通る", hit >= 4, "%d 点, 門 %d / %d" % [go.size(), hit, centers.size()])
+
+
+class FakeShoal:
+	## 深さ 20 m の海に、x -1..1 km, z -6..-4 km の浅瀬 (2 m)
+	func height_at(p: Vector3) -> float:
+		return -2.0 if absf(p.x) < 1000.0 and p.z < -4000.0 and p.z > -6000.0 else -20.0
+
+
+class AllWater extends WaterMap:
+	func water_at(_q: Vector2) -> int:
+		return 1
+
+
+## 浅瀬の上を通る航路の線があっても、道順は浅瀬をよける (水域の地図があっても水深を見る)
+func test_route_shoal() -> void:
+	var r := LaneRouter.new()
+	r.terrain = FakeShoal.new()
+	r.water = AllWater.new()
+	r.draft = 8.0
+	var lane := {"type": "recommended_track", "pts": PackedVector2Array([Vector2(0, -500), Vector2(0, -9500)])}
+	var go := r.plan([lane], Vector2.ZERO, Vector2(0, -10000))
+	var ok := go.size() >= 2
+	var a := Vector2.ZERO
+	for b in go:
+		ok = ok and r._clear(a, b, 20.0)
+		a = b
+	check("浅瀬の上を通る航路の線があっても、道順は浅瀬をよける", ok, "%d 点" % go.size())
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す

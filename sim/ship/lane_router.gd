@@ -285,8 +285,14 @@ func _blocked(q: Vector2) -> bool:
 		return false   # 運河の航路・閘室
 	if water != null:
 		var w := water.water_at(q)
-		if w >= 0:
-			return w == 0
+		if w == 0:
+			return true
+		if w == 1:
+			# 水域でも浅瀬 (海底の深さが喫水に足りない所) は通らない。陸の高さは見ない (川は標高が水面の高さのことがある)
+			if terrain == null:
+				return false
+			var hb: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
+			return not is_nan(hb) and hb <= -1.0 and -hb < draft * 1.2 + 1.0
 	if terrain == null:
 		return false
 	var h: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
