@@ -120,8 +120,8 @@ void vertex() {
 		off = max(off, min(fight_k / max(n, 0.01) * d * d, 1500.0));
 	}
 	if (v_hw < 1e8) {
-		// 波の山 (荒れで 1.5 m ほど) に岸が沈まないよう、水面 + 離す量 + 2.5 m まで
-		h = min(h, max(v_hw, 0.0) + off + 2.5);
+		// 水面 + 離す量 + 0.4 m まで (縁の下のすき間を残さない。波の山は岸の低い帯に少しかかる)
+		h = min(h, max(v_hw, 0.0) + off + 0.4);
 		v_h = h;
 	}
 	float y = h > -SHELF ? max(h, off) : min(h, -off);

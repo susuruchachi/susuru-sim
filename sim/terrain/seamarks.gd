@@ -817,7 +817,12 @@ static func make_mark(m: Dictionary, ground := 0.0) -> Node3D:
 			_bands(st, 0.35, 0.3, -2.0, h, cols, m.pattern)
 			top = h
 		_:
-			top = _tower(st, m, cols, tower_height(m, ground))
+			var th := tower_height(m, ground)
+			top = _tower(st, m, cols, th)
+			# 台座: 塔の根元から水面の下まで。地面の高さは周りの一番高い所で、描いた地形 (網の目で岸がならされる) とは
+			# 少しずれるので、根元が宙に浮いて見えないよう下まで伸ばす (防波堤の先の灯台の基礎のコンクリート)
+			var rb := (clampf(th * 0.12, 1.2, 5.0) if m.kind == "lighthouse" else clampf(th * 0.1, 0.6, 1.5)) * 1.3
+			_bands(st, rb, rb, -(ground + 2.0), 0.05, [Color(0.55, 0.54, 0.5)], "")
 	if m.has("light") and _lamp == Vector3.ZERO:
 		# 頂に小さな灯器を載せ、トップマークはその上に
 		_lamp = Vector3(top, top + 0.45, 0.22)
