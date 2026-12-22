@@ -396,6 +396,7 @@ func _run() -> void:
 	test_sea_routes()
 	test_route_land()
 	test_route_river()
+	test_route_water_map()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -1578,6 +1579,37 @@ func test_route_river() -> void:
 			a = b
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	check("細い川の奥から海へ出る道も川筋に沿って引く", ok and ms < 5000.0, "%d 点, %.0f ms" % [n, ms])
+
+
+class FakeWater extends WaterMap:
+	## z > 0 が海。幅 120 m の川が北へ 40 km、途中 (z = -20 km) から東へ 15 km の支流
+	func water_at(q: Vector2) -> int:
+		if q.y > 0.0:
+			return 1
+		var inr := (absf(q.x) < 60.0 and q.y > -40000.0) or (absf(q.y + 20000.0) < 60.0 and q.x > -60.0 and q.x < 15000.0)
+		return 1 if inr else 0
+
+
+## 水域の地図があれば、地形が読み込まれていない遠くの川の奥へも川をたどる。
+## 支流から本流の上流へは、海へ出て航路を回らずに川を上る
+func test_route_water_map() -> void:
+	var r := LaneRouter.new()
+	r.water = FakeWater.new()
+	var lane := {"type": "fairway", "pts": PackedVector2Array([Vector2(-5000, 2000), Vector2(5000, 2000)])}
+	var t0 := Time.get_ticks_usec()
+	var up := r.plan([lane], Vector2(14000, -20000), Vector2(0, -39000))
+	var inland := r.plan([lane], Vector2(4000, 3000), Vector2(14500, -20000))
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	var ok := up.size() >= 2 and inland.size() >= 2
+	var sea := false
+	for pair in [[Vector2(14000, -20000), up], [Vector2(4000, 3000), inland]]:
+		var a: Vector2 = pair[0]
+		for b: Vector2 in pair[1]:
+			ok = ok and r._clear(a, b, 10.0)
+			a = b
+	for b in up:
+		sea = sea or b.y > -1000.0
+	check("水域の地図で遠くの川の奥へも川をたどり、上流へは海へ出ずに上る", ok and not sea, "%d / %d 点, %.0f ms" % [up.size(), inland.size(), ms])
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す
