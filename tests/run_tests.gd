@@ -392,6 +392,7 @@ func _run() -> void:
 	await test_grounding()
 	await test_mooring()
 	await test_bridge()
+	test_bridge_gear()
 	test_lane_router()
 	test_detour_slices()
 	test_sea_routes()
@@ -1647,6 +1648,32 @@ func test_route_water_map() -> void:
 	for b in up:
 		sea = sea or b.y > -1000.0
 	check("水域の地図で遠くの川の奥へも川をたどり、上流へは海へ出ずに上る", ok and not sea, "%d / %d 点, %.0f ms" % [up.size(), inland.size(), ms])
+
+
+## 汽笛・テレグラフの設定: 和音を 1 音ずつ変えられ、乗り物の記録 (to_dict / from_dict) で戻る
+func test_bridge_gear() -> void:
+	var saved := BridgeConfig.to_dict()
+	var tab := BridgeTab.new()
+	tab.get_length = func(): return 120.0
+	root.add_child(tab)
+	BridgeConfig.horn_type = "steam_chime"
+	BridgeConfig.horn_custom = []
+	BridgeConfig.horn_shift = BridgeConfig.AUTO_SHIFT
+	var base := BridgeConfig.horn_midi(120.0)
+	tab._shift_note(0, 1)
+	tab._add_note()
+	var d := BridgeConfig.to_dict()
+	BridgeConfig.horn_custom = []
+	BridgeConfig.telegraph = "modern"
+	BridgeConfig.from_dict(d)
+	var now := BridgeConfig.horn_midi(120.0)
+	tab.refresh()
+	var ok: bool = now.size() == base.size() + 1 and now[0] == base[0] + 1 and BridgeConfig.telegraph == d.telegraph \
+		and tab._notes.get_child_count() >= now.size()
+	check("汽笛の和音を 1 音ずつ変えて足せ、乗り物の記録から戻る", ok, "%s → %s" % [base, now])
+	tab._preview(false)
+	tab.queue_free()
+	BridgeConfig.from_dict(saved)
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す
