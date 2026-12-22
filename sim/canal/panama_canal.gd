@@ -289,10 +289,18 @@ static func _stamp_lane(img: Image, z: int, x: int, y: int, l: Lane, water: bool
 	for q in g:
 		gs.append((q - g[0]).dot(d) * mpp)
 	var hw := l.hw()
+	# となりのレーンの軸までの距離 (符号つき)。2 本の水路の間も水にする (中央の桟橋は別に描く)
+	var mid := 0.0
+	var sib := Vector2.ZERO     # となりの閘室のある範囲 (l の軸に沿った距離)
+	for o in lanes:
+		if o != l and o.site == l.site:
+			sib.x = ((_tile_ll(z, o.ll[0]) - Vector2(x, y)) * 256.0 - g[0]).dot(d) * mpp
+			sib.y = ((_tile_ll(z, o.ll[-1]) - Vector2(x, y)) * 256.0 - g[0]).dot(d) * mpp
+			mid = ((_tile_ll(z, o.ll[0]) - Vector2(x, y)) * 256.0 - g[0]).dot(Vector2(-d.y, d.x)) * mpp
 	const FLAT := 45.0
 	const BLEND := 60.0
 	var r := (hw + FLAT + BLEND) / mpp + 2.0
-	var box := Rect2(g[0], Vector2.ZERO).expand(g[-1]).grow(r + 260.0 / mpp)
+	var box := Rect2(g[0], Vector2.ZERO).expand(g[-1]).grow(r + 340.0 / mpp)
 	var b := box.intersection(Rect2(0, 0, 256, 256))
 	if b.size.x <= 0.0 or b.size.y <= 0.0:
 		return
@@ -300,11 +308,13 @@ static func _stamp_lane(img: Image, z: int, x: int, y: int, l: Lane, water: bool
 		for px in range(int(b.position.x), ceili(b.end.x)):
 			var v := Vector2(px + 0.5, py + 0.5) - g[0]
 			var s := v.dot(d) * mpp
-			var t := absf(v.dot(Vector2(-d.y, d.x))) * mpp
+			var tt := v.dot(Vector2(-d.y, d.x)) * mpp
+			var t := absf(tt)
 			var c := img.get_pixel(px, py)
 			var cm := c.r8 * 65536 + c.g8 * 256 + c.b8
 			if s < 0.0 or s > length:
-				if water and t < hw + 4.0 and s > -260.0 and s < length + 260.0:
+				if water and (t < hw + 4.0 or (tt * mid > 0.0 and t < absf(mid) and (s < sib.x or s > sib.y))) \
+						and s > -340.0 and s < length + 340.0:
 					_put(img, px, py, LandMask.NA + roundi(pool_level(l.lower if s < 0.0 else l.upper) * 100.0))
 				continue
 			if water or t > hw + FLAT + BLEND:
@@ -312,7 +322,7 @@ static func _stamp_lane(img: Image, z: int, x: int, y: int, l: Lane, water: bool
 			var k := 0
 			while k < l.n() - 1 and s > gs[k + 1]:
 				k += 1
-			var top := l.lv[k + 1] + COPING - 0.25
+			var top := l.lv[k + 1] + COPING - 0.8
 			var h := top
 			if t > hw + FLAT:
 				# となりのレーンが平らにした所は触らない
