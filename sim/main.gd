@@ -46,14 +46,13 @@ func _enter_tree() -> void:
 	# 文字は MSDF (大きさに関係なく 1 種類の字形画像) で描く。古い Intel のドライバー (HD 520, 2017) では
 	# 画面の倍率が変わるたびに字形の画像を作り直すと、文字の画像が壊れて読めなくなることがある
 	var f := load(ProjectSettings.get_setting("gui/theme/custom_font", "")) as FontFile
-	if f and not f.multichannel_signed_distance_field:
-		f.multichannel_signed_distance_field = true
-		f.msdf_pixel_range = 8
-		f.msdf_size = 48
 	# フォントに無い字があると Windows の字体 (MSDF でない) を探して混ぜ、その字形画像が同じように壊れる。
-	# 混ぜずに、無い字は四角で出す (UI の字はフォントに入っている字だけを使う)
+	# 混ぜずに、無い字は自前のフォントを取ってきて足す (Glyphs)
 	if f:
-		f.allow_system_fallback = false
+		Glyphs.setup(f)
+	var glyphs := Glyphs.new()
+	glyphs.name = "Glyphs"
+	add_child(glyphs)
 
 
 func _ready() -> void:
@@ -169,6 +168,7 @@ func _ready() -> void:
 	weather.quality = quality
 	weather.get_ship = func(): return ship
 	weather.message.connect(func(t): hud.toast(t))
+	seamarks.weather = weather
 	add_child(weather)
 
 	traffic = Traffic.new()
@@ -314,6 +314,7 @@ func _make_bridge_panel() -> void:
 	autopilot.terrain = terrain
 	autopilot.seamarks = seamarks
 	autopilot.canal = canal
+	autopilot.traffic = traffic
 	autopilot.note.connect(func(t): hud.toast(t))
 	add_child(autopilot)
 	bridge_panel = BridgePanel.new()
