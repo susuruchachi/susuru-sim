@@ -748,15 +748,22 @@ func assist(s: Ship, brg: float) -> void:
 	if not near or cap != null or s.hull_length < 60.0:
 		return
 	var p := Vector2(s.global_position.x, s.global_position.z)
+	# 狭い掘割では、とても大きな船には実物でもタグボートが付き添う
+	var cut := pool == 1 and s.hull_length > 200.0 and not _open_lake()
 	for l in lanes:
 		var st := l.st(p)
-		if minf(absf(st.x), absf(st.x - l.len)) > 2200.0 or absf(st.y) > 500.0:
+		if not cut and (minf(absf(st.x), absf(st.x - l.len)) > 2200.0 or absf(st.y) > 500.0):
 			continue
 		var f3 := -s.global_transform.basis.z
 		var err := Vector2(f3.x, f3.z).angle_to(Vector2(sin(deg_to_rad(brg)), -cos(deg_to_rad(brg))))
 		var aa := clampf(0.0006 * err + 0.04 * s.angular_velocity.y, -0.0004, 0.0004)
 		s.apply_torque(Vector3(0.0, -aa * s.inertia.y, 0.0))
 		return
+
+
+## ガトゥン湖の広い所か (掘割や閘門の近くでない)
+static func _open_lake() -> bool:
+	return Geo.origin_lat > 9.125 and Geo.origin_lat < 9.25
 
 
 ## 自動航行の速さの上限 (テレグラフの段)。閘門の手前は微速、運河の中は半速
@@ -768,10 +775,11 @@ func speed_cap(s: Ship) -> int:
 	var fwd := Vector2(f3.x, f3.z)
 	var c := 9
 	# 湖の広い所は制限なし、掘割と海側の水路は半速
-	if on_channel(p) and not (pool == 1 and Geo.origin_lat > 9.125 and Geo.origin_lat < 9.25):
+	if (pool > 0 and not _open_lake()) or (pool == 0 and on_channel(p)):
 		# 掘割の制限速力 (約 10 ノット) を超えたら微速に落とす
 		var kn := s.speed_knots()
-		_slow = kn > 10.0 or (_slow and kn > 7.5)
+		var top := 8.5 if s.hull_length > 250.0 else 10.0
+		_slow = kn > top or (_slow and kn > top - 2.0)
 		c = 1 if _slow else 2
 	for l in lanes:
 		var st := l.st(p)
