@@ -108,7 +108,6 @@ func _fetch(tx: int, ty: int, key: String) -> void:
 		caches.append(cache)
 	_tiles[key] = {state = 0, mi = null}
 	_inflight = true
-	var origin := Geo.tile_origin(Z, tx, ty)
 	terrain.fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
 		_inflight = false
 		if not _tiles.has(key):
@@ -119,7 +118,12 @@ func _fetch(tx: int, ty: int, key: String) -> void:
 			return
 		_tiles[key].state = 1
 		WorkerThreadPool.add_task(func():
-			var items = parse(body, origin)
+			# 計算の途中で原点が移ったら、やり直す
+			var ep := Geo.epoch
+			var items = parse(body, Geo.tile_origin(Z, tx, ty))
+			while ep != Geo.epoch:
+				ep = Geo.epoch
+				items = parse(body, Geo.tile_origin(Z, tx, ty))
 			_parsed.call_deferred(key, items, cache)), 100.0)
 
 
@@ -334,3 +338,10 @@ static func build_arrays(items: Array, ground: PackedFloat32Array) -> Array:
 	arr[Mesh.ARRAY_CUSTOM0] = custom
 	arr[Mesh.ARRAY_INDEX] = idx
 	return arr
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	for t in _tiles.values():
+		if t.mi:
+			sh.tile(t.mi)

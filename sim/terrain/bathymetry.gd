@@ -41,14 +41,14 @@ func prefetch(p: Vector3, radius: float) -> void:
 	var a := Geo.tile_at(Z, p - Vector3(radius, 0, radius))
 	var b := Geo.tile_at(Z, p + Vector3(radius, 0, radius))
 	for y in range(int(a.y), int(b.y) + 1):
-		for x in range(int(a.x), int(b.x) + 1):
-			_request(x, y)
+		for x in range(floori(a.x), floori(b.x) + 1):
+			_request(posmod(x, 1 << Z), y)
 
 
 ## 点 p の海底の標高 [m] (海は負)。まだ無ければ NAN (取り始める)
 func elevation_at(p: Vector3) -> float:
 	var t := Geo.tile_at(Z, p)
-	var x := int(t.x)
+	var x := posmod(floori(t.x), 1 << Z)
 	var y := int(t.y)
 	var r: Dictionary = _tiles.get("%d/%d" % [x, y], {})
 	if r.get("state", 0) != 2:

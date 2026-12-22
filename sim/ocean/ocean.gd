@@ -938,3 +938,32 @@ func _set_mult_center(pos: PackedVector3Array, need: PackedByteArray) -> void:
 	if n > 0:
 		c /= n
 	_set_mult(c.x, c.z)
+
+
+## 原点が移った分の合計を模様の周期 (7・17・23・2.6 m の公倍数) で割った余り
+var _tex_off := Vector2.ZERO
+const TEX_PERIOD := 35581.0
+## 風の向きの軸で測った分 (周期 6・18・2.3・4.5 m)
+var _tex_off_r := Vector2.ZERO
+const TEX_PERIOD_R := 414.0
+
+
+## 原点が移った: 波の位相・航跡・模様を、同じ場所で同じ形に見えるように直す
+func geo_rebase(sh: Geo.Shift) -> void:
+	for i in _k.size():
+		_ph[i] = fposmod(_ph[i] + _k[i] * (_dx[i] * sh.cx + _dz[i] * sh.cz), TAU)
+	_h_cache.clear()
+	_h_cache_time = -1.0
+	for i in _trail.size():
+		var t := _trail[i]
+		var p := sh.v2(Vector2(t.x, t.y))
+		_trail[i] = Vector4(p.x, p.y, t.z, t.w)
+	var sp := sh.v2(Vector2(_ship_pose.x, _ship_pose.y))
+	_ship_pose = Vector4(sp.x, sp.y, _ship_pose.z, _ship_pose.w)
+	_tex_off = Vector2(fposmod(_tex_off.x + sh.cx, TEX_PERIOD), fposmod(_tex_off.y + sh.cz, TEX_PERIOD))
+	var a := deg_to_rad(wind_dir_deg)
+	_tex_off_r = Vector2(fposmod(_tex_off_r.x + cos(a) * sh.cx + sin(a) * sh.cz, TEX_PERIOD_R),
+		fposmod(_tex_off_r.y - sin(a) * sh.cx + cos(a) * sh.cz, TEX_PERIOD_R))
+	_param("u_tex_off_r", _tex_off_r)
+	_param("u_tex_off", _tex_off)
+	_push_params()

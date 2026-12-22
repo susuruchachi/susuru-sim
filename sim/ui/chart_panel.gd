@@ -238,7 +238,16 @@ func _px_per_tile() -> float:
 
 func _to_screen(p: Vector3) -> Vector2:
 	var z := _tz()
-	return size * 0.5 + (Geo.tile_at(z, p) - Geo.tile_at(z, center)) * _px_per_tile()
+	var d := Geo.tile_at(z, p) - Geo.tile_at(z, center)
+	# 地球を一周する向きのうち近い方 (日付変更線の向こうも続けて描く)
+	var half := 0.5 * float(1 << z)
+	d.x = wrapf(d.x, -half, half)
+	return size * 0.5 + d * _px_per_tile()
+
+
+## 画面の線 a → b が地球の裏側で折り返しているか (描くと画面を横切ってしまう)
+func _wraps(a: Vector2, b: Vector2) -> bool:
+	return absf(a.x - b.x) > 0.5 * float(1 << _tz()) * _px_per_tile()
 
 
 func _to_world(sp: Vector2) -> Vector3:
@@ -417,8 +426,14 @@ func _draw_sea_routes() -> void:
 func _poly_world(w: PackedVector2Array, col: Color, width: float) -> void:
 	var pts := PackedVector2Array()
 	for q in w:
-		pts.append(_to_screen(Vector3(q.x, 0.0, q.y)))
-	draw_polyline(pts, col, width)
+		var sp := _to_screen(Vector3(q.x, 0.0, q.y))
+		if not pts.is_empty() and _wraps(pts[-1], sp):
+			if pts.size() > 1:
+				draw_polyline(pts, col, width)
+			pts = PackedVector2Array()
+		pts.append(sp)
+	if pts.size() > 1:
+		draw_polyline(pts, col, width)
 
 
 static func _bounds(pts: PackedVector2Array) -> Rect2:
@@ -700,6 +715,8 @@ func _draw_route() -> void:
 	for p in r:
 		pts.append(_to_screen(Vector3(p.x, 0, p.y)))
 	for i in pts.size() - 1:
+		if _wraps(pts[i], pts[i + 1]):
+			continue
 		draw_dashed_line(pts[i], pts[i + 1], Color(0.0, 0.75, 0.7), 3.0, 10.0, true)
 	for i in range(1, pts.size()):
 		draw_circle(pts[i], 5.0 if i < pts.size() - 1 else 8.0, Color(0.0, 0.6, 0.55))
@@ -780,3 +797,13 @@ static func _fmt_lat(d: float) -> String:
 static func _fmt_lon(d: float) -> String:
 	var a := absf(d)
 	return "%s %d°%06.3f'" % ["E" if d >= 0 else "W", int(a), (a - floor(a)) * 60.0]
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	center = sh.v3(center)
+	_track = sh.arr(_track)
+	if _pick != null:
+		_pick = sh.v3(_pick)
+	if _hover != null:
+		_hover = sh.v3(_hover)

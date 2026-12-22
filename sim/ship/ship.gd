@@ -516,3 +516,15 @@ func info() -> Dictionary:
 		"ashore": grounding.ashore,
 		"contact_kN": grounding.contact_force / 1000.0,
 	}
+
+
+## 原点が移った: 速さ・向きはそのままで位置だけ直す
+func geo_rebase(sh: Geo.Shift) -> void:
+	var xf := global_transform
+	xf.origin = sh.v3(xf.origin)
+	global_transform = xf
+	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+	reset_physics_interpolation()
+	_last_ok.origin = sh.v3(_last_ok.origin)
+	for l in mooring.lines:
+		l.bitt = sh.v3(l.bitt)

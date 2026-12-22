@@ -384,6 +384,7 @@ func _run() -> void:
 	test_sea_routes()
 	test_route_land()
 	test_route_river()
+	await test_floating_origin()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -1622,3 +1623,53 @@ func test_tugs() -> void:
 	check("タグボート: 離岸で岸壁から引き離す (船幅の 2 倍以上)", res[0] == true and gap > 2.0 * ship.hull_beam,
 		"%.0f 秒, 隙間 %.1f m" % [t, gap])
 	world.queue_free()
+
+
+## 浮動原点: 原点を移しても緯度経度・波・速さが変わらず、パナマ (東京から 1.4 万 km) でも舵で進む向きが変わる
+func test_floating_origin() -> void:
+	var lat0 := Geo.origin_lat
+	var lon0 := Geo.origin_lon
+	var pn := Geo.to_world(9.4, -79.92)
+	var ts := Geo.tile_size(12)
+	var tn := Geo.tile_at(12, pn)
+	var o := Geo.tile_origin(12, posmod(int(tn.x), 4096), int(tn.y))
+	check("遠い海: 日付変更線の向こうのタイルも船のそばに置く", pn.x > o.x - 2.0 and pn.x < o.x + ts + 2.0,
+		"点 %.0f, タイル %.0f + %.0f" % [pn.x, o.x, ts])
+	var w := make_world(2)
+	var world: Node3D = w[0]
+	var ocean: Ocean = w[1]
+	var ship: Ship = w[2]
+	# 少し離れた点で原点を移す: 船のそばの波の高さ・緯度経度・速さが同じ
+	await steps(10)
+	ship.global_position = Vector3(5000.0, ship.global_position.y, -3000.0)
+	ship.linear_velocity = Vector3(3, 0, -4)
+	var a := ship.global_position
+	var probe := a + Vector3(20, 0, 10)
+	var ll := Geo.to_latlon(probe)
+	var h := ocean.height_at(probe.x, probe.z)
+	var sh := Geo.rebase(a)
+	world.propagate_call("geo_rebase", [sh])
+	var q := sh.v3(probe)
+	var h2 := ocean.height_at(q.x, q.z)
+	var ll2 := Geo.to_latlon(q)
+	check("遠い海: 原点を移しても波・位置・速さが続く", absf(h - h2) < 0.02 and ll.distance_to(ll2) < 2e-5
+		and Vector2(ship.global_position.x, ship.global_position.z).length() < 0.01 and ship.linear_velocity.distance_to(Vector3(3, 0, -4)) < 0.01,
+		"波 %.3f → %.3f m, 緯度経度のずれ %.6f°" % [h, h2, ll.distance_to(ll2)])
+	# パナマへ移って、走りながら舵を切る
+	sh = Geo.rebase(Geo.to_world(9.4, -79.92))
+	world.propagate_call("geo_rebase", [sh])
+	ship.global_position = Vector3(0, 0.2, 0)
+	ship.linear_velocity = Vector3(0, 0, -4)
+	ship.throttle_cmd = 1.0
+	ship.rudder_cmd = 0.6
+	await steps(120 * 12)
+	var v := ship.linear_velocity
+	var course := rad_to_deg(atan2(v.x, -v.z))
+	var hdg := rad_to_deg(atan2(-ship.global_transform.basis.z.x, ship.global_transform.basis.z.z))
+	var p := ship.global_position
+	check("遠い海: パナマでも舵を切ると進む向きが変わる", absf(p.x) > 5.0 and absf(course) > 15.0 and absf(Geo.origin_lon + 79.92) < 0.001,
+		"位置 (%.1f, %.1f) m, 進む向き %.0f°, 船首 %.0f°" % [p.x, p.z, course, hdg])
+	world.queue_free()
+	Geo.origin_lat = lat0
+	Geo.origin_lon = lon0
+	await steps(2)

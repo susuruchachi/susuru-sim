@@ -508,3 +508,11 @@ func nearest_info() -> Dictionary:
 	var lv := pl.linear_velocity
 	var c := cpa(pp, Vector2(lv.x, lv.z), best.pos, best.velocity())
 	return {"name": best.type_name, "dist": best.pos.distance_to(pp), "cpa": c.x, "tcpa": c.y}
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	for s in ships:
+		s.pos = sh.v2(s.pos)
+		s.route = sh.arr(s.route)
+		sh.move(s)

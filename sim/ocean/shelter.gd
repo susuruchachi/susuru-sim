@@ -111,10 +111,9 @@ func _compute_async() -> void:
 	var land := _land.duplicate()
 	var wind := _b_wind
 	var swell := _b_swell
-	var org := _b_origin
 	WorkerThreadPool.add_task(func():
 		var rg := Shelter.compute(land, wind, swell)
-		_apply.call_deferred(rg, org))
+		_apply.call_deferred(rg))
 
 
 static func compute(land: PackedByteArray, wind: float, swell: float) -> PackedFloat32Array:
@@ -196,7 +195,7 @@ static func _sweep(land: PackedByteArray, ang: float, fetch: bool) -> PackedFloa
 	return v
 
 
-func _apply(rg: PackedFloat32Array, org: Vector2) -> void:
+func _apply(rg: PackedFloat32Array) -> void:
 	if not is_inside_tree():
 		return
 	_rg = rg
@@ -205,7 +204,7 @@ func _apply(rg: PackedFloat32Array, org: Vector2) -> void:
 		_tex = ImageTexture.create_from_image(_img)
 	else:
 		_tex.update(_img)
-	origin = org
+	origin = _b_origin
 	valid = true
 	_phase = 0
 	ocean.set_shelter(self, _tex, Vector4(origin.x, origin.y, 1.0 / (N * CELL), 1.0))
@@ -336,3 +335,15 @@ func _draw_piers() -> void:
 					var y := int(floor(p.y))
 					if x >= 0 and y >= 0 and x < N and y < N:
 						_land[y * N + x] = 1
+
+
+## 原点が移った (計算中の格子の位置 _b_origin も直す)
+func geo_rebase(sh: Geo.Shift) -> void:
+	origin = sh.v2(origin)
+	_b_origin = sh.v2(_b_origin)
+	for lines in _piers.values():
+		if lines != null:
+			for i in lines.size():
+				lines[i] = sh.arr(lines[i])
+	if valid:
+		ocean.set_shelter(self, _tex, Vector4(origin.x, origin.y, 1.0 / (N * CELL), 1.0))

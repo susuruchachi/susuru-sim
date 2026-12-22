@@ -421,12 +421,15 @@ func _make_lights(marks: Array) -> MeshInstance3D:
 	st.set_custom_format(0, SurfaceTool.CUSTOM_RGBA_FLOAT)
 	st.set_custom_format(1, SurfaceTool.CUSTOM_RGBA_FLOAT)
 	var n := 0
+	var anchor := Vector3.ZERO   # 網の原点 (32 bit の刻みを細かく保つよう、最初の灯火の所に置く)
 	for m in marks:
 		if not m.has("light") or m.kind == "other":
 			continue
 		var L: Dictionary = m.light
 		var p := Geo.to_world(m.lat, m.lon)
 		var ground := ground_at(p) if m.kind in ["lighthouse", "light"] else 0.0
+		if n == 0:
+			anchor = p
 		p.y = light_height(m, ground)
 		var rng: float = L.range * 1852.0 if L.range > 0.0 else (20000.0 if m.kind == "lighthouse" else 5000.0)
 		var cols: Array = L.colours if not L.colours.is_empty() else [Color.WHITE]
@@ -440,12 +443,13 @@ func _make_lights(marks: Array) -> MeshInstance3D:
 			st.set_uv(uv)
 			st.set_custom(0, Color(L.ch, L.group, L.period, phase))
 			st.set_custom(1, Color(rng, c2.r, c2.g, c2.b))
-			st.add_vertex(p)
+			st.add_vertex(p - anchor)
 		n += 1
 	if n == 0:
 		return null
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
+	mi.position = anchor
 	mi.material_override = light_material()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.extra_cull_margin = 16.0
@@ -725,3 +729,21 @@ static func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, col: Color
 	st.add_vertex(a)
 	st.add_vertex(b)
 	st.add_vertex(c)
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	for t in _tiles.values():
+		if t == null:
+			continue
+		if t.lights != null:
+			sh.tile(t.lights)
+		for m in t.marks:
+			m.pos = sh.v2(m.pos)
+			if m.get("node") != null:
+				sh.move(m.node)
+		for r in t.routes:
+			r.pts = sh.arr(r.pts)
+	if focus != null:
+		focus = sh.v3(focus)
+	_t_check = 0.0

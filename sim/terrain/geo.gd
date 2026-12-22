@@ -3,8 +3,13 @@ extends RefCounted
 ## 緯度経度と世界の座標 (m) の変換。地図タイル (Web メルカトル, z/x/y) の番号も扱う。
 ## 世界の座標: 原点 = ORIGIN、+X = 東、-Z = 北、+Y = 上。
 ## メルカトルの座標を原点の緯度の縮尺 (cos 緯度) で縮めた平面に置く (原点から 100 km で距離の誤差 1% ほど)。
+##
+## 浮動原点: 描画と物理の座標は 32 bit なので、原点から離れるほど刻みが粗くなる (1 万 km 先では 1 m。船が震え、
+## 横へ少しずつ動く分が丸めで消えて、向きを変えても直進した)。そこで自船が原点から REBASE_DIST 離れるたびに
+## 原点を自船の所へ移す (rebase)。原点の緯度経度は 64 bit なので、どこまで行っても細かさは変わらない。
+## 世界の座標を覚えているノードは geo_rebase(sh: Geo.Shift) を持ち、main がそれを全部呼んで座標を直させる。
 
-## 原点: 東京湾 (横浜・本牧沖)。船はここから出る
+## 原点。はじめは東京湾 (横浜・本牧沖)。船はここから出る
 static var origin_lat := 35.40
 static var origin_lon := 139.76
 
@@ -43,10 +48,74 @@ static func merc_y(lat: float) -> float:
 	return R * log(tan(PI * 0.25 + deg_to_rad(lat) * 0.5))
 
 
+## 原点を移すまでの距離 [m] (この距離での座標の刻みは 0.5 mm 以下)
+const REBASE_DIST := 4000.0
+## 原点を移した回数 (別スレッドの計算の途中で原点が移ったかを調べるのに使う)
+static var epoch := 0
+
+
+## 原点の移動: 前の世界の点 → 新しい世界の点。新 = (前 - c) × s (s: 緯度が変わった分の縮尺)
+class Shift:
+	var cx := 0.0
+	var cz := 0.0
+	var s := 1.0
+
+	func v3(p: Vector3) -> Vector3:
+		return Vector3((p.x - cx) * s, p.y, (p.z - cz) * s)
+
+	func v2(p: Vector2) -> Vector2:
+		return Vector2((p.x - cx) * s, (p.y - cz) * s)
+
+	func arr(a: PackedVector2Array) -> PackedVector2Array:
+		return Transform2D(Vector2(s, 0.0), Vector2(0.0, s), Vector2(-cx * s, -cz * s)) * a
+
+	func rect(r: Rect2) -> Rect2:
+		return Rect2(v2(r.position), r.size * s)
+
+	## 動かない物・船など (大きさはそのまま)
+	func move(n: Node3D) -> void:
+		n.position = v3(n.position)
+
+	## 地図のタイルから作った網 (水平の大きさも縮尺に合わせる)
+	func tile(n: Node3D) -> void:
+		n.position = v3(n.position)
+		n.scale *= Vector3(s, 1.0, s)
+
+	## 粒子 (世界の座標で置いた MultiMesh)
+	func particles(mm: MultiMesh, stride: int) -> void:
+		var b := mm.buffer
+		if b.size() != mm.instance_count * stride:
+			return
+		for i in range(0, b.size(), stride):
+			b[i + 3] = (b[i + 3] - cx) * s
+			b[i + 11] = (b[i + 11] - cz) * s
+		mm.buffer = b
+
+
+## 世界の点 p を新しい原点にする
+static func rebase(p: Vector3) -> Shift:
+	var sh := Shift.new()
+	sh.cx = p.x
+	sh.cz = p.z
+	var k := k0()
+	var mx := merc_x(origin_lon) + sh.cx / k
+	var my := merc_y(origin_lat) - sh.cz / k
+	origin_lat = rad_to_deg(2.0 * atan(exp(my / R)) - PI * 0.5)
+	origin_lon = wrapf(rad_to_deg(mx / R), -180.0, 180.0)
+	sh.s = k0() / k
+	epoch += 1
+	return sh
+
+
+## メルカトルの x の差を、原点に近い側の一周 (±半周) に直す (日付変更線の向こうもつながる)
+static func _wrap_x(dx: float) -> float:
+	return wrapf(dx, -0.5 * WORLD, 0.5 * WORLD)
+
+
 ## 緯度経度 → 世界の点 (高さ 0)
 static func to_world(lat: float, lon: float) -> Vector3:
 	var k := k0()
-	return Vector3((merc_x(lon) - merc_x(origin_lon)) * k, 0.0, -(merc_y(lat) - merc_y(origin_lat)) * k)
+	return Vector3(_wrap_x(merc_x(lon) - merc_x(origin_lon)) * k, 0.0, -(merc_y(lat) - merc_y(origin_lat)) * k)
 
 
 ## 世界の点 → (緯度, 経度)
@@ -54,7 +123,7 @@ static func to_latlon(p: Vector3) -> Vector2:
 	var k := k0()
 	var mx := merc_x(origin_lon) + p.x / k
 	var my := merc_y(origin_lat) - p.z / k
-	return Vector2(rad_to_deg(2.0 * atan(exp(my / R)) - PI * 0.5), rad_to_deg(mx / R))
+	return Vector2(rad_to_deg(2.0 * atan(exp(my / R)) - PI * 0.5), wrapf(rad_to_deg(mx / R), -180.0, 180.0))
 
 
 ## タイル 1 枚の一辺の長さ (世界の m)
@@ -66,7 +135,7 @@ static func tile_size(z: int) -> float:
 static func tile_origin(z: int, x: int, y: int) -> Vector3:
 	var w := WORLD / float(1 << z)
 	var k := k0()
-	return Vector3((-PI * R + x * w - merc_x(origin_lon)) * k, 0.0, -(PI * R - y * w - merc_y(origin_lat)) * k)
+	return Vector3(_wrap_x(-PI * R + x * w - merc_x(origin_lon)) * k, 0.0, -(PI * R - y * w - merc_y(origin_lat)) * k)
 
 
 ## 世界の点 (x, z) を含むタイルの番号 (小数つき)

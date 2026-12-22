@@ -379,8 +379,7 @@ func _draw_tiles(c: Vector2, r: float, range_m: float, rot: float) -> void:
 				continue
 			for dx in range(-reach, reach + 1):
 				var tx := int(t.x) + dx
-				var o := Geo.tile_origin(z, posmod(tx, n), ty)
-				o.x += (tx - posmod(tx, n)) * ts
+				var o := Geo.tile_origin(z, tx, ty)
 				var tl := Vector2(o.x - p.x, o.z - p.z) * k
 				if (tl + Vector2(ts * k, ts * k) * 0.5).length() > r + ts * k:
 					continue
@@ -456,3 +455,12 @@ func _star(q: Vector2, s: float, col: Color) -> void:
 		var rr := s if i % 2 == 0 else s * 0.4
 		pts.append(q + Vector2(sin(a), -cos(a)) * rr)
 	draw_colored_polygon(pts, col)
+
+
+func clear_track() -> void:
+	_track.clear()
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	_track = sh.arr(_track)

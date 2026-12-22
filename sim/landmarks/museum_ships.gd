@@ -106,10 +106,27 @@ static func centers(range_m := 60000.0) -> Array[Vector2]:
 
 
 func _ready() -> void:
+	_place()
+
+
+## 原点 (自船の近く) から 60 km 以内の保存船を置き、遠くなったものは片づける
+func _place() -> void:
+	var have := {}
+	for e in placed.duplicate():
+		if (e.pos2 as Vector2).length() > 70000.0:
+			for n in [e.node, e.get("dock_node")] + e.get("user", []):
+				if n != null:
+					n.queue_free()
+			_user_tried.erase(e.d.id)
+			_near.erase(e.d.id)
+			placed.erase(e)
+		else:
+			have[e.d.id] = true
 	for d in SHIPS:
 		var p := Geo.to_world(d.lat, d.lon)
-		if Vector2(p.x, p.z).length() > 60000.0:
+		if have.has(d.id) or Vector2(p.x, p.z).length() > 60000.0:
 			continue
+		_ground_n = 0
 		var mi := build(d)
 		mi.name = d.id
 		mi.position = p
@@ -541,3 +558,13 @@ static func _plane(st: SurfaceTool, c: Vector3, span: float, length: float) -> v
 	_box(st, c + Vector3(0, 0.6, 0), Vector3(1.6, 1.2, length), g)
 	_box(st, c + Vector3(0, 0.6, -0.1 * length), Vector3(span, 0.25, 2.6), g)
 	_box(st, c + Vector3(0, 0.8, 0.42 * length), Vector3(span * 0.35, 0.2, 1.2), g)
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	for e in placed:
+		for n in [e.node, e.get("dock_node")] + e.get("user", []):
+			if n != null:
+				sh.move(n)
+		e.pos2 = sh.v2(e.pos2)
+	_place()

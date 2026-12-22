@@ -382,3 +382,9 @@ static func _fmt(m: float) -> String:
 
 func mode_name() -> String:
 	return ["切 (手動)", "針路保持 %03d°" % roundi(heading), "目的地へ自動航行"][mode]
+
+
+## 原点が移った: 目的地と道順の点を直す
+func geo_rebase(sh: Geo.Shift) -> void:
+	target = sh.v3(target)
+	route = sh.arr(route)

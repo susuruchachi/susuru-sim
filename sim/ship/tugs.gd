@@ -234,3 +234,9 @@ func _draw_lines() -> void:
 		_im.surface_add_vertex(a)
 		_im.surface_add_vertex(b)
 	_im.surface_end()
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	for t in _tugs:
+		sh.move(t)

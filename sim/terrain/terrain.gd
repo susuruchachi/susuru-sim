@@ -113,7 +113,7 @@ func _update(cam: Vector3) -> void:
 	var n := 1 << ROOT_Z
 	var roots: Array = []
 	for y in range(maxi(int(a.y), 0), mini(int(b.y), n - 1) + 1):
-		for x in range(int(a.x), int(b.x) + 1):
+		for x in range(floori(a.x), floori(b.x) + 1):
 			var xx := posmod(x, n)
 			roots.append(Vector3i(xx, y, ROOT_Z))
 			_desire(ROOT_Z, xx, y, cam, desired, need)
@@ -218,18 +218,22 @@ func _request(rk: String) -> void:
 		var parent: Dictionary = _res.get("h/%d/%d/%d" % [z - 1, x >> 1, y >> 1], {})
 		if parent.get("gsi", false):
 			fetcher.fetch([GSI_DEM_URL % [z, x, y]], ["hg/%d/%d/%d.png" % [z, x, y]], _on_height.bind(rk, true))
+		elif not ChartPanel._tile_in_japan(z, x, y):
+			# 地理院のタイルがあるのは日本だけ。海外では聞かずに (404 を待たずに) すぐ取る
+			fetcher.fetch([HEIGHT_URL % [z, x, y]], ["h/%d/%d/%d.png" % [z, x, y]],
+				func(body: PackedByteArray, i: int): _on_height(body, 1 if i == 0 else -1, rk, false))
 		else:
 			fetcher.fetch([GSI_DEM_URL % [z, x, y], HEIGHT_URL % [z, x, y]],
 				["hg/%d/%d/%d.png" % [z, x, y], "h/%d/%d/%d.png" % [z, x, y]], _on_height.bind(rk, false))
 	else:
 		var urls: Array = []
-		if z >= 2:
+		var caches := []
+		if z >= 2 and ChartPanel._tile_in_japan(z, x, y):
 			urls.append(GSI_PHOTO_URL % [z, x, y])
+			caches.append("i0/%d/%d/%d.jpg" % [z, x, y])
 		if z <= 17:
 			urls.append(EOX_URL % [z, y, x])
-		var caches := []
-		for u in urls:
-			caches.append("i%d/%d/%d/%d.jpg" % [caches.size(), z, x, y])
+			caches.append("i1/%d/%d/%d.jpg" % [z, x, y])
 		fetcher.fetch(urls, caches, _on_img.bind(rk))
 
 
@@ -453,7 +457,7 @@ func height_at(p: Vector3) -> float:
 func _land_height_at(p: Vector3) -> float:
 	for z in range(HEIGHT_MAX_Z, ROOT_Z - 1, -1):
 		var t := Geo.tile_at(z, p)
-		var r: Dictionary = _res.get("h/%d/%d/%d" % [z, int(t.x), int(t.y)], {})
+		var r: Dictionary = _res.get("h/%d/%d/%d" % [z, posmod(floori(t.x), 1 << z), int(t.y)], {})
 		if r.get("state", 0) != 2:
 			continue
 		var img: Image = r.img
@@ -487,6 +491,18 @@ static func _hpix(img: Image, p: Vector2i, gsi: bool) -> float:
 func has_fine_height(p: Vector3, min_z: int) -> bool:
 	for z in range(HEIGHT_MAX_Z, min_z - 1, -1):
 		var t := Geo.tile_at(z, p)
-		if _res.get("h/%d/%d/%d" % [z, int(t.x), int(t.y)], {}).get("state", 0) == 2:
+		if _res.get("h/%d/%d/%d" % [z, posmod(floori(t.x), 1 << z), int(t.y)], {}).get("state", 0) == 2:
 			return true
 	return false
+
+
+## 原点が移った: タイルを置き直す
+func geo_rebase(_sh: Geo.Shift) -> void:
+	for key in _tiles:
+		var p := (key as String).split("/")
+		var z := int(p[0])
+		var s := Geo.tile_size(z)
+		var mi: MeshInstance3D = _tiles[key]
+		mi.transform = Transform3D(Basis.from_scale(Vector3(s, 1, s)), Geo.tile_origin(z, int(p[1]), int(p[2])))
+		mi.material_override.set_shader_parameter("texel_m", Geo.tile_size(mini(z, HEIGHT_MAX_Z)) / 256.0)
+	_timer = 0.0

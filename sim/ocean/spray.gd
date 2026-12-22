@@ -55,3 +55,8 @@ func _process(delta: float) -> void:
 	# しばらく何も出していなければ描かない
 	if _time - _last_emit > _max_life + 0.5:
 		visible = false
+
+
+func geo_rebase(sh: Geo.Shift) -> void:
+	if visible:
+		sh.particles(multimesh, 12)

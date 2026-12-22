@@ -9,6 +9,7 @@ const PATH := "res://sim/data/sea_routes.json"
 
 static var _data = null
 static var _origin := Vector2(INF, INF)
+static var _cut_lon := 0.0       # 直したときの原点の経度 (地球の裏側で線を切った所を決める)
 static var _lanes: Array = []   # [{type, pts, one_way, builtin, name}]
 static var _net: Array = []     # [{pts, box}]
 
@@ -21,6 +22,7 @@ static func _load() -> void:
 	if o == _origin:
 		return
 	_origin = o
+	_cut_lon = Geo.origin_lon
 	_lanes = []
 	_net = []
 	for l in _data.get("lanes", []):
@@ -32,6 +34,20 @@ static func _load() -> void:
 			for q in pts:
 				box = box.expand(q)
 			_net.append({"pts": pts, "box": box})
+
+
+## 原点が移った。全部を緯度経度から直すと数十 ms かかるので、近くへ移っただけなら点をずらすだけにする
+static func rebase(sh: Geo.Shift) -> void:
+	if _origin.x == INF or absf(wrapf(Geo.origin_lon - _cut_lon, -180.0, 180.0)) > 5.0:
+		return   # 次に使うときに _load が作り直す
+	if Vector2(sh.cx, sh.cz).length() > 50000.0:
+		return
+	_origin = Vector2(Geo.origin_lat, Geo.origin_lon)
+	for l in _lanes:
+		l.pts = sh.arr(l.pts)
+	for n in _net:
+		n.pts = sh.arr(n.pts)
+		n.box = sh.rect(n.box)
 
 
 ## [lon, lat, ...] → 世界の (x, z) の線。経度は原点の ±180° に直し、その境目をまたぐ所で線を切る
