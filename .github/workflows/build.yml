@@ -263,6 +263,8 @@ jobs:
       - name: Web page extras
         run: |
           touch out/web/.nojekyll
+          # 日本語・欧文以外のフォント (アプリがその字を出すときだけ取りに来る。sim/ui/glyphs.gd)
+          mkdir -p out/web/fonts && cp fontpacks/*.woff2 fontpacks/OFL.txt out/web/fonts/
       - name: Publish Web to gh-pages
         uses: peaceiris/actions-gh-pages@v4
         with:

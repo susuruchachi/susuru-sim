@@ -17,5 +17,7 @@ jobs:
           unzip -q godot.zip && mv Godot_v*_linux.x86_64 godot && chmod +x godot
       - name: Import project
         run: timeout 300 ./godot --headless --path . --import
+      - name: Check fonts (no missing glyphs)
+        run: timeout 120 ./godot --headless --path . -s tests/font_test.gd
       - name: Run physics tests
         run: timeout 1500 ./godot --headless --fixed-fps 120 --path . -s tests/run_tests.gd
