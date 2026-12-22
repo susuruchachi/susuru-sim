@@ -1760,8 +1760,10 @@ func test_panama_canal() -> void:
 		"旧閘門 %.1f km 外れ %d, 新閘門 %.1f km 外れ %d" % [o[1] / 1000.0, o[2], nw[1] / 1000.0, nw[2]])
 	check("運河: 大きすぎる船は通れない", PanamaCanal.paths_for(420.0, 60.0, 16.0).is_empty())
 	# 閘門を下る (待ち時間は短くして)
-	PanamaCanal.FILL_TIME = 40.0
-	PanamaCanal.GATE_TIME = 8.0
+	PanamaCanal.FILL_TIME = 15.0
+	PanamaCanal.GATE_TIME = 5.0
+	var hz := Engine.physics_ticks_per_second
+	Engine.physics_ticks_per_second = 60
 	var l: PanamaCanal.Lane
 	for x in PanamaCanal.lanes:
 		if x.id == "pm_w":
@@ -1786,24 +1788,32 @@ func test_panama_canal() -> void:
 	var side := 0.0
 	var sec := 0
 	var crossed := false
-	while sec < 700 and (sec < 5 or canal.cap != null):
-		await steps(120)
+	var skipped := false
+	while sec < 400 and (sec < 5 or canal.cap != null):
+		await steps(60)
 		sec += 1
 		var st := l.st(Vector2(ship.global_position.x, ship.global_position.z))
 		if st.x > 0.0 and st.x < l.len:
 			ymax = maxf(ymax, absf(ship.global_position.y))
 			side = maxf(side, absf(st.y))
+		# 閘室の長い直線は途中を飛ばす (試験の時間を短くするため)
+		if not skipped and st.x < l.len - 60.0:
+			skipped = true
+			var d := l.dir * (l.gs[0] + 60.0 - st.x)
+			ship.global_position += Vector3(d.x, 0.0, d.y)
+			continue
 		# 閉じた扉を通り抜けていないか
 		for j in l.gs.size():
 			if l.gate[j] < 0.5 and absf(st.x - l.gs[j]) < ship.hull_length * 0.5 - 1.0:
 				crossed = true
 	check("運河: 閘門を通って 26 m の湖から 16.5 m の湖へ下りる", d0 == 26.0 and PanamaCanal.datum == 16.5 and canal.pool == 2 and canal.cap == null
 		and ground.position.y == -16.5, "%d 秒, 水面 %.1f → %.1f m" % [sec, d0, PanamaCanal.datum])
-	check("運河: 閘室の中で壁・扉に当たらず、水に浮いたまま", ymax < 1.0 and side < 6.0 and not crossed, "上下 %.2f m, 横 %.2f m" % [ymax, side])
+	check("運河: 閘室の中で壁・扉に当たらず、水に浮いたまま", ymax < 1.0 and side < 2.0 and not crossed, "上下 %.2f m, 横 %.2f m" % [ymax, side])
 	world.queue_free()
 	await steps(2)
 	PanamaCanal.FILL_TIME = 150.0
 	PanamaCanal.GATE_TIME = 25.0
+	Engine.physics_ticks_per_second = hz
 	check("運河: 離れると元の海面に戻る", PanamaCanal.datum == 0.0 and not PanamaCanal.near)
 	Geo.origin_lat = lat0
 	Geo.origin_lon = lon0

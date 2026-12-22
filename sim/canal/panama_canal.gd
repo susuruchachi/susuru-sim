@@ -747,8 +747,10 @@ func _tow(s: Ship, l: Lane, st: Vector2, q: float, limit: float, fwd: Vector2, _
 	s.apply_central_force(Vector3(f.x, 0.0, f.y))
 	var err := fwd.angle_to(ax)            # 正 = 右回り (x, z の平面で x → z)
 	var wr := -s.angular_velocity.y
-	var kr := k * 1.5
-	var aa := clampf(kr * err - 1.6 * sqrt(kr) * wr, -0.02, 0.02)
+	# 小さな船は水から受ける回す力が (慣性に比べて) 大きいので、その分しっかり向きを保つ
+	var small := clampf(100.0 / s.hull_length, 1.0, 10.0)
+	var kr := k * 1.5 * small
+	var aa := clampf(kr * err - 1.6 * sqrt(kr) * wr, -0.02 * small, 0.02 * small)
 	s.apply_torque(Vector3(0.0, -aa * s.inertia.y, 0.0))
 	s.sleeping = false
 
