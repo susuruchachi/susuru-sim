@@ -12,10 +12,11 @@ const RATE := 22050
 ## 汽笛の種類。notes: 標準の音 (複数なら和音)、harm: 倍音の強さ、breath: 息の雑音、
 ## attack/release: 鳴り始め・鳴り終わりの時間 [秒]、rise/fall: 鳴り始め・鳴り終わりの音程 (倍)
 const HORN_TYPES := {
-	"steam_single": {"label": "蒸気汽笛 (単音)", "notes": ["C3"], "harm": [1.0, 0.45, 0.3, 0.16, 0.1, 0.06], "breath": 0.35, "hiss": 0.22, "steam": true, "attack": 0.12, "release": 0.25, "rise": 0.94, "fall": 0.97},
-	"steam_chime": {"label": "蒸気汽笛 (チャイム・和音/客船)", "notes": ["Ab2", "C3", "Eb3"], "harm": [1.0, 0.4, 0.25, 0.12, 0.07, 0.04], "breath": 0.3, "hiss": 0.18, "steam": true, "attack": 0.12, "release": 0.25, "rise": 0.94, "fall": 0.97},
-	"steam_organ": {"label": "蒸気汽笛 (オルガン管・太く低い)", "notes": ["F2"], "harm": [1.0, 0.3, 0.18, 0.08, 0.04], "breath": 0.3, "hiss": 0.14, "steam": true, "attack": 0.18, "release": 0.3, "rise": 0.94, "fall": 0.97},
-	"steam_bell": {"label": "蒸気汽笛 (ベル型・明るく高め)", "notes": ["A3"], "harm": [1.0, 0.5, 0.4, 0.22, 0.14, 0.08], "breath": 0.3, "hiss": 0.25, "steam": true, "attack": 0.1, "release": 0.22, "rise": 0.94, "fall": 0.97},
+	"steam_single": {"label": "蒸気汽笛 (単音)", "notes": ["C3"], "harm": [1.0, 0.22, 0.1, 0.05, 0.025], "breath": 0.06, "hiss": 0.1, "steam": true, "attack": 0.12, "release": 0.25, "rise": 0.94, "fall": 0.97},
+	"steam_chime": {"label": "蒸気汽笛 (チャイム・和音/客船)", "notes": ["Ab2", "C3", "Eb3"], "harm": [1.0, 0.2, 0.09, 0.04, 0.02], "breath": 0.05, "hiss": 0.08, "steam": true, "attack": 0.12, "release": 0.25, "rise": 0.94, "fall": 0.97},
+	"steam_organ": {"label": "蒸気汽笛 (オルガン管・太く低い)", "notes": ["F2"], "harm": [1.0, 0.16, 0.07, 0.03], "breath": 0.05, "hiss": 0.07, "steam": true, "attack": 0.18, "release": 0.3, "rise": 0.94, "fall": 0.97},
+	"steam_bell": {"label": "蒸気汽笛 (ベル型・明るく高め)", "notes": ["A3"], "harm": [1.0, 0.3, 0.16, 0.08, 0.04], "breath": 0.06, "hiss": 0.1, "steam": true, "attack": 0.1, "release": 0.22, "rise": 0.94, "fall": 0.97},
+	"steam_loco": {"label": "蒸気機関車の汽笛 (ポーッ・高め)", "notes": ["D4", "F#4"], "harm": [1.0, 0.25, 0.1, 0.04], "breath": 0.05, "hiss": 0.09, "steam": true, "attack": 0.08, "release": 0.2, "rise": 0.95, "fall": 0.97},
 	"tyfon": {"label": "タイフォン (空気式ホーン)", "notes": ["D3"], "harm": [1.0, 0.5, 0.33, 0.25, 0.2, 0.16, 0.12], "breath": 0.03, "attack": 0.03, "release": 0.06, "rise": 0.95, "fall": 0.96},
 	"airhorn": {"label": "エアホーン (トランペット・和音/現代船)", "notes": ["A3", "C#4", "E4"], "harm": [1.0, 0.7, 0.55, 0.45, 0.35, 0.28, 0.2, 0.15], "breath": 0.03, "attack": 0.03, "release": 0.06, "rise": 0.95, "fall": 0.96},
 	"diaphone": {"label": "ダイアフォン (霧笛・うなり付き)", "notes": ["E2"], "harm": [1.0, 0.3, 0.33, 0.15, 0.2, 0.1, 0.14, 0.06], "breath": 0.12, "attack": 0.12, "release": 0.5, "rise": 0.78, "fall": 0.6},
@@ -115,12 +116,8 @@ static func horn_loop(type: String) -> AudioStreamWAV:
 				d[i - n] += y * br
 	if T.get("steam", false):
 		_steam_hiss(d, rng, float(T["hiss"]))
-		# ひずみは軽く (強くひずませると、きしむ・うなるような音になる)
-		var pk := 0.001
-		for i in n:
-			pk = maxf(pk, absf(d[i]))
-		for i in n:
-			d[i] = tanh(0.9 * d[i] / pk) * 0.6
+		# ひずませない (ひずませると、きしむ・うなるような音になる)。笛の澄んだ音 (基音) を主にする
+		_normalize(d, 0.6)
 		return _wav(d, true, false)
 	# 少しひずませて太くする
 	var peak := 0.001
