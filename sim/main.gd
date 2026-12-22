@@ -441,8 +441,17 @@ func _fit_sun_shadow() -> void:
 	var l := ship.hull_length
 	var d := cam.distance
 	var mx := clampf(d + 0.7 * l, base, 3000.0)
+	var near := d - 0.5 * l < 0.25 * base
+	# 画質「中」(区切り 2 つ) で境目をつなぐ設定にすると、Godot の Mobile 描画は、影の届く端の 1 割で、
+	# 存在しない 3 つ目の影の画像と混ぜてしまい、海を横切る暗い帯が出る (OpenGL では起きない)。
+	# 遠くから見る時は境目が船の手前の海にあるので、つながない。近い時は、端までに影を薄め切って帯を見えなくする。
+	var two_split_bug := GraphicsQuality.shadow_blend and not GraphicsQuality.is_compat() \
+			and sun.directional_shadow_mode == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_blend_splits = GraphicsQuality.shadow_blend and (near or not two_split_bug)
+	if near and two_split_bug:
+		mx *= 1.15
 	sun.directional_shadow_max_distance = mx
-	if d - 0.5 * l < 0.25 * base:
+	if near:
 		# 近い: 対数寄りの区切り (手前ほど細かく)。等間隔寄りだと 2 段目以降で窓枠などの細かい影が急に消え、船の途中で途切れて見える
 		var sp: Array[float] = []
 		for i in [1, 2, 3]:
@@ -452,7 +461,7 @@ func _fit_sun_shadow() -> void:
 		sun.directional_shadow_split_1 = sp[0]
 		sun.directional_shadow_split_2 = sp[1]
 		sun.directional_shadow_split_3 = sp[2]
-		sun.directional_shadow_fade_start = 0.8
+		sun.directional_shadow_fade_start = 0.7 if two_split_bug else 0.8
 		return
 	var s1 := clampf((d - 0.5 * l) / mx, 0.02, 0.9)
 	var s2 := clampf(d / mx, s1 + 0.01, 0.95)

@@ -145,13 +145,48 @@ func _run() -> void:
 			body.global_position = Vector3(speed * wo2.time, 0, 20.0 * sin(wo2.time * 0.05))
 			var before: Vector4 = wo2._trail[wo2._trail.size() - 1] if wo2._trail.size() > 0 else Vector4.ZERO
 			var n0 := wo2._trail.size()
-			wo2._update_trail()
+			wo2._update_trail(1.0 / 30.0)
 			if wo2._trail.size() < n0 + 1 and wo2._trail.size() > 0 and wo2._trail[wo2._trail.size() - 1] != before and n0 > 2:
 				worst_age = minf(worst_age, wo2.time - before.z)
 		check("航跡の点は泡が消えてから捨てる (画質 %d)" % q, worst_age >= 0.95 * Ocean.WAKE_LIFE,
 			"捨てた点の最小の古さ %.1f 秒 / 泡が消えきる %.0f 秒" % [worst_age, Ocean.WAKE_LIFE])
 		body.free()
 		wo2.free()
+
+	# 0a2) 衝突: 跳ね返って向きが逆になったら帯を切る (折り返した一本の線にしない)。
+	# 終わった帯の速さは衝突前のまま残り、止まっている間は点を増やさない
+	for q in 3:
+		var wo3 := Ocean.new()
+		wo3.quality = q
+		var body := RigidBody3D.new()
+		body.freeze = true
+		root.add_child(body)
+		wo3.track_wake(body, 4.0, 12.0)
+		var x := 0.0
+		var n_stop := 0
+		for i in 120 * 50:
+			var t := i / 120.0
+			var v := 6.0 if t < 30.0 else (maxf(-1.2, 6.0 - 20.0 * (t - 30.0)) if t < 40.0 else 0.0)
+			x += v / 120.0
+			wo3.time += 1.0 / 120.0
+			body.linear_velocity = Vector3(0, 0, -v)
+			body.global_position = Vector3(0, 0, -x)
+			wo3._update_trail(1.0 / 120.0)
+			if i == 120 * 42:
+				n_stop = wo3._trail.size()
+		var folds := 0
+		for i in wo3._trail.size() - 2:
+			if wo3._trail_end[i] == 0 and wo3._trail_end[i + 1] == 0:
+				var d1 := wo3._trail[i + 1].y - wo3._trail[i].y
+				var d2 := wo3._trail[i + 2].y - wo3._trail[i + 1].y
+				folds += int(d1 * d2 < -1e-4)
+		var strands := wo3._trail_end.count(1)
+		var old_head := wo3._trail[wo3._trail_end.find(1) + 1]
+		check("衝突で跳ね返ると航跡の帯が切れる (画質 %d)" % q,
+			strands == 2 and folds == 0 and old_head.w > 3.0 and not wo3._trail_live and wo3._trail.size() <= n_stop,
+			"帯 %d 本、折り返し %d、前の帯の終わりの速さ %.1f m/s、点 %d 個" % [strands, folds, old_head.w, wo3._trail.size()])
+		body.free()
+		wo3.free()
 
 	# 0b) 船体まわりの水: 本当の喫水線 (船体の形) に沿うこと、船首で水が盛り上がること、甲板に水が乗ること
 	var fw := make_world(0)

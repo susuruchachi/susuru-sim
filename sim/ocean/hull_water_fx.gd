@@ -39,6 +39,8 @@ var _dt_acc := 0.0
 var _draft := 1.0   # 喫水 [m] (船首波の高さの式で使う)
 var _zb := -6.0     # 喫水線の前後の端 (船体の座標の z。前 = -Z)
 var _za := 6.0
+var _flow := Vector3.ZERO   # 山を後ろへ伸ばす向きに使う船の速度 (船体の座標、ならしたもの)
+var _spin := 0.0
 
 
 func _ready() -> void:
@@ -52,6 +54,8 @@ func set_ship(s: Ship) -> void:
 		ship.constant_force = Vector3.ZERO
 		ship.constant_torque = Vector3.ZERO
 	ship = s
+	_flow = Vector3.ZERO
+	_spin = 0.0
 	_bins = 0
 	if s:
 		_draft = maxf(0.3, s.hull_depth + s.design_waterline)
@@ -140,18 +144,28 @@ func _build_deck() -> void:
 	var sp: HullSpec = ship.spec
 	if sp != null and not sp.deck_top.is_empty():
 		var width := minf(4.0, 0.3 * ship.hull_beam)
+		var n_cand := 0
+		var n_open := 0
 		for b in _bins:
 			if not _deck_ok[b]:
 				continue
+			n_cand += 1
 			var e := _deck_local[b]
-			var y := -1.0e9
+			# 膜の帯の真ん中と内側の端の両方に甲板があること (片方だけなら腰掛けや箱の上)
+			var y := 1.0e9
 			for f in [0.5, 1.0]:
 				var q := _inward(e, width * f)
-				y = maxf(y, sp.deck_height_at(q.x, q.z))
-			if y < e.y - maxf(0.5, 0.35 * (e.y - wl)):
+				y = minf(y, sp.deck_height_at(q.x, q.z))
+			# 小さなボートの床 (縁から 0.3 m ほど下) も甲板とはみなさない: 縁から波をかぶったときに
+			# 床の高さの膜と縁の高さの膜が斜めにつながって、宙に浮いた板に見えていた
+			if y < e.y - maxf(0.25, 0.35 * (e.y - wl)):
 				_deck_ok[b] = 0
+				n_open += 1
 			else:
 				_deck_fy[b] = minf(e.y, y)
+		# 縁の半分以上の内側に甲板が無い船は甲板の無いボート: 残りの所 (腰掛けや船尾の箱の上) にも張らない
+		if n_open * 2 > n_cand:
+			_deck_ok.fill(0)
 	_deck_d.fill(0.0)
 	_deck_prev_s.fill(0.0)
 	_settle = 2.0
@@ -358,7 +372,13 @@ func _process(delta: float) -> void:
 		A[n_out] = Vector4(p2.x, p2.z, _eta[k], maxf(_ell[k], 0.3))
 		B[n_out] = Vector4(_nrm[k].x, _nrm[k].y, _foam[k], maxf(_elln[k], 0.3))
 		n_out += 1
-	ocean.set_hull_sources(A, B, n_out, Vector2(v.x, v.z), w.y, Vector2(com.x, com.z))
+	# 衝突で速度の向きが急に変わると、船体のまわりの山と泡の伸びる向きが一瞬で反対へ飛んだので 0.5 秒ほどでならす
+	# (船体の座標でならすので、ふつうの旋回では遅れない)
+	var k_f := minf(1.0, dt / 0.5)
+	_flow += (inv.basis * v - _flow) * k_f
+	_spin += (w.y - _spin) * k_f
+	var fl := xf.basis * _flow
+	ocean.set_hull_sources(A, B, n_out, Vector2(fl.x, fl.z), _spin, Vector2(com.x, com.z))
 	# 自分の波による力は、次の描画まで物理の毎ステップに同じだけ掛ける (重心まわり)
 	# 船首波の高さは船体に当たった所の頂の値で、船の下の圧力はそれより小さい (外へ広がって下がる) ので 3 割。
 	# 横傾斜 (左右の差) は風・斜航で片側だけ大きくなりやすく、実際より大きく傾いたので、縦の傾き (トリム) と沈下だけ
@@ -501,7 +521,8 @@ func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: flo
 		a.y = _deck_fy[k]
 		b.y = _deck_fy[k2]
 		# 区間をまたいで縁が大きく跳ぶ所 (段差) はつながない
-		if absf(a.y - b.y) > 0.6:
+		# (甲板の傾き (舷弧) は 5 % ほどまでなので、それより急な所は段差)
+		if absf(a.y - b.y) > maxf(0.2, 0.05 * Vector2(a.x - b.x, a.z - b.z).length()):
 			continue
 		var ai := _inward(a, width)
 		var bi := _inward(b, width)
