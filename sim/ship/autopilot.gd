@@ -5,6 +5,7 @@ extends Node
 ##   NAV: 海図で選んだ目的地へ向かう。実在の航路 (LaneRouter) に沿った道順で走り、先の海を扇形に調べて
 ##        陸・浅瀬をよけ、近づくと減速して止まる。目的地が岸壁のそばなら岸壁と平行に止まり、
 ##        タグボート (ShipTugs、60 m 以上の船) が押して着岸させる。係留中に出発するとタグが引き離してから走り出す
+## どちらのときも、他船とぶつかりそうなら規則どおりに減速・停止・変針してよける (CollisionAvoider)
 ## 舵輪を手で回す (A/D キー・ドラッグ) と自動操船は切れる。
 
 enum Mode { OFF, HEADING, NAV }
@@ -19,6 +20,8 @@ var wheel: HelmWheel
 var terrain: Object
 ## 実在の航路 (Seamarks.all_marks) か null
 var seamarks: Seamarks
+## ほかの船 (Traffic) か null
+var traffic: Traffic
 ## パナマ運河 (閘門を通る間は、こちらが船を引く)
 var canal: PanamaCanal
 
@@ -59,6 +62,13 @@ var _replan_t := 0.0
 var _quay_n := Vector2.ZERO
 var _berth_dir := Vector2.ZERO
 var tugs: ShipTugs
+var avoider := CollisionAvoider.new()
+var _avoid_t := 0.0
+## 他船をよけて道から離れたので、しばらくは通り過ぎた点へ戻らない [s]
+var _off_track := 0.0
+## 針路保持で他船をよける前のテレグラフの段と、よけるために入れた段 (99 = 入れていない)
+var _base_order := 0
+var _set_order := 99
 var _on_lanes := false
 var _replans := 0
 
@@ -77,6 +87,10 @@ func ship() -> Ship:
 func set_mode(m: Mode, msg := "") -> void:
 	mode = m
 	_detour = null
+	avoider.reset()
+	_avoid_t = 0.0
+	_off_track = 0.0
+	_set_order = 99
 	if m != Mode.NAV:
 		route = PackedVector2Array()
 		if tugs and tugs.job != ShipTugs.Job.NONE:
@@ -249,7 +263,54 @@ func _physics_process(delta: float) -> void:
 	var want := heading
 	if mode == Mode.NAV:
 		want = _navigate(s, hdg, delta)
+	else:
+		want = _hold(s, delta)
 	_steer(s, want, hdg)
+
+
+## 針路保持: 決めた針路。他船をよける間は針路をずらし、テレグラフを下げ、済んだら元の段へ戻す
+func _hold(s: Ship, delta: float) -> float:
+	var o := telegraph.order if absi(telegraph.order) < 4 else 0
+	# よけている途中で人がテレグラフを動かしたら、それに従う
+	var by_hand := _set_order != 99 and telegraph.order != _set_order
+	if _set_order == 99 or by_hand:
+		_base_order = o
+	_avoid_ships(s, heading, PackedVector2Array(), _base_order, delta)
+	if not avoider.active:
+		if _set_order != 99:
+			if not by_hand:
+				telegraph.set_order(_base_order)
+			_set_order = 99
+	elif not by_hand:
+		var c := avoider.limit(_base_order, s.speed_knots())
+		if c != telegraph.order and (c != _base_order or _set_order != 99):
+			telegraph.set_order(c)
+			_set_order = c
+	status = avoider.note
+	return avoider.course(heading)
+
+
+## 他船との衝突のおそれを調べる (1 秒に 1 回)
+func _avoid_ships(s: Ship, hdg: float, path: PackedVector2Array, order: int, delta: float) -> void:
+	_off_track = maxf(_off_track - delta, 0.0)
+	if absf(avoider.turn) > 0.0:
+		_off_track = 120.0
+	_avoid_t -= delta
+	if _avoid_t > 0.0:
+		return
+	_avoid_t = 1.0
+	# 止まっている・後進している間は、相手に避けてもらう
+	if traffic == null or traffic.ships.is_empty() or (order <= 0 and s.speed_knots() < 1.0):
+		avoider.reset()
+		return
+	var p := s.global_position
+	var look := maxf(6.0 * s.hull_length, 600.0)
+	var draft := s.hull_depth + s.design_waterline
+	var msg := avoider.update(s, traffic.vessels(), hdg, path,
+		route[_wp - 1] if not path.is_empty() and _wp > 0 else Vector2.INF, order,
+		func(b: float) -> bool: return terrain == null or _clear(Vector3(p.x, 0.0, p.z), b, look, draft))
+	if msg != "":
+		note.emit(msg)
 
 
 func _steer(s: Ship, want: float, hdg: float) -> void:
@@ -343,6 +404,10 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		o = mini(o, canal.speed_cap(s))
 	if _slow:
 		o = mini(o, 1)
+	# 他船: 規則どおりに避ける
+	_avoid_ships(s, brg, route.slice(_wp), o, delta)
+	o = avoider.limit(o, kn)
+	brg = avoider.course(brg)
 	if _stuck:
 		o = (-1 if kn > 2.0 else 0)
 	# 段が変わったときだけ指令する (途中で人がテレグラフを動かしたら、次に段が変わるまでそれに従う)
@@ -357,6 +422,8 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		_scan(s, flat, brg, minf(leg, maxf(6.0 * L, 600.0)))
 	var lane := "航路に沿って " if _on_lanes and _wp < route.size() - 1 else ""
 	status = "%s目的地へ %s  針路 %03d°%s" % [lane, _fmt(dist), roundi(fposmod(brg + _avoid, 360.0)), "  (陸・浅瀬をよけています)" if absf(_avoid) > 0.5 else ""]
+	if avoider.note != "":
+		status += "\n" + avoider.note
 	return fposmod(brg + _avoid, 360.0)
 
 
@@ -387,7 +454,7 @@ func _turn_now(p: Vector3, L: float) -> bool:
 	var w := route[_wp]
 	var out := (route[_wp + 1] - w).normalized()
 	var d := a.distance_to(w)
-	if d > 4.0 * L or d < 1.0:
+	if d > (maxf(4.0 * L, 2000.0) if _off_track > 0.0 else 4.0 * L) or d < 1.0:
 		return false
 	var from := route[_wp - 1] if _wp > 0 else a
 	var inn := (w - from).normalized() if from.distance_to(w) > 1.0 else (w - a).normalized()

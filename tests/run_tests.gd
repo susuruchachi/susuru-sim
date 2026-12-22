@@ -392,6 +392,9 @@ func _run() -> void:
 	await test_grounding()
 	await test_mooring()
 	await test_bridge()
+	test_nav_rules()
+	await test_collision_avoider()
+	await test_autopilot_avoids()
 	test_bridge_gear()
 	await test_horn_signals()
 	test_lane_router()
@@ -1651,6 +1654,225 @@ func test_route_water_map() -> void:
 	for b in up:
 		sea = sea or b.y > -1000.0
 	check("水域の地図で遠くの川の奥へも川をたどり、上流へは海へ出ずに上る", ok and not sea, "%d / %d 点, %.0f ms" % [up.size(), inland.size(), ms])
+
+
+func _vessel(pos: Vector2, deg: float, u: float, length: float, cls := "power", gt := 20000.0) -> NavRules.Vessel:
+	var v := NavRules.Vessel.new()
+	v.pos = pos
+	v.psi = deg_to_rad(deg)
+	v.vel = Vector2(sin(v.psi), -cos(v.psi)) * u
+	v.length = length
+	v.cls = cls
+	v.gt = gt
+	return v
+
+
+## 航法の規則: どちらが避けるか
+func test_nav_rules() -> void:
+	var lat := Geo.origin_lat
+	var lon := Geo.origin_lon
+	Geo.origin_lat = 30.0
+	Geo.origin_lon = 150.0
+	var me := _vessel(Vector2.ZERO, 0.0, 6.0, 100.0)
+	var stb := Vector2(2000, -2000)
+	var port := Vector2(-2000, -2000)
+	var ok := NavRules.duty(me, _vessel(stb, -90.0, 6.0, 100.0)).give_way \
+		and not NavRules.duty(me, _vessel(port, 90.0, 6.0, 300.0)).give_way \
+		and NavRules.duty(me, _vessel(Vector2(0, -3000), 180.0, 6.0, 100.0)).geometry == NavRules.Geometry.HEAD_ON \
+		and NavRules.duty(me, _vessel(Vector2(50, -1000), 5.0, 3.0, 100.0)).give_way \
+		and not NavRules.duty(me, _vessel(Vector2(50, 1000), 0.0, 9.0, 100.0)).give_way
+	check("航法: 横切りは右舷に相手を見る船、追越しは追い越す船が避け、航路の外では巨大船の優先は無い", ok)
+	ok = NavRules.duty(me, _vessel(port, 90.0, 6.0, 150.0, "warship")).give_way \
+		and not NavRules.duty(_vessel(Vector2.ZERO, 0.0, 6.0, 150.0, "warship"), _vessel(stb, -90.0, 6.0, 100.0)).give_way \
+		and NavRules.duty(_vessel(Vector2.ZERO, 0.0, 6.0, 150.0, "warship"), _vessel(port, 90.0, 3.0, 20.0, "fishing")).give_way
+	check("航法: 一般の船は軍艦に譲り、軍艦も操業中の漁船は避ける", ok)
+	# 浦賀水道航路 (北航) の中ほど。航路に沿う船と、横切る船・漁船
+	Geo.origin_lat = 35.235
+	Geo.origin_lon = 139.7808
+	var along := _vessel(Vector2.ZERO, 0.0, 6.0, 150.0)
+	var huge := _vessel(Vector2.ZERO, 0.0, 6.0, 220.0)
+	var fish := _vessel(stb, -90.0, 3.0, 20.0, "fishing")
+	ok = not NavRules.duty(along, _vessel(stb, -90.0, 6.0, 100.0)).give_way and NavRules.duty(_vessel(stb, -90.0, 6.0, 100.0), along).give_way \
+		and NavRules.duty(along, fish).give_way and not NavRules.duty(huge, fish).give_way and NavRules.duty(fish, huge).give_way
+	check("航法: 浦賀水道航路では沿って走る船が優先、漁船も巨大船 (200 m 以上) は避ける", ok)
+	# 横浜港: 小型船は大きい船を避ける
+	Geo.origin_lat = 35.44
+	Geo.origin_lon = 139.67
+	ok = NavRules.duty(_vessel(Vector2.ZERO, 0.0, 6.0, 40.0, "power", 200.0), _vessel(port, 90.0, 6.0, 200.0)).give_way \
+		and not NavRules.duty(_vessel(Vector2.ZERO, 0.0, 6.0, 200.0), _vessel(stb, -90.0, 6.0, 15.0, "power", 10.0)).give_way
+	check("航法: 混み合う港の中では小さい船が避ける", ok)
+	Geo.origin_lat = lat
+	Geo.origin_lon = lon
+
+
+## 自動操船の避航の判断。自船は簡単な式で動かし、12 m と 200 m の船で、いろいろな出会い方をさせる
+func test_collision_avoider() -> void:
+	var lat := Geo.origin_lat
+	var lon := Geo.origin_lon
+	Geo.origin_lat = 30.0
+	Geo.origin_lon = 150.0
+	for big in [false, true]:
+		var world := Node3D.new()
+		root.add_child(world)
+		var ocean := Ocean.new()
+		world.add_child(ocean)
+		var ship := Ship.new()
+		if big:
+			ship.hull_length = 200.0
+			ship.hull_beam = 30.0
+			ship.hull_depth = 14.0
+			ship.hull_freeboard = 9.0
+			ship.design_waterline = -4.0
+			ship.center_of_mass_y = -4.0
+			ship.max_thrust = 1.8e6
+			ship.propeller_diameter = 7.0
+			ship.rudder_area = 40.0
+			ship.rudder_span = 8.0
+			ship.hull_tris = HullBuilder.build(200.0, 30.0, 14.0, 9.0)
+		ship.ocean = ocean
+		world.add_child(ship)
+		ship.set_physics_process(false)
+		ship.set_process(false)
+		ship.freeze = true
+		await create_timer(0.3).timeout
+		var tag := "200 m" if big else "12 m"
+		var fails := PackedStringArray()
+		# [名前, 相手, 相手の針路 (左舷から来る = 正), 相手も規則どおり動くか, 自船が何もしないはずか]
+		for c in [["右舷から", "container", -90.0, true, false], ["右舷から (相手は直進)", "tanker", -60.0, false, false],
+				["左舷から", "container", 90.0, true, true], ["左舷から (相手が避けない)", "container", 90.0, false, false],
+				["真向かい", "bulk", 181.0, true, false], ["真向かい (相手は直進)", "bulk", 181.0, false, false],
+				["遅い漁船を追越し", "fishing", 0.0, false, false], ["左舷から軍艦", "warship", 80.0, false, false]]:
+			var r := _encounter(ship, c[1], c[2], c[3])
+			if r.min < 0.95 * r.safe or (c[4] and r.acted) or (not c[4] and not r.acted) or r.ahead or not r.back:
+				fails.append("%s: 最接近 %.0f m (安全 %.0f m) %s" % [c[0], r.min, r.safe, r])
+		check("自動操船 (%s): 8 通りの出会いで、規則どおりに避けて安全に離れ、元の速さに戻る" % tag, fails.is_empty(), "\n  ".join(fails))
+		world.free()
+	Geo.origin_lat = lat
+	Geo.origin_lon = lon
+
+
+func _encounter(ship: Ship, type: String, deg: float, obeys: bool) -> Dictionary:
+	var tr := Traffic.new()
+	tr.get_ship = func(): return ship
+	var av := CollisionAvoider.new()
+	av._s = ship
+	av._build_accel()
+	var u := 0.0
+	for i in 4000:
+		u += av._acc(3, u)
+	var pos := Vector2.ZERO
+	var psi := 0.0
+	var r := 0.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var s := TrafficShip.new()
+	s.setup(type, rng)
+	s.wander = false
+	if type == "fishing":
+		s.service_speed = 1.5
+	s.u = s.service_speed
+	s.u_cmd = s.u
+	s.psi = deg_to_rad(deg)
+	s.psi_cmd = s.psi
+	var L := ship.hull_length
+	var meet := 700.0 if L > 100.0 else 400.0
+	s.pos = Vector2(0, -u * meet) - s.forward() * s.u * meet
+	s.route = PackedVector2Array([s.pos + s.forward() * 40000.0])
+	tr.ships = [s]
+	var res := {"min": INF, "safe": Traffic.safe_dist(L, s.length) * (0.6 if type == "fishing" else 1.0), "acted": false, "ahead": false, "back": false}
+	var dt := 0.25
+	var look := maxf(2.5 * L, 100.0)
+	var order := 3
+	for k in int(2.4 * meet / dt):
+		if k % 4 == 0:
+			var f := Vector2(sin(psi), -cos(psi))
+			ship.global_transform = Transform3D(Basis(Vector3.UP, -psi), Vector3(pos.x, 0.0, pos.y))
+			ship.linear_velocity = Vector3(f.x * u, 0.0, f.y * u)
+			ship.angular_velocity = Vector3(0.0, -r, 0.0)
+			if obeys:
+				tr._think(s, ship)
+			av.update(ship, tr.vessels(), 0.0, PackedVector2Array([Vector2(0, -60000)]), Vector2.ZERO, 3, func(_b): return true)
+			order = av.limit(3, u * 1.944)
+			res.acted = res.acted or av.active
+		var want := deg_to_rad(av.course(rad_to_deg(atan2(-pos.x, look if absf(pos.x) < 2.0 * look else 60000.0))))
+		var tau := 1.6 * L / maxf(u, 1.0)
+		var rm := 0.35 * u / L
+		r += (clampf(wrapf(want - psi, -PI, PI) / tau - 0.5 * r, -rm, rm) - r) * dt / tau * 2.0
+		psi += r * dt
+		u = maxf(u + av._acc(order, u) * dt, 0.0)
+		var was := (pos - s.pos).cross(s.forward())
+		pos += Vector2(sin(psi), -cos(psi)) * u * dt
+		s.step(dt)
+		# 右舷から来る船の前を横切っていないか
+		var rel := pos - s.pos
+		if deg < 0.0 and signf(was) != signf(rel.cross(s.forward())) and rel.dot(s.forward()) > 0.0 and rel.length() < 2.0 * res.safe:
+			res.ahead = true
+		res.min = minf(res.min, rel.length())
+	res.back = not av.active and order == 3
+	tr.ships.clear()
+	s.free()
+	tr.free()
+	return res
+
+
+## 実際の物理で動く内蔵の船の自動航行: 右舷から来る船の前で減速し、通り過ぎたら元の速さに戻す
+func test_autopilot_avoids() -> void:
+	var hz := Engine.physics_ticks_per_second
+	var lat := Geo.origin_lat
+	var lon := Geo.origin_lon
+	Geo.origin_lat = 30.0
+	Geo.origin_lon = 150.0
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	var tg := Telegraph.new()
+	tg.ship = ship
+	tg.visible = false
+	var wh := HelmWheel.new()
+	wh.ship = ship
+	wh.visible = false
+	var tr := Traffic.new()
+	tr.count = 0
+	tr.get_ship = func(): return ship
+	tr.set_process(false)
+	var ap := Autopilot.new()
+	ap.get_ship = tr.get_ship
+	ap.telegraph = tg
+	ap.wheel = wh
+	ap.traffic = tr
+	for n in [tg, wh, tr, ap]:
+		w[0].add_child(n)
+	tr.set_process(false)
+	await steps(hz)
+	ap.set_mode(Autopilot.Mode.HEADING)
+	tg.set_order(3)
+	await steps(hz * 25)
+	var f := -ship.global_transform.basis.z
+	var fwd := Vector2(f.x, f.z).normalized()
+	var u := ship.linear_velocity.length()
+	var rng := RandomNumberGenerator.new()
+	var s := TrafficShip.new()
+	s.setup("tug", rng)
+	s.psi = atan2(fwd.x, -fwd.y) - PI * 0.5
+	s.psi_cmd = s.psi
+	s.u = 6.0
+	s.u_cmd = 6.0
+	s.pos = Vector2(ship.global_position.x, ship.global_position.z) + fwd * u * 60.0 - s.forward() * 6.0 * 60.0
+	w[0].add_child(s)
+	tr.ships = [s]
+	var mn := INF
+	var slowest := 3
+	for i in hz * 110:
+		await physics_frame
+		s.step(1.0 / hz)
+		slowest = mini(slowest, tg.order)
+		mn = minf(mn, s.pos.distance_to(Vector2(ship.global_position.x, ship.global_position.z)))
+	check("自動操船: 右舷から来る船の前で減速して待ち、済んだら元の段へ戻す (物理あり)", mn > 0.8 * Traffic.safe_dist(ship.hull_length, s.length) and slowest < 3 and tg.order == 3,
+		"最接近 %.0f m, 一番下げた段 %d, 今 %d" % [mn, slowest, tg.order])
+	tr.ships.clear()
+	w[0].queue_free()
+	await steps(2)
+	Geo.origin_lat = lat
+	Geo.origin_lon = lon
 
 
 ## ブイの並んだ水路: 左舷・右舷標識の組の真ん中 (門) を順に通る
