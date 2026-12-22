@@ -16,6 +16,8 @@ const MAX_LINKS := 16
 const ON_LANE := 0.75
 ## 航路の外は 1.5 倍に数える (航路があれば少し遠回りでも航路を通る。本物の船も航路に乗る)
 const OFF_LANE := 1.5
+## 細い川・運河を探す格子の大きさ [m]
+const FINE_CELL := 25.0
 
 var terrain: Object
 var draft := 5.0
@@ -79,10 +81,28 @@ func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
 
 
 ## a → b を海の上だけで行く道 (a は含まず b で終わる)。見つからなければ [b]。
-## 区間の周りを格子に分け、陸に近い升は高く数えて岸から離れた所を通る
+## まず粗い格子で探し、見つからなければ (細い川・運河) 25 m の格子で探す
 func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
+	var cs := clampf(a.distance_to(b) / 100.0, 60.0, 600.0)
+	var d := _grid_path(a, b, cs, 1.0, 30000)
+	if cs <= FINE_CELL or (d.size() > 1 and _path_clear(a, d)):
+		return d
+	# 細かい格子は広い海で升が増えすぎないよう、目的地へ強く引っ張る (重み 2 の A*)
+	return _grid_path(a, b, FINE_CELL, 2.0, 120000)
+
+
+## 道がどこも陸にかからないか (10 m ごと。粗い格子の道が細い川の角を切っていないか調べる)
+func _path_clear(a: Vector2, d: PackedVector2Array) -> bool:
+	for b in d:
+		if not _clear(a, b, 10.0):
+			return false
+		a = b
+	return true
+
+
+## 区間の周りを cs [m] の格子に分けた A*。陸に近い升は高く数えて岸から離れた所を通る
+func _grid_path(a: Vector2, b: Vector2, cs: float, hw: float, cap: int) -> PackedVector2Array:
 	var len := a.distance_to(b)
-	var cs := clampf(len / 100.0, 60.0, 600.0)
 	var box := Rect2(a, Vector2.ZERO).expand(b).grow(maxf(2000.0, len * 0.5))
 	var w := ceili(box.size.x / cs) + 1
 	var h := ceili(box.size.y / cs) + 1
@@ -98,11 +118,11 @@ func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
 		return blocked[c]
 	var g := {ca: 0.0}
 	var came := {}
-	var open := [[Vector2(ca).distance_to(cb), ca]]
+	var open := [[Vector2(ca).distance_to(cb) * hw, ca]]
 	var done := {}
 	var nbs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
 	var found := false
-	while not open.is_empty() and done.size() < 30000:
+	while not open.is_empty() and done.size() < cap:
 		var cur: Vector2i = _pop(open)[1]
 		if cur == cb:
 			found = true
@@ -114,6 +134,9 @@ func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
 			var n := cur + o
 			if n.x < 0 or n.y < 0 or n.x >= w or n.y >= h or is_blocked.call(n):
 				continue
+			# 斜めに進むときは角を切らない (両脇のどちらかが陸なら通れない)
+			if o.x != 0 and o.y != 0 and (is_blocked.call(cur + Vector2i(o.x, 0)) or is_blocked.call(cur + Vector2i(0, o.y))):
+				continue
 			# 陸の隣の升は 3 倍に数える (岸から一升は離す)
 			var near := false
 			for o2: Vector2i in nbs.slice(0, 4):
@@ -124,7 +147,7 @@ func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
 			if ng < g.get(n, INF):
 				g[n] = ng
 				came[n] = cur
-				_push(open, [ng + Vector2(n).distance_to(cb), n])
+				_push(open, [ng + Vector2(n).distance_to(cb) * hw, n])
 	if not found:
 		return PackedVector2Array([b])
 	var cells := [cb]
@@ -139,7 +162,7 @@ func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
 	var i := 0
 	while i < pts.size() - 1:
 		var j := pts.size() - 1
-		while j > i + 1 and not _clear(pts[i], pts[j]):
+		while j > i + 1 and not _clear(pts[i], pts[j], minf(cs * 0.4, 10.0)):
 			j -= 1
 		out.append(pts[j])
 		i = j
@@ -278,11 +301,14 @@ func _near(p: Vector2, r: float, far := false) -> Array:
 	return out
 
 
-## a から b まで陸・浅瀬にかからないか (100 m ごと、多くて 400 点。高さの分からない所は海とみなす)
-func _clear(a: Vector2, b: Vector2) -> bool:
+## a から b まで陸・浅瀬にかからないか (20 m ごと、長い区間は粗く、多くて 400 点。高さの分からない所は海とみなす)
+func _clear(a: Vector2, b: Vector2, step := 0.0) -> bool:
 	if terrain == null:
 		return true
-	var n := clampi(ceili(a.distance_to(b) / 100.0), 1, 400)
+	var l := a.distance_to(b)
+	if step <= 0.0:
+		step = clampf(l / 400.0, 20.0, 100.0)
+	var n := clampi(ceili(l / step), 1, 400)
 	for i in range(1, n):
 		if _blocked(a.lerp(b, float(i) / n)):
 			return false

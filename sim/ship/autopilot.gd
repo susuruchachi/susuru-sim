@@ -38,6 +38,7 @@ enum Phase { SAIL, UNBERTH, BERTH }
 var phase := Phase.SAIL
 var router := LaneRouter.new()
 var _land_t := 0.0
+var _stuck := false
 ## これから通る点 (世界の x,z)。最後は止まる点
 var route: PackedVector2Array = []
 var _wp := 0
@@ -283,6 +284,8 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		o = mini(cruise, 2)
 	if _slow:
 		o = mini(o, 1)
+	if _stuck:
+		o = (-1 if kn > 2.0 else 0)
 	# 段が変わったときだけ指令する (途中で人がテレグラフを動かしたら、次に段が変わるまでそれに従う)
 	if o != _last_o:
 		_last_o = o
@@ -340,10 +343,21 @@ func _scan(s: Ship, p: Vector3, brg: float, look: float) -> void:
 			best = off
 			break
 	if best > 900.0:
-		# どちらにも抜けられない: 微速にして今の向きの近くで一番遠くまで行ける方へ
+		# どちらにも抜けられない: 近くだけ見て抜けられる向きを探す (細い川の曲がり角など)
+		var near := maxf(2.0 * s.hull_length, 80.0)
+		for k in 25:
+			var off := ceili(k / 2.0) * 10.0 * (pref if k % 2 == 1 else -pref)
+			if near < look and _clear(p, fposmod(brg + off, 360.0), near, draft):
+				best = off
+				break
 		_slow = true
-		status = "前方に陸・浅瀬があります"
-		return
+		if best > 900.0:
+			# それでもだめなら止まって、道を引き直す
+			_stuck = true
+			_land_t = 0.0
+			status = "前方に陸・浅瀬があります (止まって道を探しています)"
+			return
+	_stuck = false
 	_avoid = best
 
 

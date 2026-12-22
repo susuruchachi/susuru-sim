@@ -383,6 +383,7 @@ func _run() -> void:
 	test_lane_router()
 	test_sea_routes()
 	test_route_land()
+	test_route_river()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -1535,6 +1536,36 @@ func test_route_land() -> void:
 			ok = ok and r.clear(a, b)
 			a = b
 	check("道順は最初から陸をよける", ok, "%d 点 / 航路あり %d 点, %.0f ms" % [go.size(), go2.size(), ms])
+
+
+class FakeRiver:
+	## z > 0 が海。陸の中に幅 50 m の曲がった川 (0,0)→(0,-3000)→(3000,-3000)→(3000,-6000)
+	func height_at(p: Vector3) -> float:
+		if p.z > 0.0:
+			return -30.0
+		var inr := (absf(p.x) < 25.0 and p.z > -3025.0) or (absf(p.z + 3000.0) < 25.0 and p.x > -25.0 and p.x < 3025.0) \
+				or (absf(p.x - 3000.0) < 25.0 and p.z > -6000.0 and p.z < -2975.0)
+		return 0.0 if inr else 5.0
+
+
+## 細い川の奥から海へ出る道も、川筋に沿って引く
+func test_route_river() -> void:
+	var r := LaneRouter.new()
+	r.terrain = FakeRiver.new()
+	var from := Vector2(3000, -5900)
+	var t0 := Time.get_ticks_usec()
+	var ok := true
+	var n := 0
+	for pair in [[from, Vector2(500, 3000)], [Vector2(-800, 2000), Vector2(2990, -5800)]]:
+		var go := r.plan([], pair[0], pair[1])
+		ok = ok and go.size() >= 3
+		n += go.size()
+		var a: Vector2 = pair[0]
+		for b in go:
+			ok = ok and r._clear(a, b, 5.0)
+			a = b
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	check("細い川の奥から海へ出る道も川筋に沿って引く", ok and ms < 5000.0, "%d 点, %.0f ms" % [n, ms])
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す
