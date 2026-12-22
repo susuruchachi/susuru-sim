@@ -47,6 +47,7 @@ var _quay_n := Vector2.ZERO
 var _berth_dir := Vector2.ZERO
 var tugs: ShipTugs
 var _on_lanes := false
+var _replans := 0
 
 
 func _ready() -> void:
@@ -93,6 +94,7 @@ func go_to(p: Vector3) -> void:
 	if sh == null:
 		return
 	_find_berth(sh)
+	_replans = 0
 	_plan(sh)
 	phase = Phase.SAIL
 	# 係留中なら索を放して岸壁から離れる (大きな船はタグボートで引き離す)
@@ -182,7 +184,7 @@ func _plan(sh: Ship) -> void:
 		if (is_nan(hp) or hp <= 0.0) and (route.size() == 1 or route[-2].distance_to(to) > pre.distance_to(to)):
 			route.insert(route.size() - 1, pre)
 	_wp = 0
-	_replan_t = 20.0
+	_replan_t = 30.0
 
 
 static func bearing(from: Vector3, to: Vector3) -> float:
@@ -233,8 +235,10 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	# 航路が後から読み込まれたら、道順を決め直す (まだ最初の区間のうち)
 	_replan_t -= delta
 	if _replan_t <= 0.0:
-		_replan_t = 20.0
-		if seamarks and _wp == 0 and seamarks.all_marks()[1].size() != _routes_n and dist > 3000.0:
+		_replan_t = 30.0
+		# 決め直しは重いので、航路が増えたときだけ、多くて 3 回
+		if seamarks and _wp == 0 and _replans < 3 and dist > 3000.0 and seamarks.all_marks()[1].size() != _routes_n:
+			_replans += 1
 			_plan(s)
 	# 次の点へ: 近づいた (船の長さの 2 倍か 150 m) か、通り過ぎたら次へ
 	var wp := Vector3(route[_wp].x, 0.0, route[_wp].y) if _wp < route.size() else target
@@ -271,11 +275,11 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	if o != _last_o:
 		_last_o = o
 		telegraph.set_order(o)
-	# 先の海を調べる (1 秒に 2 回): 次の点の方向に近い順に、陸・浅瀬にかからない針路を探す
+	# 先の海を調べる (1 秒に 1 回): 次の点の方向に近い順に、陸・浅瀬にかからない針路を探す
 	var leg := flat.distance_to(wp)
 	_scan_t -= delta
 	if _scan_t <= 0.0:
-		_scan_t = 0.5
+		_scan_t = 1.0
 		_scan(s, flat, brg, minf(leg, maxf(6.0 * L, 600.0)))
 	var lane := "航路に沿って " if _on_lanes and _wp < route.size() - 1 else ""
 	status = "%s目的地へ %s  針路 %03d°%s" % [lane, _fmt(dist), roundi(fposmod(brg + _avoid, 360.0)), "  (陸・浅瀬をよけています)" if absf(_avoid) > 0.5 else ""]
@@ -333,7 +337,7 @@ func _scan(s: Ship, p: Vector3, brg: float, look: float) -> void:
 
 func _clear(p: Vector3, b: float, look: float, draft: float) -> bool:
 	var dir := Vector3(sin(deg_to_rad(b)), 0.0, -cos(deg_to_rad(b)))
-	var n := clampi(int(look / 40.0), 4, 30)
+	var n := clampi(int(look / 60.0), 4, 20)
 	for i in range(1, n + 1):
 		var q := p + dir * look * float(i) / n
 		var h: float = terrain.height_at(q)

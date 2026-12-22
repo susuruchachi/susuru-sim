@@ -316,13 +316,28 @@ func _update_sound(delta: float) -> void:
 		_update_horn(ship, want, delta)
 
 
+var _hk_type := ""
+var _hk_shift := 0
+var _hk_len := -1.0
+
+
+func _horn_key_dirty(ship: Ship) -> bool:
+	if _hk_type == BridgeConfig.horn_type and _hk_shift == BridgeConfig.horn_shift and _hk_len == ship.hull_length:
+		return false
+	_hk_type = BridgeConfig.horn_type
+	_hk_shift = BridgeConfig.horn_shift
+	_hk_len = ship.hull_length
+	return true
+
+
 ## 汽笛の音 (種類・音程は BridgeConfig)。種類ごとに鳴り始めのせり上がり・鳴り終わりの下がり方を付ける
 func _update_horn(ship: Ship, want: float, delta: float) -> void:
-	var notes := BridgeConfig.horn_midi(ship.hull_length)
 	var T: Dictionary = ShipSounds.HORN_TYPES[BridgeConfig.horn_type]
-	var key := BridgeConfig.horn_type + str(notes)
+	# 種類・音程・船の長さが変わったときだけ音を作り直す (毎フレーム文字列を作らない)
+	var key := "%s/%d/%d" % [BridgeConfig.horn_type, BridgeConfig.horn_shift, int(ship.hull_length)] if _horn_key_dirty(ship) else _horn_key
 	if key != _horn_key:
 		_horn_key = key
+		var notes := BridgeConfig.horn_midi(ship.hull_length)
 		for p in _horns:
 			p.queue_free()
 		_horns.clear()

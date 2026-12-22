@@ -44,12 +44,12 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	var near_s := _near(from, LINK)
 	var near_t := _near(to, LINK)
 	var cnt := 0
-	for i in near_s.slice(0, MAX_LINKS * 4):
+	for i in near_s.slice(0, MAX_LINKS * 2):
 		if cnt < MAX_LINKS and _clear(from, _pts[i]):
 			_adj[S].append([i, from.distance_to(_pts[i]) * OFF_LANE])
 			cnt += 1
 	cnt = 0
-	for i in near_t.slice(0, MAX_LINKS * 4):
+	for i in near_t.slice(0, MAX_LINKS * 2):
 		if cnt < MAX_LINKS and _clear(_pts[i], to):
 			_adj[i].append([T, _pts[i].distance_to(to) * OFF_LANE])
 			cnt += 1
@@ -140,11 +140,11 @@ func _near(p: Vector2, r: float) -> Array:
 	return out
 
 
-## a から b まで陸・浅瀬にかからないか (100 m ごと。高さの分からない所は海とみなす)
+## a から b まで陸・浅瀬にかからないか (150 m ごと、多くて 40 点。高さの分からない所は海とみなす)
 func _clear(a: Vector2, b: Vector2) -> bool:
 	if terrain == null:
 		return true
-	var n := maxi(1, ceili(a.distance_to(b) / 100.0))
+	var n := clampi(ceili(a.distance_to(b) / 150.0), 1, 40)
 	for i in range(1, n):
 		var q := a.lerp(b, float(i) / n)
 		var h: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
