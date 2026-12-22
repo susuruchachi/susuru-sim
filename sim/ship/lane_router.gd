@@ -96,90 +96,178 @@ func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
 ## a → b を海の上だけで行く道 (a は含まず b で終わる)。見つからなければ [b]。
 ## まず粗い格子で探し、見つからなければ (細い川・運河) 25 m の格子で探す
 func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
-	var cs := clampf(a.distance_to(b) / 100.0, 60.0, 600.0)
-	var d := _grid_path(a, b, cs, 1.0, 30000)
-	if cs <= FINE_CELL or (d.size() > 1 and _path_clear(a, d)):
-		return d
-	# 細かい格子は広い海で升が増えすぎないよう、目的地へ強く引っ張る (重み 2 の A*)
-	return _grid_path(a, b, FINE_CELL, 2.0, 300000)
+	var d := Detour.new(self, a, b)
+	d.step(-1)
+	return d.path
 
 
-## 道がどこも陸にかからないか (10 m ごと。粗い格子の道が細い川の角を切っていないか調べる)
-func _path_clear(a: Vector2, d: PackedVector2Array) -> bool:
-	for b in d:
-		if not _clear(a, b, 10.0):
-			return false
-		a = b
-	return true
+## detour を少しずつ進める探し物 (1 回で終わらせると、出口の無い入り江や岸に着いた所では何秒も画面が止まる)。
+## step(使ってよい時間 [マイクロ秒]) を true が返るまで呼ぶ。負なら最後まで。結果は path
+class Detour:
+	enum { SEARCH, SMOOTH, CHECK, DONE }
+	const NBS: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
+	var path := PackedVector2Array()
+	## 始めたときの原点 (Geo.epoch)。途中で原点が移ったらやり直す
+	var epoch := Geo.epoch
+	var _r: LaneRouter
+	var _a: Vector2
+	var _b: Vector2
+	var _fine := false
+	var _stage := SEARCH
+	# 区間の周りを _cs [m] の格子に分けた A*。升の番号 = y * _w + x。陸に近い升は高く数えて岸から離れた所を通る
+	var _cs := 0.0
+	var _hw := 1.0
+	var _cap := 0
+	var _w := 0
+	var _h := 0
+	var _org := Vector2.ZERO
+	var _ca := Vector2i.ZERO
+	var _cb := Vector2i.ZERO
+	var _land := {}   # 升 → 陸か
+	var _near := {}   # 升 → 隣に陸があるか
+	var _g := {}
+	var _came := {}
+	var _open := []
+	var _done := {}
+	# 見通せる所まで飛ばして点を減らす / 道が陸を切っていないか調べる 途中
+	var _pts := PackedVector2Array()
+	var _i := 0
+	var _j := 0
 
+	func _init(r: LaneRouter, a: Vector2, b: Vector2) -> void:
+		_r = r
+		_a = a
+		_b = b
+		_start(clampf(a.distance_to(b) / 100.0, 60.0, 600.0), 1.0, 30000)
 
-## 区間の周りを cs [m] の格子に分けた A*。陸に近い升は高く数えて岸から離れた所を通る
-func _grid_path(a: Vector2, b: Vector2, cs: float, hw: float, cap: int) -> PackedVector2Array:
-	var len := a.distance_to(b)
-	var box := Rect2(a, Vector2.ZERO).expand(b).grow(maxf(2000.0, len * 0.5))
-	var w := ceili(box.size.x / cs) + 1
-	var h := ceili(box.size.y / cs) + 1
-	var org := box.position
-	var cell := func(p: Vector2) -> Vector2i: return Vector2i(clampi(roundi((p.x - org.x) / cs), 0, w - 1), clampi(roundi((p.y - org.y) / cs), 0, h - 1))
-	var pos := func(c: Vector2i) -> Vector2: return org + Vector2(c) * cs
-	var ca: Vector2i = cell.call(a)
-	var cb: Vector2i = cell.call(b)
-	var blocked := {}
-	var is_blocked := func(c: Vector2i) -> bool:
-		if not blocked.has(c):
-			blocked[c] = _blocked(pos.call(c)) and c.distance_to(ca) > 1.5 and c.distance_to(cb) > 1.5
-		return blocked[c]
-	var g := {ca: 0.0}
-	var came := {}
-	var open := [[Vector2(ca).distance_to(cb) * hw, ca]]
-	var done := {}
-	var nbs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
-	var found := false
-	while not open.is_empty() and done.size() < cap:
-		var cur: Vector2i = _pop(open)[1]
-		if cur == cb:
-			found = true
-			break
-		if done.has(cur):
-			continue
-		done[cur] = true
-		for o: Vector2i in nbs:
-			var n := cur + o
-			if n.x < 0 or n.y < 0 or n.x >= w or n.y >= h or is_blocked.call(n):
+	func _start(cs: float, hw: float, cap: int) -> void:
+		_cs = cs
+		_hw = hw
+		_cap = cap
+		var box := Rect2(_a, Vector2.ZERO).expand(_b).grow(maxf(2000.0, _a.distance_to(_b) * 0.5))
+		_w = ceili(box.size.x / cs) + 1
+		_h = ceili(box.size.y / cs) + 1
+		_org = box.position
+		_ca = _cell(_a)
+		_cb = _cell(_b)
+		for d: Dictionary in [_land, _near, _came, _done]:
+			d.clear()
+		_g = {_ca.y * _w + _ca.x: 0.0}
+		_open = [[Vector2(_ca).distance_to(_cb) * hw, _ca]]
+		_stage = SEARCH
+
+	func _cell(p: Vector2) -> Vector2i:
+		return Vector2i(clampi(roundi((p.x - _org.x) / _cs), 0, _w - 1), clampi(roundi((p.y - _org.y) / _cs), 0, _h - 1))
+
+	func _is_land(x: int, y: int) -> bool:
+		var k := y * _w + x
+		var v = _land.get(k)
+		if v == null:
+			var c := Vector2i(x, y)
+			v = c.distance_to(_ca) > 1.5 and c.distance_to(_cb) > 1.5 and _r._blocked(_org + Vector2(c) * _cs)
+			_land[k] = v
+		return v
+
+	## 上下左右のどれかが陸か (格子の外は陸でないとみなす)
+	func _is_near(x: int, y: int) -> bool:
+		var k := y * _w + x
+		var v = _near.get(k)
+		if v == null:
+			v = (x + 1 < _w and _is_land(x + 1, y)) or (x > 0 and _is_land(x - 1, y)) \
+				or (y + 1 < _h and _is_land(x, y + 1)) or (y > 0 and _is_land(x, y - 1))
+			_near[k] = v
+		return v
+
+	func step(budget: int) -> bool:
+		var until := Time.get_ticks_usec() + budget
+		while _stage != DONE:
+			match _stage:
+				SEARCH: _search()
+				SMOOTH: _smooth()
+				CHECK: _check()
+			if budget >= 0 and Time.get_ticks_usec() > until:
+				break
+		return _stage == DONE
+
+	## 升を一つ調べる
+	func _search() -> void:
+		if _open.is_empty() or _done.size() >= _cap:
+			_end_grid(PackedVector2Array([_b]))
+			return
+		var cur: Vector2i = LaneRouter._pop(_open)[1]
+		var ck := cur.y * _w + cur.x
+		if cur == _cb:
+			var pts := PackedVector2Array([_b])
+			var k: int = _came.get(ck, -1)
+			while k >= 0 and _came.has(k):
+				pts.append(_org + Vector2(k % _w, k / _w) * _cs)
+				k = _came[k]
+			pts.append(_a)
+			pts.reverse()
+			_pts = pts
+			path = PackedVector2Array()
+			_i = 0
+			_j = pts.size() - 1
+			_stage = SMOOTH
+			return
+		if _done.has(ck):
+			return
+		_done[ck] = true
+		var g0: float = _g[ck]
+		for o in NBS:
+			var x := cur.x + o.x
+			var y := cur.y + o.y
+			if x < 0 or y < 0 or x >= _w or y >= _h:
+				continue
+			var nk := y * _w + x
+			if _done.has(nk) or _is_land(x, y):
 				continue
 			# 斜めに進むときは角を切らない (両脇のどちらかが陸なら通れない)
-			if o.x != 0 and o.y != 0 and (is_blocked.call(cur + Vector2i(o.x, 0)) or is_blocked.call(cur + Vector2i(0, o.y))):
+			var diag := o.x != 0 and o.y != 0
+			if diag and (_is_land(x, cur.y) or _is_land(cur.x, y)):
 				continue
 			# 陸の隣の升は 3 倍に数える (岸から一升は離す)
-			var near := false
-			for o2: Vector2i in nbs.slice(0, 4):
-				if is_blocked.call(n + o2):
-					near = true
-					break
-			var ng: float = g[cur] + Vector2(o).length() * (3.0 if near else 1.0)
-			if ng < g.get(n, INF):
-				g[n] = ng
-				came[n] = cur
-				_push(open, [ng + Vector2(n).distance_to(cb) * hw, n])
-	if not found:
-		return PackedVector2Array([b])
-	var cells := [cb]
-	while cells[0] != ca:
-		cells.push_front(came[cells[0]])
-	# 見通せる所まで飛ばして点を減らす
-	var pts := PackedVector2Array([a])
-	for c in cells.slice(1, cells.size() - 1):
-		pts.append(pos.call(c))
-	pts.append(b)
-	var out := PackedVector2Array()
-	var i := 0
-	while i < pts.size() - 1:
-		var j := pts.size() - 1
-		while j > i + 1 and not _clear(pts[i], pts[j], minf(cs * 0.4, 10.0)):
-			j -= 1
-		out.append(pts[j])
-		i = j
-	return out
+			var ng := g0 + (1.41421356 if diag else 1.0) * (3.0 if _is_near(x, y) else 1.0)
+			if ng < _g.get(nk, INF):
+				_g[nk] = ng
+				_came[nk] = ck
+				var n := Vector2i(x, y)
+				LaneRouter._push(_open, [ng + Vector2(n).distance_to(_cb) * _hw, n])
+
+	## 見通せる所まで飛ばして点を減らす (1 組ずつ)
+	func _smooth() -> void:
+		if _j > _i + 1 and not _r._clear(_pts[_i], _pts[_j], minf(_cs * 0.4, 10.0)):
+			_j -= 1
+			return
+		path.append(_pts[_j])
+		_i = _j
+		_j = _pts.size() - 1
+		if _i >= _j:
+			_end_grid(path)
+
+	func _end_grid(d: PackedVector2Array) -> void:
+		path = d
+		if _fine or _cs <= FINE_CELL:
+			_stage = DONE
+		elif d.size() > 1:
+			_i = 0
+			_stage = CHECK
+		else:
+			_go_fine()
+
+	## 粗い格子の道が細い川の角を切っていないか (10 m ごと、1 区間ずつ)
+	func _check() -> void:
+		if _i >= path.size():
+			_stage = DONE
+		elif _r._clear(_a if _i == 0 else path[_i - 1], path[_i], 10.0):
+			_i += 1
+		else:
+			_go_fine()
+
+	## 細かい格子は広い海で升が増えすぎないよう、目的地へ強く引っ張る (重み 2 の A*)
+	func _go_fine() -> void:
+		_fine = true
+		_start(FINE_CELL, 2.0, 300000)
 
 
 static func _length(a: Vector2, path: PackedVector2Array) -> float:

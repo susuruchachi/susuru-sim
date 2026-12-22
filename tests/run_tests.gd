@@ -393,6 +393,7 @@ func _run() -> void:
 	await test_mooring()
 	await test_bridge()
 	test_lane_router()
+	test_detour_slices()
 	test_sea_routes()
 	test_route_land()
 	test_route_river()
@@ -1503,6 +1504,40 @@ func test_lane_router() -> void:
 	r.plan(many, Vector2(-500, 0), Vector2(27000, -17000))
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	check("自動航行の道順: 航路 40 本 (約 2000 点) でも 1 秒以内に決まる", ms < 1000.0, "%.0f ms" % ms)
+
+
+## 出口の無い岸 (x > 0 は陸、奥の池が目的地) と、細い川だけでつながった所
+class WallGround:
+	var gap := false
+
+	func height_at(p: Vector3) -> float:
+		if p.x < 0.0 or p.x > 700.0 or (gap and absf(p.z - 900.0) < 60.0):
+			return 0.0
+		return 3.0
+
+
+## 陸をよける道を少しずつ探しても、まとめて探したときと同じ道になり、1 回の時間が短いこと
+## (岸に着いて道が無いとき、まとめて探すと 1 秒ほど画面が止まっていた)
+func test_detour_slices() -> void:
+	var r := LaneRouter.new()
+	var wall := WallGround.new()
+	r.terrain = wall
+	var a := Vector2(-60, 0)
+	var b := Vector2(1000, 0)
+	for gap: bool in [false, true]:
+		wall.gap = gap
+		var whole := r.detour(a, b)
+		var d := LaneRouter.Detour.new(r, a, b)
+		var n := 1
+		var worst := 0
+		var t0 := Time.get_ticks_usec()
+		while not d.step(4000):
+			worst = maxi(worst, Time.get_ticks_usec() - t0)
+			n += 1
+			t0 = Time.get_ticks_usec()
+		check("陸をよける道: 少しずつ探しても同じ道 (%s)" % ("抜け道あり" if gap else "出口なし"),
+			d.path == whole and (whole.size() > 1) == gap and worst < 50000,
+			"%d 点、%d 回に分けて 1 回 %.1f ms まで" % [whole.size(), n, worst / 1000.0])
 
 
 ## 組み込みの航路: 最初の位置から大黒ふ頭へは港への道を通り、遠く (シンガポール) へは世界の航路網を通る

@@ -87,7 +87,7 @@ func _start() -> void:
 
 ## 陸の格子を数行ずつ読む (height_at は重いので数フレームに分ける)
 func _read_land() -> void:
-	var rows := 8
+	var rows := 4
 	for j in range(_row, mini(_row + rows, N)):
 		for i in N:
 			var h := terrain.height_at(Vector3(_b_origin.x + (i + 0.5) * CELL, 0.0, _b_origin.y + (j + 0.5) * CELL))
