@@ -37,6 +37,7 @@ var _last_o := 99
 enum Phase { SAIL, UNBERTH, BERTH }
 var phase := Phase.SAIL
 var router := LaneRouter.new()
+var _land_t := 0.0
 ## これから通る点 (世界の x,z)。最後は止まる点
 var route: PackedVector2Array = []
 var _wp := 0
@@ -245,6 +246,17 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	while _wp < route.size() - 1 and flat.distance_to(wp) < clampf(2.0 * L, 30.0, 150.0):
 		_wp += 1
 		wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
+	# 次の点までが陸にかかっていたら (地形が後から読み込まれた所など)、よける道を差し込む (3 秒に 1 回)
+	_land_t -= delta
+	if _land_t <= 0.0 and _wp < route.size():
+		_land_t = 3.0
+		var here := Vector2(flat.x, flat.z)
+		if here.distance_to(route[_wp]) > 2.0 * L and not router.clear(here, route[_wp]):
+			var d := router.detour(here, route[_wp])
+			if d.size() > 1:
+				for k in d.size() - 1:
+					route.insert(_wp + k, d[k])
+				wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
 	var brg := bearing(flat, wp)
 	# 速さ: 遠くは巡航、船の長さの 10 倍で半速、4 倍で微速、1.5 倍で止める (行き足が残っていれば後進で止める)
 	var o := cruise

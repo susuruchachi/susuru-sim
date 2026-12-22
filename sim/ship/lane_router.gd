@@ -34,7 +34,7 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	var n := _pts.size()
 	var direct := from.distance_to(to)
 	if n == 0:
-		return PackedVector2Array([to])
+		return avoid_land(from, PackedVector2Array([to]))
 	var S := n
 	var T := n + 1
 	_pts.append(from)
@@ -47,8 +47,8 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_adj.append([])
 	_link_end(S, from, true)
 	_link_end(T, to, false)
-	# まっすぐ (陸は Autopilot が先読みでよける)
-	_adj[S].append([T, direct * OFF_LANE])
+	# まっすぐ (陸にかかるなら高く数える。選ばれたら後で陸をよける道に直す)
+	_adj[S].append([T, direct * (OFF_LANE if _clear(from, to) else OFF_LANE * 2.0)])
 	var path := _astar(S, T)
 	var out := PackedVector2Array()
 	for i in path.slice(1):
@@ -56,7 +56,101 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 			out.append(_pts[i])
 	if out.is_empty():
 		out.append(to)
-	return _simplify(out)
+	return avoid_land(from, _simplify(out))
+
+
+## 道の各区間が陸・浅瀬にかかっていたら、そこを海の上だけを通る道 (格子の A*) に置き換える
+func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
+	if terrain == null or path.is_empty():
+		return path
+	var out := PackedVector2Array()
+	var a := from
+	for k in path.size():
+		var b := path[k]
+		if k < path.size() - 1 and _blocked(b):
+			continue   # 陸の上の点 (航路の線が陸にかかっている所) は飛ばす
+		if not _clear(a, b):
+			var d := detour(a, b)
+			if d.size() > 1:
+				out.append_array(d.slice(0, d.size() - 1))
+		out.append(b)
+		a = b
+	return out
+
+
+## a → b を海の上だけで行く道 (a は含まず b で終わる)。見つからなければ [b]。
+## 区間の周りを格子に分け、陸に近い升は高く数えて岸から離れた所を通る
+func detour(a: Vector2, b: Vector2) -> PackedVector2Array:
+	var len := a.distance_to(b)
+	var cs := clampf(len / 100.0, 60.0, 600.0)
+	var box := Rect2(a, Vector2.ZERO).expand(b).grow(maxf(2000.0, len * 0.5))
+	var w := ceili(box.size.x / cs) + 1
+	var h := ceili(box.size.y / cs) + 1
+	var org := box.position
+	var cell := func(p: Vector2) -> Vector2i: return Vector2i(clampi(roundi((p.x - org.x) / cs), 0, w - 1), clampi(roundi((p.y - org.y) / cs), 0, h - 1))
+	var pos := func(c: Vector2i) -> Vector2: return org + Vector2(c) * cs
+	var ca: Vector2i = cell.call(a)
+	var cb: Vector2i = cell.call(b)
+	var blocked := {}
+	var is_blocked := func(c: Vector2i) -> bool:
+		if not blocked.has(c):
+			blocked[c] = _blocked(pos.call(c)) and c.distance_to(ca) > 1.5 and c.distance_to(cb) > 1.5
+		return blocked[c]
+	var g := {ca: 0.0}
+	var came := {}
+	var open := [[Vector2(ca).distance_to(cb), ca]]
+	var done := {}
+	var nbs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
+	var found := false
+	while not open.is_empty() and done.size() < 30000:
+		var cur: Vector2i = _pop(open)[1]
+		if cur == cb:
+			found = true
+			break
+		if done.has(cur):
+			continue
+		done[cur] = true
+		for o: Vector2i in nbs:
+			var n := cur + o
+			if n.x < 0 or n.y < 0 or n.x >= w or n.y >= h or is_blocked.call(n):
+				continue
+			# 陸の隣の升は 3 倍に数える (岸から一升は離す)
+			var near := false
+			for o2: Vector2i in nbs.slice(0, 4):
+				if is_blocked.call(n + o2):
+					near = true
+					break
+			var ng: float = g[cur] + Vector2(o).length() * (3.0 if near else 1.0)
+			if ng < g.get(n, INF):
+				g[n] = ng
+				came[n] = cur
+				_push(open, [ng + Vector2(n).distance_to(cb), n])
+	if not found:
+		return PackedVector2Array([b])
+	var cells := [cb]
+	while cells[0] != ca:
+		cells.push_front(came[cells[0]])
+	# 見通せる所まで飛ばして点を減らす
+	var pts := PackedVector2Array([a])
+	for c in cells.slice(1, cells.size() - 1):
+		pts.append(pos.call(c))
+	pts.append(b)
+	var out := PackedVector2Array()
+	var i := 0
+	while i < pts.size() - 1:
+		var j := pts.size() - 1
+		while j > i + 1 and not _clear(pts[i], pts[j]):
+			j -= 1
+		out.append(pts[j])
+		i = j
+	return out
+
+
+func _blocked(q: Vector2) -> bool:
+	var h: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
+	if is_nan(h):
+		return false
+	return h > 0.0 or (h <= -1.0 and -h < draft * 1.2 + 1.0)
 
 
 ## 出発点 (out) / 目的地を近くの航路の点とつなぐ。15 km 以内に無ければ (大洋の真ん中など)、もっと遠くまで探す
@@ -184,19 +278,20 @@ func _near(p: Vector2, r: float, far := false) -> Array:
 	return out
 
 
-## a から b まで陸・浅瀬にかからないか (150 m ごと、多くて 40 点。高さの分からない所は海とみなす)
+## a から b まで陸・浅瀬にかからないか (100 m ごと、多くて 400 点。高さの分からない所は海とみなす)
 func _clear(a: Vector2, b: Vector2) -> bool:
 	if terrain == null:
 		return true
-	var n := clampi(ceili(a.distance_to(b) / 150.0), 1, 40)
+	var n := clampi(ceili(a.distance_to(b) / 100.0), 1, 400)
 	for i in range(1, n):
-		var q := a.lerp(b, float(i) / n)
-		var h: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
-		if is_nan(h):
-			continue
-		if h > 0.0 or (h <= -1.0 and -h < draft * 1.2 + 1.0):
+		if _blocked(a.lerp(b, float(i) / n)):
 			return false
 	return true
+
+
+## 外から使う: a → b が陸・浅瀬にかからないか
+func clear(a: Vector2, b: Vector2) -> bool:
+	return _clear(a, b)
 
 
 func _astar(s: int, t: int) -> Array:
