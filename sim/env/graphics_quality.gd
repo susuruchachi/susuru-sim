@@ -39,6 +39,8 @@ static func save(q: int) -> void:
 
 # 太陽の影が届く距離の基準 (遠くから船を見る時は main がカメラの距離に合わせて広げる)
 static var shadow_base := 200.0
+# 影の区切りの境目をつなぐか (実際の切り替えは main._fit_sun_shadow)
+static var shadow_blend := true
 
 
 static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> void:
@@ -50,7 +52,8 @@ static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> voi
 	sun.directional_shadow_max_distance = shadow_base
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q == 2 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	# 区切りの境目をなめらかにつなぐ (細かい影が境目でぷっつり消えないように)
-	sun.directional_shadow_blend_splits = q > 0
+	shadow_blend = q > 0
+	sun.directional_shadow_blend_splits = shadow_blend
 	RenderingServer.directional_shadow_atlas_set_size([1024, 2048, 4096][q], true)
 	sky.environment.sky.radiance_size = [Sky.RADIANCE_SIZE_32, Sky.RADIANCE_SIZE_64, Sky.RADIANCE_SIZE_128][q]
 	# 縁のギザギザ消し (MSAA)。Web (WebGL) では重いので使わない
