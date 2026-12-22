@@ -400,6 +400,7 @@ func _run() -> void:
 	await test_floating_origin()
 	await test_panama_canal()
 	test_route_water_map()
+	test_buoy_channels()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -1647,6 +1648,29 @@ func test_route_water_map() -> void:
 	for b in up:
 		sea = sea or b.y > -1000.0
 	check("水域の地図で遠くの川の奥へも川をたどり、上流へは海へ出ずに上る", ok and not sea, "%d / %d 点, %.0f ms" % [up.size(), inland.size(), ms])
+
+
+## ブイの並んだ水路: 左舷・右舷標識の組の真ん中 (門) を順に通る
+func test_buoy_channels() -> void:
+	var centers := [Vector2(0, -1000), Vector2(0, -2000), Vector2(500, -3000), Vector2(1500, -3500), Vector2(2500, -3600)]
+	var marks := []
+	for i in centers.size():
+		var c: Vector2 = centers[i]
+		var dir: Vector2 = ((centers[mini(i + 1, centers.size() - 1)] - centers[maxi(i - 1, 0)])).normalized()
+		var perp := Vector2(-dir.y, dir.x)
+		for side in [["port", -1.0], ["starboard", 1.0]]:
+			var q: Vector2 = c + perp * 100.0 * side[1]
+			var ll := Geo.to_latlon(Vector3(q.x, 0.0, q.y))
+			marks.append({"kind": "buoy", "type": "buoy_lateral", "category": side[0], "lat": ll.x, "lon": ll.y})
+	var r := LaneRouter.new()
+	var go := r.plan(BuoyChannels.build(marks), Vector2(0, 0), Vector2(3500, -3600))
+	var hit := 0
+	for c in centers:
+		for p in go:
+			if p.distance_to(c) < 50.0:
+				hit += 1
+				break
+	check("ブイの組の真ん中 (門) を順に通る", hit >= 4, "%d 点, 門 %d / %d" % [go.size(), hit, centers.size()])
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す
