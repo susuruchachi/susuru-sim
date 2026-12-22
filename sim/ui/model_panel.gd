@@ -732,6 +732,7 @@ func _refresh_list() -> void:
 	if recs.is_empty():
 		_note(_list, "保存した乗り物はまだありません。")
 	for r in recs:
+		Glyphs.can_show(String(r.get("name", "")))
 		var row := HBoxContainer.new()
 		_list.add_child(row)
 		var b := _button("%s（%s）" % [r.get("name", "?"), VehicleLibrary.KINDS.get(r.get("kind", ""), "?")])
@@ -1032,6 +1033,7 @@ func _load_path(path: String, display := "") -> void:
 	ColladaLoader.scale_fix = _cfg_pending.get("dae_scale_fix", []) if not _cfg_pending.is_empty() else []
 	var prev := [_file_name, _src_path, _src_bytes]
 	_file_name = display if display != "" else path.get_file()
+	Glyphs.can_show(_file_name)
 	_src_path = path
 	_src_bytes = PackedByteArray()
 	_status.text = "読み込み中… " + _file_name
@@ -1150,6 +1152,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["bridge"] = v.get("bridge", [])
 		_record["gear"] = v.get("gear", {})
 		_name.text = _record["name"]
+		Glyphs.can_show(_name.text)
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
 		_record = _cfg_pending
