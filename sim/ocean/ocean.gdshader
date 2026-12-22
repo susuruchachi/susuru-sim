@@ -17,6 +17,8 @@ uniform float u_chop = 0.0;
 // 港・川で波を弱める地図 (Shelter): R = 風浪, G = うねりの倍率。rect = (北西の x, z, 1/幅, 有効なら 1)
 uniform sampler2D u_shelter : hint_default_white, filter_linear, repeat_disable;
 uniform vec4 u_shelter_rect = vec4(0.0);
+// 運河の閘室・湖での弱まり (風浪, うねり)
+uniform vec2 u_calm = vec2(1.0);
 uniform int u_swell_first = 8;
 uniform float u_k_peak = 1.0;
 // 波を付ける範囲 (中心からの半分の幅 [m])。外は平らな遠景の板につながる
@@ -110,6 +112,7 @@ void waves(vec2 x0, float fp, out float h, out vec2 disp, out vec2 grad, out vec
 			sh = textureLod(u_shelter, uv, 0.0).rg;
 		}
 	}
+	sh *= u_calm;
 	for (int i = 0; i < 8; i++) {
 		if (i >= u_count) break;
 		vec4 w = u_waves[i];
@@ -422,6 +425,8 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 }
 
 
+#include "res://sim/canal/canal_water.gdshaderinc"
+
 // 水を抜いた乾ドックの中 (MuseumShips が設定): a = 中心 x, z と長さの向き、 b = 長さ・幅の半分
 global uniform vec4 dry_a0;
 global uniform vec4 dry_b0;
@@ -437,7 +442,7 @@ bool in_dry(vec2 p) {
 
 void fragment() {
 	vec2 x0 = v_x0;
-	if (in_dry(x0)) {
+	if (in_dry(x0) || !canal_own(v_pxz)) {
 		discard;
 	}
 	// 広い海面は、船のまわりの細かい海面がある四角の中を描かない

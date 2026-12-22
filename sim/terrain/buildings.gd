@@ -145,7 +145,7 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	ground.resize(G * G)
 	for j in G:
 		for i in G:
-			var h := terrain.height_at(o + Vector3(s * i / (G - 1), 0, s * j / (G - 1))) if terrain else 0.0
+			var h := terrain.elev_at(o + Vector3(s * i / (G - 1), 0, s * j / (G - 1))) if terrain else 0.0
 			ground[j * G + i] = 0.0 if is_nan(h) else maxf(h, 0.0)
 	# 橋の高さを決めるための粗い地面 (タイルのまわり 1 枚分ずつ広く)
 	var gr := Bridges.Ground.new()
@@ -155,8 +155,9 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	gr.cg.resize(CG * CG)
 	for j in CG:
 		for i in CG:
-			var h := terrain.height_at(o + Vector3(s * (3.0 * i / (CG - 1) - 1.0), 0, s * (3.0 * j / (CG - 1) - 1.0))) if terrain else 0.0
+			var h := terrain.elev_at(o + Vector3(s * (3.0 * i / (CG - 1) - 1.0), 0, s * (3.0 * j / (CG - 1) - 1.0))) if terrain else 0.0
 			gr.cg[j * CG + i] = 0.0 if is_nan(h) else h
+	gr.canal = PanamaCanal.bridge_info(Rect2(o.x, o.z, s, s))
 	var skip: Array = []
 	for r in plateau.covers_in(Rect2(o.x, o.z, s, s)):
 		skip.append(Rect2((r as Rect2).position - Vector2(o.x, o.z), (r as Rect2).size))

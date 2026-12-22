@@ -292,7 +292,12 @@ func _relocate_coast(rk: String, img: Image) -> bool:
 	fetcher.fetch([url], ["of/%s/%s/%s.pbf" % [p[1], p[2], p[3]]], func(body: PackedByteArray, _i: int):
 		if not _res.has(rk) or _res[rk].state != 1:
 			return
-		if LandMask.from_terrarium(img, body, z):
+		var tx := int(p[2])
+		var ty := int(p[3])
+		var pools := PanamaCanal.tile_pools(z, tx, ty)
+		if LandMask.from_terrarium(img, body, z, pools):
+			if not pools.is_empty():
+				PanamaCanal.stamp_sites(img, z, tx, ty)
 			_res[rk].enc = true
 		_set_height(rk, img, 1))
 	return true
@@ -444,8 +449,18 @@ static func _make_grid(n: int) -> ArrayMesh:
 
 ## 世界の点 (x, z) の地面の高さ [m] (海底は負)。陸は読み込んだ一番細かい高さのタイル、
 ## 海は水深の格子 (Bathymetry) から。分からなければ NAN (海で水深がまだ無ければ 0 = 不明)
+## パナマ運河では「自船の浮いている水面」から測った高さ (PanamaCanal.datum)。水面のある所は、どの水面でも 0 以下
 func height_at(p: Vector3) -> float:
-	var h := _land_height_at(p)
+	var h: float
+	if PanamaCanal.near:
+		var d := PanamaCanal.depth_at(p)
+		if not is_nan(d):
+			return -d
+		h = _land_height_at(p)
+		if PanamaCanal.pool_at(p) != 0:
+			return h
+	else:
+		h = _land_height_at(p)
 	if not is_nan(h) and h <= 0.0:
 		var b := bathy.elevation_at(p)
 		# 岸のすぐそば (格子の補間で浅くなる所) は使わず、岸壁・海岸の当たりに任せる
@@ -454,7 +469,15 @@ func height_at(p: Vector3) -> float:
 	return h
 
 
-func _land_height_at(p: Vector3) -> float:
+## 建物などを置く、海抜の高さ [m] (湖はその水面の高さ)
+func elev_at(p: Vector3) -> float:
+	if not PanamaCanal.near:
+		return height_at(p)
+	return _land_height_at(p, true)
+
+
+func _land_height_at(p: Vector3, abs_h := false) -> float:
+	var dat := PanamaCanal.datum if not abs_h else 0.0
 	for z in range(HEIGHT_MAX_Z, ROOT_Z - 1, -1):
 		var t := Geo.tile_at(z, p)
 		var r: Dictionary = _res.get("h/%d/%d/%d" % [z, posmod(floori(t.x), 1 << z), int(t.y)], {})
@@ -465,10 +488,10 @@ func _land_height_at(p: Vector3) -> float:
 		var i0 := Vector2i(px.floor())
 		var f := px - px.floor()
 		var g: bool = r.get("enc", false)
-		var h00 := _hpix(img, i0, g)
-		var h10 := _hpix(img, i0 + Vector2i(1, 0), g)
-		var h01 := _hpix(img, i0 + Vector2i(0, 1), g)
-		var h11 := _hpix(img, i0 + Vector2i(1, 1), g)
+		var h00 := _hpix(img, i0, g, dat, abs_h)
+		var h10 := _hpix(img, i0 + Vector2i(1, 0), g, dat, abs_h)
+		var h01 := _hpix(img, i0 + Vector2i(0, 1), g, dat, abs_h)
+		var h11 := _hpix(img, i0 + Vector2i(1, 1), g, dat, abs_h)
 		var h := lerpf(lerpf(h00, h10, f.x), lerpf(h01, h11, f.x), f.y)
 		# 地理院: 海 (値なし) は -0.5 として補間し (描画 terrain.gdshader と同じ海岸線)、海なら 0 m (深さ不明) を返す
 		return h if not g or h > 0.0 else 0.0
@@ -476,7 +499,8 @@ func _land_height_at(p: Vector3) -> float:
 
 
 ## 高さ画像の 1 画素 [m]。gsi: 地理院の形式 (x = R*65536 + G*256 + B, 0.01 m 単位, 2^23 = 値なし (海) → -0.5、陸は 0.05 m 以上)
-static func _hpix(img: Image, p: Vector2i, gsi: bool) -> float:
+## dat: 高さ 0 とする海抜。abs_h: 運河の湖を水面の海抜で返す (でなければ水 = -0.5)
+static func _hpix(img: Image, p: Vector2i, gsi: bool, dat := 0.0, abs_h := false) -> float:
 	var c := img.get_pixelv(p.clamp(Vector2i.ZERO, Vector2i(255, 255)))
 	var r := roundf(c.r * 255.0)
 	var g := roundf(c.g * 255.0)
@@ -485,10 +509,11 @@ static func _hpix(img: Image, p: Vector2i, gsi: bool) -> float:
 		var x := r * 65536.0 + g * 256.0 + b
 		# 値なし = 海。値があれば陸: 海抜 0 m 以下の陸 (江東・江戸川の低地) や、0 m と入っている堤防
 		# (荒川と中川の間の中堤など) も陸として扱う (描画 terrain.gdshader の hdec と同じ)
-		if x == 8388608.0:
-			return -0.5
-		return maxf((x if x < 8388608.0 else x - 16777216.0) * 0.01, 0.05)
-	return r * 256.0 + g + b / 256.0 - 32768.0
+		if x >= 8388608.0 and x < 8398608.0:
+			return (x - 8388608.0) * 0.01 if abs_h and x > 8388608.0 else -0.5
+		return maxf((x if x < 8388608.0 else x - 16777216.0) * 0.01 - dat, 0.05)
+	var h := r * 256.0 + g + b / 256.0 - 32768.0
+	return maxf(h - dat, 0.05) if dat > 0.0 and h > 0.0 else h
 
 
 ## 点 p の高さが段 min_z 以上の細かさで読み込まれているか

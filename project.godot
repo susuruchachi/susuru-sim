@@ -47,6 +47,38 @@ anti_aliasing/quality/msaa_3d.web=0
 
 [shader_globals]
 
+canal_a0={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+canal_a1={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+canal_b0={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+canal_b1={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+canal_k={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+canal_l={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+canal_pools={
+"type": "sampler2D",
+"value": ""
+}
+canal_uv={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
 dry_a0={
 "type": "vec4",
 "value": Vector4(0, 0, 0, 0)

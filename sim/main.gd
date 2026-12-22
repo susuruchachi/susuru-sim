@@ -27,6 +27,7 @@ var traffic: Traffic
 var terrain: Terrain
 var shelter: Shelter
 var seamarks: Seamarks
+var canal: PanamaCanal
 ## 海図の画面 (M キー / 上の「海図」)
 var chart: ChartPanel
 ## 建物 (OpenStreetMap)
@@ -185,6 +186,15 @@ func _ready() -> void:
 	museum.approached.connect(func(t): hud.toast(t, 8.0))
 	add_child(museum)
 
+	canal = PanamaCanal.new()
+	canal.name = "PanamaCanal"
+	canal.ocean = ocean
+	canal.get_ship = func(): return ship
+	canal.roots = [terrain, buildings, skyline, seamarks, museum]
+	canal.traffic = traffic
+	canal.message.connect(func(t): hud.toast(t))
+	add_child(canal)
+
 	_make_model_panel()
 	_make_env_panel()
 	_make_bridge_panel()
@@ -292,6 +302,8 @@ func _make_bridge_panel() -> void:
 	autopilot.wheel = hud.wheel
 	autopilot.terrain = terrain
 	autopilot.seamarks = seamarks
+	autopilot.canal = canal
+	autopilot.note.connect(func(t): hud.toast(t))
 	add_child(autopilot)
 	bridge_panel = BridgePanel.new()
 	bridge_panel.autopilot = autopilot

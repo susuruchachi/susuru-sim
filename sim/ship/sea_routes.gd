@@ -29,6 +29,9 @@ static func _load() -> void:
 		for pts in _conv(l.p):
 			_lanes.append({"type": l.t, "pts": pts, "one_way": l.o, "builtin": true, "name": l.n})
 	for p in _data.get("net", []):
+		# 航路網のパナマ運河の線は粗く陸を通るので使わない (PanamaCanal の道を使う)
+		if p.size() > 6 and absf(p[0] + 80.0) < 0.001 and absf(p[1] - 9.75) < 0.001 and absf(p[2] + 79.901) < 0.001:
+			continue
 		for pts in _conv(p):
 			var box := Rect2(pts[0], Vector2.ZERO)
 			for q in pts:
@@ -82,13 +85,21 @@ static func net() -> Array:
 
 
 ## from → to の道順を探すのに使う航路 (LaneRouter.plan に渡す形)。航路網は二つの点の周りだけ
-static func routes_for(from: Vector2, to: Vector2) -> Array:
+## canal: パナマ運河で使う道 (PanamaCanal.paths_for)
+static func routes_for(from: Vector2, to: Vector2, canal: Array = []) -> Array:
 	_load()
 	var d := from.distance_to(to)
 	var box := Rect2(from, Vector2.ZERO).expand(to).grow(maxf(200000.0, d * 0.4))
 	var out := []
 	for l in _lanes:
 		out.append(l)
+	for c in canal:
+		var pts := PanamaCanal.path_points(c[0])
+		var b := Rect2(pts[0], Vector2.ZERO)
+		for q in pts:
+			b = b.expand(q)
+		if box.intersects(b):
+			out.append({"type": "canal", "pts": pts, "one_way": c[1], "builtin": true, "net": true, "step": 400.0})
 	# 遠いほど粗く分ける (A* の点を増やしすぎない)
 	var step := clampf(d / 60.0, 5000.0, 50000.0)
 	for n in _net:

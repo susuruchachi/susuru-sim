@@ -471,7 +471,7 @@ func _decoded(key: String, res: Dictionary, id: int) -> void:
 			continue
 		var g := NAN
 		if terrain:
-			g = terrain.height_at(anchor + Vector3(c.x, 0, c.z))
+			g = terrain.elev_at(anchor + Vector3(c.x, 0, c.z))
 		if is_nan(g):
 			dy[b] = -37.0
 		else:

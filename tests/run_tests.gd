@@ -397,6 +397,7 @@ func _run() -> void:
 	test_route_land()
 	test_route_river()
 	await test_floating_origin()
+	await test_panama_canal()
 	test_route_water_map()
 	await test_tugs()
 
@@ -1717,3 +1718,92 @@ func test_floating_origin() -> void:
 	Geo.origin_lat = lat0
 	Geo.origin_lon = lon0
 	await steps(2)
+
+
+## パナマ運河: データ・道順と、閘門 1 つ (ペドロ・ミゲル、湖 26 m → 16.5 m) を船で通る
+func test_panama_canal() -> void:
+	var lat0 := Geo.origin_lat
+	var lon0 := Geo.origin_lon
+	var r := SeaRoutes
+	Geo.origin_lat = 9.02
+	Geo.origin_lon = -79.62
+	PanamaCanal.sync()
+	var pool := func(lat: float, lon: float) -> int: return PanamaCanal.pool_at(Geo.to_world(lat, lon))
+	check("運河: 水面の地図 (湖・ミラフローレス湖・海)", pool.call(9.2, -79.9) == 1 and pool.call(9.005, -79.5995) == 2
+		and pool.call(8.95, -79.57) == 0 and pool.call(9.36, -79.92) == 0)
+	# 大西洋の入口から太平洋の出口まで
+	var a := Geo.to_world(9.42, -79.919)
+	var b := Geo.to_world(8.90, -79.53)
+	var plan := func(l: float, w: float, t: float) -> Array:
+		var lr := LaneRouter.new()
+		lr.canal = true
+		var from := Vector2(a.x, a.z)
+		var to := Vector2(b.x, b.z)
+		var p := lr.plan(r.routes_for(from, to, PanamaCanal.paths_for(l, w, t)), from, to)
+		var bad := 0
+		var len := 0.0
+		var q := from
+		for e in p:
+			var n := maxi(int(q.distance_to(e) / 50.0), 1)
+			for i in n:
+				var c := q.lerp(e, float(i) / n)
+				if not PanamaCanal.on_channel(c) and PanamaCanal._is_near() and Geo.to_latlon(Vector3(c.x, 0, c.y)).x < 9.41 and Geo.to_latlon(Vector3(c.x, 0, c.y)).x > 8.92:
+					bad += 1
+					if OS.has_environment("DBG"):
+						print(Geo.to_latlon(Vector3(c.x, 0, c.y)))
+			len += q.distance_to(e)
+			q = e
+		return [p.size(), len, bad]
+	var o: Array = plan.call(200.0, 25.0, 8.5)
+	var nw: Array = plan.call(330.0, 48.0, 13.0)
+	check("運河: 入口から出口まで運河の航路だけを通る道になる", o[1] > 70000.0 and o[1] < 100000.0 and o[2] == 0 and nw[1] < 100000.0 and nw[2] == 0,
+		"旧閘門 %.1f km 外れ %d, 新閘門 %.1f km 外れ %d" % [o[1] / 1000.0, o[2], nw[1] / 1000.0, nw[2]])
+	check("運河: 大きすぎる船は通れない", PanamaCanal.paths_for(420.0, 60.0, 16.0).is_empty())
+	# 閘門を下る (待ち時間は短くして)
+	PanamaCanal.FILL_TIME = 40.0
+	PanamaCanal.GATE_TIME = 8.0
+	var l: PanamaCanal.Lane
+	for x in PanamaCanal.lanes:
+		if x.id == "pm_w":
+			l = x
+	var w := make_world(2)
+	var world: Node3D = w[0]
+	var ship: Ship = w[2]
+	var s0 := l.len + 40.0
+	var p0 := l.p0 + l.dir * s0 + Vector2(-l.dir.y, l.dir.x) * 5.0
+	ship.position = Vector3(p0.x, 0.1, p0.y)
+	ship.rotation.y = atan2(l.dir.x, l.dir.y)
+	var canal := PanamaCanal.new()
+	canal.ocean = w[1]
+	canal.get_ship = func(): return ship
+	var ground := Node3D.new()
+	world.add_child(ground)
+	canal.roots = [ground]
+	world.add_child(canal)
+	await steps(5)
+	var d0 := PanamaCanal.datum
+	var ymax := 0.0
+	var side := 0.0
+	var sec := 0
+	var crossed := false
+	while sec < 700 and (sec < 5 or canal.cap != null):
+		await steps(120)
+		sec += 1
+		var st := l.st(Vector2(ship.global_position.x, ship.global_position.z))
+		if st.x > 0.0 and st.x < l.len:
+			ymax = maxf(ymax, absf(ship.global_position.y))
+			side = maxf(side, absf(st.y))
+		# 閉じた扉を通り抜けていないか
+		for j in l.gs.size():
+			if l.gate[j] < 0.5 and absf(st.x - l.gs[j]) < ship.hull_length * 0.5 - 1.0:
+				crossed = true
+	check("運河: 閘門を通って 26 m の湖から 16.5 m の湖へ下りる", d0 == 26.0 and PanamaCanal.datum == 16.5 and canal.pool == 2 and canal.cap == null
+		and ground.position.y == -16.5, "%d 秒, 水面 %.1f → %.1f m" % [sec, d0, PanamaCanal.datum])
+	check("運河: 閘室の中で壁・扉に当たらず、水に浮いたまま", ymax < 1.0 and side < 6.0 and not crossed, "上下 %.2f m, 横 %.2f m" % [ymax, side])
+	world.queue_free()
+	await steps(2)
+	PanamaCanal.FILL_TIME = 150.0
+	PanamaCanal.GATE_TIME = 25.0
+	check("運河: 離れると元の海面に戻る", PanamaCanal.datum == 0.0 and not PanamaCanal.near)
+	Geo.origin_lat = lat0
+	Geo.origin_lon = lon0

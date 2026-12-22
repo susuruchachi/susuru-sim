@@ -101,6 +101,14 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 	var total := Vector3.ZERO
 	for lp in points:
 		var p := xf * lp
+		if PanamaCanal.near:
+			var ct = PanamaCanal.contact(p, com)
+			if ct != null:
+				# 閘門の中: 高さの格子 (約 10 m) では粗いので、壁・扉・底の面で調べる
+				if not ct.is_empty():
+					total += _push(body, p, ct[0], ct[1], com, k, c)
+					ashore = true
+				continue
 		var h: float = ground.height_at(p)
 		if is_nan(h) or h <= p.y or absf(h) < 0.02:
 			continue
@@ -128,18 +136,22 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 			# めり込みをそのまま力にすると船が吹き飛ぶ (値が発散して落ちる) ので上限を
 			pen = minf((h - p.y) * n.y, MAX_PEN)
 			aground = true
-		var r := p - com
-		var vel := body.linear_velocity + body.angular_velocity.cross(r)
-		var vn := vel.dot(n)
-		var fn := maxf(k * pen - c * vn, 0.0)
-		var vt := vel - n * vn
-		var vts := vt.length()
-		var f := n * fn
-		if vts > 1e-4:
-			f -= vt / vts * (FRICTION * fn * minf(vts / 0.2, 1.0))
-		body.apply_force(f, p - xf.origin)
-		total += f
+		total += _push(body, p, n, pen, com, k, c)
 	contact_force = total.length()
+
+## 点 p を向き n へ押し返す力 (ばね・ダンパーと摩擦) を加える
+func _push(body: RigidBody3D, p: Vector3, n: Vector3, pen: float, com: Vector3, k: float, c: float) -> Vector3:
+	var r := p - com
+	var vel := body.linear_velocity + body.angular_velocity.cross(r)
+	var vn := vel.dot(n)
+	var fn := maxf(k * pen - c * vn, 0.0)
+	var vt := vel - n * vn
+	var vts := vt.length()
+	var f := n * fn
+	if vts > 1e-4:
+		f -= vt / vts * (FRICTION * fn * minf(vts / 0.2, 1.0))
+	body.apply_force(f, p - body.global_position)
+	return f
 
 
 ## 船のまわり (5x5 点) に陸か、キールが届きそうな浅い海があるか

@@ -190,7 +190,7 @@ func _want(key: String, x: int, y: int) -> void:
 	ground.resize(g * g)
 	for j in g:
 		for i in g:
-			var h := buildings.terrain.height_at(o + Vector3(s * i / (g - 1), 0, s * j / (g - 1))) if buildings.terrain else 0.0
+			var h := buildings.terrain.elev_at(o + Vector3(s * i / (g - 1), 0, s * j / (g - 1))) if buildings.terrain else 0.0
 			ground[j * g + i] = 0.0 if is_nan(h) else maxf(h, 0.0)
 	t.state = 2
 	_busy += 1
