@@ -39,6 +39,8 @@ var _dt_acc := 0.0
 var _draft := 1.0   # 喫水 [m] (船首波の高さの式で使う)
 var _zb := -6.0     # 喫水線の前後の端 (船体の座標の z。前 = -Z)
 var _za := 6.0
+var _flow := Vector3.ZERO   # 山を後ろへ伸ばす向きに使う船の速度 (船体の座標、ならしたもの)
+var _spin := 0.0
 
 
 func _ready() -> void:
@@ -52,6 +54,8 @@ func set_ship(s: Ship) -> void:
 		ship.constant_force = Vector3.ZERO
 		ship.constant_torque = Vector3.ZERO
 	ship = s
+	_flow = Vector3.ZERO
+	_spin = 0.0
 	_bins = 0
 	if s:
 		_draft = maxf(0.3, s.hull_depth + s.design_waterline)
@@ -358,7 +362,13 @@ func _process(delta: float) -> void:
 		A[n_out] = Vector4(p2.x, p2.z, _eta[k], maxf(_ell[k], 0.3))
 		B[n_out] = Vector4(_nrm[k].x, _nrm[k].y, _foam[k], maxf(_elln[k], 0.3))
 		n_out += 1
-	ocean.set_hull_sources(A, B, n_out, Vector2(v.x, v.z), w.y, Vector2(com.x, com.z))
+	# 衝突で速度の向きが急に変わると、船体のまわりの山と泡の伸びる向きが一瞬で反対へ飛んだので 0.5 秒ほどでならす
+	# (船体の座標でならすので、ふつうの旋回では遅れない)
+	var k_f := minf(1.0, dt / 0.5)
+	_flow += (inv.basis * v - _flow) * k_f
+	_spin += (w.y - _spin) * k_f
+	var fl := xf.basis * _flow
+	ocean.set_hull_sources(A, B, n_out, Vector2(fl.x, fl.z), _spin, Vector2(com.x, com.z))
 	# 自分の波による力は、次の描画まで物理の毎ステップに同じだけ掛ける (重心まわり)
 	# 船首波の高さは船体に当たった所の頂の値で、船の下の圧力はそれより小さい (外へ広がって下がる) ので 3 割。
 	# 横傾斜 (左右の差) は風・斜航で片側だけ大きくなりやすく、実際より大きく傾いたので、縦の傾き (トリム) と沈下だけ
