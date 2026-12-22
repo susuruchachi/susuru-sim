@@ -1,7 +1,7 @@
 class_name BridgePanel
 extends PanelContainer
 ## 操船の画面 (上の「操船」ボタンで開く): 自動操船と、テレグラフ・舵輪のデザイン、ベル、汽笛の種類と音程。
-## 押すたびに次の値へ切り替わるボタンを並べる (スマホでも押しやすいように)。選んだものは settings.cfg に保存。
+## 汽笛・テレグラフ・舵輪の設定は乗り物ごとに保存するので、「乗り物」画面の「汽笛・テレグラフ」の欄にある。
 
 var autopilot: Autopilot
 var telegraph: Telegraph
@@ -12,10 +12,6 @@ var get_ship: Callable
 var _ap_b: Button
 var _cruise_b: Button
 var _status: Label
-var _tg_b: Button
-var _bell_b: Button
-var _wheel_b: Button
-var _horn_b: Button
 var _pitch_l: Label
 var _t := 0.0
 
@@ -63,30 +59,6 @@ func _ready() -> void:
 	outer.add_child(_status)
 	outer.add_child(g)
 
-	_tg_b = _button(g, func():
-		BridgeConfig.telegraph = BridgeConfig.next_key(BridgeConfig.TELEGRAPHS, BridgeConfig.telegraph)
-		telegraph.set_design(BridgeConfig.telegraph)
-		_changed())
-	_bell_b = _button(g, func():
-		BridgeConfig.bell = BridgeConfig.next_key(ShipSounds.BELLS, BridgeConfig.bell)
-		telegraph._ring(false)
-		_changed())
-	_wheel_b = _button(g, func():
-		BridgeConfig.wheel = BridgeConfig.next_key(BridgeConfig.WHEELS, BridgeConfig.wheel)
-		wheel.set_design(BridgeConfig.wheel)
-		_changed())
-	_horn_b = _button(g, func():
-		BridgeConfig.horn_type = BridgeConfig.next_key(ShipSounds.HORN_TYPES, BridgeConfig.horn_type)
-		_changed())
-	var ph := HBoxContainer.new()
-	ph.add_theme_constant_override("separation", 4)
-	for item in [["音程 ▼", -1], ["音程 ▲", 1], ["音程: 自動", 0]]:
-		var d: int = item[1]
-		var b := _button(ph, func(): _shift(d))
-		b.text = item[0]
-		b.custom_minimum_size = Vector2(88, 44)
-		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	g.add_child(ph)
 	var horn := _button(g, func(): pass)
 	horn.text = "汽笛を鳴らす (押している間・F キー)"
 	horn.button_down.connect(func(): weather.horn(true))
@@ -118,39 +90,15 @@ func _button(parent: Control, cb: Callable) -> Button:
 	return b
 
 
-func _shift(d: int) -> void:
-	if d == 0:
-		BridgeConfig.horn_shift = BridgeConfig.AUTO_SHIFT
-	else:
-		var s: Ship = get_ship.call()
-		var cur := BridgeConfig.horn_shift
-		if cur == BridgeConfig.AUTO_SHIFT:
-			cur = ShipSounds.auto_shift(BridgeConfig.horn_type, s.hull_length if s else 50.0)
-		BridgeConfig.horn_shift = clampi(cur + d, -24, 24)
-	_changed()
-	# 試しに短く鳴らす
-	weather.horn(true)
-	get_tree().create_timer(0.6).timeout.connect(func(): weather.horn(false))
-
-
-func _changed() -> void:
-	BridgeConfig.save_cfg()
-	_refresh()
-
-
 func _refresh() -> void:
 	_ap_b.text = "自動操船: " + autopilot.mode_name()
 	_cruise_b.text = "自動航行の速さ: " + ["", "微速", "半速", "全速"][autopilot.cruise]
-	_tg_b.text = "テレグラフ: " + BridgeConfig.TELEGRAPHS[BridgeConfig.telegraph]
-	_bell_b.text = "ベル: " + ShipSounds.BELLS[BridgeConfig.bell]
-	_wheel_b.text = "舵輪: " + BridgeConfig.WHEELS[BridgeConfig.wheel]
-	_horn_b.text = "汽笛: " + ShipSounds.HORN_TYPES[BridgeConfig.horn_type]["label"]
 	var s: Ship = get_ship.call()
 	var notes := BridgeConfig.horn_midi(s.hull_length if s else 50.0)
 	var names: Array[String] = []
 	for m in notes:
 		names.append("%s %.0f Hz" % [ShipSounds.midi_name(m), ShipSounds.midi_hz(m)])
-	_pitch_l.text = "汽笛の音程%s: %s" % [" (自動・船の長さに合わせる)" if BridgeConfig.horn_shift == BridgeConfig.AUTO_SHIFT else "", "  ".join(names)]
+	_pitch_l.text = "汽笛: %s  %s\n(汽笛・テレグラフ・舵輪は「乗り物」画面の「汽笛・テレグラフ」で変えられます。乗り物ごとに保存)" % [ShipSounds.HORN_TYPES[BridgeConfig.horn_type]["label"], "  ".join(names)]
 	_status.text = autopilot.status
 
 

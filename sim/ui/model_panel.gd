@@ -67,6 +67,9 @@ var _light_w: SpinBox
 var _light_emit: SpinBox
 var light_note: Label
 var funnel_tab: FunnelTab
+## 汽笛・テレグラフ・舵輪 (BridgeConfig を乗り物ごとに保存)
+var gear_tab: BridgeTab
+var get_ship_length := Callable()
 var _light_loading := false
 var _list: VBoxContainer
 var _save_status: Label
@@ -263,6 +266,11 @@ func _ready() -> void:
 	vb.add_child(funnel_tab)
 	funnel_tab.changed.connect(_funnels_edited)
 
+	vb = _tab(tabs, "汽笛・テレグラフ")
+	gear_tab = BridgeTab.new()
+	gear_tab.get_length = func(): return float(get_ship_length.call()) if get_ship_length.is_valid() else 50.0
+	vb.add_child(gear_tab)
+
 	vb = _tab(tabs, "船橋")
 	bridge_tab = vb.get_parent()
 	var bg := GridContainer.new()
@@ -419,6 +427,16 @@ func _funnels_edited(save: bool) -> void:
 
 
 ## モデルの範囲 (船の座標)
+## 汽笛・テレグラフ・舵輪が変わった: 保存してある乗り物なら記録し直す
+func gear_changed() -> void:
+	if gear_tab:
+		gear_tab.refresh()
+	if _settling or spec == null or int(_record.get("rev", 0)) <= 0:
+		return
+	if _record.get("gear", {}) != BridgeConfig.to_dict():
+		_store_record()
+
+
 func model_box() -> AABB:
 	var box := AABB()
 	var first := true
@@ -597,7 +615,7 @@ func _export() -> void:
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
 		"ship_class": NavRules.own_class, "ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
-		"funnels": funnel_tab.funnels, "bridge": _bridge_record()}
+		"funnels": funnel_tab.funnels, "bridge": _bridge_record(), "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
 	DirAccess.make_dir_recursive_absolute("user://export")
 	var out := "user://export/" + fname
@@ -719,6 +737,7 @@ func _store_record() -> void:
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
 	_record["bridge"] = _bridge_record()
+	_record["gear"] = BridgeConfig.to_dict()
 	_record["parts"] = [
 		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
 		{"type": "rudder", "auto": true, "area_m2": spec.rudder_area},
@@ -1160,6 +1179,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["funnels"] = v.get("funnels", [])
 		_record["bridge"] = v.get("bridge", [])
 		_record["ship_class"] = v.get("ship_class", "power")
+		_record["gear"] = v.get("gear", {})
 		_name.text = _record["name"]
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
@@ -1172,6 +1192,7 @@ func _model_loaded(m: Node3D) -> void:
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
 		_set_bridge_from(_cfg_pending)
 		_set_class(String(_record.get("ship_class", "power")))
+		BridgeConfig.from_dict(_cfg_pending.get("gear", {}))
 		var m0: Dictionary = _record.get("model", {})
 		if _src_bytes.is_empty() and m0.get("sha256", "") != "" and FileAccess.file_exists(_src_path) \
 				and VehicleLibrary.model_path(m0) == "":
