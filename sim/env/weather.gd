@@ -5,6 +5,8 @@ extends Node3D
 ## (毎フレームの GDScript の仕事は数値をなめらかに近づけるだけ)。
 
 signal message(text: String)
+## 汽笛を手で押した / 離した (HornSignals が長さを見て、挨拶などの返事を決める)
+signal horn_pressed(on: bool)
 
 var ocean: Ocean
 var sky: SkyTime
@@ -55,6 +57,8 @@ var _horn_vol := 0.0
 var _horn_auto := 0.0     # 霧中信号の次まで [s]
 var _horn_seq: Array = []   # 自動の吹鳴: [鳴らす長さ, 間, 鳴らす長さ...]
 var _horn_seq_t := 0.0
+## 霧中信号を自動で鳴らす (「汽笛信号」の画面で切れる)
+var fog_signal := true
 
 
 func _ready() -> void:
@@ -282,7 +286,22 @@ func _player(stream: AudioStream, bus: String) -> AudioStreamPlayer:
 
 ## 汽笛を鳴らす / 止める (押している間だけ鳴る)
 func horn(on: bool) -> void:
+	if on:
+		_horn_seq = []
+	if on != _horn_on:
+		horn_pressed.emit(on)
 	_horn_on = on
+
+
+## 決まった長さの並び [鳴らす秒, 間, 鳴らす秒...] で鳴らす。空なら止める
+func horn_sequence(seq: Array) -> void:
+	_horn_seq = seq
+	_horn_seq_t = 0.0
+
+
+## 汽笛が鳴っている (手で押している、または信号の途中)
+func horn_busy() -> bool:
+	return _horn_on or not _horn_seq.is_empty()
 
 
 func _update_sound(delta: float) -> void:
@@ -291,9 +310,9 @@ func _update_sound(delta: float) -> void:
 	_set_loop(_wind_snd, clampf(u / 25.0, 0.0, 1.0) * 0.8 if sound_on else 0.0, 0.7 + u * 0.015)
 	# 霧中信号 (COLREGS 第 35 条): 視程が悪いとき、2 分ごとに長音 1 回 (止まっていれば長音 2 回)
 	var ship: Ship = get_ship.call() if get_ship.is_valid() else null
-	if visibility < 2000.0 and ship != null:
+	if fog_signal and visibility < 2000.0 and ship != null:
 		_horn_auto -= delta
-		if _horn_auto <= 0.0:
+		if _horn_auto <= 0.0 and not horn_busy():
 			_horn_auto = 120.0
 			var moving := ship.linear_velocity.length() > 0.3
 			_horn_seq = [5.0] if moving else [5.0, 2.0, 5.0]

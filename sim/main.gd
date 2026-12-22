@@ -21,6 +21,8 @@ var funnel_smoke: FunnelSmoke
 var weather: Weather
 var autopilot: Autopilot
 var bridge_panel: BridgePanel
+var horn_signals: HornSignals
+var horn_panel: HornPanel
 ## ほかの船 (AI 船)
 var traffic: Traffic
 ## 実在の地形 (地図タイル)
@@ -297,6 +299,8 @@ func _make_env_panel() -> void:
 	b.pressed.connect(func():
 		if bridge_panel:
 			bridge_panel.visible = false
+		if horn_panel:
+			horn_panel.visible = false
 		env_panel.visible = not env_panel.visible
 		pass)
 
@@ -324,8 +328,36 @@ func _make_bridge_panel() -> void:
 	var b := hud.add_top_button("操船", Color(1.0, 0.8, 0.45))
 	b.pressed.connect(func():
 		env_panel.visible = false
+		horn_panel.visible = false
 		bridge_panel.visible = not bridge_panel.visible)
 	hud.autopilot = autopilot
+	_make_horn_signals()
+
+
+## 汽笛信号: 自動で鳴らす信号・他船の汽笛と、舵輪の左の「汽笛」「信号」ボタン
+func _make_horn_signals() -> void:
+	horn_signals = HornSignals.new()
+	horn_signals.name = "HornSignals"
+	horn_signals.weather = weather
+	horn_signals.traffic = traffic
+	horn_signals.autopilot = autopilot
+	horn_signals.telegraph = hud.telegraph
+	horn_signals.get_ship = func(): return ship
+	horn_signals.message.connect(func(t): hud.toast(t))
+	add_child(horn_signals)
+	horn_panel = HornPanel.new()
+	horn_panel.signals = horn_signals
+	horn_panel.visible = false
+	horn_panel.position = Vector2(10, 62)
+	hud.add_child(horn_panel)
+	var col := Color(1.0, 0.75, 0.6)
+	var h := hud.add_side_button("汽笛", col)
+	h.button_down.connect(func(): weather.horn(true))
+	h.button_up.connect(func(): weather.horn(false))
+	hud.add_side_button("信号", col).pressed.connect(func():
+		env_panel.visible = false
+		bridge_panel.visible = false
+		horn_panel.visible = not horn_panel.visible)
 
 
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。

@@ -48,6 +48,9 @@ var _binoc_button: Button
 var _binoc_view: ColorRect
 var _binoc_label: Label
 var _help: Label
+## 舵輪の左の小さなボタン (汽笛・信号)
+var _side: VBoxContainer
+var _toasts: Array[Label] = []
 
 
 func _ready() -> void:
@@ -102,6 +105,8 @@ func _apply_ui_scale() -> void:
 	var c: float = s.control
 	_place(telegraph, Vector2(0, 1), Vector2(30, -222) * c, Vector2(196, 216) * c)
 	_place(wheel, Vector2(1, 1), Vector2(-218, -280) * c, Vector2(206, 274) * c)
+	if _side:
+		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -136), Vector2(74, 96))
 	_place_nav.call_deferred()
 
 
@@ -269,6 +274,18 @@ func add_top_button(text: String, col: Color) -> Button:
 	return b
 
 
+## 舵輪の左にボタンを足す (汽笛など、操船中にすぐ押すもの)
+func add_side_button(text: String, col: Color) -> Button:
+	if _side == null:
+		_side = VBoxContainer.new()
+		_side.add_theme_constant_override("separation", 8)
+		_root.add_child(_side)
+		_apply_ui_scale()
+	var b := _top_button(text, col)
+	_side.add_child(b)
+	return b
+
+
 ## 船を入れ替えたとき
 func set_ship(s: Ship) -> void:
 	ship = s
@@ -324,7 +341,15 @@ func toast(text: String, sec := 6.0) -> void:
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	l.anchor_right = 1.0
-	l.offset_top = 64
+	# 前のお知らせがまだ出ていれば、その下の空いた段に出す
+	var row := 0
+	while row < _toasts.size() and is_instance_valid(_toasts[row]):
+		row += 1
+	if row < _toasts.size():
+		_toasts[row] = l
+	else:
+		_toasts.append(l)
+	l.offset_top = 64 + 24 * row
 	_root.add_child(l)
 	var tw := l.create_tween()
 	tw.tween_interval(sec)

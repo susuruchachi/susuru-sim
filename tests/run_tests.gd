@@ -393,6 +393,7 @@ func _run() -> void:
 	await test_mooring()
 	await test_bridge()
 	test_bridge_gear()
+	await test_horn_signals()
 	test_lane_router()
 	test_detour_slices()
 	test_sea_routes()
@@ -1674,6 +1675,107 @@ func test_bridge_gear() -> void:
 	tab._preview(false)
 	tab.queue_free()
 	BridgeConfig.from_dict(saved)
+
+
+## 汽笛信号: 並びの長さ、変針・後進・警告を自動で鳴らす、他船が挨拶・追越しに答える
+func test_horn_signals() -> void:
+	check("汽笛信号: 長音 5 秒・短音 1 秒の並びになる", HornSignals.sequence("LLS") == [5.0, 2.0, 5.0, 2.0, 1.0]
+		and HornSignals.sequence("SS") == [1.0, 1.0, 1.0], str(HornSignals.sequence("LLS")))
+	var w := make_world(0)
+	var world: Node3D = w[0]
+	var ship: Ship = w[2]
+	ship.freeze = true
+	await steps(2)
+	var wt := Weather.new()
+	wt.ocean = w[1]
+	var tr := Traffic.new()
+	tr.get_ship = func(): return ship
+	var tg := Telegraph.new()
+	var hs := HornSignals.new()
+	hs.weather = wt
+	hs.traffic = tr
+	hs.telegraph = tg
+	hs.get_ship = func(): return ship
+	if HornSignals._loop == null:
+		HornSignals._loop = ShipSounds.horn_loop(HornSignals.TRAFFIC_HORN)
+	var said: Array[String] = []
+	hs.message.connect(func(t): said.append(t))
+	var me := HornSignals._of_ship(ship)
+	var rng := RandomNumberGenerator.new()
+	var add := func(at: Vector2, psi: float, u: float) -> TrafficShip:
+		var s := TrafficShip.new()
+		s.setup("coaster", rng)
+		s.pos = me[0] + at
+		s.psi = psi
+		s.u = u
+		world.add_child(s)
+		tr.ships.append(s)
+		return s
+	# 遠くに 1 隻: 右へ回ると短音 1 回、左へ回ると短音 2 回、後進で短音 3 回
+	ship.linear_velocity = Vector3(0, 0, -4)
+	var far: TrafficShip = add.call(Vector2(1500, 0), PI / 2.0, 5.0)
+	hs._psi = me[2]
+	var got: Array = []
+	for sgn in [-1.0, 1.0]:
+		for i in 30:
+			ship.rotate_y(sgn * deg_to_rad(1.0))
+			ship.linear_velocity = -ship.global_transform.basis.z * 4.0
+			hs._own(ship, 0.5)
+		got.append(wt._horn_seq.duplicate())
+		wt.horn_sequence([])
+	tg.order = -1
+	hs._own(ship, 0.5)
+	got.append(wt._horn_seq.duplicate())
+	wt.horn_sequence([])
+	check("汽笛信号: 右へ変針で短音 1 回、左へで 2 回、後進で 3 回を自動で鳴らす",
+		got == [HornSignals.sequence("S"), HornSignals.sequence("SS"), HornSignals.sequence("SSS")], str(got))
+	# 左舷から横切る船がよけない: 短音 5 回。よけている船には鳴らさない
+	tr.ships.erase(far)
+	far.free()
+	var c: TrafficShip = add.call(Vector2(-500, -500), PI / 2.0, 4.0)
+	hs._own(ship, 0.5)
+	var warned := wt._horn_seq == HornSignals.sequence("SSSSS")
+	wt.horn_sequence([])
+	hs._sigs.clear()
+	c.avoid = 0.3
+	hs._own(ship, 0.5)
+	check("汽笛信号: よけない相手にだけ短音 5 回で警告する", warned and wt._horn_seq.is_empty())
+	# その船が自船を避け始めた: 船は短音 1 回 (右へ変針)
+	hs._avoid = {}
+	hs._others(ship)
+	check("汽笛信号: 他船は避け始めると短音 1 回を鳴らす", hs._voices.size() == 1 and hs._voices[0]["seq"] == HornSignals.sequence("S"))
+	# 挨拶: 長音 3 回に、近い順に 3 隻まで長音 3 回で返す
+	hs._voices.clear()
+	hs._later.clear()
+	for i in 4:
+		add.call(Vector2(800 + 200 * i, 0), 0.0, 5.0)
+	hs.play("LLL", true)
+	var n := hs._later.size()
+	hs._clock = 100.0
+	hs._think_t = INF
+	hs._process(0.01)
+	check("汽笛信号: 挨拶 (長音 3 回) に近くの 3 隻が返す", n == 3 and hs._voices.size() == 3 and hs._voices[0]["seq"] == HornSignals.sequence("LLL"))
+	for i in 400:
+		hs._process(0.1)
+	check("汽笛信号: 鳴り終わると他船の音は片付く", hs._voices.is_empty() and said.any(func(t): return t.contains("挨拶の返事")), str(said))
+	# 手で長音 3 回 → 挨拶とみなす
+	hs._sigs.clear()
+	hs._later.clear()
+	for i in 3:
+		hs._on_pressed(true)
+		hs._clock += 3.0
+		hs._on_pressed(false)
+		hs._clock += 1.0
+	wt.horn_sequence([])
+	hs._clock += 3.0
+	hs._process(0.01)
+	check("汽笛信号: 手で長く 3 回鳴らしても挨拶になる", hs._later.size() == 3)
+	hs.free()
+	wt.free()
+	tg.free()
+	tr.free()
+	world.queue_free()
+	await process_frame
 
 
 ## タグボート: 80 m の船を岸壁へ押して係留し、離岸では引き離す
