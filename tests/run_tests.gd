@@ -396,6 +396,7 @@ func _run() -> void:
 	await test_collision_avoider()
 	await test_autopilot_avoids()
 	test_autopilot_turn_circle()
+	test_autopilot_resume()
 	test_bridge_gear()
 	await test_horn_signals()
 	test_lane_router()
@@ -2270,3 +2271,20 @@ func test_autopilot_turn_circle() -> void:
 	var ahead: bool = a._inside_turn(f, Vector3.ZERO, Vector3(60, 0, -600), 100.0)
 	var wide: bool = a._inside_turn(f, Vector3.ZERO, Vector3(-300, 0, -50), 100.0)
 	check("旋回円の内側の角は通ったことにし、外の角はそのまま", inside and not ahead and not wide, "%s %s %s" % [inside, ahead, wide])
+
+
+## 途中で手動にした自動航行は、目的地を覚えていて再開でき、着いたら消える
+func test_autopilot_resume() -> void:
+	var a := Autopilot.new()
+	check("初めは再開するものが無い", not a.can_resume())
+	a.resume_target = Vector3(100, 0, -500)
+	a.mode = Autopilot.Mode.OFF
+	var ok := a.can_resume()
+	a.mode = Autopilot.Mode.NAV
+	check("手動にしたあと再開できる (航行中は出さない)", ok and not a.can_resume())
+	Geo.save_last(0, {"lat": 35.1, "lon": 139.7, "yaw": 1.0, "dest_lat": 35.2, "dest_lon": 139.8})
+	var cf := ConfigFile.new()
+	cf.load(Geo.LAST_PATH)
+	var back: float = cf.get_value("last", "dest_lon", 0.0)
+	Geo.clear_last()
+	check("閉じる直前の位置と目的地を覚える", is_equal_approx(back, 139.8) and not FileAccess.file_exists(Geo.LAST_PATH))

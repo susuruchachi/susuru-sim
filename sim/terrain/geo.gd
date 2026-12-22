@@ -157,7 +157,36 @@ static func load_place() -> int:
 		i = clampi(int(cfg.get_value("world", "place", 0)), 0, PLACES.size() - 1)
 	origin_lat = PLACES[i].lat
 	origin_lon = PLACES[i].lon
+	# 前回閉じる直前の場所 (同じ「場所」を選んでいるときだけ) から始める
+	last = {}
+	var lc := ConfigFile.new()
+	if lc.load(LAST_PATH) == OK and int(lc.get_value("last", "place", -1)) == i:
+		var lat: float = lc.get_value("last", "lat", NAN)
+		var lon: float = lc.get_value("last", "lon", NAN)
+		if is_finite(lat) and is_finite(lon) and absf(lat) < 85.0:
+			origin_lat = lat
+			origin_lon = lon
+			for k in lc.get_section_keys("last"):
+				last[k] = lc.get_value("last", k)
 	return i
+
+
+## 前回閉じる直前の状態 (load_place が読む)。空なら「場所」の初めの位置から
+static var last := {}
+const LAST_PATH := "user://last_position.cfg"
+
+
+## いまの位置などを覚えておく (落とされても戻れるよう、ときどき呼ぶ)
+static func save_last(place: int, v: Dictionary) -> void:
+	var lc := ConfigFile.new()
+	lc.set_value("last", "place", place)
+	for k in v:
+		lc.set_value("last", k, v[k])
+	lc.save(LAST_PATH)
+
+
+static func clear_last() -> void:
+	DirAccess.remove_absolute(LAST_PATH)
 
 
 static func save_place(i: int) -> void:
@@ -165,3 +194,4 @@ static func save_place(i: int) -> void:
 	cfg.load("user://settings.cfg")
 	cfg.set_value("world", "place", i)
 	cfg.save("user://settings.cfg")
+	clear_last()   # 場所を選び直したら、その場所の初めの位置から
