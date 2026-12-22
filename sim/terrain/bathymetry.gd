@@ -28,6 +28,9 @@ const ATTRIBUTION := "水深: GMRT (Ryan et al. 2009) / EMODnet Bathymetry"
 var fetcher: TileFetcher
 ## "x/y" → {state: 1 取得中 2 済 3 無し, w, h, data, lat0, lat1, lon0, lon1}
 var _tiles := {}
+var _last := {}
+var _last_x := -1
+var _last_y := -1
 
 
 func _ready() -> void:
@@ -50,34 +53,45 @@ func elevation_at(p: Vector3) -> float:
 	var t := Geo.tile_at(Z, p)
 	var x := posmod(floori(t.x), 1 << Z)
 	var y := int(t.y)
-	var r: Dictionary = _tiles.get("%d/%d" % [x, y], {})
-	if r.get("state", 0) != 2:
-		if r.is_empty():
-			_request(x, y)
-		return NAN
-	var ll := Geo.to_latlon(p)
-	var u: float = (ll.y - r.lon0) / (r.lon1 - r.lon0) * r.w - 0.5
-	var v: float = (r.lat1 - ll.x) / (r.lat1 - r.lat0) * r.h - 0.5
+	# 船のまわりの点は同じタイルを続けて調べるので、直前のタイルを覚えておく (取れたタイルは捨てない)
+	if x != _last_x or y != _last_y:
+		var got: Dictionary = _tiles.get("%d/%d" % [x, y], {})
+		if got.get("state", 0) != 2:
+			if got.is_empty():
+				_request(x, y)
+			return NAN
+		_last = got
+		_last_x = x
+		_last_y = y
+	var r := _last
 	var w: int = r.w
 	var h: int = r.h
+	var lat1: float = r.lat1
+	var lat := rad_to_deg(2.0 * atan(exp((Geo.merc_y(Geo.origin_lat) - p.z / Geo.k0()) / Geo.R)) - PI * 0.5)
+	var u: float = (t.x - floorf(t.x)) * w - 0.5
+	var v: float = (lat1 - lat) / (lat1 - r.lat0) * h - 0.5
 	var i := clampi(int(floor(u)), 0, w - 2)
 	var j := clampi(int(floor(v)), 0, h - 2)
 	var fu := clampf(u - i, 0.0, 1.0)
 	var fv := clampf(v - j, 0.0, 1.0)
 	var d: PackedFloat32Array = r.data
+	var k := j * w + i
+	var v0 := d[k]
+	var v1 := d[k + 1]
+	var v2 := d[k + w]
+	var v3 := d[k + w + 1]
+	if v0 < 0.0 and v1 < 0.0 and v2 < 0.0 and v3 < 0.0:
+		return lerpf(lerpf(v0, v1, fu), lerpf(v2, v3, fu), fv)
 	# 陸の格子 (>= 0) は混ぜない。岸壁のそば (陸 +15 m と海 -10 m の間) が浅瀬になって
 	# 表示ではまだ余裕のある所で座礁していた。岸の当たりは地理院の陸 (縦の壁) に任せる
-	var vs := PackedFloat32Array([d[j * w + i], d[j * w + i + 1], d[(j + 1) * w + i], d[(j + 1) * w + i + 1]])
-	var ws := PackedFloat32Array([(1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv])
-	var sum := 0.0
-	var wsum := 0.0
-	for k in 4:
-		if vs[k] < 0.0:
-			sum += vs[k] * ws[k]
-			wsum += ws[k]
+	var w0 := (1.0 - fu) * (1.0 - fv) if v0 < 0.0 else 0.0
+	var w1 := fu * (1.0 - fv) if v1 < 0.0 else 0.0
+	var w2 := (1.0 - fu) * fv if v2 < 0.0 else 0.0
+	var w3 := fu * fv if v3 < 0.0 else 0.0
+	var wsum := w0 + w1 + w2 + w3
 	if wsum > 1e-4:
-		return sum / wsum
-	return lerpf(lerpf(vs[0], vs[1], fu), lerpf(vs[2], vs[3], fu), fv)
+		return (v0 * w0 + v1 * w1 + v2 * w2 + v3 * w3) / wsum
+	return lerpf(lerpf(v0, v1, fu), lerpf(v2, v3, fu), fv)
 
 
 ## z12 のタイル (x, y) の記録 (state 2 なら w, h, data …)。無ければ取り始めて {} を返す
