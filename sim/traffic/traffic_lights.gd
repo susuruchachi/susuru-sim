@@ -6,8 +6,10 @@ class_name TrafficLights
 
 const SHADER := """
 shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
+render_mode unshaded, blend_add, depth_draw_never, depth_test_disabled, cull_disabled, shadows_disabled, fog_disabled;
 uniform float u_on = 0.0;
+uniform sampler2D u_depth : hint_depth_texture, filter_nearest;
+varying vec4 v_cc;
 varying float v_vis;
 varying vec4 v_col;
 void vertex() {
@@ -17,12 +19,30 @@ void vertex() {
 	v_vis = smoothstep(UV2.x - 0.03, UV2.x + 0.03, dot(d, NORMAL)) * u_on;
 	v_col = COLOR;
 	vec4 p = PROJECTION_MATRIX * (MODELVIEW_MATRIX * vec4(VERTEX, 1.0));
+	v_cc = p;
 	float dist = length((MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
-	float px = mix(9.0, 3.0, clamp(dist / 9000.0, 0.0, 1.0));
+	// 画面の高さに対する割合 (3D の解像度を下げても画面上の大きさは同じ)。遠いほど小さく暗く
+	float k = clamp(dist / 9000.0, 0.0, 1.0);
+	float px = max(mix(6.0, 2.4, sqrt(k)) * VIEWPORT_SIZE.y / 1080.0, 2.0);
+	v_vis *= mix(1.0, 0.6, sqrt(k));
 	p.xy += (UV * 2.0 - 1.0) * px * 2.0 / VIEWPORT_SIZE * p.w;
 	POSITION = p;
 }
 void fragment() {
+	// 隠れるかどうかは光の中心 1 点で決める (海面で下半分だけ切れて半円に見えないよう)
+	vec3 ndc = v_cc.xyz / v_cc.w;
+	vec2 cuv = ndc.xy * 0.5 + 0.5;
+	float dz = texture(u_depth, cuv).r;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	float scene_z = dz * 2.0 - 1.0;
+#else
+	float scene_z = dz;
+#endif
+	vec4 so = INV_PROJECTION_MATRIX * vec4(ndc.xy, scene_z, 1.0);
+	vec4 oo = INV_PROJECTION_MATRIX * vec4(ndc.xy, ndc.z, 1.0);
+	float lsd = -so.z / so.w;
+	float lod = -oo.z / oo.w;
+	if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0 || lsd < lod - max(4.0, lod * 0.01)) discard;
 	float r = length(UV * 2.0 - 1.0);
 	float a = clamp(1.0 - r, 0.0, 1.0);
 	ALBEDO = v_col.rgb * (a * a * 3.0 + smoothstep(0.35, 0.0, r) * 2.0) * v_vis;

@@ -433,10 +433,12 @@ vec2 light_state(float t, float chx, float n, float P, bool alt, float phi) {
 
 const LIGHT_SHADER := """
 shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
+render_mode unshaded, blend_add, depth_draw_never, depth_test_disabled, cull_disabled, shadows_disabled, fog_disabled;
 uniform float u_on = 0.0;
+uniform sampler2D u_depth : hint_depth_texture, filter_nearest;
 // CUSTOM0 = (灯質, 群の数, 周期, 位相)、CUSTOM1 = (光達距離 [m], 交互の 2 色目 rgb)
 varying vec4 v_col;
+varying vec4 v_cc;
 #FLASH
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -448,19 +450,39 @@ void vertex() {
 	float d = length(dc);
 	wp.y -= dot(dc, dc) / (2.0 * 6371000.0);
 	float rng = CUSTOM1.x;
+	float k = clamp(d / max(rng, 1.0), 0.0, 1.0);
 	float fade = 1.0 - smoothstep(rng * 0.8, rng * 1.2, d);
 	float t = TIME + CUSTOM0.w;
 	vec2 ls = light_state(t, CUSTOM0.x, CUSTOM0.y, CUSTOM0.z, CUSTOM1.y >= 0.0, phi);
 	v_col = COLOR;
 	if (ls.y > 0.5) v_col.rgb = CUSTOM1.yzw;
-	v_col.a = ls.x * fade * u_on;
+	// 遠いほど暗く (光達距離の端で 5 割)
+	v_col.a = ls.x * fade * u_on * mix(1.0, 0.5, sqrt(k));
 	vec4 p = PROJECTION_MATRIX * (VIEW_MATRIX * vec4(wp, 1.0));
+	v_cc = p;
+	// 大きさは画面の高さに対する割合で決める (3D の解像度を下げた iPad などでも画面上の大きさは同じ)。遠いほど小さい点
 	float big = clamp(rng / 40000.0, 0.0, 1.0);
-	float px = mix(8.0 + 6.0 * big, 2.5 + 2.5 * big, clamp(d / max(rng, 1.0), 0.0, 1.0));
+	float px = mix(6.5, 2.4, sqrt(k)) * (1.0 + 0.4 * big) * VIEWPORT_SIZE.y / 1080.0;
+	px = max(px, 2.0);
 	p.xy += (UV * 2.0 - 1.0) * px * 2.0 / VIEWPORT_SIZE * p.w;
 	POSITION = p;
 }
 void fragment() {
+	// 隠れるかどうかは光の中心 1 点で決める (海面や建物で下半分だけ切れて半円に見えないよう)
+	vec3 ndc = v_cc.xyz / v_cc.w;
+	vec2 uv = ndc.xy * 0.5 + 0.5;
+	float own_z = ndc.z;
+	float dz = texture(u_depth, uv).r;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	float scene_z = dz * 2.0 - 1.0;
+#else
+	float scene_z = dz;
+#endif
+	vec4 so = INV_PROJECTION_MATRIX * vec4(ndc.xy, scene_z, 1.0);
+	vec4 oo = INV_PROJECTION_MATRIX * vec4(ndc.xy, own_z, 1.0);
+	float ls = -so.z / so.w;
+	float lo = -oo.z / oo.w;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ls < lo - max(4.0, lo * 0.01)) discard;
 	float r = length(UV * 2.0 - 1.0);
 	float a = clamp(1.0 - r, 0.0, 1.0);
 	ALBEDO = v_col.rgb * (a * a * 3.0 + smoothstep(0.35, 0.0, r) * 2.0) * v_col.a;
