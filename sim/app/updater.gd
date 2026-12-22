@@ -27,7 +27,12 @@ const RELEASE_PAGE := "https://github.com/" + REPO + "/releases/tag/latest"
 ## アプリに戻ってきたときに確かめ直す間隔 [秒]
 const RECHECK_SEC := 1800.0
 
+## iOS: 「更新する」を押してからこの秒数のうちに裏に回ったら閉じる
+const IOS_CLOSE_SEC := 60.0
+
 var _http: HTTPRequest
+## iOS で SideStore を呼んだ時刻 [秒] (呼んでいなければ負)
+var _ios_handoff_at := -1.0
 var _panel: PanelContainer
 var _last_check := -1.0e9
 var _dismissed_build := 0
@@ -61,6 +66,11 @@ func _ready() -> void:
 
 
 func _notification(what: int) -> void:
+	# iOS: SideStore が前に出てこのアプリが裏に回ったら閉じる (開いたままだと SideStore が上書きしきれない)。
+	# 裏では描画のループが止まり get_tree().quit() が効かないので、プロセスごと終える。
+	# 設定と保存済みの乗り物は変えるたびに書き込んであるので、ここで失うものはない
+	if what == NOTIFICATION_APPLICATION_PAUSED and close_on_pause(_ios_handoff_at, Time.get_ticks_msec() / 1000.0):
+		OS.kill(OS.get_process_id())
 	if (what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN) and _http \
 			and Time.get_ticks_msec() / 1000.0 - _last_check > RECHECK_SEC:
 		check()
@@ -143,7 +153,7 @@ func _show(remote: int, message: String) -> void:
 	elif OS.has_feature("windows"):
 		how = "「更新する」で新しい版をダウンロードし、終わると自動で入れ替えて起動し直します（約 40 MB）。"
 	else:
-		how = "「更新する」で SideStore が開き、新しい版が上書きで入ります。SideStore がないときは案内のページが開きます。"
+		how = "「更新する」で SideStore が開き、新しい版が上書きで入ります。SideStore がないときは案内のページが開きます。\nこのアプリは自動で閉じます。保存していない船があれば、先に「あとで」を押して保存してください。"
 	body.text = ("変更: " + message + "\n\n" if message != "" else "") + how
 	vb.add_child(body)
 	_status = Label.new()
@@ -168,6 +178,7 @@ func _show(remote: int, message: String) -> void:
 	hb.add_child(later)
 	var can_update := OS.has_feature("android") or OS.has_feature("ios") or (OS.has_feature("windows") and _win_can_replace())
 	var go := _button("更新する" if can_update else "ダウンロードページを開く")
+	var close := _button("アプリを閉じる")
 	go.pressed.connect(func():
 		if OS.has_feature("windows") and can_update:
 			later.disabled = true
@@ -175,20 +186,32 @@ func _show(remote: int, message: String) -> void:
 			_win_download()
 			return
 		if OS.has_feature("ios"):
+			_ios_handoff_at = Time.get_ticks_msec() / 1000.0
 			if OS.shell_open(ios_install_url()) != OK:
 				OS.shell_open(IOS_PAGE)
-		else:
-			OS.shell_open(APK_URL if OS.has_feature("android") else RELEASE_PAGE)
+			# 画面分割などで裏に回らなかったときのために、手で閉じるボタンにしておく
+			body.text = "SideStore が横に開いたときは、「アプリを閉じる」を押してから更新を進めてください。"
+			go.visible = false
+			close.visible = true
+			return
+		OS.shell_open(APK_URL if OS.has_feature("android") else RELEASE_PAGE)
 		_dismissed_build = remote
 		_panel.queue_free()
 		_panel = null)
 	hb.add_child(go)
+	close.visible = false
+	close.pressed.connect(func(): OS.kill(OS.get_process_id()))
+	hb.add_child(close)
 
 
 ## SideStore に IPA のダウンロードとインストールを頼む URL。
 ## SideStore はファイル名をバンドル ID とみなして中身と照合するので、ファイル名は変えないこと
 static func ios_install_url() -> String:
 	return "sidestore://install?url=" + (BASE + "io.github.susuruchachi.susurusim.ipa").uri_encode()
+
+
+static func close_on_pause(handoff_at: float, now: float) -> bool:
+	return handoff_at >= 0.0 and now - handoff_at < IOS_CLOSE_SEC
 
 
 func _button(text: String) -> Button:
