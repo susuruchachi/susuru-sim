@@ -15,6 +15,9 @@ const GRAVITY := 9.81
 var ocean: Ocean
 var ship: Ship
 var spray: Spray
+var sheet: BowSheet                     # 船首で薄く跳ね上がり、フレアで外へ開く水の膜
+var _sheet_h := PackedFloat32Array([0.0, 0.0])   # 膜の上がる高さ (左舷、右舷) [m]
+var _sheet_acc := 0.0
 
 var _bins := 0
 var _eta := PackedFloat32Array()      # なめらかにした盛り上がり [m]
@@ -57,6 +60,10 @@ func set_ship(s: Ship) -> void:
 	_flow = Vector3.ZERO
 	_spin = 0.0
 	_bins = 0
+	_sheet_h.fill(0.0)
+	if sheet and is_instance_valid(sheet):
+		sheet.queue_free()
+	sheet = null
 	if s:
 		_draft = maxf(0.3, s.hull_depth + s.design_waterline)
 	if ocean and s:
@@ -88,6 +95,12 @@ func _setup() -> void:
 	if _zb >= _za:
 		_zb = -0.5 * ship.hull_length
 		_za = 0.5 * ship.hull_length
+	if sheet and is_instance_valid(sheet):
+		sheet.queue_free()
+	sheet = BowSheet.new()
+	ship.add_child(sheet)
+	sheet.build(ship.hull_tris, wl, ship.hull_length, ocean.foam_texture())
+	spray.set_foam(ocean.foam_texture())
 	_build_deck()
 
 
@@ -301,6 +314,13 @@ func _process(delta: float) -> void:
 	var rho_g := ocean.water_density * GRAVITY
 	var f_sum := 0.0
 	var t_sum := Vector3.ZERO
+	var sheet_t := PackedFloat32Array([0.0, 0.0])
+	var plunge := PackedFloat32Array([0.0, 0.0])   # 船首が水面へ突っ込む速さ (左舷、右舷) [m/s]
+	# 盛り上がった水 (海面の形) の高さの上限。船首が押しのける水の厚みは喫水で決まるので、速さを上げても
+	# 山は喫水の 4 割ほどで頭打ちになり、残りの勢いは薄い膜 (BowSheet) としぶきになって外へ飛ぶ。
+	# (上限が無いと、大型船の 80 kn で高さ 16 m の水の壁と、船側の深さ 10 m の溝ができた)
+	var cap_up := 0.4 * _draft
+	var cap_dn := 0.35 * _draft
 	for k in _bins:
 		var eta_t := 0.0
 		var foam_t := 0.0
@@ -339,6 +359,11 @@ func _process(delta: float) -> void:
 			eta_t = minf(maxf(1.2 * head, bow), minf(0.25 * L, 0.6 * uf * uf / GRAVITY)) if vn > 0.0 else -0.5 * head
 			# 船側を流れる水は速いぶん水面が下がる (ベルヌーイ)
 			eta_t -= 0.12 * vt * vt / (2.0 * GRAVITY) * (1.0 - fwd_part)
+			if sfrac < 0.15 and eta_t > 0.0:
+				var sd := 0 if k < _bins / 2 else 1
+				sheet_t[sd] = maxf(sheet_t[sd], eta_t)
+				plunge[sd] = maxf(plunge[sd], -vrel.y)
+			eta_t = cap_up * tanh(eta_t / cap_up) if eta_t > 0.0 else cap_dn * tanh(eta_t / cap_dn)
 			# 山の広がり: 区間の長さより狭いと粒が並んだように見えるので、それ以上。速いほど波長 (U²/g) に比例して広い
 			# 船体から外へ向かう広がり: 速いほど波長 (U²/g) に比例して広く、船首波の山は高さの 1.3 倍ほど (太く見えないように)
 			# (船体の横を流れる乱れた水の帯は、大きな船ほど幅が広い: 船の長さの 0.7% ほど)
@@ -369,6 +394,12 @@ func _process(delta: float) -> void:
 			var fz := rho_g * _eta[k] * acc_l[k] * yb
 			f_sum += fz
 			t_sum += (p2 - com).cross(Vector3(0.0, fz, 0.0))
+		# 上ほど外へ張り出した船首 (フレア) では、山の頂は喫水線より外の、その高さの船体の面の所に立つ
+		if _eta[k] > 0.0 and acc_l[k] > 0.0:
+			var lq := inv * p2
+			var fl_out := sheet.half_breadth(lq.z, lq.y + _eta[k]) - sheet.half_breadth(lq.z, lq.y)
+			var o2 := _nrm[k] * clampf(fl_out, 0.0, 1.5 * _eta[k])
+			p2 += Vector3(o2.x, 0.0, o2.y)
 		A[n_out] = Vector4(p2.x, p2.z, _eta[k], maxf(_ell[k], 0.3))
 		B[n_out] = Vector4(_nrm[k].x, _nrm[k].y, _foam[k], maxf(_elln[k], 0.3))
 		n_out += 1
@@ -386,8 +417,48 @@ func _process(delta: float) -> void:
 	ship.constant_force = Vector3(0.0, 0.3 * f_sum, 0.0)
 	ship.constant_torque = ax * (0.3 * t_sum.dot(ax))
 
+	_update_sheet(xf, inv, v, lo_p, acc_l, sheet_t, plunge, k_s, dt)
+
 	# 3) 甲板に乗り上げる水
 	_update_deck(xf, com, v, w, dt)
+
+
+## 船首の水の膜: 高さは船首波の勢い (水頭) から。速さによる分は喫水の半分で頭打ちにする
+## (それより上はしぶきにほどける)。荒れた海で船首が波へ突っ込むときは、突っ込む速さの水頭を足すので大きく開いた膜が上がる
+func _update_sheet(xf: Transform3D, inv: Transform3D, v: Vector3, lo_p: PackedVector3Array, acc_l: PackedFloat32Array, target: PackedFloat32Array, plunge: PackedFloat32Array, k_s: float, dt: float) -> void:
+	var cap := 0.5 * _draft
+	for i in 2:
+		var slam := minf(1.5 * plunge[i] * plunge[i] / (2.0 * GRAVITY), 1.3 * _draft)
+		_sheet_h[i] += (cap * tanh(0.9 * target[i] / cap) + slam - _sheet_h[i]) * k_s
+	# 船首材と水面の交わる点 = 左右の喫水線のうち一番前の点
+	var stem := Vector3(0.0, 0.0, 1.0e9)
+	for k: int in [0, 1, _bins - 2, _bins - 1]:
+		if acc_l[k] > 0.0:
+			var q := inv * lo_p[k]
+			if q.z < stem.z:
+				stem = q
+	var speed := -(inv.basis * v).z
+	if stem.z > 1.0e8:
+		sheet.visible = false
+		return
+	stem.x = 0.0
+	# 膜は盛り上がった水の頂から立ち上がる
+	stem.y += 0.75 * maxf(maxf(_eta[0], _eta[_bins - 1]), 0.0)
+	sheet.update(stem, speed, _sheet_h[0], _sheet_h[1], dt)
+	if not sheet.visible:
+		return
+	# 膜の上の縁がちぎれて飛ぶしぶき: 縁の水の速さ (上・外) をそのまま受けつぎ、前後にはほぼ止まっている
+	var h := maxf(_sheet_h[0], _sheet_h[1])
+	var bs := clampf(h * 0.5, 0.3, 3.0)
+	_sheet_acc += dt * float([25.0, 90.0, 200.0][ocean.quality]) * smoothstep(0.4, 2.5, h)
+	while _sheet_acc >= 1.0:
+		_sheet_acc -= 1.0
+		var side := 0 if randf() * (_sheet_h[0] + _sheet_h[1]) < _sheet_h[0] else 1
+		var i := sheet.edge_index(side, randf_range(0.1, 0.75))
+		var p := xf * sheet.point(i).lerp(sheet.point(i + 1), randf())
+		var ve := sheet.velocity(i)
+		var vel := v * 0.12 + xf.basis * Vector3(ve.x * randf_range(0.8, 1.3), ve.y + randf_range(-0.1, 0.25) * sqrt(2.0 * GRAVITY * h), 0.0)
+		spray.emit(p, vel, randf_range(0.3, 1.0) * bs, randf_range(0.6, 1.3) * sqrt(maxf(h, 1.0)) * 0.7, p.y - h - 1.0)
 
 
 ## 船首が水を強く押す所から飛沫を出す。数は押す速さの 2 乗と喫水線の長さに比例。
@@ -435,6 +506,9 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 	var sc := clampf(minf(eta / 0.35, ship.hull_length / 25.0), 1.0, 8.0)
 	var rate: float = 23.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / minf(sc, 3.0)
 	rate = minf(rate, [90.0, 220.0, 450.0][ocean.quality] / float(_bins) * 6.0)
+	# 船首材のまわりは膜 (BowSheet) の縁からしぶきが出るので、ここからは少しだけ
+	if k < 3 or k >= _bins - 3:
+		rate *= 0.3
 	_emit_acc[k] += rate * dt
 	var floor_y := minf(p0.y, p1.y) - 0.2 * sc
 	# 船首波の頂まで上がる速さ √(2 g η)

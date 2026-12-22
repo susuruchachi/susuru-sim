@@ -11,7 +11,10 @@ const float GRAVITY = 9.81;
 uniform float u_time = 0.0;
 uniform vec3 u_tint = vec3(0.94, 0.96, 0.98);
 
+uniform sampler2D foam_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
+
 varying float v_alpha;
+varying vec2 v_ofs;   // かたまりごとに模様の違う所を使う
 
 void vertex() {
 	vec3 v0 = MODEL_MATRIX[0].xyz;
@@ -30,6 +33,7 @@ void vertex() {
 	// 広がりながら薄くなる (水滴のかたまりはほどけて 1.3 倍くらいまで広がる)
 	float s = dead ? 0.0 : size * (0.7 + 0.6 * age);
 	v_alpha = 0.9 * (1.0 - age) * min(1.0, age * 8.0);
+	v_ofs = fract(vec2(MODEL_MATRIX[2].x * 7.13 + v0.x, v0.y * 3.7 + v0.z));
 	// カメラの方を向いた板 (ビルボード)
 	vec3 right = INV_VIEW_MATRIX[0].xyz;
 	vec3 up = INV_VIEW_MATRIX[1].xyz;
@@ -43,6 +47,9 @@ void fragment() {
 	// 丸くぼけた水滴のかたまり
 	float r = length(UV - 0.5) * 2.0;
 	float a = r < 0.45 ? mix(0.95, 0.6, r / 0.45) : mix(0.6, 0.0, (r - 0.45) / 0.55);
+	// 綿の玉に見えないよう、模様で粒と筋にちぎる (外側ほど細かくほどける)
+	float pat = texture(foam_tex, UV * 0.16 + v_ofs).r;
+	a *= mix(0.15, 1.1, smoothstep(0.05 + 0.2 * r, 0.3 + 0.2 * r, pat));
 	ALBEDO = u_tint;
 	ROUGHNESS = 0.6;
 	// 水滴は光を通すので、日の当たらない側 (船体の影の側) から見ても暗い点にならない

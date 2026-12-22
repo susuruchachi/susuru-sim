@@ -30,6 +30,11 @@ func _init() -> void:
 	set_capacity(capacity)
 
 
+## しぶきのかたまりをちぎれた形にする模様
+func set_foam(tex: Texture2D) -> void:
+	_mat.set_shader_parameter("foam_tex", tex)
+
+
 func set_capacity(n: int) -> void:
 	capacity = n
 	multimesh.instance_count = n

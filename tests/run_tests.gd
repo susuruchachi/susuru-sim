@@ -217,6 +217,18 @@ func _run() -> void:
 	check("船側の波の源が船側の喫水線にある", absf(absf(side_local.x) - 0.5 * fship.hull_beam) < 0.3 * fship.hull_beam,
 		"x %.2f m (幅の半分 %.2f m)" % [side_local.x, 0.5 * fship.hull_beam])
 	check("進むと船首で水が盛り上がる", fx._eta[b_bow] > 0.05, "%.2f m" % fx._eta[b_bow])
+	# 船首波の高さは喫水で頭打ち (速さを上げても水の壁にならない)、膜は船体の面より外を通って外へ開く
+	fship.linear_velocity = -fship.global_transform.basis.z * 40.0
+	for i in 6: fx._process(0.1)
+	var eta_hi := 0.0
+	for v in fx._eta: eta_hi = maxf(eta_hi, absf(v))
+	check("とても速くても船首波・船側のくぼみが喫水の半分を超えない", eta_hi <= 0.5 * fx._draft, "%.2f m (喫水 %.2f m)" % [eta_hi, fx._draft])
+	var inside := 0
+	for i in range(0, 2 * BowSheet.ROWS * BowSheet.STEPS):
+		var q := fx.sheet.point(i)
+		if absf(q.x) < fx.sheet.half_breadth(q.z, q.y) - 0.01: inside += 1
+	var top_x := absf(fx.sheet.point(fx.sheet.edge_index(1, 0.7)).x)
+	check("船首の水の膜が出て、船体にめり込まず外へ開く", fx.sheet.visible and inside == 0 and top_x > 0.5, "めり込み %d 点、縁の横位置 %.2f m" % [inside, top_x])
 	# 船首を下げて甲板の縁を水面より下へ
 	fship.freeze = true
 	fship.global_transform = Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-25.0)), Vector3(0, -0.5, 0))
