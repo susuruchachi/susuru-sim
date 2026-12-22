@@ -2311,3 +2311,36 @@ func test_autopilot_resume() -> void:
 	var back: float = cf.get_value("last", "dest_lon", 0.0)
 	Geo.clear_last()
 	check("閉じる直前の位置と目的地を覚える", is_equal_approx(back, 139.8) and not FileAccess.file_exists(Geo.LAST_PATH))
+
+
+class FakeRivers extends WaterMap:
+	## 南北の川 2 本 (x = -1000 と 1000、幅 200 m) が 7 km 南の海につながる。ほかは陸。
+	## 加えて x 3000〜3400, z -400〜0 に、まわりを陸に囲まれた池
+	func water_at(q: Vector2) -> int:
+		if q.y > 7000.0:
+			return 1
+		if q.y >= -300.0 and (absf(q.x + 1000.0) < 100.0 or absf(q.x - 1000.0) < 100.0):
+			return 1
+		if q.x > 3000.0 and q.x < 3400.0 and q.y > -400.0 and q.y < 0.0:
+			return 1
+		return 0
+
+
+## 川を下って海を回り、別の川を上る (荒川 → 江戸川)。区間のまわりだけでは道が無いので探す範囲を広げる。
+## 囲まれた池の中へは、範囲全部を探す前に「行けない」と分かる
+func test_route_river_to_river() -> void:
+	var r := LaneRouter.new()
+	r.water = FakeRivers.new()
+	var go := r.plan([], Vector2(-1000, 0), Vector2(1000, 0))
+	var deep := 0.0
+	var ok := go.size() > 2
+	var a := Vector2(-1000, 0)
+	for b in go:
+		deep = maxf(deep, b.y)
+		ok = ok and r._clear(a, b, 20.0)
+		a = b
+	var t0 := Time.get_ticks_msec()
+	var pond := r.detour(Vector2(-1000, 0), Vector2(3200, -200))
+	var ms := Time.get_ticks_msec() - t0
+	check("川を下って海を回り別の川を上る、囲まれた池はすぐ諦める", ok and deep > 7000.0 and pond.size() == 1 and ms < 1500,
+		"%d 点, 南へ %.0f m, 池 %d 点 %d ms" % [go.size(), deep, pond.size(), ms])
