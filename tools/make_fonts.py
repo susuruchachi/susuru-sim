@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """画面の文字のフォントを作る (Google Fonts の Noto から、要る字だけを抜き出して woff2 にする)。
 
-  pip install fonttools brotli
+  pip install fonttools brotli skia-pathops
   python3 tools/make_fonts.py
 
 作るもの
@@ -20,7 +20,7 @@ from pathlib import Path
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
-from fontTools.varLib.instancer import instantiateVariableFont
+from fontTools.varLib.instancer import OverlapMode, instantiateVariableFont
 
 ROOT = Path(__file__).resolve().parent.parent
 FONTS = ROOT / "assets" / "fonts"
@@ -70,7 +70,8 @@ def make(src: str, chars: set, out: str) -> str:
     sub = subset.Subsetter(opts)
     sub.populate(unicodes=chars)
     sub.subset(font)
-    font = instantiateVariableFont(font, axes)
+    # 輪郭の重なりは 1 つにまとめる (MSDF で描くと重なりに白い切れ目が出る)
+    font = instantiateVariableFont(font, axes, overlap=OverlapMode.REMOVE_AND_IGNORE_ERRORS)
     font.flavor = "woff2"
     font.save(out)
     return "%-40s %6d 字 %5d KB" % (os.path.relpath(out, ROOT), len(font.getBestCmap()), os.path.getsize(out) // 1024)
@@ -92,8 +93,10 @@ def main() -> None:
     # 漢字以外 (かな、記号、欧文) は JP にあるものを全部。縦書き用や組文字は要らない
     jis = charset("euc_jp", range(0xA1, 0xF5)) | WINDOWS_31J
     plain = {c for c in jp if c < 0x2C00 or 0x3000 <= c < 0x3100 or 0xFF00 <= c < 0xFFF0}
-    base = (jis | plain | used) & jp
-    extra = {c for c in latin if c not in base and (c < 0x590 or 0x1E00 <= c < 0x2C00)}
+    # 結合用のアクセントは JP に入れない: JP は位置を合わせる情報を持たず、ź などのアクセントが隣の字にずれる。
+    # 欧文のほうは「字 + アクセント」の組でも出せるよう、JP と重なる字も入れる
+    base = {c for c in (jis | plain | used) & jp if not 0x300 <= c < 0x370}
+    extra = {c for c in latin if c < 0x590 or 0x1E00 <= c < 0x2C00}
     lost = {c for c in used if c not in base and c not in extra}
     if lost:
         print("注意: どのフォントにも無い字がソースにあります:", "".join(map(chr, sorted(lost))))
