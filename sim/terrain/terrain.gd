@@ -469,11 +469,13 @@ func _land_height_at(p: Vector3) -> float:
 		var h10 := _hpix(img, i0 + Vector2i(1, 0), g)
 		var h01 := _hpix(img, i0 + Vector2i(0, 1), g)
 		var h11 := _hpix(img, i0 + Vector2i(1, 1), g)
-		return lerpf(lerpf(h00, h10, f.x), lerpf(h01, h11, f.x), f.y)
+		var h := lerpf(lerpf(h00, h10, f.x), lerpf(h01, h11, f.x), f.y)
+		# 地理院: 海 (値なし) は -0.5 として補間し (描画 terrain.gdshader と同じ海岸線)、海なら 0 m (深さ不明) を返す
+		return h if not g or h > 0.0 else 0.0
 	return NAN
 
 
-## 高さ画像の 1 画素 [m]。gsi: 地理院の形式 (x = R*65536 + G*256 + B, 0.01 m 単位, 2^23 = 値なし (海) → 0 m)
+## 高さ画像の 1 画素 [m]。gsi: 地理院の形式 (x = R*65536 + G*256 + B, 0.01 m 単位, 2^23 = 値なし (海) → -0.5、陸は 0.05 m 以上)
 static func _hpix(img: Image, p: Vector2i, gsi: bool) -> float:
 	var c := img.get_pixelv(p.clamp(Vector2i.ZERO, Vector2i(255, 255)))
 	var r := roundf(c.r * 255.0)
@@ -481,9 +483,11 @@ static func _hpix(img: Image, p: Vector2i, gsi: bool) -> float:
 	var b := roundf(c.b * 255.0)
 	if gsi:
 		var x := r * 65536.0 + g * 256.0 + b
+		# 値なし = 海。値があれば陸: 海抜 0 m 以下の陸 (江東・江戸川の低地) や、0 m と入っている堤防
+		# (荒川と中川の間の中堤など) も陸として扱う (描画 terrain.gdshader の hdec と同じ)
 		if x == 8388608.0:
-			return 0.0
-		return (x if x < 8388608.0 else x - 16777216.0) * 0.01
+			return -0.5
+		return maxf((x if x < 8388608.0 else x - 16777216.0) * 0.01, 0.05)
 	return r * 256.0 + g + b / 256.0 - 32768.0
 
 

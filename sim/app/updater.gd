@@ -175,7 +175,7 @@ func _show(remote: int, message: String) -> void:
 			_win_download()
 			return
 		if OS.has_feature("ios"):
-			if OS.shell_open(ios_install_url(remote)) != OK:
+			if OS.shell_open(ios_install_url()) != OK:
 				OS.shell_open(IOS_PAGE)
 		else:
 			OS.shell_open(APK_URL if OS.has_feature("android") else RELEASE_PAGE)
@@ -185,9 +185,10 @@ func _show(remote: int, message: String) -> void:
 	hb.add_child(go)
 
 
-## SideStore に IPA のダウンロードとインストールを頼む URL
-static func ios_install_url(build: int) -> String:
-	return "sidestore://install?url=" + (BASE + "SusuruSim-%d.ipa" % build).uri_encode()
+## SideStore に IPA のダウンロードとインストールを頼む URL。
+## SideStore はファイル名をバンドル ID とみなして中身と照合するので、ファイル名は変えないこと
+static func ios_install_url() -> String:
+	return "sidestore://install?url=" + (BASE + "io.github.susuruchachi.susurusim.ipa").uri_encode()
 
 
 func _button(text: String) -> Button:

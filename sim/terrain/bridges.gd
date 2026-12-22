@@ -23,6 +23,8 @@ const FAMOUS := {
 	"明石海峡大橋": {span = 1991.0, n = 2, t = 1, top = 298.0, shape = 4},
 	"多々羅大橋": {span = 890.0, n = 2, t = 0, top = 220.0, shape = 2},
 	"名港中央大橋": {span = 590.0, n = 2, t = 0, top = 195.0, shape = 1},
+	# 首都高 6 号向島線・荒川と中川の間。一面吊りの S 字斜張橋、塔 2 本 (65 m / 29 m)、最大支間 220 m
+	"かつしかハープ橋": {span = 220.0, n = 2, t = 0, top = 0.0, above = [65.0, 29.0], shape = 3},
 	"白鳥大橋": {span = 720.0, n = 2, t = 1, top = 140.0, shape = 4},
 }
 
@@ -127,24 +129,17 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 	for i in n:
 		s[i] = 0.0 if i == 0 else s[i - 1] + pts[i].distance_to(pts[i - 1])
 		gnd[i] = gr.at(pts[i] / size)
-	var total := s[n - 1]
 	# 端から先へまっすぐ延ばして岸を探す (橋がタイルの境をまたいでも高さがそろうように)
 	var ext0 := _shore(pts[0], (pts[0] - pts[1]).normalized(), size, gr)
 	var ext1 := _shore(pts[n - 1], (pts[n - 1] - pts[n - 2]).normalized(), size, gr)
-	# 岸 (陸) からの距離
+	# 岸 (陸) からの距離: 線に沿ってではなく、まわり 8 方向でいちばん近い陸まで。
+	# 場所だけで決まるので、つながった別の線・カーブ・となりのタイルでも高さがそろう
+	var cmax: float = CLEAR.get(cls, 10.0)
+	var reach := maxf((cmax - 6.0 * lay) / 0.07, 0.0)
 	var dl := PackedFloat32Array()
 	dl.resize(n)
-	var last := -ext0
 	for i in n:
-		if gnd[i] > 0.3:
-			last = s[i]
-		dl[i] = s[i] - last
-	last = total + ext1
-	for i in range(n - 1, -1, -1):
-		if gnd[i] > 0.3:
-			last = s[i]
-		dl[i] = minf(dl[i], last - s[i])
-	var cmax: float = CLEAR.get(cls, 10.0)
+		dl[i] = 0.0 if gnd[i] > 0.3 else _shore_any(pts[i], reach, size, gr)
 	var y := PackedFloat32Array()
 	y.resize(n)
 	for i in n:
@@ -201,7 +196,7 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 		var r1 := s[j] + (ext1 if j == n - 1 else 0.0)
 		var lr := r1 - r0
 		i = j + 1
-		if lr < 450.0 or lr > 5000.0:
+		if lr < 80.0 or lr > 5000.0:
 			continue
 		# 有名な橋か (区間の真ん中が名前付きの線に近い)
 		var mid := _point_at(pts, s, clampf(r0 + lr * 0.5, s[0], s[n - 1]))
@@ -209,17 +204,17 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 		for nl in m.named:
 			if _near_line(mid, nl.pts, 120.0):
 				spec = nl.spec
+		if spec.is_empty() and lr < 450.0:
+			continue
 		# 水の上の長さで決まる乱数: 同じ橋の 2 本の塔 (別タイルでも) は同じ形になる
 		var hsh := absi(hash(roundi(lr / 40.0)))
 		var fr: Array = [0.23, 0.77]
 		var shape := hsh / 10 % 4
 		var kind := 0
 		if spec.is_empty():
-			if lr < 500.0:
-				continue
-			# 短めの川の橋は多くが桁橋: 一部だけ斜張橋にする
-			if lr < 1200.0 and hsh % 10 < 6:
-				continue
+			# 名前の分からない橋はほとんどが桁橋。主塔は有名な橋 (FAMOUS) だけに立てる
+			# (川の高架やカーブした道に、ありもしない斜張橋が立っていた)
+			continue
 		else:
 			# 水上区間の真ん中に、本物の中央径間で塔を立てる
 			var hs: float = spec.span * 0.5 / lr
@@ -259,6 +254,9 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 			# 主塔の床版からの高さ: 実物は中央径間の 0.2〜0.25 倍、最大でも 150 m ほど
 			# (ベイブリッジ 中央径間 460 m・海面から 172 m、つばさ橋 510 m・183 m)
 			var top: float = spec.top if not spec.is_empty() else deck + clampf(span * (0.19 + 0.05 * float(hsh % 7) / 6.0), 35.0, 140.0)
+			# 塔ごとに床版からの高さが決まっている橋 (かつしかハープ橋: 65 m と 29 m)
+			if spec.has("above"):
+				top = deck + float(spec.above[fr.find(f)])
 			var above := top - deck
 			hw = maxf(hw, 14.0)
 			var heads: Array[Vector3] = _pylon(m, p, d, side, hw, deck, top, shape)
@@ -287,11 +285,18 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 			for sg in [-1.0, 1.0]:
 				for c in 6:
 					var off2: float = (c + 1) / 6.0 * reach
-					var foot: Vector3 = p + d * off2 * sg
+					# 足は道の線の上 (カーブした橋でもケーブルが床版に届く)
+					var fa: float = at + off2 * sg
+					var f2 := _point_ext(pts, s, fa)
+					var f3 := _point_ext(pts, s, fa + 5.0)
+					var fd := Vector3(f3.x - f2.x, 0, f3.y - f2.y).normalized()
+					var fside := Vector3(-fd.z, 0, fd.x)
+					var fq := _index_at(s, clampf(fa, s[0], s[n - 1]))
+					var fy := y[fq]
 					var dy := above * (0.08 + 0.05 * c)
 					for sd in [-1.0, 1.0]:
 						var h2: Vector3 = heads[0 if sd < 0.0 else 1] - Vector3(0, dy, 0)
-						var ft: Vector3 = Vector3(foot.x, deck, foot.z) + side * sd * (2.0 if shape == 3 else hw)
+						var ft: Vector3 = Vector3(f2.x, fy, f2.y) + fside * sd * (2.0 if shape == 3 else hw)
 						_cable(m, h2, ft, TOWER)
 
 
@@ -324,6 +329,20 @@ static func _near_line(p: Vector2, pl: PackedVector2Array, r: float) -> bool:
 		if Geometry2D.get_closest_point_to_segment(p, pl[k], pl[k + 1]).distance_to(p) < r:
 			return true
 	return pl.size() == 1 and pl[0].distance_to(p) < r
+
+
+## p から 8 方向に陸を探し、いちばん近い距離 (最大 r)
+static func _shore_any(p: Vector2, r: float, size: float, gr: Ground) -> float:
+	var best := r
+	for k in 8:
+		var dir := Vector2.from_angle(k * TAU / 8.0)
+		var dd := 20.0
+		while dd < best:
+			if gr.at((p + dir * dd) / size) > 0.3:
+				best = dd
+				break
+			dd += 20.0
+	return best
 
 
 ## p から向き dir に陸を探す (最大 2 km)。見つかった距離、無ければ 2000
