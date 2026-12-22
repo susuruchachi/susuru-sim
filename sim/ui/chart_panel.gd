@@ -51,6 +51,11 @@ var zoom := 13.0
 var follow := true
 
 var fetcher: TileFetcher
+## 航路標識 (OpenSeaMap は遅い) は別に取る。地図の順番待ちを邪魔しない
+var _sfetcher: TileFetcher
+## 最後に描いた画面のタイル範囲 (この段)。もう見ていないタイルは取りに行かない
+var _view_z := -1
+var _view := Rect2i()
 ## "b/z/x/y" / "s/z/x/y" → Texture2D (取得中は null、無ければ false)
 var _tex := {}
 var _order: Array[String] = []
@@ -73,7 +78,13 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	visible = false
 	fetcher = TileFetcher.new()
+	fetcher.newest_first = true
+	fetcher.max_parallel = 8
 	add_child(fetcher)
+	_sfetcher = TileFetcher.new()
+	_sfetcher.newest_first = true
+	_sfetcher.max_parallel = 4
+	add_child(_sfetcher)
 	var bar := HBoxContainer.new()
 	bar.position = Vector2(10, 10)
 	bar.add_theme_constant_override("separation", 8)
@@ -324,6 +335,8 @@ func _draw() -> void:
 	var x1 := int(floor(c.x + size.x * 0.5 / ppt))
 	var y0 := maxi(int(floor(c.y - size.y * 0.5 / ppt)), 0)
 	var y1 := mini(int(floor(c.y + size.y * 0.5 / ppt)), n - 1)
+	_view_z = z
+	_view = Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
 	for layer in ["b", "s"]:
 		for ty in range(y0, y1 + 1):
 			for tx in range(x0, x1 + 1):
@@ -595,6 +608,9 @@ func tile_tex(layer: String, z: int, x: int, y: int) -> Array:
 		var key := "%s/%d/%d/%d" % [layer, zz, x >> up, y >> up]
 		if up == 0:
 			_want(layer, zz, x, y, key)
+			# 3 段粗い 1 枚 (64 枚分の広さ) を先に取って、細かいのが来るまでの空白を埋める
+			if layer == "b" and z >= 3:
+				_want(layer, z - 3, x >> 3, y >> 3, "%s/%d/%d/%d" % [layer, z - 3, x >> 3, y >> 3])
 		var t = _tex.get(key, null)
 		if t is Texture2D:
 			var f := 256.0 / float(1 << up)
@@ -625,14 +641,32 @@ func _want(layer: String, z: int, x: int, y: int, key: String) -> void:
 		# Esri は地理院と別の場所に保存 (番号が同じでも混ざらない。bo は昔の CARTO で使わない)
 		var sub: String = "be" if urls[i] == BASE_URL_OSM % [z, y, x] else "%s%d" % [layer, i]
 		caches.append("chart/%s/%d/%d/%d.png" % [sub, z, x, y])
-	fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
+	var f := fetcher if layer == "b" else _sfetcher
+	f.fetch(urls, caches, func(body: PackedByteArray, _i: int):
 		var img := Image.new()
 		if body.size() > 0 and (img.load_png_from_buffer(body) == OK or img.load_jpg_from_buffer(body) == OK):
 			_tex[key] = ImageTexture.create_from_image(img)
 		else:
 			_tex[key] = false
 		if visible:
-			queue_redraw())
+			queue_redraw(),
+		20.0, _still_wanted.bind(z, x, y), func():
+			# 捨てたら、また見たときに頼み直せるように忘れる
+			if _tex.get(key, 0) == null:
+				_tex.erase(key)
+				_order.erase(key))
+
+
+## 今の画面 (とその 1 枚外側) に入っている段・場所のタイルか。海図を閉じている間 (計器の表示) は全部取る
+func _still_wanted(z: int, x: int, y: int) -> bool:
+	if not visible or _view_z < 0:
+		return true
+	var d := _view_z - z
+	if d < 0 or d > 3:
+		return false
+	var n := 1 << z
+	var r := Rect2i(_view.position.x >> d, _view.position.y >> d, (_view.size.x >> d) + 2, (_view.size.y >> d) + 2).grow(1)
+	return r.has_point(Vector2i(x, y)) or r.has_point(Vector2i(x + n, y)) or r.has_point(Vector2i(x - n, y))
 
 
 ## 地理院タイル (淡色・標準の細かい段) があるのは日本のまわりだけ。外では 404 になって何も出なかった
