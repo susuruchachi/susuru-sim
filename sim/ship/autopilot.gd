@@ -71,6 +71,8 @@ var _base_order := 0
 var _set_order := 99
 var _on_lanes := false
 var _replans := 0
+var _spin := 0.0       # いまの点へ向かい始めてから回頭した角度 [rad]
+var _r_meas := 0.0     # 実測の旋回半径 [m]
 
 
 func _ready() -> void:
@@ -241,6 +243,7 @@ func _plan(sh: Ship) -> void:
 		if (is_nan(hp) or hp <= 0.0) and (route.size() == 1 or route[-2].distance_to(to) > pre.distance_to(to)):
 			route.insert(route.size() - 1, pre)
 	_wp = 0
+	_spin = 0.0
 	_replan_t = 30.0
 	_detour = null
 	_detour_wait = 0.0
@@ -349,8 +352,13 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 			_plan(s)
 	# 次の点へ: 近づいた (船の長さの 2 倍か 150 m) か、通り過ぎたら次へ
 	var wp := Vector3(route[_wp].x, 0.0, route[_wp].y) if _wp < route.size() else target
-	while _wp < route.size() - 1 and (flat.distance_to(wp) < clampf(2.0 * L, 30.0, 150.0) or _turn_now(flat, L)):
+	# 回りきれない角 (旋回円の内側) や、ぐるぐる回って届かない角は通ったことにする
+	var R := _turn_r(s, L)
+	_spin += absf(s.angular_velocity.y) * delta
+	while _wp < route.size() - 1 and (flat.distance_to(wp) < maxf(clampf(2.0 * L, 30.0, 150.0), 0.5 * R)
+			or _turn_now(flat, R) or _inside_turn(-s.global_transform.basis.z, flat, wp, R) or _spin > 1.5 * PI):
 		_wp += 1
+		_spin = 0.0
 		wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
 	# 閘門の中と手前では、閘門の側が船を引く。機関を止め、舵は中央
 	if canal and canal.cap:
@@ -445,19 +453,42 @@ func _aim(p: Vector3, wp: Vector3, L: float) -> Vector3:
 	return Vector3(t.x, 0.0, t.y) if router.clear(q, t) else wp
 
 
-## 大きな船は急に曲がれないので、曲がり角の手前で次の点へ向かい始める (旋回の半径 = 船の長さの 2.5 倍の円が
-## 角に内接する距離)。それより手前で角を通り過ぎていても次へ。次の点までまっすぐ行けるときだけ
-func _turn_now(p: Vector3, L: float) -> bool:
+## 旋回の半径: いま舵を切って回っていればその実測 (速さ / 回頭の速さ)、でなければ船の長さの 2.5 倍
+func _turn_r(s: Ship, L: float) -> float:
+	var r := absf(s.angular_velocity.y)
+	var u := absf(s.speed_knots()) * 0.5144
+	var est := 2.5 * L
+	if r > deg_to_rad(1.0) and u > 1.0:
+		_r_meas = lerpf(_r_meas if _r_meas > 0.0 else u / r, u / r, 0.05)
+	return maxf(est, _r_meas) if _r_meas > 0.0 else est
+
+
+## 点が左右どちらかの旋回円の内側にあると、いくら舵を切っても届かずに回り続ける
+func _inside_turn(f: Vector3, p: Vector3, wp: Vector3, R: float) -> bool:
+	f.y = 0.0
+	if f.length() < 0.01:
+		return false
+	f = f.normalized()
+	var right := Vector3(-f.z, 0.0, f.x)
+	var d := wp - p
+	var side := signf(d.dot(right))
+	var c := p + right * side * R * 0.9
+	return wp.distance_to(c) < R * 0.9 and d.dot(f) < R
+
+
+## 大きな船は急に曲がれないので、旋回半径 R の円が角に内接する距離の手前で次の点へ向かい始める。
+## それより手前で角を通り過ぎていても次へ。次の点までまっすぐ行けるときだけ
+func _turn_now(p: Vector3, R: float) -> bool:
 	var a := Vector2(p.x, p.z)
 	var w := route[_wp]
 	var out := (route[_wp + 1] - w).normalized()
 	var d := a.distance_to(w)
-	if d > (maxf(4.0 * L, 2000.0) if _off_track > 0.0 else 4.0 * L) or d < 1.0:
+	if d > (maxf(1.6 * R, 2000.0) if _off_track > 0.0 else 1.6 * R) or d < 1.0:
 		return false
 	var from := route[_wp - 1] if _wp > 0 else a
 	var inn := (w - from).normalized() if from.distance_to(w) > 1.0 else (w - a).normalized()
 	var th := absf(inn.angle_to(out))
-	var lead := 2.5 * L * tan(minf(th, 2.0) * 0.5)
+	var lead := R * tan(minf(th, 2.0) * 0.5)
 	var passed := (a - w).dot(inn + out) > 0.0
 	return (d < lead or passed) and router.clear(a, route[_wp + 1])
 

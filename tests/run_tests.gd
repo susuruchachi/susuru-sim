@@ -395,6 +395,7 @@ func _run() -> void:
 	test_nav_rules()
 	await test_collision_avoider()
 	await test_autopilot_avoids()
+	test_autopilot_turn_circle()
 	test_bridge_gear()
 	test_lane_router()
 	test_detour_slices()
@@ -2101,3 +2102,13 @@ func test_panama_canal() -> void:
 	check("運河: 離れると元の海面に戻る", PanamaCanal.datum == 0.0 and not PanamaCanal.near)
 	Geo.origin_lat = lat0
 	Geo.origin_lon = lon0
+
+
+## 旋回円の内側にある曲がり角は届かないので通ったことにする (パナマでぐるぐる回った)
+func test_autopilot_turn_circle() -> void:
+	var a := Autopilot.new()
+	var f := Vector3(0, 0, -1)
+	var inside: bool = a._inside_turn(f, Vector3.ZERO, Vector3(60, 0, -20), 100.0)
+	var ahead: bool = a._inside_turn(f, Vector3.ZERO, Vector3(60, 0, -600), 100.0)
+	var wide: bool = a._inside_turn(f, Vector3.ZERO, Vector3(-300, 0, -50), 100.0)
+	check("旋回円の内側の角は通ったことにし、外の角はそのまま", inside and not ahead and not wide, "%s %s %s" % [inside, ahead, wide])
