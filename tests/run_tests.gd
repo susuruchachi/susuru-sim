@@ -13,7 +13,7 @@ const GROUPS := [
 		"test_collision_avoider", "test_autopilot_turn_circle", "test_autopilot_resume", "test_bridge_gear",
 		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
-		"test_buoy_channels", "test_route_shoal", "test_route_breakwater"],
+		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river"],
 	["test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
