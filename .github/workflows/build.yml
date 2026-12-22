@@ -5,6 +5,8 @@ name: build-apps
 #   iOS .ipa    → リリース「latest」の SusuruSim.ipa (署名なし。iloader などで入れる)
 #   Windows     → リリース「latest」の susuru-sim-win64.zip (中は SusuruSim.exe 1つ。アプリが自分で更新する)
 # PR では作るだけ (Actions の成果物に置く)。main に入ったときだけ公開する。
+# iPad 版は GitHub の Mac が混むと待たされるので、ほかの版は待たずに先に公開し (publish)、
+# iPad 版はできしだい公開する (publish-ios)。Mac を借りられなかったときは ios-retry.yml がやり直す。
 on:
   push:
     branches: [main]
@@ -115,6 +117,11 @@ jobs:
           path: build/android/susuru-sim.apk
 
   ios:
+    # main では、動いているビルドは止めずに最後まで作り、待つのは一番新しい 1 つだけにする
+    # (続けてマージしても必ず追いつく)。PR では同じ PR の古いビルドを止めて Mac を空ける
+    concurrency:
+      group: ios-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -191,54 +198,102 @@ jobs:
         with:
           name: ios-ipa
           path: build/SusuruSim.ipa
+          overwrite: true
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [web-android, ios]
-    # 続けてマージしたときに、古いビルドがあとから上書きしないよう順番に
+    needs: web-android
+    # 古いビルドがあとから上書きしないよう順番に (番号も publish_pages.sh newer で確かめる)
     concurrency:
       group: publish
-      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
     steps:
+      - uses: actions/checkout@v4
+      - name: Skip if a newer build is already published
+        id: newer
+        run: if ci/publish_pages.sh newer app "$GITHUB_RUN_NUMBER"; then echo "ok=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/download-artifact@v4
+        if: steps.newer.outputs.ok
         with:
           path: out
-      - name: Publish APK / IPA to release "latest"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          COMMIT_SUBJECT: ${{ github.event.head_commit.message }}
+      - name: Publish APK / Windows to release "latest"
+        if: steps.newer.outputs.ok
         run: |
-          notes="main の最新 (${GITHUB_SHA::7}) から自動で作ったスマホ・タブレット・パソコン用アプリ。
+          pages="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          notes="main の最新 (${GITHUB_SHA::7}) から自動で作ったスマホ・タブレット・パソコン用アプリ。iPad / iPhone 版は少し遅れて追いつきます。
           - Windows: susuru-sim-win64.zip を展開して SusuruSim.exe (以後はアプリが自分で更新)
           - Android: susuru-sim.apk をダウンロードして開く
-          - iPad / iPhone: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/ios.html を開く。SideStore のソースに https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/sidestore.json を追加 (または SusuruSim.ipa を iloader などで)
-          - Web 版: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          - iPad / iPhone: $pages/ios.html を開く。SideStore のソースに $pages/sidestore.json を追加 (または SusuruSim.ipa を iloader などで)
+          - Web 版: $pages/"
           if gh release view latest >/dev/null 2>&1; then
             gh release edit latest --notes "$notes" --prerelease
           else
             gh release create latest --title "最新ビルド" --notes "$notes" --prerelease --target "$GITHUB_SHA"
           fi
-          # アプリが起動時に見る最新のビルド番号 (APK / IPA を置いてから最後に出す)
-          subject="${COMMIT_SUBJECT%%$'\n'*}"
-          jq -n --argjson build "$GITHUB_RUN_NUMBER" --arg sha "${GITHUB_SHA::7}" --arg message "$subject" \
-            '{build: $build, sha: $sha, message: $message}' > version.json
-          cat version.json
-          gh release upload latest out/android-apk/susuru-sim.apk out/ios-ipa/SusuruSim.ipa out/windows/susuru-sim-win64.zip --clobber
-          gh release upload latest version.json --clobber
+          gh release upload latest out/android-apk/susuru-sim.apk out/windows/susuru-sim-win64.zip --clobber
+          # アプリが起動時に見る最新のビルド番号 (APK などを置いてから最後に出す)
+          jq -n --argjson build "$GITHUB_RUN_NUMBER" --arg sha "${GITHUB_SHA::7}" --arg message "${COMMIT_MESSAGE%%$'\n'*}" \
+            '{build: $build, sha: $sha, message: $message}' > out/web/version-app.json
+          cat out/web/version-app.json
+      - name: Publish Web to gh-pages
+        if: steps.newer.outputs.ok
+        run: |
+          touch out/web/.nojekyll
+          # 日本語・欧文以外のフォント (アプリがその字を出すときだけ取りに来る。sim/ui/glyphs.gd)
+          mkdir -p out/web/fonts && cp fontpacks/*.woff2 fontpacks/OFL.txt out/web/fonts/
+          ci/publish_pages.sh publish app out/web
+          # Pages が見られないときの予備
+          gh release upload latest out/web/version-app.json out/web/version.json --clobber
+
+  publish-ios:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # publish も待つのは、リリースと Web のページが先にできているようにするため
+    needs: [ios, publish]
+    concurrency:
+      group: publish-ios
+      queue: max
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip if a newer build is already published
+        id: newer
+        run: if ci/publish_pages.sh newer ios "$GITHUB_RUN_NUMBER"; then echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@v4
+        if: steps.newer.outputs.ok
+        with:
+          name: ios-ipa
+          path: out/ios-ipa
+      - name: Publish IPA to release "latest"
+        if: steps.newer.outputs.ok
+        run: |
+          ipa=out/ios-ipa/SusuruSim.ipa
           # SideStore 用: ビルドごとに固定名の IPA (ソースの version と必ず一致させる)。古いものは 3 個だけ残す
-          cp out/ios-ipa/SusuruSim.ipa "out/SusuruSim-$GITHUB_RUN_NUMBER.ipa"
-          gh release upload latest "out/SusuruSim-$GITHUB_RUN_NUMBER.ipa" --clobber
+          cp "$ipa" "out/SusuruSim-$GITHUB_RUN_NUMBER.ipa"
           # sidestore://install 用: SideStore は URL のファイル名をバンドル ID とみなして中身と照合するので、同じ名前にする
-          cp out/ios-ipa/SusuruSim.ipa out/io.github.susuruchachi.susurusim.ipa
-          gh release upload latest out/io.github.susuruchachi.susurusim.ipa --clobber
+          cp "$ipa" out/io.github.susuruchachi.susurusim.ipa
+          gh release upload latest "$ipa" "out/SusuruSim-$GITHUB_RUN_NUMBER.ipa" out/io.github.susuruchachi.susurusim.ipa --clobber
           gh release view latest --json assets --jq '.assets[].name' | grep -E '^SusuruSim-[0-9]+\.ipa$' \
             | sort -t- -k2 -n | head -n -3 | while read -r a; do gh release delete-asset latest "$a" -y; done
-          # Web 版にも同じものを置く (アプリはまずこちらを見る)
-          cp version.json out/web/version.json
+      - name: Publish SideStore source and version to gh-pages
+        if: steps.newer.outputs.ok
+        run: |
+          mkdir -p out/pages
+          subject="${COMMIT_MESSAGE%%$'\n'*}"
+          jq -n --argjson build "$GITHUB_RUN_NUMBER" --arg sha "${GITHUB_SHA::7}" --arg message "$subject" \
+            '{build: $build, sha: $sha, message: $message}' > out/pages/version-ios.json
           # SideStore / AltStore の「ソース」(https://<owner>.github.io/<repo>/sidestore.json)
           ipa=out/ios-ipa/SusuruSim.ipa
           jq -n --arg ver "0.1.$GITHUB_RUN_NUMBER" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -258,17 +313,7 @@ jobs:
                 appPermissions: {entitlements: [], privacy: {}}
               }],
               news: []
-            }' > out/web/sidestore.json
-          cat out/web/sidestore.json
-      - name: Web page extras
-        run: |
-          touch out/web/.nojekyll
-          # 日本語・欧文以外のフォント (アプリがその字を出すときだけ取りに来る。sim/ui/glyphs.gd)
-          mkdir -p out/web/fonts && cp fontpacks/*.woff2 fontpacks/OFL.txt out/web/fonts/
-      - name: Publish Web to gh-pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: out/web
-          force_orphan: true
-          commit_message: "Web build ${{ github.sha }}"
+            }' > out/pages/sidestore.json
+          cat out/pages/sidestore.json
+          ci/publish_pages.sh publish ios out/pages
+          gh release upload latest out/pages/version-ios.json out/pages/version.json --clobber

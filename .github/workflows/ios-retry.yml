@@ -1,0 +1,28 @@
+name: ios-retry
+# Mac の空きがなくて作れなかった iPad 版を、あとからやり直す (ci/retry_ios.sh)
+on:
+  workflow_run:
+    workflows: [build-apps]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ios-retry
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: ci/retry_ios.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
