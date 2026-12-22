@@ -27,7 +27,8 @@ static func _load() -> void:
 	_net = []
 	for l in _data.get("lanes", []):
 		for pts in _conv(l.p):
-			_lanes.append({"type": l.t, "pts": pts, "one_way": l.o, "builtin": true, "name": l.n})
+			# 「〇〇港」への道は標高タイルから引いた目安の線 (実在の推薦航路ではない)。ブイや水域より優先しないよう guess
+			_lanes.append({"type": l.t, "pts": pts, "one_way": l.o, "builtin": true, "name": l.n, "guess": "港" in String(l.n)})
 	for p in _data.get("net", []):
 		# 航路網のパナマ運河の線は粗く陸を通るので使わない (PanamaCanal の道を使う)
 		if p.size() > 6 and absf(p[0] + 80.0) < 0.001 and absf(p[1] - 9.75) < 0.001 and absf(p[2] + 79.901) < 0.001:

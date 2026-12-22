@@ -11,10 +11,16 @@ signal ready
 const Z := 12
 ## これより多くのタイルが要る (遠い海の旅) なら使わない (大洋は航路網で行く)
 const MAX_TILES := 300
-const PAD := 3000.0
+## 出発点・目的地を囲む四角をこれだけ広げて読む。川を下って海を回り別の川を上る道 (荒川 → 江戸川) は
+## 川口まで 5〜10 km 南へ出るので、3 km では足りず、範囲の外 (分からない所 = 海とみなす) を近道していた。
+## タイルが多すぎれば PAD_MIN まで狭める
+const PAD := 15000.0
+const PAD_MIN := 3000.0
 
 var tiles := {}      # Vector2i → PackedByteArray (256x256, 1 = 水)。空 = 水の無いタイル (陸だけ)
 var pending := 0
+## 読んだ範囲 (z12 のタイル番号)。この外は分からない
+var box_tiles := Rect2i()
 
 ## 防波堤・突堤。幅 20〜30 m ほどで、水域の地図 (1 画素 30 m) にも道順の格子にも入らず、道順が横切っていた。
 ## そこで出発点・目的地のまわりの VersaTiles z14 (地形の防波堤と同じタイル) の線を、線のまま持つ。
@@ -31,21 +37,33 @@ var walls := {}                # Vector2i (升) → PackedVector2Array (2 点ず
 var coast := {}                # 同じ形の海岸線
 var wall_box := Rect2()        # 線のある範囲 (z14 のタイル番号)
 var _wt := {}                  # 取りに行った z14 のタイル
+## 出発点・目的地のまわりの細かい水域 (z14、1 画素 ≒ 8 m)。z12 の水域は簡略化されていて、港の狭い水路が陸になっていた
+var fine := {}                 # Vector2i (z14) → PackedByteArray (256x256, 1 = 水)
 
 
 ## from, to (世界の x,z) を囲む範囲のタイルを取りに行く。取り終えたら ready。範囲が広すぎれば false
 func prepare(fetcher: Object, template: String, from: Vector2, to: Vector2) -> bool:
 	if fetcher == null or template == "":
 		return false
-	var box := Rect2(from, Vector2.ZERO).expand(to).grow(PAD)
-	var t0 := Geo.tile_at(Z, Vector3(box.position.x, 0.0, box.position.y))
-	var t1 := Geo.tile_at(Z, Vector3(box.end.x, 0.0, box.end.y))
-	var x0 := floori(minf(t0.x, t1.x))
-	var x1 := floori(maxf(t0.x, t1.x))
-	var y0 := floori(minf(t0.y, t1.y))
-	var y1 := floori(maxf(t0.y, t1.y))
-	if (x1 - x0 + 1) * (y1 - y0 + 1) > MAX_TILES:
-		return false
+	var pad := PAD
+	var x0 := 0
+	var x1 := 0
+	var y0 := 0
+	var y1 := 0
+	while true:
+		var bx := Rect2(from, Vector2.ZERO).expand(to).grow(pad)
+		var t0 := Geo.tile_at(Z, Vector3(bx.position.x, 0.0, bx.position.y))
+		var t1 := Geo.tile_at(Z, Vector3(bx.end.x, 0.0, bx.end.y))
+		x0 = floori(minf(t0.x, t1.x))
+		x1 = floori(maxf(t0.x, t1.x))
+		y0 = floori(minf(t0.y, t1.y))
+		y1 = floori(maxf(t0.y, t1.y))
+		if (x1 - x0 + 1) * (y1 - y0 + 1) <= MAX_TILES:
+			break
+		if pad <= PAD_MIN:
+			return false
+		pad = maxf(pad * 0.5, PAD_MIN)
+	box_tiles = Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
 	var want := []
 	for x in range(x0, x1 + 1):
 		for y in range(y0, y1 + 1):
@@ -109,10 +127,24 @@ func _got_walls(t: Vector2i, body: PackedByteArray) -> void:
 		var oc := Mvt.read_polygons(body, "ocean")
 		var ex := float(oc.get("extent", 4096))
 		var cs := PackedVector2Array()
-		# 川・湖 (water_polygons) へつながる所 (河口を閉じる海岸線) は壁にしない。海は線の右、陸は左
+		# 川・運河・池 (water_polygons) と接する所 (河口・運河の口を閉じる海岸線) は壁にしない。
+		# 接しているかは、水域の縁の線と重なるかで見る (堤防で隔てた池 = 新海面処分場 などは重ならないので壁のまま)
 		var wp := Mvt.read_polygons(body, "water_polygons")
-		var river := LandMask.rasterize(wp, 256, func(_p): return true) if not wp.get("features", []).is_empty() else PackedByteArray()
-		var inset := 15.0 / Geo.tile_size(WZ) * ex
+		var wedge := {}   # Vector2i(64 単位の升) → PackedVector2Array (2 点ずつ)
+		for f in wp.get("features", []):
+			for poly: Array in f.polys:
+				for ring: PackedVector2Array in poly:
+					for i in ring.size():
+						var a := ring[i]
+						var b := ring[(i + 1) % ring.size()]
+						var lo := (a.min(b) / 64.0).floor()
+						var hi := (a.max(b) / 64.0).floor()
+						for cx in range(int(lo.x), int(hi.x) + 1):
+							for cy in range(int(lo.y), int(hi.y) + 1):
+								var arr: PackedVector2Array = wedge.get(Vector2i(cx, cy), PackedVector2Array())
+								arr.append(a)
+								arr.append(b)
+								wedge[Vector2i(cx, cy)] = arr
 		for f in oc.get("features", []):
 			for poly: Array in f.polys:
 				for ring: PackedVector2Array in poly:
@@ -121,19 +153,35 @@ func _got_walls(t: Vector2i, body: PackedByteArray) -> void:
 						var b := ring[(i + 1) % ring.size()]
 						if (a.x <= 0.0 and b.x <= 0.0) or (a.x >= ex and b.x >= ex) or (a.y <= 0.0 and b.y <= 0.0) or (a.y >= ex and b.y >= ex):
 							continue
-						if not river.is_empty() and a != b:
-							var d := (b - a).normalized()
-							var lp := (a + b) * 0.5 + Vector2(d.y, -d.x) * inset
-							var px := clampi(int(lp.x / ex * 256.0), 0, 255)
-							var py := clampi(int(lp.y / ex * 256.0), 0, 255)
-							if river[py * 256 + px]:
-								continue
+						if _on_edge((a + b) * 0.5, wedge):
+							continue
 						cs.append(Vector2(t) + a / ex)
 						cs.append(Vector2(t) + b / ex)
 		add_walls(cs, true)
+		var fw := LandMask.rasterize(oc, 256, func(_p): return true) if not oc.get("features", []).is_empty() else PackedByteArray()
+		if not wp.get("features", []).is_empty():
+			var wr := LandMask.rasterize(wp, 256, func(_p): return true)
+			if fw.is_empty():
+				fw = wr
+			else:
+				for i in fw.size():
+					fw[i] |= wr[i]
+		if fw.is_empty():
+			fw.resize(65536)
+			fw.fill(0)
+		fine[t] = fw
 	pending -= 1
 	if pending == 0:
 		ready.emit()
+
+
+## 点 m (タイルの中の座標) が水域の縁の線から 3 単位 (約 1.5 m) 以内か
+static func _on_edge(m: Vector2, wedge: Dictionary) -> bool:
+	var arr: PackedVector2Array = wedge.get(Vector2i((m / 64.0).floor()), PackedVector2Array())
+	for i in range(0, arr.size() - 1, 2):
+		if m.distance_to(Geometry2D.get_closest_point_to_segment(m, arr[i], arr[i + 1])) < 3.0:
+			return true
+	return false
 
 
 ## 線分 (z14 のタイル番号で 2 点ずつ) を升に入れる
@@ -223,8 +271,19 @@ func _got(t: Vector2i, body: PackedByteArray) -> void:
 		ready.emit()
 
 
+## q が読んだ範囲の外か (道を探す格子は、範囲の外を陸とみなして範囲の中だけを通る)
+func outside(q: Vector2) -> bool:
+	var t := Geo.tile_at(Z, Vector3(q.x, 0.0, q.y))
+	return box_tiles.size != Vector2i.ZERO and not box_tiles.has_point(Vector2i(floori(t.x), floori(t.y)))
+
+
 ## 1 = 水、0 = 陸、-1 = 分からない (タイルが無い)
 func water_at(q: Vector2) -> int:
+	if not fine.is_empty():
+		var tf := Geo.tile_at(WZ, Vector3(q.x, 0.0, q.y))
+		var f = fine.get(Vector2i(floori(tf.x), floori(tf.y)))
+		if f != null:
+			return f[clampi(int((tf.y - floori(tf.y)) * 256.0), 0, 255) * 256 + clampi(int((tf.x - floori(tf.x)) * 256.0), 0, 255)]
 	var t := Geo.tile_at(Z, Vector3(q.x, 0.0, q.y))
 	var key := Vector2i(floori(t.x), floori(t.y))
 	var a = tiles.get(key)
