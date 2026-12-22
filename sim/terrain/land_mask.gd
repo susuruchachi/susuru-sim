@@ -95,10 +95,18 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 	var out := PackedByteArray()
 	out.resize(src.size())
 	var fill := int(round(FILL_H * 100.0))
+	# 湖の水面の地図 (約 38 m の升) は岸で粗い。升の外 (0) の岸の地面は SRTM のままで湖面より低いことがあり、
+	# 湖面の下に沈んだ地面 (水の写った写真) が升の形の階段になって見えていた。約 60 m 以内に湖の升があれば、その湖の扱い
+	# (水なら湖面、陸なら湖面 + 0.6 m 以上) にする
+	var near_lake := PackedByteArray()
+	if not pools.is_empty():
+		near_lake = _spread_lakes(pools, ceili(60.0 / (Geo.tile_size(z) / 256.0)))
 	for i in 65536:
 		var h := src[i * 3] * 256.0 + src[i * 3 + 1] + src[i * 3 + 2] / 256.0 - 32768.0
 		var v: int
 		var pool := pools[i] if not pools.is_empty() else 0
+		if pool == 0 and not near_lake.is_empty():
+			pool = near_lake[i]
 		if pool == 1 or pool == 2:
 			var lv := PanamaCanal.pool_level(pool)
 			v = int(round((lv if river[i] else maxf(h, lv + 0.6)) * 100.0)) + (NA if river[i] else 0)
@@ -223,6 +231,38 @@ static func rivers(layer: Dictionary, hs: PackedFloat32Array) -> Array:
 						if all_low or hs[i] < RIVER_MAX_H:
 							low[i] = 1
 	return [river, low]
+
+
+## 湖の番号 (1, 2) を、番号の無い (0) 画素へ r 画素まで広げた地図 (0 = 近くに湖なし)
+static func _spread_lakes(pools: PackedByteArray, r: int) -> PackedByteArray:
+	var a := PackedByteArray()
+	a.resize(65536)
+	for i in 65536:
+		a[i] = pools[i] if pools[i] == 1 or pools[i] == 2 else 0
+	for it in r:
+		var b := a.duplicate()
+		var any := false
+		for y in 256:
+			for x in 256:
+				var i := y * 256 + x
+				if a[i] != 0 or pools[i] != 0:
+					continue
+				var v := 0
+				if x > 0 and a[i - 1] != 0:
+					v = a[i - 1]
+				elif x < 255 and a[i + 1] != 0:
+					v = a[i + 1]
+				elif y > 0 and a[i - 256] != 0:
+					v = a[i - 256]
+				elif y < 255 and a[i + 256] != 0:
+					v = a[i + 256]
+				if v != 0:
+					b[i] = v
+					any = true
+		a = b
+		if not any:
+			break
+	return a
 
 
 ## 輪 ring (層の座標) の辺が通る画素をすべて 1 にする (4 方向につながるよう 1/4 画素ずつ進む)
