@@ -73,13 +73,15 @@ var _on_lanes := false
 var _replans := 0
 var _spin := 0.0       # いまの点へ向かい始めてから回頭した角度 [rad]
 var _r_meas := 0.0     # 実測の旋回半径 [m]
+## 途中で切れた自動航行の目的地 (再開できる)。着いたら消す。無ければ INF
+var resume_target := Vector3.INF
 
 
 func _ready() -> void:
 	wheel.manual.connect(func():
 		if mode != Mode.OFF:
 			set_mode(Mode.OFF)
-			status = "舵輪を回したので自動操船を切りました")
+			status = "舵輪を回したので自動操船を切りました" + ("。「自動航行を再開」で目的地へ向かい直せます" if resume_target.is_finite() else ""))
 
 
 func ship() -> Ship:
@@ -108,6 +110,17 @@ func set_mode(m: Mode, msg := "") -> void:
 	changed.emit()
 
 
+## 途中で切れた (手動にした・アプリを閉じた) 自動航行を再開できるか
+func can_resume() -> bool:
+	return resume_target.is_finite() and mode != Mode.NAV
+
+
+## 自動航行を再開する。手で操船したあとは道順が合わなくなっているので、今の位置から引き直す
+func resume() -> void:
+	if resume_target.is_finite():
+		go_to(resume_target)
+
+
 ## 針路を d 度変える (針路保持のとき)
 func nudge(d: float) -> void:
 	if mode != Mode.HEADING:
@@ -118,6 +131,7 @@ func nudge(d: float) -> void:
 
 func go_to(p: Vector3) -> void:
 	target = Vector3(p.x, 0.0, p.z)
+	resume_target = target
 	set_mode(Mode.NAV)
 	_last_o = 99
 	var sh := ship()
@@ -388,6 +402,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	if dist < 1.5 * L + 3.0 * maxf(kn, 0.0) or _arrived:
 		if not _arrived:
 			_arrived = true
+			resume_target = Vector3.INF
 			status = "目的地に着きました。行き足を止めています"
 		o = (-2 if kn > 3.0 else -1) if kn > 0.45 else (1 if kn < -0.8 else 0)
 		if absf(kn) < 0.5:
@@ -610,4 +625,6 @@ func mode_name() -> String:
 ## 原点が移った: 目的地と道順の点を直す
 func geo_rebase(sh: Geo.Shift) -> void:
 	target = sh.v3(target)
+	if resume_target.is_finite():
+		resume_target = sh.v3(resume_target)
 	route = sh.arr(route)
