@@ -38,6 +38,11 @@ var sea_level := 2
 var range_idx := 2
 
 var _sweep := 0.0
+var _sweeps := 0
+## モールス符号 (レーコンの応答)
+const MORSE := {"A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.", "G": "--.", "H": "....", "I": "..",
+	"J": ".---", "K": "-.-", "L": ".-..", "M": "--", "N": "-.", "O": "---", "P": ".--.", "Q": "--.-", "R": ".-.", "S": "...",
+	"T": "-", "U": "..-", "V": "...-", "W": ".--", "X": "-..-", "Y": "-.--", "Z": "--..", "-": "-"}
 var _clutter: PackedVector2Array = []   # (方位 rad, 距離 m) の組。一回りごとに作り直す
 var _track: PackedVector2Array = []     # 航跡 (世界の x, z)
 var _track_t := 0.0
@@ -89,6 +94,7 @@ func _process(delta: float) -> void:
 	_sweep = fposmod(_sweep + TAU * delta / SWEEP_SEC, TAU)
 	if _sweep < prev:
 		_make_clutter()
+		_sweeps += 1
 	_track_t += delta
 	if _track_t >= 2.0:
 		_track_t = 0.0
@@ -212,7 +218,12 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float, 
 		for m in seamarks.all_marks()[0]:
 			if m.kind != "other" and m.pos.distance_to(sp) < range_m:
 				var big: float = 6.0 if m.kind == "lighthouse" else 2.5
-				_blip(c, r, _to_screen(m.pos, c, r, range_m, rot), maxf(px * 1.2, big * k), ec)
+				if m.get("reflector", false):
+					big *= 2.5   # レーダー反射器: 強く大きく映る
+				var q := _to_screen(m.pos, c, r, range_m, rot)
+				_blip(c, r, q, maxf(px * (2.0 if m.get("reflector", false) else 1.2), big * k), ec)
+				if m.get("racon", "") != "" and _sweeps % 2 == 0:
+					_racon(c, r, q, m.racon, range_m, px, ec)
 	# 岸壁: 線に沿って点を打つ
 	if waterway:
 		var step := maxf(range_m / 120.0, 4.0)
@@ -444,6 +455,12 @@ func _draw_seamarks(c: Vector2, r: float, range_m: float, rot: float, fs: int) -
 			draw_polyline(dm + PackedVector2Array([dm[0]]), Color(0.1, 0.1, 0.1), 1.0)
 			if m.has("light"):
 				draw_circle(q + Vector2(s * 0.7, -s * 1.1), s * 0.55, Color(0.9, 0.1, 0.75, 0.7))
+		if m.get("ais", false):
+			# AIS 航路標識: ひし形の枠
+			var a := s * 1.9
+			draw_polyline(PackedVector2Array([q + Vector2(0, -a), q + Vector2(a, 0), q + Vector2(0, a), q + Vector2(-a, 0), q + Vector2(0, -a)]), ROUTE, 1.5)
+		if m.get("racon", "") != "":
+			draw_arc(q, s * 2.3, 0.0, TAU, 20, ROUTE, 1.2)
 		if range_idx <= 2 and q.distance_to(c) < r * 0.9:
 			draw_string(font, q + Vector2(s * 1.2, s * 0.4), Seamarks.label(m), HORIZONTAL_ALIGNMENT_LEFT, -1, maxi(8, fs - 3), MAP_INK)
 
@@ -464,3 +481,29 @@ func clear_track() -> void:
 ## 原点が移った
 func geo_rebase(sh: Geo.Shift) -> void:
 	_track = sh.arr(_track)
+
+
+## レーコン: 標識の向こう側へ、モールス符号の線 (長点・短点) を放射状に描く (一回りおきに応答)
+func _racon(c: Vector2, r: float, q: Vector2, code: String, range_m: float, px: float, col: Color) -> void:
+	var v := q - c
+	if v.length() > r or v.length() < 1.0:
+		return
+	var g := _glow(atan2(v.x, -v.y))
+	if g <= 0.02:
+		return
+	var u := v.normalized()
+	var unit := clampf(r * 0.025, 2.5, 8.0)
+	var at := v.length() + px * 3.0
+	var morse := ""
+	for ch in code:
+		morse += MORSE.get(ch, "") + " "
+	var cl := Color(col.r, col.g, col.b, 0.3 + 0.7 * g)
+	for sym in morse:
+		var l := unit * (3.0 if sym == "-" else 1.0)
+		if sym == " ":
+			at += unit * 2.0
+			continue
+		if at + l > r:
+			break
+		draw_line(c + u * at, c + u * (at + l), cl, maxf(px * 1.6, 2.5))
+		at += l + unit
