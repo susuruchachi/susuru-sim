@@ -16,6 +16,22 @@ const PAD := 3000.0
 var tiles := {}      # Vector2i → PackedByteArray (256x256, 1 = 水)。空 = 水の無いタイル (陸だけ)
 var pending := 0
 
+## 防波堤・突堤。幅 20〜30 m ほどで、水域の地図 (1 画素 30 m) にも道順の格子にも入らず、道順が横切っていた。
+## そこで出発点・目的地のまわりの VersaTiles z14 (地形の防波堤と同じタイル) の線を、線のまま持つ。
+## 座標は z14 のタイル番号 (小数つき、原点が移っても変わらない)。WCELL 升ごとに、その升にかかる線分を入れる
+const WZ := 14
+const WALL_PAD := 4000.0
+const WALL_MAX_TILES := 64
+const WCELL := 0.125           # z14 のタイルの 1/8 (約 300 m)
+const WALL_R := 25.0           # 防波堤 (中心線) にこれより近くは通らない [m]
+## 海岸線 (VersaTiles の ocean 層、z14 で細かい) も線のまま持つ。水域の地図の 1 画素 (30 m) より細い埋立地の腕
+## (ロングビーチ Pier J の入口など) が抜けていたため。両岸の線があるので、格子 (30 m) の点を見るのに 12 m で足りる
+const COAST_R := 12.0
+var walls := {}                # Vector2i (升) → PackedVector2Array (2 点ずつ 1 本)
+var coast := {}                # 同じ形の海岸線
+var wall_box := Rect2()        # 線のある範囲 (z14 のタイル番号)
+var _wt := {}                  # 取りに行った z14 のタイル
+
 
 ## from, to (世界の x,z) を囲む範囲のタイルを取りに行く。取り終えたら ready。範囲が広すぎれば false
 func prepare(fetcher: Object, template: String, from: Vector2, to: Vector2) -> bool:
@@ -35,13 +51,148 @@ func prepare(fetcher: Object, template: String, from: Vector2, to: Vector2) -> b
 		for y in range(y0, y1 + 1):
 			if not tiles.has(Vector2i(x, y)):
 				want.append(Vector2i(x, y))
-	pending += want.size()
-	if want.is_empty():
+	var wwant := []
+	for c in [from, to]:
+		for t: Vector2i in _wall_tiles(c):
+			if not _wt.has(t) and not t in wwant:
+				wwant.append(t)
+	pending += want.size() + wwant.size()
+	if want.is_empty() and wwant.is_empty():
 		ready.emit.call_deferred()
 	for t: Vector2i in want:
 		var url := template.replace("{z}", str(Z)).replace("{x}", str(t.x)).replace("{y}", str(t.y))
 		fetcher.fetch([url], ["of/%d/%d/%d.pbf" % [Z, t.x, t.y]], func(body: PackedByteArray, _i: int): _got(t, body))
+	for t: Vector2i in wwant:
+		_wt[t] = true
+		var url := Shelter.VT_URL.replace("{x}", str(t.x)).replace("{y}", str(t.y))
+		fetcher.fetch([url], ["vt/%d/%d/%d.pbf" % [WZ, t.x, t.y]], func(body: PackedByteArray, _i: int): _got_walls(t, body))
 	return true
+
+
+## c のまわり WALL_PAD の z14 のタイル
+static func _wall_tiles(c: Vector2) -> Array:
+	var r := Vector2(WALL_PAD, WALL_PAD)
+	var t0 := Geo.tile_at(WZ, Vector3(c.x - r.x, 0.0, c.y - r.y))
+	var t1 := Geo.tile_at(WZ, Vector3(c.x + r.x, 0.0, c.y + r.y))
+	var out := []
+	for x in range(floori(minf(t0.x, t1.x)), floori(maxf(t0.x, t1.x)) + 1):
+		for y in range(floori(minf(t0.y, t1.y)), floori(maxf(t0.y, t1.y)) + 1):
+			out.append(Vector2i(x, y))
+	return out.slice(0, WALL_MAX_TILES)
+
+
+func _got_walls(t: Vector2i, body: PackedByteArray) -> void:
+	if body.size() > 2 and body[0] == 0x1f and body[1] == 0x8b:
+		body = body.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
+	if body.size() > 0:
+		var segs := PackedVector2Array()
+		var is_bw := func(pr: Dictionary) -> bool: return pr.get("kind", "") in ["breakwater", "groyne"]
+		var ll := Mvt.read_lines(body, "pier_lines")
+		var k := 1.0 / float(ll.get("extent", 4096))
+		for f in ll.get("features", []):
+			if is_bw.call(f.props):
+				for line: PackedVector2Array in f.lines:
+					for i in line.size() - 1:
+						segs.append(Vector2(t) + line[i] * k)
+						segs.append(Vector2(t) + line[i + 1] * k)
+		var pl := Mvt.read_polygons(body, "pier_polygons")
+		k = 1.0 / float(pl.get("extent", 4096))
+		for f in pl.get("features", []):
+			if is_bw.call(f.props):
+				for poly: Array in f.polys:
+					for ring: PackedVector2Array in poly:
+						for i in ring.size():
+							segs.append(Vector2(t) + ring[i] * k)
+							segs.append(Vector2(t) + ring[(i + 1) % ring.size()] * k)
+		add_walls(segs)
+		# 海岸線: タイルの外 (隣と重なる余白) の縁をたどる線は捨てる
+		var oc := Mvt.read_polygons(body, "ocean")
+		var ex := float(oc.get("extent", 4096))
+		var cs := PackedVector2Array()
+		# 川・湖 (water_polygons) へつながる所 (河口を閉じる海岸線) は壁にしない。海は線の右、陸は左
+		var wp := Mvt.read_polygons(body, "water_polygons")
+		var river := LandMask.rasterize(wp, 256, func(_p): return true) if not wp.get("features", []).is_empty() else PackedByteArray()
+		var inset := 15.0 / Geo.tile_size(WZ) * ex
+		for f in oc.get("features", []):
+			for poly: Array in f.polys:
+				for ring: PackedVector2Array in poly:
+					for i in ring.size():
+						var a := ring[i]
+						var b := ring[(i + 1) % ring.size()]
+						if (a.x <= 0.0 and b.x <= 0.0) or (a.x >= ex and b.x >= ex) or (a.y <= 0.0 and b.y <= 0.0) or (a.y >= ex and b.y >= ex):
+							continue
+						if not river.is_empty() and a != b:
+							var d := (b - a).normalized()
+							var lp := (a + b) * 0.5 + Vector2(d.y, -d.x) * inset
+							var px := clampi(int(lp.x / ex * 256.0), 0, 255)
+							var py := clampi(int(lp.y / ex * 256.0), 0, 255)
+							if river[py * 256 + px]:
+								continue
+						cs.append(Vector2(t) + a / ex)
+						cs.append(Vector2(t) + b / ex)
+		add_walls(cs, true)
+	pending -= 1
+	if pending == 0:
+		ready.emit()
+
+
+## 線分 (z14 のタイル番号で 2 点ずつ) を升に入れる
+func add_walls(segs: PackedVector2Array, is_coast := false) -> void:
+	var into := coast if is_coast else walls
+	var g := (COAST_R if is_coast else WALL_R) / Geo.tile_size(WZ) * 2.0
+	for i in range(0, segs.size() - 1, 2):
+		var a := segs[i]
+		var b := segs[i + 1]
+		var box := Rect2(a, Vector2.ZERO).expand(b).grow(g)
+		wall_box = box if wall_box.size == Vector2.ZERO else wall_box.merge(box)
+		for cx in range(floori(box.position.x / WCELL), floori(box.end.x / WCELL) + 1):
+			for cy in range(floori(box.position.y / WCELL), floori(box.end.y / WCELL) + 1):
+				var c := Vector2i(cx, cy)
+				var arr: PackedVector2Array = into.get(c, PackedVector2Array())
+				arr.append(a)
+				arr.append(b)
+				into[c] = arr
+
+
+## 世界の点 q が防波堤から r [m] 以内か
+func wall_near(q: Vector2) -> bool:
+	if wall_box.size == Vector2.ZERO:
+		return false
+	var t := Geo.tile_at(WZ, Vector3(q.x, 0.0, q.y))
+	if not wall_box.has_point(t):
+		return false
+	var c := Vector2i(floori(t.x / WCELL), floori(t.y / WCELL))
+	var ts := Geo.tile_size(WZ)
+	for pair in [[walls, WALL_R / ts], [coast, COAST_R / ts]]:
+		var arr: PackedVector2Array = pair[0].get(c, PackedVector2Array())
+		for i in range(0, arr.size() - 1, 2):
+			if t.distance_to(Geometry2D.get_closest_point_to_segment(t, arr[i], arr[i + 1])) < pair[1]:
+				return true
+	return false
+
+
+## 世界の線分 a → b が防波堤を横切るか
+func wall_cross(a: Vector2, b: Vector2) -> bool:
+	if wall_box.size == Vector2.ZERO:
+		return false
+	var ta := Geo.tile_at(WZ, Vector3(a.x, 0.0, a.y))
+	var tb := Geo.tile_at(WZ, Vector3(b.x, 0.0, b.y))
+	if not Rect2(ta, Vector2.ZERO).expand(tb).intersects(wall_box, true):
+		return false
+	var n := clampi(ceili(ta.distance_to(tb) / (WCELL * 0.5)), 1, 4000)
+	var seen := {}
+	for i in n + 1:
+		var q := ta.lerp(tb, float(i) / n)
+		var c := Vector2i(floori(q.x / WCELL), floori(q.y / WCELL))
+		if seen.has(c):
+			continue
+		seen[c] = true
+		for d: Dictionary in [walls, coast]:
+			var arr: PackedVector2Array = d.get(c, PackedVector2Array())
+			for j in range(0, arr.size() - 1, 2):
+				if Geometry2D.segment_intersects_segment(ta, tb, arr[j], arr[j + 1]) != null:
+					return true
+	return false
 
 
 func _got(t: Vector2i, body: PackedByteArray) -> void:
