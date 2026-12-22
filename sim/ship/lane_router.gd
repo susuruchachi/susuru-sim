@@ -23,6 +23,8 @@ var terrain: Object
 ## 水域の地図 (WaterMap)。あれば陸・水はこちらで調べる (地形が読み込まれていない遠くの川も分かる)
 var water: WaterMap
 var draft := 5.0
+## パナマ運河を通る道を使うか (道を引く前に PanamaCanal.sync() しておく)
+var canal := false
 
 var _pts: PackedVector2Array = []
 var _adj: Array = []         # 点ごとの [[行き先, 重み付きの長さ], ...]
@@ -279,6 +281,8 @@ static func _length(a: Vector2, path: PackedVector2Array) -> float:
 
 
 func _blocked(q: Vector2) -> bool:
+	if canal and PanamaCanal.on_channel(q):
+		return false   # 運河の航路・閘室
 	if water != null:
 		var w := water.water_at(q)
 		if w >= 0:
@@ -506,11 +510,19 @@ static func _simplify(p: PackedVector2Array) -> PackedVector2Array:
 	if p.size() < 3:
 		return p
 	var out := PackedVector2Array([p[0]])
+	var last := 0
 	for i in range(1, p.size() - 1):
 		var a := out[-1]
 		var d1 := (p[i] - a).normalized()
 		var d2 := (p[i + 1] - p[i]).normalized()
-		if d1.dot(d2) < 0.995 or a.distance_to(p[i]) > 3000.0:
+		var keep := d1.dot(d2) < 0.995 or a.distance_to(p[i]) > 3000.0
+		# 少しずつ曲がる線で、省いた点から外れていかないように (閘門の細い水路など)
+		for k in range(last + 1, i + 1):
+			if keep:
+				break
+			keep = Geometry2D.get_closest_point_to_segment(p[k], a, p[i + 1]).distance_to(p[k]) > 8.0
+		if keep:
 			out.append(p[i])
+			last = i
 	out.append(p[-1])
 	return out

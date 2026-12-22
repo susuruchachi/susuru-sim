@@ -65,9 +65,19 @@ static func _p2(n: Node3D) -> Vector2:
 	return Vector2(n.global_position.x, n.global_position.z)
 
 
+## 出さない (パナマ運河の中)
+var paused := false
+
+
 func _process(delta: float) -> void:
 	var pl := _player()
 	if pl == null:
+		return
+	# 運河の閘門・湖では他船を出さない (海の船は高さの違う水面に浮いている)
+	if paused:
+		for s in ships:
+			s.queue_free()
+		ships.clear()
 		return
 	delta = minf(delta, 0.1)
 	var center := _p2(pl)

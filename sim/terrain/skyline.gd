@@ -159,7 +159,7 @@ func _ground_step() -> void:
 		var items: Array = t.items
 		while t.gi < items.size() and budget > 0:
 			var c: Vector2 = items[t.gi].c
-			var h := terrain.height_at(o + Vector3(c.x, 0.0, c.y))
+			var h := terrain.elev_at(o + Vector3(c.x, 0.0, c.y))
 			t.ground[t.gi] = 0.0 if is_nan(h) else maxf(h, 0.0)
 			t.gi += 1
 			budget -= 1

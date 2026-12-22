@@ -56,7 +56,8 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 ## Terrarium は SRTM などの約 30 m 格子で、海岸線が粗く、浅瀬・港の水路が 0 m 以上 (= 陸) になっていることがある。
 ## 水域 (海と、低い川・湖・運河・ドック。池やプールは陸のまま) の画素は「値なし」(= 海、深さは Bathymetry)、それ以外は陸 (0 m 以下なら FILL_H)。
 ## pbf が空 (取れなかった) なら何もしない。書き換えたら true
-static func from_terrarium(img: Image, pbf: PackedByteArray, z: int) -> bool:
+## pools: パナマ運河のそばなら、画素ごとの水面の番号 (PanamaCanal.tile_pools)。湖の画素は NA + 水面の高さ [cm] にする
+static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := PackedByteArray()) -> bool:
 	if pbf.is_empty():
 		return false
 	var wl := Mvt.read_polygons(pbf, "water")
@@ -85,7 +86,13 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int) -> bool:
 	for i in 65536:
 		var h := src[i * 3] * 256.0 + src[i * 3 + 1] + src[i * 3 + 2] / 256.0 - 32768.0
 		var v: int
-		if pier[i] == 0 and (sea[i] or (river[i] and h < RIVER_MAX_H)):
+		var pool := pools[i] if not pools.is_empty() else 0
+		if pool == 1 or pool == 2:
+			var lv := PanamaCanal.pool_level(pool)
+			v = int(round((lv if river[i] else maxf(h, lv + 0.6)) * 100.0)) + (NA if river[i] else 0)
+		elif pool == 255:
+			v = int(round(maxf(h, 1.0) * 100.0))
+		elif pier[i] == 0 and (sea[i] or (river[i] and h < RIVER_MAX_H)):
 			v = NA
 		elif h <= 0.0:
 			v = fill

@@ -35,6 +35,8 @@ class Ground:
 	var cg: PackedFloat32Array
 	var n: int
 	var cn: int
+	## パナマ運河の航路と閘門 (PanamaCanal.bridge_info)
+	var canal := {}
 
 	func at(uv: Vector2) -> float:
 		if uv.x >= 0.0 and uv.y >= 0.0 and uv.x <= 1.0 and uv.y <= 1.0:
@@ -146,6 +148,12 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		var g := maxf(gnd[i], 0.0)
 		y[i] = maxf(g + 6.0 * lay, minf(cmax, 6.0 * lay + 0.07 * dl[i]))
 	var hw: float = WIDTH[cls] * 0.5
+	# パナマ運河をまたぐ橋: 航路の上は水面から 60 m (大きな船が通れる高さ)、両側へ 5% で下る
+	var cd := _canal_dist(pts, gr, hw)
+	if cd.size() == 1:
+		return   # 閘門の上の橋 (船が通るときは開く) は描かない
+	for i in cd.size():
+		y[i] = maxf(y[i], cd[i].y + 60.0 + DECK - 0.05 * maxf(cd[i].x - 150.0, 0.0))
 	# 床版
 	for i in n - 1:
 		var a := Vector3(pts[i].x, y[i], pts[i].y)
@@ -170,6 +178,8 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		if s[i] < next:
 			continue
 		next = s[i] + 40.0
+		if cd.size() > 0 and cd[i].x < 100.0:
+			continue
 		var g := gnd[i]
 		var bottom := g if g > 0.3 else -20.0
 		if y[i] - DECK - bottom < 3.0:
@@ -178,6 +188,40 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		var j := mini(i + 1, n - 1)
 		var d := Vector3(pts[j].x - pts[maxi(i - 1, 0)].x, 0, pts[j].y - pts[maxi(i - 1, 0)].y).normalized()
 		m.piers.append([p, d, minf(hw * 1.2, 7.0), bottom, y[i] - DECK])
+
+
+## 橋の各点の [航路までの距離, その水面の海抜]。運河をまたがない橋は空、閘門の上の橋は 1 個だけ
+static func _canal_dist(pts: Array[Vector2], gr: Ground, _hw: float) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if gr.canal.is_empty() or gr.canal.seg.is_empty():
+		return out
+	for st in gr.canal.sites:
+		for p in pts:
+			var d: Vector2 = p - st[0]
+			var s: float = d.dot(st[1])
+			if s > -60.0 and s < st[2] + 60.0 and absf(d.dot(Vector2(-st[1].y, st[1].x))) < st[3]:
+				return PackedVector2Array([Vector2.ZERO])
+	var seg: PackedVector2Array = gr.canal.seg
+	var n := pts.size()
+	# 線を両側へ 1.5 km 延ばして、航路の線と交わるか
+	var line := PackedVector2Array([pts[0] + (pts[0] - pts[1]).normalized() * 1500.0])
+	line.append_array(PackedVector2Array(pts))
+	line.append(pts[n - 1] + (pts[n - 1] - pts[n - 2]).normalized() * 1500.0)
+	var hit := false
+	for i in line.size() - 1:
+		for j in range(0, seg.size(), 2):
+			if Geometry2D.segment_intersects_segment(line[i], line[i + 1], seg[j], seg[j + 1]) != null:
+				hit = true
+	if not hit:
+		return out
+	for p in pts:
+		var b := Vector2(INF, 0.0)
+		for j in range(0, seg.size(), 2):
+			var d := Geometry2D.get_closest_point_to_segment(p, seg[j], seg[j + 1]).distance_to(p)
+			if d < b.x:
+				b = Vector2(d, gr.canal.level[j / 2])
+		out.append(b)
+	return out
 
 
 ## 水の上の区間ごとに、長ければ主塔を 2 本 (区間の 23% と 77%、横浜ベイブリッジの比)

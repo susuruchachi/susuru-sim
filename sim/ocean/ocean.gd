@@ -724,14 +724,30 @@ func set_shelter(sh: Shelter, tex: Texture2D, rect: Vector4) -> void:
 	_h_cache.clear()
 
 
+## 運河の閘室・湖での弱まり (風浪, うねり)
+var _calm := Vector2.ONE
+
+
+func set_calm(c: Vector2) -> void:
+	if c == _calm:
+		return
+	_calm = c
+	_param("u_calm", c)
+	_h_cache.clear()
+
+
+func detail_normal() -> Texture2D:
+	return _material.get_shader_parameter("detail_normal") if _material else null
+
+
 ## 成分波ごとの振幅の倍率を点 (x, z) の値にする (ocean.gdshader の shelter_mult と同じ式)。
 ## 風浪: 吹送距離が短いと高さ R 倍で周期も短くなるので、ピークより長い成分ほど弱める (倍率 R/√(長さの比))。うねり: G 倍
 func _set_mult(x: float, z: float) -> void:
 	var n := _k.size()
-	if shelter == null:
+	if shelter == null and _calm == Vector2.ONE:
 		_m.fill(1.0)
 		return
-	var rg := shelter.at(x, z)
+	var rg := (shelter.at(x, z) if shelter else Vector2.ONE) * _calm
 	for i in n:
 		_m[i] = rg.y if i >= _swell_first else minf(1.0, rg.x * sqrt(_k[i] / _k[0]))
 
@@ -927,7 +943,7 @@ func sample_velocities(pos: PackedVector3Array, need: PackedByteArray, x0: Packe
 
 ## 点の集まり (船体) の真ん中で倍率を決める (船の長さより地図はゆっくり変わる)
 func _set_mult_center(pos: PackedVector3Array, need: PackedByteArray) -> void:
-	if shelter == null:
+	if shelter == null and _calm == Vector2.ONE:
 		_m.fill(1.0)
 		return
 	var c := Vector3.ZERO

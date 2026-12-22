@@ -460,10 +460,10 @@ func _make_lights(marks: Array) -> MeshInstance3D:
 
 ## 塔の立つ地面の高さ: 岬の先の灯台は 10 m の標高の格子では崖の下の値になりやすいので、まわり 25 m の一番高い所
 func ground_at(p: Vector3) -> float:
-	var g := terrain.height_at(p)
+	var g := terrain.elev_at(p)
 	for i in 8:
 		var a := TAU * i / 8.0
-		g = maxf(g, terrain.height_at(p + Vector3(cos(a), 0.0, sin(a)) * 25.0))
+		g = maxf(g, terrain.elev_at(p + Vector3(cos(a), 0.0, sin(a)) * 25.0))
 	return maxf(g, 0.0)
 
 
@@ -515,9 +515,14 @@ func _bob() -> void:
 			continue
 		var x := n.position.x
 		var z := n.position.z
-		var h := ocean.height_at(x, z)
-		var hx := ocean.height_at(x + 1.5, z) - h
-		var hz := ocean.height_at(x, z + 1.5) - h
+		var w := ocean.height_at(x, z)
+		var h := w
+		if PanamaCanal.near:
+			# 湖のブイは湖の水面に
+			var id := PanamaCanal.pool_at(Vector3(x, 0.0, z))
+			h += PanamaCanal.pool_level(id if id < 3 else 0)
+		var hx := ocean.height_at(x + 1.5, z) - w
+		var hz := ocean.height_at(x, z + 1.5) - w
 		n.position.y = h
 		n.rotation = Vector3(atan(hz / 1.5) * 0.7, 0.0, -atan(hx / 1.5) * 0.7)
 

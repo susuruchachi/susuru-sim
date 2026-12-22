@@ -10,6 +10,7 @@ extends Node
 enum Mode { OFF, HEADING, NAV }
 
 signal changed
+signal note(text: String)
 
 var get_ship: Callable
 var telegraph: Telegraph
@@ -18,6 +19,8 @@ var wheel: HelmWheel
 var terrain: Object
 ## 実在の航路 (Seamarks.all_marks) か null
 var seamarks: Seamarks
+## パナマ運河 (閘門を通る間は、こちらが船を引く)
+var canal: PanamaCanal
 
 var mode := Mode.OFF
 ## 保つ針路 [度、真方位]
@@ -206,9 +209,16 @@ func _plan(sh: Ship) -> void:
 	var to := Vector2(target.x, target.z)
 	router.terrain = terrain
 	router.draft = sh.hull_depth + sh.design_waterline
+	var cp := []
+	router.canal = PanamaCanal.crosses(from, to) or PanamaCanal.near
+	if router.canal:
+		PanamaCanal.sync()
+		cp = PanamaCanal.paths_for(sh.hull_length, sh.hull_beam, router.draft)
+		if cp.is_empty():
+			note.emit("この船は大きすぎてパナマ運河の閘門に入れません")
 	var routes: Array = seamarks.all_marks()[1] if seamarks else []
 	_routes_n = routes.size()
-	route = router.plan(routes + SeaRoutes.routes_for(from, to), from, to)
+	route = router.plan(routes + SeaRoutes.routes_for(from, to, cp), from, to)
 	_on_lanes = route.size() > 1
 	# 岸壁に着けるときは、手前で岸壁と平行に入る点を足す
 	if _quay_n != Vector2.ZERO:
@@ -278,9 +288,17 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 			_plan(s)
 	# 次の点へ: 近づいた (船の長さの 2 倍か 150 m) か、通り過ぎたら次へ
 	var wp := Vector3(route[_wp].x, 0.0, route[_wp].y) if _wp < route.size() else target
-	while _wp < route.size() - 1 and flat.distance_to(wp) < clampf(2.0 * L, 30.0, 150.0):
+	while _wp < route.size() - 1 and (flat.distance_to(wp) < clampf(2.0 * L, 30.0, 150.0) or _turn_now(flat, L)):
 		_wp += 1
 		wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
+	# 閘門の中と手前では、閘門の側が船を引く。機関を止め、舵は中央
+	if canal and canal.cap:
+		status = canal.status
+		_avoid = 0.0
+		if _last_o != 0:
+			_last_o = 0
+			telegraph.set_order(0)
+		return hdg
 	# 次の点までが陸にかかっていたら (地形が後から読み込まれた所など)、よける道を差し込む (3 秒に 1 回)
 	_land_t -= delta
 	_detour_wait -= delta
@@ -292,7 +310,10 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 			_detour_to = route[_wp]
 	if _detour and _step_detour(Vector2(flat.x, flat.z)):
 		wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
-	var brg := bearing(flat, wp)
+	var aim := _aim(flat, wp, L)
+	var brg := bearing(flat, aim)
+	if canal:
+		canal.assist(s, brg)
 	# 速さ: 遠くは巡航、船の長さの 10 倍で半速、4 倍で微速、1.5 倍で止める (行き足が残っていれば後進で止める)
 	var o := cruise
 	if dist < 1.5 * L + 3.0 * maxf(kn, 0.0) or _arrived:
@@ -316,6 +337,8 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		o = 1
 	elif dist < 10.0 * L:
 		o = mini(cruise, 2)
+	if canal:
+		o = mini(o, canal.speed_cap(s))
 	if _slow:
 		o = mini(o, 1)
 	if _stuck:
@@ -325,7 +348,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		_last_o = o
 		telegraph.set_order(o)
 	# 先の海を調べる (1 秒に 1 回): 次の点の方向に近い順に、陸・浅瀬にかからない針路を探す
-	var leg := flat.distance_to(wp)
+	var leg := flat.distance_to(aim)
 	_scan_t -= delta
 	if _scan_t <= 0.0:
 		_scan_t = 1.0
@@ -333,6 +356,43 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	var lane := "航路に沿って " if _on_lanes and _wp < route.size() - 1 else ""
 	status = "%s目的地へ %s  針路 %03d°%s" % [lane, _fmt(dist), roundi(fposmod(brg + _avoid, 360.0)), "  (陸・浅瀬をよけています)" if absf(_avoid) > 0.5 else ""]
 	return fposmod(brg + _avoid, 360.0)
+
+
+## 目指す点: 次の点そのものではなく、道の線の上の少し先 (船の長さの 2.5 倍)。線から外れても線へ戻って沿っていく
+func _aim(p: Vector3, wp: Vector3, L: float) -> Vector3:
+	if _wp < 1 or _wp >= route.size():
+		return wp
+	var a := route[_wp - 1]
+	var b := route[_wp]
+	var l := a.distance_to(b)
+	if l < 1.0:
+		return wp
+	var d := (b - a) / l
+	var q := Vector2(p.x, p.z)
+	var s := (q - a).dot(d)
+	var off := absf((q - a).dot(Vector2(-d.y, d.x)))
+	var look := maxf(2.5 * L, 100.0)
+	if off > 2.0 * look or s + look >= l or s < 0.0:
+		return wp
+	var t := a + d * (s + look)
+	return Vector3(t.x, 0.0, t.y) if router.clear(q, t) else wp
+
+
+## 大きな船は急に曲がれないので、曲がり角の手前で次の点へ向かい始める (旋回の半径 = 船の長さの 2.5 倍の円が
+## 角に内接する距離)。それより手前で角を通り過ぎていても次へ。次の点までまっすぐ行けるときだけ
+func _turn_now(p: Vector3, L: float) -> bool:
+	var a := Vector2(p.x, p.z)
+	var w := route[_wp]
+	var out := (route[_wp + 1] - w).normalized()
+	var d := a.distance_to(w)
+	if d > 4.0 * L or d < 1.0:
+		return false
+	var from := route[_wp - 1] if _wp > 0 else a
+	var inn := (w - from).normalized() if from.distance_to(w) > 1.0 else (w - a).normalized()
+	var th := absf(inn.angle_to(out))
+	var lead := 2.5 * L * tan(minf(th, 2.0) * 0.5)
+	var passed := (a - w).dot(inn + out) > 0.0
+	return (d < lead or passed) and router.clear(a, route[_wp + 1])
 
 
 ## 陸をよける道を少しだけ探し進める。見つかって道順に差し込んだら true。
@@ -429,6 +489,8 @@ func _clear(p: Vector3, b: float, look: float, draft: float) -> bool:
 	var n := clampi(int(look / 60.0), 4, 20)
 	for i in range(1, n + 1):
 		var q := p + dir * look * float(i) / n
+		if PanamaCanal.near and PanamaCanal.on_channel(Vector2(q.x, q.z)):
+			continue
 		var h: float = terrain.height_at(q)
 		if is_nan(h):
 			continue

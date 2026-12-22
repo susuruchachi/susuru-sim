@@ -20,6 +20,8 @@ uniform float skirt = 10.0;
 // 海面に近い陸は少し上げ、海底は少し下げる。その量 = fight_k / near * 距離^2 (0 なら何もしない)
 uniform float fight_k = 0.0;
 
+#include "res://sim/canal/canal_water.gdshaderinc"
+
 varying float v_h;
 varying vec2 v_wxz;
 // これより浅い海底は描かない (海面の上に置いて画素を捨てる)
@@ -30,6 +32,10 @@ float hdec(ivec2 p) {
 	vec3 c = round(texelFetch(height_tex, p, 0).rgb * 255.0);
 	if (gsi) {
 		float x = c.r * 65536.0 + c.g * 256.0 + c.b;
+		// 運河の湖: 2^23 + 水面の高さ [cm] (LandMask)。高さは水面のすぐ下
+		if (x > 8388608.0 && x < 8398608.0) {
+			return (x - 8388608.0) * 0.01 - 0.5;
+		}
 		// 海抜 0 m より低い陸 (東京の下町など) も陸として描く
 		return x == 8388608.0 ? -0.5 : max((x < 8388608.0 ? x : x - 16777216.0) * 0.01, 0.05);
 	}
@@ -46,6 +52,11 @@ float hbil(vec2 t) {
 
 // 陸なら 1、海なら 0 (画素 p)
 float landi(ivec2 p) {
+	if (gsi) {
+		vec3 c = round(texelFetch(height_tex, clamp(p, ivec2(0), ivec2(255)), 0).rgb * 255.0);
+		float x = c.r * 65536.0 + c.g * 256.0 + c.b;
+		return x >= 8388608.0 && x < 8398608.0 ? 0.0 : 1.0;
+	}
 	return hdec(p) > 0.0 ? 1.0 : 0.0;
 }
 
@@ -90,6 +101,11 @@ void vertex() {
 		off = max(off, min(fight_k / max(n, 0.01) * d * d, 1500.0));
 	}
 	float y = h > -SHELF ? max(h, off) : min(h, -off);
+	if (canal_k.z > 0.0) {
+		// 自船が海より高い水面にいる (運河): 離すのはその水面に近い陸だけ
+		float r = h - canal_k.z;
+		y = canal_k.z + (r > -1.0 ? max(r, off) : r);
+	}
 	if (COLOR.r > 0.5) {
 		y -= skirt;
 	}
@@ -116,7 +132,7 @@ bool in_dry(vec2 p) {
 }
 
 void fragment() {
-	if (in_dry(v_wxz)) {
+	if (in_dry(v_wxz) || canal_chamber(v_wxz)) {
 		discard;   // 乾ドックの穴 (ドックの網が見える)
 	}
 	vec2 tp = h_rect.xy + UV * h_rect.z;
