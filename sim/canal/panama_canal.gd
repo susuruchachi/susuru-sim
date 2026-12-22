@@ -210,6 +210,13 @@ static func site_lane(q: Vector2, end := 3.0) -> Lane:
 		if st.x > -end and st.x < l.len + end and absf(st.y) - l.hw() < bt:
 			bt = absf(st.y) - l.hw()
 			best = l
+	# 2 レーンの扉は前後に数十 m ずれている: となりのレーンの扉の外の水路は敷地ではない
+	if best != null and bt > 8.0:
+		for l in lanes:
+			if l != best and l.site == best.site:
+				var st := l.st(q)
+				if absf(st.y) < l.hw() + 4.0 and (st.x < 0.0 or st.x > l.len):
+					return null
 	return best
 
 
@@ -265,47 +272,53 @@ static func stamp_sites(img: Image, z: int, x: int, y: int) -> void:
 	if z < 12:
 		return
 	_load()
-	for l in lanes:
-		var g: Array[Vector2] = []
-		for ll in l.ll:
-			g.append((_tile_ll(z, ll) - Vector2(x, y)) * 256.0)
-		var mpp := Geo.WORLD / float(1 << z) / 256.0 * cos(deg_to_rad(l.ll[0][0]))
-		var d := (g[-1] - g[0]).normalized()
-		var length := g[0].distance_to(g[-1]) * mpp
-		var gs: Array[float] = []
-		for q in g:
-			gs.append((q - g[0]).dot(d) * mpp)
-		var hw := l.hw()
-		const FLAT := 45.0
-		const BLEND := 60.0
-		var r := (hw + FLAT + BLEND) / mpp + 2.0
-		var box := Rect2(g[0], Vector2.ZERO).expand(g[-1]).grow(r + 260.0 / mpp)
-		var b := box.intersection(Rect2(0, 0, 256, 256))
-		if b.size.x <= 0.0 or b.size.y <= 0.0:
-			continue
-		for py in range(int(b.position.y), ceili(b.end.y)):
-			for px in range(int(b.position.x), ceili(b.end.x)):
-				var v := Vector2(px + 0.5, py + 0.5) - g[0]
-				var s := v.dot(d) * mpp
-				var t := absf(v.dot(Vector2(-d.y, d.x))) * mpp
-				var c := img.get_pixel(px, py)
-				var cm := c.r8 * 65536 + c.g8 * 256 + c.b8
-				if s < 0.0 or s > length:
-					if t < hw + 4.0 and s > -260.0 and s < length + 260.0:
-						_put(img, px, py, LandMask.NA + roundi(pool_level(l.lower if s < 0.0 else l.upper) * 100.0))
-					continue
-				if t > hw + FLAT + BLEND:
-					continue
-				var k := 0
-				while k < l.n() - 1 and s > gs[k + 1]:
-					k += 1
-				var top := l.lv[k + 1] + COPING - 0.25
-				var h := top
-				if t > hw + FLAT:
-					# となりのレーンが平らにした所は触らない
-					var old := cm * 0.01 if cm < LandMask.NA else top
-					h = lerpf(top, old, (t - hw - FLAT) / BLEND)
-				_put(img, px, py, roundi(maxf(h, 0.1) * 100.0))
+	# 先に敷地を平らにし、その後で扉の外の水路を水にする (となりのレーンの敷地が水路にかからないように)
+	for water in [false, true]:
+		for l in lanes:
+			_stamp_lane(img, z, x, y, l, water)
+
+
+static func _stamp_lane(img: Image, z: int, x: int, y: int, l: Lane, water: bool) -> void:
+	var g: Array[Vector2] = []
+	for ll in l.ll:
+		g.append((_tile_ll(z, ll) - Vector2(x, y)) * 256.0)
+	var mpp := Geo.WORLD / float(1 << z) / 256.0 * cos(deg_to_rad(l.ll[0][0]))
+	var d := (g[-1] - g[0]).normalized()
+	var length := g[0].distance_to(g[-1]) * mpp
+	var gs: Array[float] = []
+	for q in g:
+		gs.append((q - g[0]).dot(d) * mpp)
+	var hw := l.hw()
+	const FLAT := 45.0
+	const BLEND := 60.0
+	var r := (hw + FLAT + BLEND) / mpp + 2.0
+	var box := Rect2(g[0], Vector2.ZERO).expand(g[-1]).grow(r + 260.0 / mpp)
+	var b := box.intersection(Rect2(0, 0, 256, 256))
+	if b.size.x <= 0.0 or b.size.y <= 0.0:
+		return
+	for py in range(int(b.position.y), ceili(b.end.y)):
+		for px in range(int(b.position.x), ceili(b.end.x)):
+			var v := Vector2(px + 0.5, py + 0.5) - g[0]
+			var s := v.dot(d) * mpp
+			var t := absf(v.dot(Vector2(-d.y, d.x))) * mpp
+			var c := img.get_pixel(px, py)
+			var cm := c.r8 * 65536 + c.g8 * 256 + c.b8
+			if s < 0.0 or s > length:
+				if water and t < hw + 4.0 and s > -260.0 and s < length + 260.0:
+					_put(img, px, py, LandMask.NA + roundi(pool_level(l.lower if s < 0.0 else l.upper) * 100.0))
+				continue
+			if water or t > hw + FLAT + BLEND:
+				continue
+			var k := 0
+			while k < l.n() - 1 and s > gs[k + 1]:
+				k += 1
+			var top := l.lv[k + 1] + COPING - 0.25
+			var h := top
+			if t > hw + FLAT:
+				# となりのレーンが平らにした所は触らない
+				var old := cm * 0.01 if cm < LandMask.NA else top
+				h = lerpf(top, old, (t - hw - FLAT) / BLEND)
+			_put(img, px, py, roundi(maxf(h, 0.1) * 100.0))
 
 
 static func _put(img: Image, x: int, y: int, v: int) -> void:
@@ -425,6 +438,7 @@ var _ll := Vector2(INF, INF)
 var _planes: Array[MeshInstance3D] = []
 var _calm := Vector2.ONE
 var _warned := false
+var _slow := false
 var _built := false
 var _last_msg := ""
 
@@ -755,7 +769,10 @@ func speed_cap(s: Ship) -> int:
 	var c := 9
 	# 湖の広い所は制限なし、掘割と海側の水路は半速
 	if on_channel(p) and not (pool == 1 and Geo.origin_lat > 9.125 and Geo.origin_lat < 9.25):
-		c = 2
+		# 掘割の制限速力 (約 10 ノット) を超えたら微速に落とす
+		var kn := s.speed_knots()
+		_slow = kn > 10.0 or (_slow and kn > 7.5)
+		c = 1 if _slow else 2
 	for l in lanes:
 		var st := l.st(p)
 		var up := fwd.dot(l.dir) > 0.0
