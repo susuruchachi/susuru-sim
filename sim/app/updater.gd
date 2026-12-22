@@ -1,7 +1,7 @@
 class_name Updater
 extends CanvasLayer
 ## 新しい版が出ていないかを確かめて知らせる。
-## GitHub のリリース「latest」にある version.json (CI が置く) のビルド番号と、
+## CI が置く version-app.json / version-ios.json のビルド番号と、
 ## このアプリのビルド番号 (BuildInfo.BUILD) をくらべる。
 ##   Android: 「更新する」で新しい APK をダウンロード → 開くと上書きインストール
 ##   iPad / iPhone: 「更新する」で SideStore に新しい IPA を渡す (ソースの一覧の更新を待たない)。
@@ -12,9 +12,8 @@ extends CanvasLayer
 
 const REPO := "susuruchachi/susuru-sim"
 const BASE := "https://github.com/" + REPO + "/releases/download/latest/"
-const VERSION_URL := BASE + "version.json"
 ## まずこちら (GitHub Pages。転送なしで速い)、だめならリリースの方を見る
-const PAGES_VERSION_URL := "https://susuruchachi.github.io/susuru-sim/version.json"
+const PAGES_BASE := "https://susuruchachi.github.io/susuru-sim/"
 const APK_URL := BASE + "susuru-sim.apk"
 const WIN_ZIP_URL := BASE + "susuru-sim-win64.zip"
 const WIN_EXE_NAME := "SusuruSim.exe"
@@ -80,7 +79,7 @@ func check() -> void:
 	if _http == null or _http.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
 	_last_check = Time.get_ticks_msec() / 1000.0
-	_urls = [PAGES_VERSION_URL, VERSION_URL]
+	_urls = [PAGES_BASE + version_file(), BASE + version_file()]
 	_os_tried = false
 	_request_next()
 
@@ -95,7 +94,7 @@ func _request_next() -> void:
 			_os_tried = true
 			var out := _update_dir().path_join("version.json")
 			DirAccess.remove_absolute(out)
-			_os_fetch(PAGES_VERSION_URL + "?t=%d" % Time.get_unix_time_from_system(), out, _on_os_version)
+			_os_fetch(PAGES_BASE + version_file() + "?t=%d" % Time.get_unix_time_from_system(), out, _on_os_version)
 		return
 	# 途中のキャッシュに古い version.json が残らないよう毎回ちがう URL にする
 	var err := _http.request(_urls.pop_front() + "?t=%d" % Time.get_unix_time_from_system())
@@ -208,6 +207,11 @@ func _show(remote: int, message: String) -> void:
 ## SideStore はファイル名をバンドル ID とみなして中身と照合するので、ファイル名は変えないこと
 static func ios_install_url() -> String:
 	return "sidestore://install?url=" + (BASE + "io.github.susuruchachi.susurusim.ipa").uri_encode()
+
+
+## iPad / iPhone 版はほかの版より遅れて公開されるので、最新のビルド番号を別に見る
+static func version_file() -> String:
+	return "version-ios.json" if OS.has_feature("ios") else "version-app.json"
 
 
 static func close_on_pause(handoff_at: float, now: float) -> bool:
