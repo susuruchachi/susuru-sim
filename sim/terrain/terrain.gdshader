@@ -16,6 +16,8 @@ uniform bool gsi = false;
 uniform float texel_m = 100.0;
 // タイルの縁から下ろす「すそ」の深さ [m] (となりのタイルとの隙間を隠す)
 uniform float skirt = 10.0;
+// タイル 1 辺の網の目の数 (Terrain.GRID_N)。頂点の間隔 [画素] = h_rect.z / grid_n
+uniform float grid_n = 24.0;
 // 深さの精度が粗い描き方 (OpenGL) で、遠くの海岸が海面とちらつかないよう、
 // 海面に近い陸は少し上げ、海底は少し下げる。その量 = fight_k / near * 距離^2 (0 なら何もしない)
 uniform float fight_k = 0.0;
@@ -89,6 +91,23 @@ float land_s(vec2 t) {
 void vertex() {
 	vec2 tp = h_rect.xy + UV * h_rect.z;
 	float h = hbil(tp);
+	// 海岸: 網の目は高さ画像より粗い (頂点の間 8〜16 画素) ので、岸の画素で切り抜いた地面の縁が、
+	// 隣の水の頂点との間の斜めの面の途中 (水面より高い所) になり、縁の下にすき間が見える。
+	// 頂点のまわり 1 目の中に水があれば、その頂点を水面のすぐ上まで下げて、縁が水面に着くようにする
+	float v_hw = 1e9;
+	if (h > 0.0) {
+		float st = h_rect.z / grid_n;
+		float hw = 1e9;
+		for (int k = 0; k < 8; k++) {
+			float a = float(k) * 0.785398;
+			vec2 q = tp + vec2(cos(a), sin(a)) * st;
+			float hq = hdec(ivec2(floor(q)));
+			if (landi(ivec2(floor(q))) < 0.5) {
+				hw = min(hw, hq);
+			}
+		}
+		v_hw = hw;
+	}
 	v_h = h;
 	// 海岸のあたり (海底の深さが無く 0 m になっている海も含む) は海面より少し上に置き、
 	// 海の画素は fragment() で捨てる。海岸線は網の目ではなく高さ画像の画素の細かさで決まる
@@ -99,6 +118,11 @@ void vertex() {
 		vec3 wp = (MODEL_MATRIX * vec4(VERTEX.x, 0.0, VERTEX.z, 1.0)).xyz;
 		float d = length(wp - INV_VIEW_MATRIX[3].xyz);
 		off = max(off, min(fight_k / max(n, 0.01) * d * d, 1500.0));
+	}
+	if (v_hw < 1e8) {
+		// 波の山 (荒れで 1.5 m ほど) に岸が沈まないよう、水面 + 離す量 + 2.5 m まで
+		h = min(h, max(v_hw, 0.0) + off + 2.5);
+		v_h = h;
 	}
 	float y = h > -SHELF ? max(h, off) : min(h, -off);
 	if (canal_k.z > 0.0) {

@@ -201,7 +201,23 @@ func _got(t: Vector2i, body: PackedByteArray) -> void:
 		if wl.features.is_empty():
 			tiles[t] = PackedByteArray()
 		else:
-			tiles[t] = LandMask.rasterize(wl, 256, func(p): return p.get("brunnel", "") != "tunnel")
+			var m := LandMask.rasterize(wl, 256, func(p): return p.get("brunnel", "") != "tunnel")
+			# 細い川・運河は z12 (1 画素 ≒ 30 m) では画素の中心にかからず途切れるので、縁の通る画素も水にし、
+			# 川の中心線 (層 waterway の river・canal) もなぞる
+			var hs := PackedFloat32Array()
+			hs.resize(65536)
+			var rv: PackedByteArray = LandMask.rivers(wl, hs)[0]
+			for i in 65536:
+				if rv[i]:
+					m[i] = 1
+			var ww := Mvt.read_lines(body, "waterway")
+			if not ww.features.is_empty():
+				var k := 256.0 / float(ww.extent)
+				for f in ww.features:
+					if f.props.get("class", "") in ["river", "canal"] and f.props.get("brunnel", "") != "tunnel":
+						for line: PackedVector2Array in f.lines:
+							LandMask._mark_edges(m, line, k, false)
+			tiles[t] = m
 	pending -= 1
 	if pending == 0:
 		ready.emit()

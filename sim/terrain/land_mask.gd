@@ -28,8 +28,13 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 	var tl := Mvt.read_polygons(pbf, "transportation")
 	var unit := Geo.tile_size(z) / float(tl.extent)
 	var pier := rasterize(tl, 256, func(p): return p.get("class", "") == "pier", PIER_MIN_AREA / (unit * unit))
-	var river := rasterize(wl, 256, func(p): return p.get("brunnel", "") != "tunnel" and p.get("class", "") in RIVER_CLASSES \
-			and int(p.get("intermittent", 0)) == 0)
+	var hs := PackedFloat32Array()
+	hs.resize(65536)
+	var src := img.get_data()
+	for i in 65536:
+		var v := src[i * 3] * 65536 + src[i * 3 + 1] * 256 + src[i * 3 + 2]
+		hs[i] = -1.0 if v >= NA else v * 0.01
+	var low: PackedByteArray = rivers(wl, hs)[1]
 	var na := Color8(128, 0, 0)
 	var fill := Color8(0, (int(round(FILL_H * 100.0)) >> 8) & 255, int(round(FILL_H * 100.0)) & 255)
 	var changed := false
@@ -39,8 +44,7 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 			var v := c.r8 * 65536 + c.g8 * 256 + c.b8
 			if v != NA:
 				# 低い川・湖は海にする (負の高さ = 2^24 から引いた値も低い所)
-				if river[y * 256 + x] and pier[y * 256 + x] == 0 and v != int(round(FILL_H * 100.0)) \
-						and (v > NA or v < int(RIVER_MAX_H * 100.0)):
+				if low[y * 256 + x] and pier[y * 256 + x] == 0 and v != int(round(FILL_H * 100.0)):
 					img.set_pixel(x, y, na)
 					changed = true
 				continue
@@ -63,14 +67,22 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 	var wl := Mvt.read_polygons(pbf, "water")
 	var sea := PackedByteArray()
 	var river := PackedByteArray()
+	var low := PackedByteArray()
 	if wl.features.is_empty():
 		sea.resize(65536)
 		sea.fill(0)
 		river = sea
+		low = sea
 	else:
 		sea = rasterize(wl, 256, func(p): return p.get("brunnel", "") != "tunnel" and p.get("class", "") == "ocean")
-		river = rasterize(wl, 256, func(p): return p.get("brunnel", "") != "tunnel" and p.get("class", "") in RIVER_CLASSES \
-				and int(p.get("intermittent", 0)) == 0)
+		var hs := PackedFloat32Array()
+		hs.resize(65536)
+		var d := img.get_data()
+		for i in 65536:
+			hs[i] = d[i * 3] * 256.0 + d[i * 3 + 1] + d[i * 3 + 2] / 256.0 - 32768.0
+		var rl := rivers(wl, hs)
+		river = rl[0]
+		low = rl[1]
 	var pier := PackedByteArray()
 	var tl := Mvt.read_polygons(pbf, "transportation")
 	if tl.features.is_empty():
@@ -92,7 +104,7 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 			v = int(round((lv if river[i] else maxf(h, lv + 0.6)) * 100.0)) + (NA if river[i] else 0)
 		elif pool == 255:
 			v = int(round(maxf(h, 1.0) * 100.0))
-		elif pier[i] == 0 and (sea[i] or (river[i] and h < RIVER_MAX_H)):
+		elif pier[i] == 0 and (sea[i] or low[i]):
 			v = NA
 		elif h <= 0.0:
 			v = fill
@@ -154,6 +166,78 @@ static func apply_breakwaters(img: Image, pbf: PackedByteArray) -> bool:
 	if changed:
 		img.set_data(256, 256, false, Image.FORMAT_RGB8, data)
 	return changed
+
+
+## 川・湖・運河 (RIVER_CLASSES) を 256x256 に塗り、[川の画素, 海面の高さの水にする画素] を返す。hs: 画素の高さ [m] (海は負)。
+## 高さは画素ごとでなく多角形 (タイルで切られた一切れ) ごとに見る: 一切れの 1/4 以上が RIVER_MAX_H より低ければ全部を水にする。
+## 標高データは川の中にも高い画素 (SRTM の木・橋・古い地形。パナマ運河の 2016 年の新しい水路は 2000 年の地形では山) を含み、
+## 画素ごとに見ると水路が途切れ途切れになる。
+## 細い川 (平均の幅が 2 画素未満) は縁が通る画素も塗る (画素の中心で判定すると、点線のように切れる)
+static func rivers(layer: Dictionary, hs: PackedFloat32Array) -> Array:
+	var river := PackedByteArray()
+	river.resize(65536)
+	river.fill(0)
+	var low := river.duplicate()
+	var k := 256.0 / float(layer.extent)
+	for f in layer.features:
+		var pr: Dictionary = f.props
+		if pr.get("brunnel", "") == "tunnel" or not pr.get("class", "") in RIVER_CLASSES or int(pr.get("intermittent", 0)) != 0:
+			continue
+		for poly in f.polys:
+			var one := {features = [{props = pr, polys = [poly]}], extent = layer.extent}
+			var m := rasterize(one, 256, func(_p): return true)
+			# 平均の幅 = 2·面積 / 周の長さ [画素]
+			var area := absf(Mvt._area(poly[0])) * k * k
+			var per := 0.0
+			var ring: PackedVector2Array = poly[0]
+			for i in ring.size():
+				per += ring[i].distance_to(ring[(i + 1) % ring.size()]) * k
+			if per > 0.0 and 2.0 * area / per < 2.0:
+				for r: PackedVector2Array in poly:
+					_mark_edges(m, r, k)
+			# 外周の外接四角の中だけ調べる (GDScript は 1 画素ごとが重い)
+			var lo := Vector2(1e9, 1e9)
+			var hi := Vector2(-1e9, -1e9)
+			for q in ring:
+				lo = lo.min(q * k)
+				hi = hi.max(q * k)
+			var x0 := clampi(int(lo.x) - 1, 0, 255)
+			var x1 := clampi(int(hi.x) + 1, 0, 255)
+			var y0 := clampi(int(lo.y) - 1, 0, 255)
+			var y1 := clampi(int(hi.y) + 1, 0, 255)
+			var n := 0
+			var n_low := 0
+			for y in range(y0, y1 + 1):
+				for x in range(x0, x1 + 1):
+					var i := y * 256 + x
+					if m[i]:
+						n += 1
+						if hs[i] < RIVER_MAX_H:
+							n_low += 1
+			var all_low := n > 0 and n_low * 4 >= n
+			for y in range(y0, y1 + 1):
+				for x in range(x0, x1 + 1):
+					var i := y * 256 + x
+					if m[i]:
+						river[i] = 1
+						if all_low or hs[i] < RIVER_MAX_H:
+							low[i] = 1
+	return [river, low]
+
+
+## 輪 ring (層の座標) の辺が通る画素をすべて 1 にする (4 方向につながるよう 1/4 画素ずつ進む)
+static func _mark_edges(m: PackedByteArray, ring: PackedVector2Array, k: float, closed := true) -> void:
+	var c := ring.size()
+	for i in (c if closed else c - 1):
+		var a := ring[i] * k
+		var b := ring[(i + 1) % c] * k
+		var steps := int(ceil(a.distance_to(b) * 4.0)) + 1
+		for s in steps + 1:
+			var p := a.lerp(b, float(s) / steps)
+			var x := int(floor(p.x))
+			var y := int(floor(p.y))
+			if x >= 0 and y >= 0 and x < 256 and y < 256:
+				m[y * 256 + x] = 1
 
 
 ## 層 (Mvt.read_polygons の結果) のうち keep(props) が真の多角形を n x n の格子に塗る (画素の中心で判定、巻き数が 0 でなければ 1)

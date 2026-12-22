@@ -4,6 +4,7 @@ extends PanelContainer
 ## 汽笛・テレグラフ・舵輪の設定は乗り物ごとに保存するので、「乗り物」画面の「汽笛・テレグラフ」の欄にある。
 
 var autopilot: Autopilot
+var _resume_b: Button
 var telegraph: Telegraph
 var wheel: HelmWheel
 var weather: Weather
@@ -39,6 +40,8 @@ func _ready() -> void:
 	_cruise_b = _button(g, func():
 		autopilot.cruise = 3 if autopilot.cruise == 1 else autopilot.cruise - 1
 		_refresh())
+	_resume_b = _button(g, func(): autopilot.resume())
+	_resume_b.text = "自動航行を再開 (道順を引き直す)"
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 4)
 	for d in [-10, -1, 1, 10]:
@@ -92,6 +95,7 @@ func _button(parent: Control, cb: Callable) -> Button:
 
 func _refresh() -> void:
 	_ap_b.text = "自動操船: " + autopilot.mode_name()
+	_resume_b.visible = autopilot.can_resume()
 	_cruise_b.text = "自動航行の速さ: " + ["", "微速", "半速", "全速"][autopilot.cruise]
 	var s: Ship = get_ship.call()
 	var notes := BridgeConfig.horn_midi(s.hull_length if s else 50.0)

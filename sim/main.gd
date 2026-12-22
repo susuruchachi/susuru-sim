@@ -65,6 +65,7 @@ func _ready() -> void:
 	Engine.physics_jitter_fix = 0.0
 	# 物理の回数/秒は画質に合わせて GraphicsQuality.apply が決める (低・スマホ・Web は 60、ほかは 120)
 	var place := Geo.load_place()
+	_place = place
 	sky = SkyTime.new()
 	sky.latitude = Geo.origin_lat
 	sky.name = "Sky"
@@ -220,6 +221,7 @@ func _ready() -> void:
 	_moor_btn = hud.add_top_button("係留", Color(0.85, 0.75, 0.5))
 	_moor_btn.pressed.connect(toggle_mooring)
 	_make_place_menu(place)
+	_restore_last()
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	_apply_debug_args()
 	for arg in OS.get_cmdline_user_args():
@@ -527,6 +529,8 @@ func _fit_sun_shadow() -> void:
 var _moor_btn: Button
 ## 出発地点へ移したあと、陸の上でないかを調べる残り時間 [s]
 var _start_check := 0.0
+var _place := 0
+var _last_t := 5.0
 
 
 ## 係留 ⇔ 離岸 (K キー / 係留ボタン)
@@ -643,8 +647,53 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+## 前回閉じる直前の位置・向きに船を置き、途中だった自動航行の目的地を戻す (_ready の終わりに 1 回)
+func _restore_last() -> void:
+	var l := Geo.last
+	if l.is_empty():
+		return
+	var xf := ship.global_transform
+	xf.basis = Basis(Vector3.UP, float(l.get("yaw", 0.0)))
+	ship.global_transform = xf
+	ship.reset_physics_interpolation()
+	_start_check = 20.0   # 陸の上 (地形が変わった・岸壁に乗り上げていた) なら近くの海へ
+	var dl: float = l.get("dest_lat", NAN)
+	var dn: float = l.get("dest_lon", NAN)
+	if is_finite(dl) and is_finite(dn):
+		autopilot.resume_target = Geo.to_world(dl, dn)
+		autopilot.changed.emit()
+		hud.toast("前回の続きから。「操船」の「自動航行を再開」で目的地へ向かえます")
+
+
+## 位置・向き・自動航行の目的地を覚える。スマホは閉じる処理なしで落とされることがあるので 5 秒ごとにも
+func _save_last() -> void:
+	# テストや画面なしの実行では覚えない (次の実行の始まりが変わってしまう)
+	if ship == null or autopilot == null or DisplayServer.get_name() == "headless":
+		return
+	var p := ship.global_position
+	if not p.is_finite():
+		return
+	var ll := Geo.to_latlon(p)
+	var v := {"lat": ll.x, "lon": ll.y, "yaw": ship.global_rotation.y}
+	if autopilot.resume_target.is_finite():
+		var d := Geo.to_latlon(autopilot.resume_target)
+		v["dest_lat"] = d.x
+		v["dest_lon"] = d.y
+	Geo.save_last(_place, v)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED \
+			or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_EXIT_TREE:
+		_save_last()
+
+
 func _process(delta: float) -> void:
 	_check_start(delta)
+	_last_t -= delta
+	if _last_t <= 0.0:
+		_last_t = 5.0
+		_save_last()
 	_perf_log(delta)
 	if cam:
 		var alt := cam.global_position.y
