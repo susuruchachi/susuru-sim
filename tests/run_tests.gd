@@ -402,6 +402,8 @@ func _run() -> void:
 	await test_floating_origin()
 	await test_panama_canal()
 	test_route_water_map()
+	test_buoy_channels()
+	test_route_shoal()
 	await test_tugs()
 
 	print("---- %d failure(s)" % failures)
@@ -1649,6 +1651,60 @@ func test_route_water_map() -> void:
 	for b in up:
 		sea = sea or b.y > -1000.0
 	check("水域の地図で遠くの川の奥へも川をたどり、上流へは海へ出ずに上る", ok and not sea, "%d / %d 点, %.0f ms" % [up.size(), inland.size(), ms])
+
+
+## ブイの並んだ水路: 左舷・右舷標識の組の真ん中 (門) を順に通る
+func test_buoy_channels() -> void:
+	var centers := [Vector2(0, -1000), Vector2(0, -2000), Vector2(500, -3000), Vector2(1500, -3500), Vector2(2500, -3600)]
+	var marks := []
+	for i in centers.size():
+		var c: Vector2 = centers[i]
+		var dir: Vector2 = ((centers[mini(i + 1, centers.size() - 1)] - centers[maxi(i - 1, 0)])).normalized()
+		var perp := Vector2(-dir.y, dir.x)
+		for side in [["port", -1.0], ["starboard", 1.0]]:
+			var q: Vector2 = c + perp * 100.0 * side[1]
+			var ll := Geo.to_latlon(Vector3(q.x, 0.0, q.y))
+			marks.append({"kind": "buoy", "type": "buoy_lateral", "category": side[0], "lat": ll.x, "lon": ll.y})
+	var r := LaneRouter.new()
+	var go := r.plan(BuoyChannels.build(marks), Vector2(0, 0), Vector2(3500, -3600))
+	var hit := 0
+	for c in centers:
+		for p in go:
+			if p.distance_to(c) < 50.0:
+				hit += 1
+				break
+	check("ブイの組の真ん中 (門) を順に通る", hit >= 4, "%d 点, 門 %d / %d" % [go.size(), hit, centers.size()])
+
+
+class FakeShoal:
+	## 深さ 20 m の海に、x -1..1 km, z -6..-4 km の浅瀬 (2 m)
+	func height_at(p: Vector3) -> float:
+		return -2.0 if absf(p.x) < 1000.0 and p.z < -4000.0 and p.z > -6000.0 else -20.0
+
+
+class AllWater extends WaterMap:
+	func water_at(_q: Vector2) -> int:
+		return 1
+
+
+## 浅瀬の上を通る航路の線があっても、道順は浅瀬をよける (水域の地図があっても水深を見る)
+func test_route_shoal() -> void:
+	var r := LaneRouter.new()
+	r.terrain = FakeShoal.new()
+	r.water = AllWater.new()
+	r.draft = 8.0
+	# 世界の航路網の線が浅瀬の上を通っている (航路網は粗く、浚渫した航路筋ではない)
+	var lane := {"type": "net", "builtin": true, "net": true, "one_way": false, "step": 400.0,
+		"pts": PackedVector2Array([Vector2(0, -500), Vector2(0, -9500)])}
+	var go := r.plan([lane], Vector2.ZERO, Vector2(0, -10000))
+	var ok := go.size() >= 2
+	var a := Vector2.ZERO
+	r._no_corr = true
+	for b in go:
+		ok = ok and r._clear(a, b, 20.0)
+		a = b
+	r._no_corr = false
+	check("浅瀬の上を通る航路網の線があっても、道順は浅瀬をよける", ok, "%d 点" % go.size())
 
 
 ## 汽笛・テレグラフの設定: 和音を 1 音ずつ変えられ、乗り物の記録 (to_dict / from_dict) で戻る
