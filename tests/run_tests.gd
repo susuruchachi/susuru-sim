@@ -1433,6 +1433,14 @@ func test_lane_router() -> void:
 	var back := r.plan([lane], Vector2(600, -10000), Vector2(600, 0))
 	check("自動航行の道順: 航路の向きに進むときは航路に乗り、逆向きでは使わない", on >= 2 and back.size() == 1,
 		"行き %d 点 (航路の上 %d)、帰り %d 点" % [go.size(), on, back.size()])
+	# 航路が 3 km 離れていても (港を出てから航路に乗る)、航路を通る
+	var far := {"type": "separation_lane", "pts": PackedVector2Array([Vector2(0, 0), Vector2(0, -30000)])}
+	var g2 := r.plan([far], Vector2(3000, 0), Vector2(3000, -30000))
+	var on2 := 0
+	for p in g2:
+		if absf(p.x) < 1.0:
+			on2 += 1
+	check("自動航行の道順: 3 km 離れた航路にも乗る", on2 >= 2, "%d 点 (航路の上 %d)" % [g2.size(), on2])
 	var t0 := Time.get_ticks_usec()
 	var many := []
 	for k in 40:
