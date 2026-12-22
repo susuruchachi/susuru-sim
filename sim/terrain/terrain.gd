@@ -476,43 +476,67 @@ func elev_at(p: Vector3) -> float:
 	return _land_height_at(p, true)
 
 
+## height_at で使う高さのタイル: z14 のタイル → [段, 記録] (無ければ [])。衝突の計算や港の波の地図は同じ
+## タイルを 1 フレームに何百回も調べるので、毎回 鍵の文字列を作って探さない。タイルは後から届く・捨てられるので 1 フレームだけ使う
+var _hit := {}
+var _hit_frame := -1
+var _hit_epoch := -1
+
+
+func _height_tile(k: Vector2i) -> Array:
+	for z in range(HEIGHT_MAX_Z, ROOT_Z - 1, -1):
+		var d := HEIGHT_MAX_Z - z
+		var r: Dictionary = _res.get("h/%d/%d/%d" % [z, posmod(k.x >> d, 1 << z), k.y >> d], {})
+		if r.get("state", 0) == 2:
+			return [z, r.img, r.get("enc", false)]
+	return []
+
+
 func _land_height_at(p: Vector3, abs_h := false) -> float:
 	var dat := PanamaCanal.datum if not abs_h else 0.0
-	for z in range(HEIGHT_MAX_Z, ROOT_Z - 1, -1):
-		var t := Geo.tile_at(z, p)
-		var r: Dictionary = _res.get("h/%d/%d/%d" % [z, posmod(floori(t.x), 1 << z), int(t.y)], {})
-		if r.get("state", 0) != 2:
-			continue
-		var img: Image = r.img
-		var px := (t - t.floor()) * 256.0 - Vector2(0.5, 0.5)
-		var i0 := Vector2i(px.floor())
-		var f := px - px.floor()
-		var g: bool = r.get("enc", false)
-		var h00 := _hpix(img, i0, g, dat, abs_h)
-		var h10 := _hpix(img, i0 + Vector2i(1, 0), g, dat, abs_h)
-		var h01 := _hpix(img, i0 + Vector2i(0, 1), g, dat, abs_h)
-		var h11 := _hpix(img, i0 + Vector2i(1, 1), g, dat, abs_h)
-		var h := lerpf(lerpf(h00, h10, f.x), lerpf(h01, h11, f.x), f.y)
-		# 地理院: 海 (値なし) は -0.5 として補間し (描画 terrain.gdshader と同じ海岸線)、海なら 0 m (深さ不明) を返す
-		return h if not g or h > 0.0 else 0.0
-	return NAN
+	var t := Geo.tile_at(HEIGHT_MAX_Z, p)
+	var k := Vector2i(floori(t.x), int(t.y))
+	var frame := Engine.get_process_frames()
+	if frame != _hit_frame or Geo.epoch != _hit_epoch:
+		_hit_frame = frame
+		_hit_epoch = Geo.epoch
+		_hit.clear()
+	var e = _hit.get(k)
+	if e == null:
+		e = _height_tile(k)
+		_hit[k] = e
+	if e.is_empty():
+		return NAN
+	var z: int = e[0]
+	var img: Image = e[1]
+	var g: bool = e[2]
+	# 粗い段のタイルなら、番号を計算し直す (z14 の番号を割ると 32 bit の丸めで画素がずれる)
+	if z != HEIGHT_MAX_Z:
+		t = Geo.tile_at(z, p)
+	var px := (t - t.floor()) * 256.0 - Vector2(0.5, 0.5)
+	var i0 := Vector2i(px.floor())
+	var f := px - px.floor()
+	var h00 := _hpix(img, i0, g, dat, abs_h)
+	var h10 := _hpix(img, i0 + Vector2i(1, 0), g, dat, abs_h)
+	var h01 := _hpix(img, i0 + Vector2i(0, 1), g, dat, abs_h)
+	var h11 := _hpix(img, i0 + Vector2i(1, 1), g, dat, abs_h)
+	var h := lerpf(lerpf(h00, h10, f.x), lerpf(h01, h11, f.x), f.y)
+	# 地理院: 海 (値なし) は -0.5 として補間し (描画 terrain.gdshader と同じ海岸線)、海なら 0 m (深さ不明) を返す
+	return h if not g or h > 0.0 else 0.0
 
 
 ## 高さ画像の 1 画素 [m]。gsi: 地理院の形式 (x = R*65536 + G*256 + B, 0.01 m 単位, 2^23 = 値なし (海) → -0.5、陸は 0.05 m 以上)
 ## dat: 高さ 0 とする海抜。abs_h: 運河の湖を水面の海抜で返す (でなければ水 = -0.5)
 static func _hpix(img: Image, p: Vector2i, gsi: bool, dat := 0.0, abs_h := false) -> float:
-	var c := img.get_pixelv(p.clamp(Vector2i.ZERO, Vector2i(255, 255)))
-	var r := roundf(c.r * 255.0)
-	var g := roundf(c.g * 255.0)
-	var b := roundf(c.b * 255.0)
+	var c := img.get_pixel(clampi(p.x, 0, 255), clampi(p.y, 0, 255))
 	if gsi:
-		var x := r * 65536.0 + g * 256.0 + b
+		var x := (c.r8 << 16) | (c.g8 << 8) | c.b8
 		# 値なし = 海。値があれば陸: 海抜 0 m 以下の陸 (江東・江戸川の低地) や、0 m と入っている堤防
 		# (荒川と中川の間の中堤など) も陸として扱う (描画 terrain.gdshader の hdec と同じ)
-		if x >= 8388608.0 and x < 8398608.0:
-			return (x - 8388608.0) * 0.01 if abs_h and x > 8388608.0 else -0.5
-		return maxf((x if x < 8388608.0 else x - 16777216.0) * 0.01 - dat, 0.05)
-	var h := r * 256.0 + g + b / 256.0 - 32768.0
+		if x >= 8388608 and x < 8398608:
+			return (x - 8388608) * 0.01 if abs_h and x > 8388608 else -0.5
+		return maxf((x if x < 8388608 else x - 16777216) * 0.01 - dat, 0.05)
+	var h := c.r8 * 256.0 + c.g8 + c.b8 / 256.0 - 32768.0
 	return maxf(h - dat, 0.05) if dat > 0.0 and h > 0.0 else h
 
 

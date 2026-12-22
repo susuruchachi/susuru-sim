@@ -34,6 +34,8 @@ var _near := false
 var _scan_t := 0.0
 var _radius := 0.0
 var _keel_depth := 0.0
+var _touch := PackedByteArray()   # 点ごとに、前のステップで当たっていたか
+var _odd := 0
 
 
 ## 船体の三角形から当たりを調べる点を選ぶ。waterline: 設計水線の高さ (船の座標)
@@ -99,8 +101,14 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 	var c := 2.0 * ZETA * sqrt(k * m / N_SHARE)
 	var com := xf * body.center_of_mass
 	var total := Vector3.ZERO
-	for lp in points:
-		var p := xf * lp
+	_odd = 1 - _odd
+	_touch.resize(points.size())
+	for i in points.size():
+		# 前のステップで当たっていない点は 2 回に 1 回だけ調べる (1/60 秒で進むのは十数 cm なので当たり方は変わらない)
+		if _touch[i] == 0 and (i & 1) == _odd:
+			continue
+		_touch[i] = 0
+		var p := xf * points[i]
 		if PanamaCanal.near:
 			var ct = PanamaCanal.contact(p, com)
 			if ct != null:
@@ -108,10 +116,12 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 				if not ct.is_empty():
 					total += _push(body, p, ct[0], ct[1], com, k, c)
 					ashore = true
+					_touch[i] = 1
 				continue
 		var h: float = ground.height_at(p)
 		if is_nan(h) or h <= p.y or absf(h) < 0.02:
 			continue
+		_touch[i] = 1
 		var gx: float = (ground.height_at(p + Vector3(GRAD_STEP, 0, 0)) - h) / GRAD_STEP
 		var gz: float = (ground.height_at(p + Vector3(0, 0, GRAD_STEP)) - h) / GRAD_STEP
 		if is_nan(gx):

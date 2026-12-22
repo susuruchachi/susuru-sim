@@ -42,6 +42,14 @@ var phase := Phase.SAIL
 var router := LaneRouter.new()
 var _land_t := 0.0
 var _stuck := false
+## 陸をよける道を探している途中 (無ければ null)、探し始めたときの次の点、見つからなかったときに次に探すまでの時間 [s]
+var _detour: LaneRouter.Detour
+var _detour_to := Vector2.ZERO
+var _detour_wait := 0.0
+var _detour_fails := 0
+var _detour_frame := -1
+## 道を探すのに 1 フレームで使ってよい時間 [マイクロ秒]
+const DETOUR_USEC := 4000
 ## これから通る点 (世界の x,z)。最後は止まる点
 var route: PackedVector2Array = []
 var _wp := 0
@@ -68,6 +76,7 @@ func ship() -> Ship:
 
 func set_mode(m: Mode, msg := "") -> void:
 	mode = m
+	_detour = null
 	if m != Mode.NAV:
 		route = PackedVector2Array()
 		if tugs and tugs.job != ShipTugs.Job.NONE:
@@ -219,6 +228,9 @@ func _plan(sh: Ship) -> void:
 			route.insert(route.size() - 1, pre)
 	_wp = 0
 	_replan_t = 30.0
+	_detour = null
+	_detour_wait = 0.0
+	_detour_fails = 0
 
 
 static func bearing(from: Vector3, to: Vector3) -> float:
@@ -289,15 +301,15 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		return hdg
 	# 次の点までが陸にかかっていたら (地形が後から読み込まれた所など)、よける道を差し込む (3 秒に 1 回)
 	_land_t -= delta
-	if _land_t <= 0.0 and _wp < route.size():
+	_detour_wait -= delta
+	if _detour == null and _land_t <= 0.0 and _detour_wait <= 0.0 and _wp < route.size():
 		_land_t = 3.0
 		var here := Vector2(flat.x, flat.z)
 		if here.distance_to(route[_wp]) > 2.0 * L and not router.clear(here, route[_wp]):
-			var d := router.detour(here, route[_wp])
-			if d.size() > 1:
-				for k in d.size() - 1:
-					route.insert(_wp + k, d[k])
-				wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
+			_detour = LaneRouter.Detour.new(router, here, route[_wp])
+			_detour_to = route[_wp]
+	if _detour and _step_detour(Vector2(flat.x, flat.z)):
+		wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
 	var aim := _aim(flat, wp, L)
 	var brg := bearing(flat, aim)
 	if canal:
@@ -381,6 +393,35 @@ func _turn_now(p: Vector3, L: float) -> bool:
 	var lead := 2.5 * L * tan(minf(th, 2.0) * 0.5)
 	var passed := (a - w).dot(inn + out) > 0.0
 	return (d < lead or passed) and router.clear(a, route[_wp + 1])
+
+
+## 陸をよける道を少しだけ探し進める。見つかって道順に差し込んだら true。
+## 岸に着いて出口が無い所では、見つからないと分かるまで何秒もかかる。まとめて計算すると画面が止まり、
+## それを数秒ごとに繰り返していたので、フレームごとに分け、見つからなければ間をあけて探し直す
+func _step_detour(here: Vector2) -> bool:
+	if _wp >= route.size() or route[_wp] != _detour_to or _detour.epoch != Geo.epoch:
+		_detour = null   # 次の点や原点が変わった
+		return false
+	var frame := Engine.get_process_frames()
+	if frame == _detour_frame:
+		return false     # 1 フレームに物理が何回か進むときも、使う時間は 1 回分
+	_detour_frame = frame
+	if not _detour.step(DETOUR_USEC):
+		return false
+	var d := _detour.path
+	_detour = null
+	_land_t = 3.0
+	if d.size() < 2:
+		_detour_fails += 1
+		_detour_wait = minf(5.0 * pow(2.0, _detour_fails - 1), 60.0)
+		return false
+	_detour_fails = 0
+	# 探している間に船が進んでいたら、もう直接見通せる点までは飛ばす
+	while d.size() > 1 and router.clear(here, d[1]):
+		d.remove_at(0)
+	for k in d.size() - 1:
+		route.insert(_wp + k, d[k])
+	return true
 
 
 ## 海図に描く、これから通る道 (自船の位置から)
