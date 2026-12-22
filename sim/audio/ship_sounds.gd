@@ -12,10 +12,10 @@ const RATE := 22050
 ## 汽笛の種類。notes: 標準の音 (複数なら和音)、harm: 倍音の強さ、breath: 息の雑音、
 ## attack/release: 鳴り始め・鳴り終わりの時間 [秒]、rise/fall: 鳴り始め・鳴り終わりの音程 (倍)
 const HORN_TYPES := {
-	"steam_single": {"label": "蒸気汽笛 (単音)", "notes": ["C3"], "harm": [1.0, 0.35, 0.18, 0.07], "breath": 0.25, "attack": 0.07, "release": 0.08, "rise": 0.84, "fall": 0.972},
-	"steam_chime": {"label": "蒸気汽笛 (チャイム・和音/客船)", "notes": ["Ab2", "C3", "Eb3"], "harm": [1.0, 0.25, 0.12, 0.05], "breath": 0.2, "attack": 0.07, "release": 0.08, "rise": 0.84, "fall": 0.972},
-	"steam_organ": {"label": "蒸気汽笛 (オルガン管・太く低い)", "notes": ["F2"], "harm": [1.0, 0.12, 0.06, 0.02], "breath": 0.2, "attack": 0.12, "release": 0.1, "rise": 0.84, "fall": 0.972},
-	"steam_bell": {"label": "蒸気汽笛 (ベル型・明るく高め)", "notes": ["A3"], "harm": [1.0, 0.3, 0.28, 0.12], "breath": 0.25, "attack": 0.07, "release": 0.08, "rise": 0.84, "fall": 0.972},
+	"steam_single": {"label": "蒸気汽笛 (単音)", "notes": ["C3"], "harm": [1.0, 0.45, 0.3, 0.16, 0.1, 0.06], "breath": 0.35, "hiss": 0.22, "steam": true, "attack": 0.12, "release": 0.25, "rise": 0.94, "fall": 0.97},
+	"steam_chime": {"label": "蒸気汽笛 (チャイム・和音/客船)", "notes": ["Ab2", "C3", "Eb3"], "harm": [1.0, 0.4, 0.25, 0.12, 0.07, 0.04], "breath": 0.3, "hiss": 0.18, "steam": true, "attack": 0.12, "release": 0.25, "rise": 0.94, "fall": 0.97},
+	"steam_organ": {"label": "蒸気汽笛 (オルガン管・太く低い)", "notes": ["F2"], "harm": [1.0, 0.3, 0.18, 0.08, 0.04], "breath": 0.3, "hiss": 0.14, "steam": true, "attack": 0.18, "release": 0.3, "rise": 0.94, "fall": 0.97},
+	"steam_bell": {"label": "蒸気汽笛 (ベル型・明るく高め)", "notes": ["A3"], "harm": [1.0, 0.5, 0.4, 0.22, 0.14, 0.08], "breath": 0.3, "hiss": 0.25, "steam": true, "attack": 0.1, "release": 0.22, "rise": 0.94, "fall": 0.97},
 	"tyfon": {"label": "タイフォン (空気式ホーン)", "notes": ["D3"], "harm": [1.0, 0.5, 0.33, 0.25, 0.2, 0.16, 0.12], "breath": 0.03, "attack": 0.03, "release": 0.06, "rise": 0.95, "fall": 0.96},
 	"airhorn": {"label": "エアホーン (トランペット・和音/現代船)", "notes": ["A3", "C#4", "E4"], "harm": [1.0, 0.7, 0.55, 0.45, 0.35, 0.28, 0.2, 0.15], "breath": 0.03, "attack": 0.03, "release": 0.06, "rise": 0.95, "fall": 0.96},
 	"diaphone": {"label": "ダイアフォン (霧笛・うなり付き)", "notes": ["E2"], "harm": [1.0, 0.3, 0.33, 0.15, 0.2, 0.1, 0.14, 0.06], "breath": 0.12, "attack": 0.12, "release": 0.5, "rise": 0.78, "fall": 0.6},
@@ -24,6 +24,8 @@ const HORN_TYPES := {
 	"siren": {"label": "サイレン (モーター式)", "notes": ["C5"], "harm": [1.0, 0.5, 0.33, 0.25, 0.2], "breath": 0.0, "attack": 0.9, "release": 1.5, "rise": 0.12, "fall": 0.08},
 	"bell": {"label": "号鐘 (船鐘)", "notes": ["C6"], "strike": true, "period": 0.3},
 	"gong": {"label": "ゴング (霧中号鐘・船尾)", "notes": ["C3"], "strike": true, "period": 1.2},
+	# 前の蒸気汽笛の作り方の音。汽笛というより船体がきしむ・うめくような音なので、座礁・沈没の音に使うため取っておく
+	"creak": {"label": "きしみ音 (船体のうめき・座礁/沈没用)", "notes": ["C3"], "harm": [1.0, 0.35, 0.18, 0.07], "breath": 0.25, "attack": 0.07, "release": 0.08, "rise": 0.84, "fall": 0.972},
 }
 
 ## テレグラフのベル (auto = デザインに合わせる)
@@ -101,7 +103,7 @@ static func horn_loop(type: String) -> AudioStreamWAV:
 		noise.resize(n)
 		for i in n:
 			noise[i] = rng.randf_range(-1.0, 1.0)
-		var r := 0.99
+		var r := 0.95 if T.get("steam", false) else 0.99  # 蒸気は帯域を広く (狭いと音量がゆっくり揺れて、うめくような音になる)
 		var c := 2.0 * r * cos(TAU * HORN_BASE / RATE)
 		var y1 := 0.0
 		var y2 := 0.0
@@ -111,6 +113,15 @@ static func horn_loop(type: String) -> AudioStreamWAV:
 			y1 = y
 			if i >= n:
 				d[i - n] += y * br
+	if T.get("steam", false):
+		_steam_hiss(d, rng, float(T["hiss"]))
+		# ひずみは軽く (強くひずませると、きしむ・うなるような音になる)
+		var pk := 0.001
+		for i in n:
+			pk = maxf(pk, absf(d[i]))
+		for i in n:
+			d[i] = tanh(0.9 * d[i] / pk) * 0.6
+		return _wav(d, true, false)
 	# 少しひずませて太くする
 	var peak := 0.001
 	for i in n:
@@ -118,6 +129,28 @@ static func horn_loop(type: String) -> AudioStreamWAV:
 	for i in n:
 		d[i] = tanh(1.6 * d[i] / peak) * 0.45
 	return _wav(d, true, false)
+
+
+## 蒸気汽笛の「シュー」: 吹き口から噴き出す蒸気の広い帯域の雑音 (高い音を多め、5 kHz より上は落とす)。
+## 管の振動で少し揺れる (基音で振幅を揺らす)。1 秒で継ぎ目がないよう、2 周回してから使う
+static func _steam_hiss(d: PackedFloat32Array, rng: RandomNumberGenerator, a: float) -> void:
+	var n := d.size()
+	var noise := PackedFloat32Array()
+	noise.resize(n)
+	for i in n:
+		noise[i] = rng.randf_range(-1.0, 1.0)
+	var al_lo := 1.0 - exp(-TAU * 900.0 / RATE)
+	var al_hi := 1.0 - exp(-TAU * 5000.0 / RATE)
+	var lo := 0.0
+	var hi := 0.0
+	var w := TAU * HORN_BASE / RATE
+	for i in 2 * n:
+		var x := noise[i % n]
+		lo += al_lo * (x - lo)
+		hi += al_hi * ((x - lo) - hi)
+		if i >= n:
+			var k := i - n
+			d[k] += hi * a * 2.5 * (0.75 + 0.25 * sin(w * k))
 
 
 ## 号鐘・ゴングの 1 打
