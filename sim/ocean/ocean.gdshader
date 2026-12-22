@@ -53,7 +53,8 @@ const int TRAIL_MAX = 48;
 #endif
 uniform vec4 u_trail[TRAIL_MAX];
 // 点ごとの航跡の帯: x = 半幅 [m] (旋回中は船体が掃いた幅), y = 帯の中心から見た船尾の横位置 [m] (進む向きの右が正)
-uniform vec2 u_trail_band[TRAIL_MAX];
+uniform vec4 u_trail_band[TRAIL_MAX];
+uniform bool u_trail_live = false;   // 先頭の帯が今の船につながっているか
 uniform int u_trail_n = 0;
 uniform vec4 u_wake_box = vec4(0.0);   // 航跡のある範囲 (min x, min z, max x, max z)
 uniform vec2 u_ship_size = vec2(4.0, 12.0); // 船の幅・長さ [m]
@@ -279,10 +280,13 @@ void vertex() {
 }
 
 // 航跡の帯 1 本ぶん (航跡の点の列のうち、p にいちばん近い区間ひとつ) の泡と、なめらかな帯の強さ
-float wake_pass(vec2 p, float best, float age, float spd, float ahead, float lat, vec2 band, out float sl) {
+float wake_pass(vec2 p, float best, float age, float spd, float ahead, float lat, vec3 band, bool live, float over, out float sl) {
 	float beam = u_ship_size.x;
 	float len = u_ship_size.y;
-	float behind = spd * age - ahead;   // 船の中心から後ろへの距離 (前なら負)
+	float behind = spd * age - ahead;   // 泡や波が広がった度合い: その場所を通ってから船が進むはずの距離
+	// 帯の新しい端 (船の中心) から帯に沿って測った距離。船が急に止まっても増えないので、
+	// 「船尾より後ろだけ」の判定はこちらで行う (時刻から測ると、止まった船の前まで泡や波が出た)
+	float path = band.z - ahead;
 	// 古くなるにつれてなめらかに 0 へ (点を捨てる前に必ず消えきる)
 	float moving = smoothstep(0.4, 2.0, spd) * (1.0 - smoothstep(0.45 * u_wake_life, 0.95 * u_wake_life, age));
 	// 船尾の乱流の跡: 船体が掃いた幅 (直進なら船の幅) から、ゆっくり (距離の平方根で) 広がる。泡は数十秒残る。
@@ -304,7 +308,10 @@ float wake_pass(vec2 p, float best, float age, float spd, float ahead, float lat
 	float s1 = clamp((r_lat - hw) / hk, -0.5 * len, 0.5 * len);
 	float s2 = clamp((r_lat + hw) / hk, -0.5 * len, 0.5 * len);
 	float behind_hull = min(s1 * ha, s2 * ha) - r_al;
-	float start = max(smoothstep(0.0, 0.15 * len, behind_hull), smoothstep(1.0 * len, 1.5 * len, behind));
+	// 切れた帯 (衝突や停止で終わった帯) は、終わったときの船尾の所から後ろだけ。今の船の向きには合わせない。
+	// 端は四角い切り口にならないよう丸め、時間とともにぼかす
+	float start = live ? max(smoothstep(0.0, 0.15 * len, behind_hull), smoothstep(1.0 * len, 1.5 * len, path))
+		: smoothstep(0.5 * len, (0.65 + 0.35 * min(age / 8.0, 1.0)) * len, path - 0.6 * best * best / max(band.x, 1.0));
 	float spread = 0.3 * beam * (pow(max(behind / beam, 1.0), 0.25) - 1.0);
 	float wt = band.x + spread;
 	float near_stern = 1.0 - smoothstep(0.5 * beam + spread, beam + 2.0 * spread, abs(lat - band.y));
@@ -318,7 +325,7 @@ float wake_pass(vec2 p, float best, float age, float spd, float ahead, float lat
 	float wk = 0.05 * beam + 0.02 * max(behind, 0.0);
 	// (帯が船の幅より太いときは、帯の縁から測る)
 	float arm = exp(-pow((best - (band.x - 0.5 * beam) - yk) / wk, 2.0)) * exp(-age / 9.0) * smoothstep(0.12, 0.35, fn) * moving
-		* smoothstep(0.3 * len, 0.7 * len, behind);
+		* smoothstep(0.3 * len, 0.7 * len, path) * exp(-pow(over / (0.25 * len), 2.0));
 	sl = (1.0 - smoothstep(wt, 1.8 * wt, best)) * exp(-age / 150.0) * moving * start;
 	return max(turb, 0.85 * arm);
 }
@@ -341,24 +348,42 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	float spd = 0.0;
 	float ahead = 0.0;   // 船の中心より前にある距離 [m] (前は泡が無い)
 	float lat = 0.0;     // 帯の中心からの横位置 (進む向きの右が正)
-	vec2 band = vec2(0.5 * u_ship_size.x, 0.0);
+	vec3 band = vec3(0.5 * u_ship_size.x, 0.0, 0.0);
+	bool live = u_trail_live;
+	float over = 0.0;    // 帯の古い端よりさらに後ろへ外れた距離 (端を回り込む輪を描かないため)
 	vec2 cdir = vec2(1.0, 0.0);
 	for (int i = 0; i < TRAIL_MAX - 1; i++) {
 		if (i >= u_trail_n - 1) break;
+		if (u_trail_band[i].w > 0.5) {
+			// 帯の切れ目: ここまでの極小を数え、次の帯は初めから探す
+			if (pend) {
+				float sl;
+				float w = wake_pass(p, best, age, spd, ahead, lat, band, live, over, sl);
+				if (w > res) { res = w; wdir = cdir; }
+				slick = max(slick, sl);
+			}
+			pend = false;
+			prev_d = 1e9;
+			live = false;
+			continue;
+		}
 		vec4 a = u_trail[i];
 		vec4 b = u_trail[i + 1];
 		vec2 ab = b.xy - a.xy;
 		float l2 = max(dot(ab, ab), 1e-4);
+		// 点を残した直後は区間の長さがほぼ 0 なので、今の船の進む向きを使う
+		vec2 dir = l2 > 1e-2 ? ab / sqrt(l2) : -u_ship_vd;
 		float sr = dot(p - a.xy, ab) / l2;
 		float s = clamp(sr, 0.0, 1.0);
 		float d = distance(p, a.xy + ab * s);
-		if (i == 0 && sr < 0.0) {
-			d = abs(dot(p - a.xy, vec2(ab.y, -ab.x)) / sqrt(l2));
+		float fwd = i == 0 && live ? max(-dot(p - a.xy, dir), 0.0) : 0.0;
+		if (fwd > 0.0) {
+			d = abs(dot(p - a.xy, vec2(dir.y, -dir.x)));
 		}
 		// 距離が増えはじめたら、ひとつ前までの極小を 1 本の帯として数える
 		if (pend && d > prev_d + 1e-3) {
 			float sl;
-			float w = wake_pass(p, best, age, spd, ahead, lat, band, sl);
+			float w = wake_pass(p, best, age, spd, ahead, lat, band, live, over, sl);
 			if (w > res) { res = w; wdir = cdir; }
 			slick = max(slick, sl);
 			pend = false;
@@ -371,17 +396,18 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 			best = d;
 			age = u_time - mix(a.z, b.z, s);
 			spd = mix(a.w, b.w, s);
-			ahead = i == 0 ? max(-sr, 0.0) * sqrt(l2) : 0.0;
-			cdir = ab / sqrt(l2);
+			ahead = fwd;
+			over = u_trail_band[i + 1].w > 0.5 ? max(sr - 1.0, 0.0) * sqrt(l2) : 0.0;
+			cdir = dir;
 			// ab は新しい点から古い点 (後ろ) へ向くので、進む向きの右は (ab.y, -ab.x)
-			lat = dot(p - a.xy, vec2(ab.y, -ab.x)) / sqrt(l2);
-			band = mix(u_trail_band[i], u_trail_band[i + 1], s);
+			lat = dot(p - a.xy, vec2(dir.y, -dir.x));
+			band = mix(u_trail_band[i].xyz, u_trail_band[i + 1].xyz, s);
 		}
 		prev_d = d;
 	}
 	if (pend) {
 		float sl;
-		float w = wake_pass(p, best, age, spd, ahead, lat, band, sl);
+		float w = wake_pass(p, best, age, spd, ahead, lat, band, live, over, sl);
 		if (w > res) { res = w; wdir = cdir; }
 		slick = max(slick, sl);
 	}

@@ -80,6 +80,16 @@ var _trail_band: Array[Vector2] = []
 ## 航跡の泡が消えきるまでの時間 [s] (シェーダーの u_wake_life と同じ)
 const WAKE_LIFE := 75.0
 var _last_trail_time := -1.0e9
+## その点が一続きの帯の終わり (いちばん古い端) なら 1。次の (もっと古い) 点とはつながない。
+## 衝突で跳ね返ったり止まったりしたら帯をそこで切り、動き出したら新しい帯を始める。
+## 切らずに一本でつなぐと、折り返した線や止まった点のまわりに泡の輪や斜めの板ができていた
+var _trail_end := PackedByteArray()
+var _trail_live := false          # 先頭の帯が今の船につながっているか
+var _wake_vel := Vector2.ZERO     # ならした速度 (速い: 動きの急変を見る)
+var _wake_vel_slow := Vector2.ZERO # ならした速度 (遅い: 急変する前の進む向き)
+var _wake_spd := 0.0              # 航跡に残す速さ (衝突の瞬間の急な変化をならしたもの)
+var _wake_dir := 1.0              # 1 = 前進、-1 = 後進
+var _wake_point_dir := Vector2.ZERO # 一つ前の点を残したときの進む向き
 ## 今の船の位置と向き (x, z, 船首の向き x, z) と進む向き。航跡の帯の始まりを船体の線に合わせる
 var _ship_pose := Vector4(0, 0, 0, -1)
 var _ship_vd := Vector2(0, -1)
@@ -262,6 +272,11 @@ func track_wake(ship: Node3D, beam: float, length: float) -> void:
 	_wake_size = Vector2(beam, length)
 	_trail.clear()
 	_trail_band.clear()
+	_trail_end.clear()
+	_trail_live = false
+	_wake_vel = Vector2.ZERO
+	_wake_vel_slow = Vector2.ZERO
+	_wake_dir = 1.0
 
 
 ## 太陽の向きと、海面に届く太陽光の色 (強さ込み)
@@ -431,10 +446,10 @@ func _find_x0(x: float, z: float, iterations := 2) -> Vector2:
 func _physics_process(delta: float) -> void:
 	time += delta
 	if _wake_ship and is_instance_valid(_wake_ship):
-		_update_trail()
+		_update_trail(delta)
 
 
-func _update_trail() -> void:
+func _update_trail(dt: float) -> void:
 	var p := _wake_ship.global_position
 	var spd := 0.0
 	var vel := Vector2.ZERO
@@ -450,6 +465,15 @@ func _update_trail() -> void:
 	var fwd3 := -_wake_ship.global_transform.basis.z
 	var fwd := Vector2(fwd3.x, fwd3.z)
 	fwd = fwd.normalized() if fwd.length_squared() > 1e-6 else Vector2(0, -1)
+	_wake_vel += (vel - _wake_vel) * minf(1.0, dt / 0.3)
+	_wake_vel_slow += (vel - _wake_vel_slow) * minf(1.0, dt / 1.5)
+	# 後進のときは船尾を前とみなす (前とみなしたままだと、帯が進む向きと逆に折り重なる)
+	var along := _wake_vel.dot(fwd)
+	var turned := false
+	if along * _wake_dir < -0.3:
+		_wake_dir = -_wake_dir
+		turned = true
+	fwd *= _wake_dir
 	# 動き始めや止まりかけ (遅いとき) は、波や風で横に流れる速度の向きが大きくぶれ、帯が船の長さほどの
 	# 幅で斜めに出ていた。遅いほど船首の向きへ寄せる (速いときの斜航はそのまま残る)
 	var vb := vel + fwd * maxf(0.0, 3.0 - spd)
@@ -458,7 +482,7 @@ func _update_trail() -> void:
 	# 船首の向きから 20° までに抑え、2 秒ほどでならす (帯の幅と向きが毎フレーム暴れないように)
 	var drift := clampf(fwd.angle_to(vd), -0.35, 0.35)
 	vd = fwd.rotated(drift)
-	var k_vd := minf(1.0, get_physics_process_delta_time() / 2.0)
+	var k_vd := minf(1.0, dt / 2.0)
 	_vd_smooth = (_vd_smooth + (vd - _vd_smooth) * k_vd).normalized() if _vd_smooth.dot(vd) > -0.5 else vd
 	vd = _vd_smooth
 	var side := Vector2(-vd.y, vd.x)   # 進む向きの右
@@ -473,29 +497,100 @@ func _update_trail() -> void:
 	var mid := 0.5 * (lo + hi)
 	var band := Vector2(maxf(0.5 * (hi - lo), 0.5 * _wake_size.x), os - mid)
 	var c := Vector2(p.x, p.z) + side * mid
-	var head := Vector4(c.x, c.y, time, spd)
+	# 動きの急変 (衝突で向きが 45° 以上変わる、前進と後進が入れ替わる) と、止まったときに帯を切る
+	var v_now := _wake_vel.length()
+	if v_now > 0.5 and _wake_vel_slow.length() > 0.5 and absf(_wake_vel_slow.angle_to(_wake_vel)) > 0.8:
+		turned = true
+	if _trail_live and (turned or v_now < 0.3):
+		_end_trail()
+	if turned:
+		_wake_vel_slow = _wake_vel
+	if not _trail_live:
+		if v_now > 0.5:
+			_wake_spd = v_now
+			_start_trail(Vector4(c.x, c.y, time, v_now), band)
+		_drop_old_trail(cap)
+		return
+	_wake_spd += (spd - _wake_spd) * minf(1.0, dt / 1.5)
+	var head := Vector4(c.x, c.y, time, _wake_spd)
 	# 点の間隔は、点の数 (cap) で泡が消えきるまでの長さ (WAKE_LIFE 秒分) をおおえるように広げる。
 	# 数が足りずに古い点を捨てると、まだ見えている泡の端が一区間ずつ消えてカクカクするため
 	var spacing := maxf(maxf(1.5, _wake_size.y * 0.3), spd * WAKE_LIFE / float(cap - 2))
 	var interval := WAKE_LIFE / float(cap - 2)
-	if _trail.size() < 2 or _trail_band.size() != _trail.size():
-		_trail = [head, head]
-		_trail_band = [band, band]
-		_last_trail_time = time
-		return
-	# 先頭はいつも今の位置。一つ前の点から十分離れたか、時間が経ったら新しい点を残す
+	# 先頭はいつも今の位置。一つ前の点から十分離れたか、時間が経ったら新しい点を残す。
+	# 向きが変わったときも残す (残さないと、最後の区間が船と一緒に横へ振れて泡が水の上を滑る)
 	var prev := _trail[1]
-	if Vector2(c.x - prev.x, c.y - prev.y).length() > spacing or time - _last_trail_time > interval:
+	var moved := Vector2(c.x - prev.x, c.y - prev.y).length()
+	var bent := moved > 0.1 * _wake_size.y and absf(_wake_point_dir.angle_to(_wake_vel)) > 0.3
+	if moved > spacing or time - _last_trail_time > interval or bent:
 		_trail.insert(1, head)
 		_trail_band.insert(1, band)
+		_trail_end.insert(1, 0)
 		_last_trail_time = time
-	# 古い点は、泡が消えきってから (WAKE_LIFE 秒を過ぎてから) 捨てる
-	while _trail.size() > 2 and (time - _trail[_trail.size() - 2].z > WAKE_LIFE or _trail.size() > cap):
-		_trail.pop_back()
-		_trail_band.pop_back()
+		_wake_point_dir = _wake_vel
 	_trail[0] = head
 	_trail_band[0] = band
+	_drop_old_trail(cap)
 
+
+func _start_trail(head: Vector4, band: Vector2) -> void:
+	for i in 2:
+		_trail.insert(0, head)
+		_trail_band.insert(0, band)
+		_trail_end.insert(0, 1 - i)
+	_last_trail_time = time
+	_wake_point_dir = _wake_vel
+	_trail_live = true
+
+
+## 今の帯をここで終わりにする。波に揺られて少し動いただけの短い帯は残さない
+func _end_trail() -> void:
+	_trail_live = false
+	var n := _trail_end.find(1) + 1
+	# 跳ね返りに気づくまでのわずかな後戻りは捨てる (帯の先が折り返さないように)
+	if n > 2:
+		var tip := Vector2(_trail[0].x - _trail[1].x, _trail[0].y - _trail[1].y)
+		if tip.dot(Vector2(_trail[1].x - _trail[2].x, _trail[1].y - _trail[2].y)) <= 0.0:
+			_remove_trail_point(0)
+			n -= 1
+	var length := 0.0
+	for i in n - 1:
+		length += Vector2(_trail[i].x - _trail[i + 1].x, _trail[i].y - _trail[i + 1].y).length()
+	if length < 0.5 * _wake_size.y:
+		_trail = _trail.slice(n)
+		_trail_band = _trail_band.slice(n)
+		_trail_end = _trail_end.slice(n)
+
+
+func _drop_old_trail(cap: int) -> void:
+	var keep := 2 if _trail_live else 0
+	# 古い点は、泡が消えきってから (WAKE_LIFE 秒を過ぎてから) 捨てる
+	while _trail.size() > keep and (_trail.size() < 2 or time - _trail[_trail.size() - 2].z > WAKE_LIFE):
+		_remove_trail_point(_trail.size() - 1)
+	# 数が足りないときは、抜いても線の形がいちばん変わらない途中の点を抜く
+	while _trail.size() > cap:
+		var worst := _trail.size() - 1
+		var least := INF
+		for i in range(2, _trail.size() - 1):
+			if _trail_end[i] == 1 or _trail_end[i - 1] == 1:
+				continue
+			var a := Vector2(_trail[i - 1].x, _trail[i - 1].y)
+			var b := Vector2(_trail[i + 1].x, _trail[i + 1].y)
+			var p := Vector2(_trail[i].x, _trail[i].y)
+			var off := p.distance_to(Geometry2D.get_closest_point_to_segment(p, a, b)) + 0.02 * a.distance_to(b)
+			off *= exp((_trail[i].z - time) / 40.0)
+			if off < least:
+				least = off
+				worst = i
+		_remove_trail_point(worst)
+
+
+func _remove_trail_point(i: int) -> void:
+	_trail.remove_at(i)
+	_trail_band.remove_at(i)
+	_trail_end.remove_at(i)
+	if i > 0 and i == _trail.size():
+		_trail_end[i - 1] = 1
 
 func _process(_delta: float) -> void:
 	if _follow:
@@ -525,15 +620,18 @@ func _push_trail() -> void:
 	var n := _trail.size()
 	var arr := PackedVector4Array()
 	arr.resize([16, 32, 48][quality])
-	var arr_b := PackedVector2Array()
+	var arr_b := PackedVector4Array()
 	arr_b.resize(arr.size())
 	var lo := Vector2(1e9, 1e9)
 	var hi := Vector2(-1e9, -1e9)
+	var path := 0.0   # 帯の新しい端 (船) から帯に沿って測った距離
 	for i in mini(n, arr.size()):
 		var t := _trail[i]
 		arr[i] = t
-		var bd := _trail_band[i] if i < _trail_band.size() else Vector2(0.5 * _wake_size.x, 0.0)
-		arr_b[i] = bd
+		var bd := _trail_band[i]
+		if i > 0:
+			path = 0.0 if _trail_end[i - 1] == 1 else path + Vector2(t.x - _trail[i - 1].x, t.y - _trail[i - 1].y).length()
+		arr_b[i] = Vector4(bd.x, bd.y, path, float(_trail_end[i]))
 		# 泡が見えなくなるまでの広がり (船首波の泡の線は 19.47° で広がる) を見込んだ範囲
 		var age := time - t.z
 		var r := bd.x + 0.5 * _wake_size.x + (t.w * minf(age, 40.0) + _wake_size.y) * 0.4 + 4.0
@@ -541,6 +639,7 @@ func _push_trail() -> void:
 		hi = Vector2(maxf(hi.x, t.x + r), maxf(hi.y, t.y + r))
 	_param("u_trail", arr)
 	_param("u_trail_band", arr_b)
+	_param("u_trail_live", _trail_live)
 	_param("u_trail_n", mini(n, arr.size()))
 	_param("u_wake_life", WAKE_LIFE)
 	_param("u_wake_box", Vector4(lo.x, lo.y, hi.x, hi.y))
