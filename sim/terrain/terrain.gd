@@ -91,6 +91,8 @@ func set_quality(q: int) -> void:
 	_mesh = _make_grid(GRID_N[quality])
 	for t in _tiles.values():
 		t.mesh = _mesh
+		if t.material_override:
+			t.material_override.set_shader_parameter("grid_n", float(GRID_N[quality]))
 
 
 func _process(delta: float) -> void:
@@ -380,6 +382,7 @@ func _make_tile(key: String) -> MeshInstance3D:
 	m.set_shader_parameter("h_rect", Vector3((x & mask) * span, (y & mask) * span, span))
 	m.set_shader_parameter("texel_m", Geo.tile_size(z - hd) / 256.0)
 	m.set_shader_parameter("skirt", s * 0.02 + 2.0)
+	m.set_shader_parameter("grid_n", float(GRID_N[quality]))
 	m.set_shader_parameter("fight_k", _fight_k)
 	var ir: Dictionary = _res[_ikey(z, x, y)]
 	if ir.state == 2:
