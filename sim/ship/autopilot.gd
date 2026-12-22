@@ -97,7 +97,9 @@ func go_to(p: Vector3) -> void:
 		return
 	_find_berth(sh)
 	_replans = 0
+	router.water = null
 	_plan(sh)
+	_load_water(sh)
 	phase = Phase.SAIL
 	# 係留中なら索を放して岸壁から離れる (大きな船はタグボートで引き離す)
 	if sh.mooring.moored:
@@ -108,6 +110,21 @@ func go_to(p: Vector3) -> void:
 			_ensure_tugs(sh)
 			tugs.unberth(side)
 			telegraph.set_order(Telegraph.STANDBY)
+
+
+## 出発点と目的地の周りの水域の地図を取り、届いたら川・水路をたどる道に引き直す
+func _load_water(sh: Ship) -> void:
+	if terrain == null or not ("fetcher" in terrain):
+		return
+	var from := Vector2(sh.global_position.x, sh.global_position.z)
+	var to := Vector2(target.x, target.z)
+	var tgt := target
+	var wm := WaterMap.new()
+	wm.ready.connect(func():
+		if mode == Mode.NAV and target == tgt and phase == Phase.SAIL and ship():
+			router.water = wm
+			_plan(ship()))
+	wm.prepare(terrain.fetcher, terrain._of_template, from, to)
 
 
 func _ensure_tugs(sh: Ship) -> void:
