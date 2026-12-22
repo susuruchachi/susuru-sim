@@ -4,7 +4,7 @@ extends Node3D
 ## - 自船のまわり (半径 SPAWN_R) に、自船の近くを通る航路を引いて船を出し、遠ざかったら新しい船に入れ替える
 ## - 1 秒ごとに航法を決める: 目的地への針路と、海上衝突予防法に沿った避航 (衝突のおそれ = 最接近距離 CPA が
 ##   安全距離より小さく、最接近までの時間 TCPA が近い)。
-##   行会い・相手が右舷側から横切る・追い越す ときは避航船として右へ変針 (必要なら減速)。
+##   NavRules で避ける側になったら右へ変針 (必要なら減速)。
 ##   保持船でも、相手が避けずに近づきすぎたら右へ避ける (協力動作)。自船も他の船と同じく相手の 1 隻として扱う
 ## - 陸・浅瀬を避ける: 進む先を地形の高さで調べ、陸に当たるなら当たらない針路へずらす
 ## - 航路: 海図 (OpenSeaMap) の実在の航路 (推薦航路・分離通航帯・航路筋) があればその上を走らせる
@@ -118,7 +118,7 @@ func _process(delta: float) -> void:
 ## 船を 1 隻出す。scatter なら航路の途中 (自船から見える距離) に置く。
 ## 実在の航路が近くにあればその上に、無ければ海の上だけを通る直線の航路に出す
 func _spawn(center: Vector2, scatter: bool) -> void:
-	var types := ["container", "container", "tanker", "bulk", "bulk", "ferry", "coaster", "coaster", "fishing", "fishing", "tug"]
+	var types := ["container", "container", "tanker", "bulk", "bulk", "ferry", "coaster", "coaster", "fishing", "fishing", "tug", "warship"]
 	var t: String = types[_rng.randi() % types.size()]
 	var s := TrafficShip.new()
 	s.name = "Traffic_%s" % t
@@ -263,15 +263,21 @@ static func _offset(pts: PackedVector2Array, off: float) -> PackedVector2Array:
 	return out
 
 
-## 相手 (位置, 速度, 全長, 方位, 名前)
-func _others(me: TrafficShip, pl: Ship) -> Array:
-	var out := []
+## me から見た相手の船 (自船も含む)
+func _others(me: TrafficShip, pl: Ship) -> Array[NavRules.Vessel]:
+	var out: Array[NavRules.Vessel] = []
 	for o in ships:
 		if o != me:
-			out.append([o.pos, o.velocity(), o.length, o.psi])
-	var lv := pl.linear_velocity
-	var fw := -pl.global_transform.basis.z
-	out.append([_p2(pl), Vector2(lv.x, lv.z), pl.hull_length, atan2(fw.x, -fw.z)])
+			out.append(NavRules.of_traffic(o))
+	out.append(NavRules.of_ship(pl))
+	return out
+
+
+## ほかの船すべて (自船の自動操船が見る)
+func vessels() -> Array[NavRules.Vessel]:
+	var out: Array[NavRules.Vessel] = []
+	for o in ships:
+		out.append(NavRules.of_traffic(o))
 	return out
 
 
@@ -312,23 +318,19 @@ func _think(s: TrafficShip, pl: Ship) -> void:
 	var base := atan2(to.x, -to.y)
 	var spd := s.service_speed * (0.5 if s.wander else 1.0)
 	var horizon := clampf(12.0 * s.length / maxf(s.service_speed, 1.0), 300.0, 900.0)
-	var risky := []
+	var risky: Array[NavRules.Vessel] = []
 	var must_act := false
-	for o in _others(s, pl):
-		var c := cpa(s.pos, s.velocity(), o[0], o[1])
+	var me := NavRules.of_traffic(s)
+	var others := _others(s, pl)
+	for o in others:
+		var c := cpa(s.pos, s.velocity(), o.pos, o.vel)
 		# 避けている間は余裕を持って判断する (危険が去る前に戻り始めない)
-		var safe := safe_dist(s.length, o[2]) * (1.3 if s.avoid > 0.0 else 1.0)
+		var safe := safe_dist(s.length, o.length) * (1.3 if s.avoid > 0.0 else 1.0)
 		if c.y <= 0.0 or c.y > horizon or c.x >= safe:
 			continue
 		risky.append(o)
-		var d: Vector2 = o[0] - s.pos
-		var bearing := wrapf(atan2(d.x, -d.y) - s.psi, -PI, PI)       # 相手の見える向き (右舷が正)
-		var back := wrapf(atan2(-d.x, d.y) - o[3], -PI, PI)            # 相手から見た自分の向き
-		var head_on := absf(bearing) < deg_to_rad(12.0) and absf(wrapf(o[3] - s.psi - PI, -PI, PI)) < deg_to_rad(25.0)
-		var crossing_from_stb := bearing > 0.0 and bearing < deg_to_rad(112.5)
-		var overtaking := absf(back) > deg_to_rad(112.5) and s.velocity().length() > (o[1] as Vector2).length()
 		var late := c.y < clampf(4.0 * s.length / maxf(s.u, 1.0), 60.0, 240.0) and c.x < 0.6 * safe
-		if head_on or crossing_from_stb or overtaking or late:
+		if late or NavRules.duty(me, o).give_way:
 			must_act = true
 	var want := 0.0
 	if must_act:
@@ -342,8 +344,8 @@ func _think(s: TrafficShip, pl: Ship) -> void:
 			var v := Vector2(sin(base + a), -cos(base + a)) * maxf(s.u, 1.0)
 			var good := true
 			for o in risky:
-				var c := cpa(s.pos, v, o[0], o[1])
-				if c.y > 0.0 and c.x < safe_dist(s.length, o[2]) * margin:
+				var c := cpa(s.pos, v, o.pos, o.vel)
+				if c.y > 0.0 and c.x < safe_dist(s.length, o.length) * margin:
 					good = false
 					break
 			if good:
@@ -357,9 +359,9 @@ func _think(s: TrafficShip, pl: Ship) -> void:
 		var a := maxf(s.avoid - deg_to_rad(2.0), 0.0)
 		var v := Vector2(sin(base + a), -cos(base + a)) * maxf(s.u, 1.0)
 		var good := true
-		for o in _others(s, pl):
-			var c := cpa(s.pos, v, o[0], o[1])
-			if c.y > 0.0 and c.y < horizon and c.x < safe_dist(s.length, o[2]) * 1.5:
+		for o in others:
+			var c := cpa(s.pos, v, o.pos, o.vel)
+			if c.y > 0.0 and c.y < horizon and c.x < safe_dist(s.length, o.length) * 1.5:
 				good = false
 				break
 		if good:

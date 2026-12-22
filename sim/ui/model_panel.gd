@@ -60,6 +60,8 @@ var _src_path := ""
 var _src_bytes := PackedByteArray()
 var _name: LineEdit
 var _kind: OptionButton
+## 船の種類 (航法の優先順位。NavRules.CLASSES)
+var _class: OptionButton
 var _parts: Label
 var _light_w: SpinBox
 var _light_emit: SpinBox
@@ -115,6 +117,22 @@ func _ready() -> void:
 		_kind.add_item(VehicleLibrary.KINDS[k])
 		_kind.set_item_disabled(_kind.item_count - 1, k != "ship")  # 船以外は準備中
 	nrow.add_child(_kind)
+	var crow := HBoxContainer.new()
+	vb.add_child(crow)
+	var cl := Label.new()
+	cl.text = "船の種類"
+	crow.add_child(cl)
+	_class = OptionButton.new()
+	_class.focus_mode = Control.FOCUS_NONE
+	_class.custom_minimum_size = Vector2(0, 36)
+	_class.tooltip_text = "自動操船とほかの船が、どちらが避けるかを決めるのに使います"
+	for k in NavRules.CLASSES:
+		_class.add_item(NavRules.CLASSES[k])
+	_class.item_selected.connect(func(i):
+		_set_class(NavRules.CLASSES.keys()[i])
+		if not _settling and spec != null and int(_record.get("rev", 0)) > 0:
+			_store_record())
+	crow.add_child(_class)
 
 	var row := HBoxContainer.new()
 	vb.add_child(row)
@@ -130,12 +148,14 @@ func _ready() -> void:
 		spec = null
 		_status.text = "内蔵の船に戻しました"
 		_result.text = ""
+		_set_class("power")
 		ship_requested.emit(null, null))
 	row.add_child(back)
 	var newb := _button("新しく作る")
 	newb.pressed.connect(func():
 		_record = VehicleLibrary.new_record()
 		_name.text = ""
+		_set_class("power")
 		_save_status.text = "新しい乗り物です。モデルを開いて設定し、保存してください。")
 	row.add_child(newb)
 
@@ -526,6 +546,15 @@ static func _array_to_basis(a) -> Basis:
 
 
 ## 画面の設定を記録の形に (自動のものは 0 = 自動のまま残す)
+## 船の種類を決める (_record に入り、保存で残る)
+func _set_class(c: String) -> void:
+	if not NavRules.CLASSES.has(c):
+		c = "power"
+	_record["ship_class"] = c
+	NavRules.own_class = c
+	_class.select(NavRules.CLASSES.keys().find(c))
+
+
 func _ship_settings() -> Dictionary:
 	var w := _want if not _want.is_empty() else _auto_want()
 	return {"rotation": _basis_to_array(w["rot"]), "flip_bow": w.get("flip", false), "length_m": w["length"], "draft_m": w["draft"],
@@ -566,7 +595,7 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
-		"ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings(),
+		"ship_class": NavRules.own_class, "ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels, "bridge": _bridge_record()}
 	var fname := nm.validate_filename() + ".zip"
@@ -678,6 +707,7 @@ func _store_record() -> void:
 		return  # 読み込み中: 画面の値 (spec・煙突の置き方) が前のモデルと混ざっている
 	_record["name"] = _name.text.strip_edges()
 	_record["kind"] = VehicleLibrary.KINDS.keys()[_kind.selected]
+	_record["ship_class"] = NavRules.own_class
 	if String(_record.get("model", {}).get("sha256", "")) == "":
 		# 大きいモデルの sha256 とコピーは別スレッドで (スマホで画面が止まって落ちないように)
 		var fn := _file_name
@@ -1129,6 +1159,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["axes"] = v.get("axes", {})
 		_record["funnels"] = v.get("funnels", [])
 		_record["bridge"] = v.get("bridge", [])
+		_record["ship_class"] = v.get("ship_class", "power")
 		_name.text = _record["name"]
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
@@ -1140,6 +1171,7 @@ func _model_loaded(m: Node3D) -> void:
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
 		_set_bridge_from(_cfg_pending)
+		_set_class(String(_record.get("ship_class", "power")))
 		var m0: Dictionary = _record.get("model", {})
 		if _src_bytes.is_empty() and m0.get("sha256", "") != "" and FileAccess.file_exists(_src_path) \
 				and VehicleLibrary.model_path(m0) == "":
@@ -1150,6 +1182,7 @@ func _model_loaded(m: Node3D) -> void:
 		if _record.get("rev", 0) > 0 or String(_record.get("model", {}).get("sha256", "")) != "":
 			_record = VehicleLibrary.new_record()  # 別のモデル = 別の乗り物
 			_name.text = ""
+			_set_class("power")
 		_set_light_inputs({})
 		funnel_tab.set_funnels([], funnel_tab.mt)
 		bridge_model = null

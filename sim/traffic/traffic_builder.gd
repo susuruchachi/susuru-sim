@@ -12,9 +12,11 @@ const TYPES := {
 	"coaster": {"name": "内航貨物船", "L": 75.0, "B": 12.5, "T": 4.5, "F": 3.0, "kn": 11.5, "cb": 0.72},
 	"fishing": {"name": "漁船", "L": 22.0, "B": 5.5, "T": 2.0, "F": 1.4, "kn": 9.0, "cb": 0.50},
 	"tug": {"name": "タグボート", "L": 32.0, "B": 10.0, "T": 4.0, "F": 2.0, "kn": 12.0, "cb": 0.55},
+	"warship": {"name": "軍艦", "L": 150.0, "B": 17.4, "T": 5.5, "F": 6.0, "kn": 20.0, "cb": 0.50},
 }
 
 const BOTTOM := Color(0.55, 0.13, 0.1)
+const GREY := Color(0.42, 0.46, 0.49)
 const WINDOW := Color(0.08, 0.1, 0.13)
 
 static var _mat: StandardMaterial3D
@@ -48,6 +50,8 @@ static func build(type: String, rng: RandomNumberGenerator) -> MeshInstance3D:
 			hull_col = white
 		"fishing":
 			hull_col = [white, Color(0.2, 0.35, 0.6), Color(0.85, 0.85, 0.7)][rng.randi() % 3]
+		"warship":
+			hull_col = GREY
 		"tug":
 			hull_col = [Color(0.1, 0.1, 0.12), Color(0.6, 0.15, 0.1)][rng.randi() % 2]
 	_hull(st, L, B, T, F, fine, hull_col)
@@ -92,6 +96,20 @@ static func build(type: String, rng: RandomNumberGenerator) -> MeshInstance3D:
 			_house(st, Vector3(0, deck, zb), Vector3(B * 0.85, 9.0, 9.0), white, 3)
 			_box(st, Vector3(0, deck + 1.5, -0.1 * L), Vector3(B * 0.8, 3.0, 0.5 * L), Color(0.3, 0.4, 0.3))
 			_funnel(st, Vector3(0, deck + 9.0, zb + 3.0), Vector2(2.0, 2.5), 3.0, Color(0.1, 0.1, 0.1))
+		"warship":
+			# 護衛艦ふう: 前に砲と垂直発射機、段になった艦橋、マスト、2 本の煙突、格納庫と後ろの飛行甲板
+			var dark := GREY.darkened(0.25)
+			_box(st, Vector3(0, deck + 1.6, -0.34 * L), Vector3(4.0, 2.6, 5.0), GREY)
+			_box(st, Vector3(0, deck + 2.2, -0.34 * L - 5.5), Vector3(0.4, 0.4, 6.5), dark)
+			_box(st, Vector3(0, deck + 0.4, -0.25 * L), Vector3(8.0, 0.8, 9.0), dark)
+			_box(st, Vector3(0, deck + 3.5, -0.05 * L), Vector3(B * 0.9, 7.0, 0.34 * L), GREY)
+			_house(st, Vector3(0, deck + 7.0, -0.15 * L), Vector3(B * 0.75, 6.0, 0.1 * L), GREY, 2)
+			_box(st, Vector3(0, deck + 20.0, -0.1 * L), Vector3(1.4, 16.0, 1.4), dark)
+			_box(st, Vector3(0, deck + 21.0, -0.1 * L), Vector3(11.0, 0.5, 0.5), dark)
+			_funnel(st, Vector3(0, deck + 7.0, -0.03 * L), Vector2(5.0, 7.0), 6.0, GREY)
+			_funnel(st, Vector3(0, deck + 7.0, 0.09 * L), Vector2(5.0, 7.0), 6.0, GREY)
+			_box(st, Vector3(0, deck + 3.5, 0.22 * L), Vector3(B * 0.85, 7.0, 0.14 * L), GREY)
+			_box(st, Vector3(0, deck + 0.1, 0.4 * L), Vector3(B * 0.7, 0.2, 0.16 * L), dark)
 		"fishing":
 			_house(st, Vector3(0, deck, -0.05 * L), Vector3(B * 0.6, 2.6, 0.25 * L), white, 1)
 			_box(st, Vector3(0, deck + 5.0, -0.25 * L), Vector3(0.3, 7.0, 0.3), white)
