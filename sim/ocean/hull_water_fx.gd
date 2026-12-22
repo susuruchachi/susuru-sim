@@ -140,18 +140,28 @@ func _build_deck() -> void:
 	var sp: HullSpec = ship.spec
 	if sp != null and not sp.deck_top.is_empty():
 		var width := minf(4.0, 0.3 * ship.hull_beam)
+		var n_cand := 0
+		var n_open := 0
 		for b in _bins:
 			if not _deck_ok[b]:
 				continue
+			n_cand += 1
 			var e := _deck_local[b]
-			var y := -1.0e9
+			# 膜の帯の真ん中と内側の端の両方に甲板があること (片方だけなら腰掛けや箱の上)
+			var y := 1.0e9
 			for f in [0.5, 1.0]:
 				var q := _inward(e, width * f)
-				y = maxf(y, sp.deck_height_at(q.x, q.z))
-			if y < e.y - maxf(0.5, 0.35 * (e.y - wl)):
+				y = minf(y, sp.deck_height_at(q.x, q.z))
+			# 小さなボートの床 (縁から 0.3 m ほど下) も甲板とはみなさない: 縁から波をかぶったときに
+			# 床の高さの膜と縁の高さの膜が斜めにつながって、宙に浮いた板に見えていた
+			if y < e.y - maxf(0.25, 0.35 * (e.y - wl)):
 				_deck_ok[b] = 0
+				n_open += 1
 			else:
 				_deck_fy[b] = minf(e.y, y)
+		# 縁の半分以上の内側に甲板が無い船は甲板の無いボート: 残りの所 (腰掛けや船尾の箱の上) にも張らない
+		if n_open * 2 > n_cand:
+			_deck_ok.fill(0)
 	_deck_d.fill(0.0)
 	_deck_prev_s.fill(0.0)
 	_settle = 2.0
@@ -501,7 +511,8 @@ func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: flo
 		a.y = _deck_fy[k]
 		b.y = _deck_fy[k2]
 		# 区間をまたいで縁が大きく跳ぶ所 (段差) はつながない
-		if absf(a.y - b.y) > 0.6:
+		# (甲板の傾き (舷弧) は 5 % ほどまでなので、それより急な所は段差)
+		if absf(a.y - b.y) > maxf(0.2, 0.05 * Vector2(a.x - b.x, a.z - b.z).length()):
 			continue
 		var ai := _inward(a, width)
 		var bi := _inward(b, width)
