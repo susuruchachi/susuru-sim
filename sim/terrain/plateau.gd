@@ -460,7 +460,7 @@ func _decoded(key: String, res: Dictionary, id: int) -> void:
 			_tiles[key].state = -1
 		return
 	# 建物ごとの地面の高さ (地形がまだなら楕円体高 - おおよそのジオイド高)
-	var anchor: Vector3 = res.anchor
+	var anchor := Geo.to_world(res.lat, res.lon)
 	var centers: PackedVector3Array = res.centers
 	var terrain := buildings.terrain
 	var dy := PackedFloat32Array()
@@ -513,7 +513,7 @@ func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
 		mesh.surface_set_material(mesh.get_surface_count() - 1, mat)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.position = res.anchor
+	mi.position = Geo.to_world(res.lat, res.lon)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.visible = false
 	add_child(mi)
@@ -522,7 +522,7 @@ func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
 
 
 # ---------------------------------------------------------------- b3dm → 網 (別スレッド)
-## b3dm を解く。{anchor: 世界の点, prims: [{pos, nrm, uv, batch, idx, img}], images: {番号: Image},
+## b3dm を解く。{lat, lon: 網の原点 (anchor) の緯度経度, prims: [{pos, nrm, uv, batch, idx, img}], images: {番号: Image},
 ##  centers: 建物ごとの (中心 x, 一番低い y, 中心 z) (anchor からの相対)}
 static func parse_b3dm(data: PackedByteArray, tex_max: int, mobile: bool) -> Dictionary:
 	if data.size() < 28 or data.slice(0, 4).get_string_from_ascii() != "b3dm":
@@ -569,7 +569,6 @@ static func parse_b3dm(data: PackedByteArray, tex_max: int, mobile: bool) -> Dic
 	var h0 := p / cos(lat) - nn2
 	if p < 1000.0:
 		return {}
-	var anchor := Geo.to_world(rad_to_deg(lat), rad_to_deg(lon))
 	var m := cos(deg_to_rad(Geo.origin_lat)) / cos(lat)
 	# glTF (y 上) → 3D Tiles (z 上) → 東・北・上 → 世界 (x 東, y 上, -z 北)
 	var east := Vector3(-sin(lon), cos(lon), 0.0)
@@ -647,7 +646,7 @@ static func parse_b3dm(data: PackedByteArray, tex_max: int, mobile: bool) -> Dic
 			img.convert(Image.FORMAT_RGBA8)
 		img.generate_mipmaps()
 		images[ii] = img
-	return {anchor = anchor, prims = prims, images = images, centers = cmin}
+	return {lat = rad_to_deg(lat), lon = rad_to_deg(lon), prims = prims, images = images, centers = cmin}
 
 
 static func _tex_image(gj: Dictionary, ti: int) -> int:
@@ -831,3 +830,17 @@ static func build_meshes(res: Dictionary, dy: PackedFloat32Array) -> Array:
 		arr[Mesh.ARRAY_INDEX] = idx
 		out.append({arr = arr, img = pr.img if uv.size() == verts.size() * 2 else -1})
 	return out
+
+
+## 原点が移った: 網と、データの組・節の範囲 (世界の xz) を直す
+func geo_rebase(sh: Geo.Shift) -> void:
+	for t in _tiles.values():
+		if t.mi:
+			sh.tile(t.mi)
+	for s in _sets.values():
+		s.bounds = sh.rect(s.bounds)
+		for n in s.nodes:
+			n.rect = sh.rect(n.rect)
+		for i in s.covers.size():
+			s.covers[i] = sh.rect(s.covers[i])
+	_timer = 0.0   # 印の画像の位置もすぐに直す

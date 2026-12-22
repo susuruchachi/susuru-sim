@@ -166,3 +166,7 @@ func _process(_delta: float) -> void:
 		look_at(c, Vector3(-sin(yaw), 0.0, -cos(yaw)))
 	else:
 		look_at(c, Vector3.UP)
+
+
+func geo_rebase(sh: Geo.Shift) -> void:
+	global_position = sh.v3(global_position)

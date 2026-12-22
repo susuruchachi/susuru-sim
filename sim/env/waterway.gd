@@ -123,3 +123,12 @@ func _rebuild_quay_bodies() -> void:
 		body.transform = Transform3D(basis, center)
 		add_child(body)
 		_quays.append(body)
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	for w in walls:
+		w.a = sh.v2(w.a)
+		w.b = sh.v2(w.b)
+	for q in _quays:
+		sh.move(q)

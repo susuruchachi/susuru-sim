@@ -333,3 +333,12 @@ static func _ground(g: PackedFloat32Array, uv: Vector2) -> float:
 	var h0 := lerpf(g[j * G + i], g[j * G + i + 1], f.x)
 	var h1 := lerpf(g[(j + 1) * G + i], g[(j + 1) * G + i + 1], f.x)
 	return lerpf(h0, h1, f.y)
+
+
+## 原点が移った
+func geo_rebase(sh: Geo.Shift) -> void:
+	for t in _tiles.values():
+		if t.mi:
+			sh.tile(t.mi)
+		if t.lmi:
+			sh.tile(t.lmi)

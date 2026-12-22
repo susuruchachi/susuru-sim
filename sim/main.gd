@@ -512,9 +512,33 @@ func start_at(p: Vector3) -> void:
 	ship.throttle = 0.0
 	ocean.track_wake(ship, ship.hull_beam, ship.hull_length)
 	chart.clear_track()
+	hud.nav.clear_track()
+	if Vector2(p.x, p.z).length() > Geo.REBASE_DIST:
+		rebase_world(p)
+		p = ship.global_position
 	_start_check = 20.0
 	var ll := Geo.to_latlon(p)
-	hud.toast("北緯 %.4f° 東経 %.4f° から出発します" % [ll.x, ll.y])
+	hud.toast("%s %.4f° %s %.4f° から出発します" % ["北緯" if ll.x >= 0.0 else "南緯", absf(ll.x), "東経" if ll.y >= 0.0 else "西経", absf(ll.y)])
+
+
+## 自船が原点から離れたら、原点を自船の所へ移す (Geo の「浮動原点」)。
+## 世界の座標を覚えているノード (geo_rebase を持つもの) を、物理の刻みの始めに一度に全部直す
+func _physics_process(_delta: float) -> void:
+	if ship == null:
+		return
+	var p := ship.global_position
+	if p.is_finite() and Vector2(p.x, p.z).length() > Geo.REBASE_DIST:
+		rebase_world(p)
+
+
+func rebase_world(p: Vector3) -> void:
+	var sh := Geo.rebase(p)
+	SeaRoutes.rebase(sh)
+	propagate_call("geo_rebase", [sh])
+	# 太陽・月の高さは今いる緯度で決まる
+	if absf(sky.latitude - Geo.origin_lat) > 0.5:
+		sky.latitude = Geo.origin_lat
+		sky.set_hour(sky.hour)
 
 
 ## 地形が読めたら、船が陸の上にいないか調べて、いれば近くの海へ移す

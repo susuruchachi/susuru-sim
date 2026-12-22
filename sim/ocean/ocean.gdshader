@@ -35,6 +35,9 @@ uniform vec3 sss_color : source_color = vec3(0.05, 0.42, 0.38);
 // 上の成分波で表しきれない分。近くは法線マップ、遠くは表面の粗さで表す。
 uniform float u_ripple_var = 0.02;
 uniform vec2 u_wind_dir = vec2(1.0, 0.0);
+// 原点が移った分 (Ocean.geo_rebase)。模様の位置だけに使う
+uniform vec2 u_tex_off = vec2(0.0);
+uniform vec2 u_tex_off_r = vec2(0.0);   // 同じく、風の向きの軸で測った分
 uniform sampler2D detail_normal : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D foam_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
 
@@ -480,11 +483,14 @@ void fragment() {
 	float wk_trail = wake(x0, slick, wdir);
 	float wk = max(wk_trail, hull_foam);
 
+	// 模様 (画像) の位置。原点が移っても模様が飛ばないよう、移った分を足す
+	vec2 xt = x0 + u_tex_off;
 	// さざ波 (2 枚の法線マップを、風の向きにずらしてゆっくり流す)
 	vec2 wd = u_wind_dir;
 	vec2 wp = vec2(-wd.y, wd.x);
-	vec2 uv1 = vec2(dot(x0, wd), dot(x0, wp)) / 6.0 + vec2(u_time * 0.035, 0.0);
-	vec2 uv2 = vec2(dot(x0, wp), -dot(x0, wd)) / 2.3 + vec2(u_time * 0.05, u_time * 0.02);
+	vec2 xr = vec2(dot(x0, wd), dot(x0, wp)) + u_tex_off_r;
+	vec2 uv1 = xr / 6.0 + vec2(u_time * 0.035, 0.0);
+	vec2 uv2 = vec2(xr.y, -xr.x) / 2.3 + vec2(u_time * 0.05, u_time * 0.02);
 	vec2 s1 = texture(detail_normal, uv1).xy * 2.0 - 1.0;
 	vec2 slope = s1.x * wd + s1.y * wp;
 #if QUALITY >= 1
@@ -492,7 +498,7 @@ void fragment() {
 	slope = slope * 0.7 + (s2.y * wd - s2.x * wp) * 0.55;
 #endif
 #if QUALITY >= 2
-	vec2 s3 = texture(detail_normal, x0 / 17.0 + vec2(u_time * 0.02, -u_time * 0.012)).xy * 2.0 - 1.0;
+	vec2 s3 = texture(detail_normal, xt / 17.0 + vec2(u_time * 0.02, -u_time * 0.012)).xy * 2.0 - 1.0;
 	slope += s3 * 0.5;
 #endif
 	// さざ波の傾きの分散のうち 4 割 (数十 cm〜数 m の波) を法線マップで、残り (もっと細かい波) を粗さで表す。
@@ -506,13 +512,13 @@ void fragment() {
 	n = normalize(n + vec3(-slope.x, 0.0, -slope.y) * n.y);
 
 	// 白波 (波頭の崩れ) と航跡の泡。泡は模様で途切れ途切れにする
-	float pat = texture(foam_tex, x0 / 7.0 + vec2(u_time * 0.01, 0.0)).r;
-	float pat2 = texture(foam_tex, x0 / 23.0 - vec2(0.0, u_time * 0.006)).r;
+	float pat = texture(foam_tex, xt / 7.0 + vec2(u_time * 0.01, 0.0)).r;
+	float pat2 = texture(foam_tex, xt / 23.0 - vec2(0.0, u_time * 0.006)).r;
 	// 崩れている波頭 (濃い泡) と、その後に残る薄い泡
 	float cap = smoothstep(u_foam_j + u_foam_band * 0.4, u_foam_j - u_foam_band, j);
 	float rest = smoothstep(u_foam_j + u_foam_band * 2.5, u_foam_j, j);
 	// 白波は風下へ流れる筋になる: 風の向きに長く伸ばした模様を重ねる
-	float streak = texture(foam_tex, vec2(dot(x0, wd) / 18.0, dot(x0, wp) / 4.5) + vec2(u_time * 0.008, 0.0)).r;
+	float streak = texture(foam_tex, vec2(xr.x / 18.0, xr.y / 4.5) + vec2(u_time * 0.008, 0.0)).r;
 	float lace = pat * 0.45 + pat2 * 0.3 + streak * 0.45;
 	// 波頭のいちばん崩れた所でも、模様の明るい所だけが泡になる (一面の白い板にならない)
 	float foam = smoothstep(0.1, 0.7, cap * 1.3 - (1.0 - lace) * 2.2) * 0.85
@@ -530,12 +536,12 @@ void fragment() {
 		vec2 wn = vec2(-wdir.y, wdir.x);
 		vec2 q = vec2(dot(x0, wdir), dot(x0, wn));
 		// 大きさ: 船幅の 3 倍、船幅ほど、航跡に沿った筋 (長さ 2.5 倍・幅 0.3 倍)
-		float m1 = texture(foam_tex, x0 / (bw * 3.0) + vec2(0.37, 0.11)).r;
+		float m1 = texture(foam_tex, xt / (bw * 3.0) + vec2(0.37, 0.11)).r;
 		float m2 = texture(foam_tex, q / (bw * 0.9) + vec2(0.0, u_time * 0.004)).r;
 		float m3 = texture(foam_tex, vec2(q.x / (bw * 2.5), q.y / (bw * 0.3)) + vec2(0.61, 0.0)).r;
 		float big = m1 * 0.35 + m2 * 0.35 + m3 * 0.3;
 		// 細かいレース (数 m)。画素より細かくなるほど平均値 0.5 へ
-		float lace_fine = texture(foam_tex, x0 / 2.6 + vec2(0.0, u_time * 0.02)).r;
+		float lace_fine = texture(foam_tex, xt / 2.6 + vec2(0.0, u_time * 0.02)).r;
 		float fine = mix(lace_fine * 0.6 + lace * 0.4, 0.5, smoothstep(0.3, 2.5, fp));
 		float wpat = big * 0.7 + fine * 0.3;
 		// 模様の境目のぼかし: 画素が大きいほど広く (遠くではちらつかず、平均の濃さになる)

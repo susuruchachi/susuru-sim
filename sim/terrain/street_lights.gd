@@ -197,10 +197,10 @@ func _want(key: String, x: int, y: int) -> void:
 	var data: PackedByteArray = t.data
 	WorkerThreadPool.add_task(func():
 		var arr := build(data, s, ground, g, true)
-		_built.call_deferred(key, o, arr))
+		_built.call_deferred(key, x, y, arr))
 
 
-func _built(key: String, o: Vector3, arr: Array) -> void:
+func _built(key: String, x: int, y: int, arr: Array) -> void:
 	_busy -= 1
 	if not _tiles.has(key):
 		return
@@ -210,6 +210,13 @@ func _built(key: String, o: Vector3, arr: Array) -> void:
 	if arr.is_empty():
 		return
 	var mi := make_instance(arr, _far_mat)
-	mi.position = o
+	mi.position = Geo.tile_origin(FZ, x, y)
 	add_child(mi)
 	t.mi = mi
+
+
+## 原点が移った (近くの街灯は Buildings が直す)
+func geo_rebase(sh: Geo.Shift) -> void:
+	for t in _tiles.values():
+		if t.mi:
+			sh.tile(t.mi)

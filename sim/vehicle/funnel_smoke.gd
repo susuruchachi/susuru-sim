@@ -191,3 +191,7 @@ func _process(delta: float) -> void:
 				Basis(v, Vector3(d * 0.6, life * randf_range(0.8, 1.1), ty["grow"]),
 					Vector3(t0, minf(1.0, ty["opacity"] * dens), ty["evap"])), p))
 			mm.set_instance_custom_data(j, Color(ty["gray"], pow(ty["F"] * amount * (0.3 + 0.7 * power), 1.0 / 3.0), ty["brown"], randf()))
+
+
+func geo_rebase(sh: Geo.Shift) -> void:
+	sh.particles(_mm.multimesh, 16)

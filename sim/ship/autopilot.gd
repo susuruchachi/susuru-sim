@@ -112,16 +112,21 @@ func go_to(p: Vector3) -> void:
 			telegraph.set_order(Telegraph.STANDBY)
 
 
+## 何回目の go_to か (地図を待つ間に目的地が変わったかを見る。座標は原点が移ると変わるので比べない)
+var _trip := 0
+
+
 ## 出発点と目的地の周りの水域の地図を取り、届いたら川・水路をたどる道に引き直す
 func _load_water(sh: Ship) -> void:
 	if terrain == null or not ("fetcher" in terrain):
 		return
 	var from := Vector2(sh.global_position.x, sh.global_position.z)
 	var to := Vector2(target.x, target.z)
-	var tgt := target
+	_trip += 1
+	var trip := _trip
 	var wm := WaterMap.new()
 	wm.ready.connect(func():
-		if mode == Mode.NAV and target == tgt and phase == Phase.SAIL and ship():
+		if mode == Mode.NAV and trip == _trip and phase == Phase.SAIL and ship():
 			router.water = wm
 			_plan(ship()))
 	wm.prepare(terrain.fetcher, terrain._of_template, from, to)
@@ -399,3 +404,9 @@ static func _fmt(m: float) -> String:
 
 func mode_name() -> String:
 	return ["切 (手動)", "針路保持 %03d°" % roundi(heading), "目的地へ自動航行"][mode]
+
+
+## 原点が移った: 目的地と道順の点を直す
+func geo_rebase(sh: Geo.Shift) -> void:
+	target = sh.v3(target)
+	route = sh.arr(route)
