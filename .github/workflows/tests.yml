@@ -5,8 +5,13 @@ on:
   pull_request:
 jobs:
   test:
+    # 試験を 4 組に分けて同時に走らせる (組の中身は tests/run_tests.gd の GROUPS)
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       GODOT_VERSION: 4.6.2
     steps:
@@ -18,6 +23,7 @@ jobs:
       - name: Import project
         run: timeout 300 ./godot --headless --path . --import
       - name: Check fonts (no missing glyphs)
+        if: matrix.group == 1
         run: timeout 120 ./godot --headless --path . -s tests/font_test.gd
       - name: Run physics tests
-        run: timeout 1500 ./godot --headless --fixed-fps 120 --path . -s tests/run_tests.gd
+        run: timeout 900 ./godot --headless --fixed-fps 120 --path . -s tests/run_tests.gd -- --group=${{ matrix.group }}

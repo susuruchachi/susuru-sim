@@ -1,7 +1,23 @@
 extends SceneTree
 ## ヘッドレスで物理を確認するテスト。
 ##   godot --headless --path . -s tests/run_tests.gd
+##   1 組だけ: 後ろに -- --group=2 (1〜4)
 ## 失敗すると終了コード 1。
+
+## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
+## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
+const GROUPS := [
+	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
+		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_collada",
+		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
+		"test_collision_avoider", "test_autopilot_turn_circle", "test_autopilot_resume", "test_bridge_gear",
+		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
+		"test_buoy_channels", "test_route_shoal", "test_route_breakwater"],
+	["test_restricted_water", "test_mooring", "test_wind"],
+	["test_model_import", "test_panama_canal"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs"],
+]
 
 var failures := 0
 
@@ -95,6 +111,32 @@ func mmg_turn(m: ShipManeuvering, u0: float, n: float, gear_deg_s: float, max_de
 
 
 func _run() -> void:
+	# どの組にも入っていない (走らない) 試験があれば失敗にする
+	var listed: Array = []
+	for g in GROUPS:
+		listed.append_array(g)
+	for m in get_method_list():
+		if m.name.begins_with("test_") and listed.count(m.name) != 1:
+			check("試験 %s がちょうど 1 つの組に入っている" % m.name, false)
+	var only := 0
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--group="):
+			only = int(a.trim_prefix("--group="))
+			if only < 1 or only > GROUPS.size():
+				check("組の番号が正しい", false, a)
+	for i in GROUPS.size():
+		if only != 0 and only != i + 1:
+			continue
+		for t: String in GROUPS[i]:
+			var t0 := Time.get_ticks_msec()
+			await call(t)
+			print("---- %s: %.1f 秒" % [t, (Time.get_ticks_msec() - t0) / 1000.0])
+
+	print("---- %d failure(s)" % failures)
+	quit(1 if failures > 0 else 0)
+
+
+func test_core() -> void:
 	var hz := Engine.physics_ticks_per_second
 
 	# 0) 波: 浮力に使う高さ (height_at) が、描画と同じゲルストナー波の面と一致すること
@@ -376,44 +418,6 @@ func _run() -> void:
 		worst_t = maxf(worst_t, (ship.hydro.last_torque - tr).length() / (ship.mass * g * ship.hull_length))
 	check("速い水の力の計算が素直な計算と一致 (重さの 1% 以内)", worst_f < 0.01 and worst_t < 0.002,
 		"力 %.3f%% モーメント %.4f%% / 時間 %.2f ms (素直 %.2f ms)" % [worst_f * 100.0, worst_t * 100.0, t_fast / 20000.0, t_ref / 20000.0])
-
-	test_ios_pick_model_file()
-	test_vehicle_library()
-	test_model_bulb_and_appendages()
-	test_rudder_prop_parts()
-	test_gizmo()
-	test_draco()
-	test_collada()
-	test_auto_normal_map()
-	await test_restricted_water()
-	await test_wind()
-	await test_model_import()
-	await test_traffic()
-	await test_grounding()
-	await test_mooring()
-	await test_bridge()
-	test_nav_rules()
-	await test_collision_avoider()
-	await test_autopilot_avoids()
-	test_autopilot_turn_circle()
-	test_autopilot_resume()
-	test_bridge_gear()
-	await test_horn_signals()
-	test_lane_router()
-	test_detour_slices()
-	test_sea_routes()
-	test_route_land()
-	test_route_river()
-	await test_floating_origin()
-	await test_panama_canal()
-	test_route_water_map()
-	test_buoy_channels()
-	test_route_shoal()
-	test_route_breakwater()
-	await test_tugs()
-
-	print("---- %d failure(s)" % failures)
-	quit(1 if failures > 0 else 0)
 
 
 # ======================================================================
