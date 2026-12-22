@@ -319,11 +319,14 @@ func _update_sound(delta: float) -> void:
 var _hk_type := ""
 var _hk_shift := 0
 var _hk_len := -1.0
+var _hk_ver := -1
 
 
 func _horn_key_dirty(ship: Ship) -> bool:
-	if _hk_type == BridgeConfig.horn_type and _hk_shift == BridgeConfig.horn_shift and _hk_len == ship.hull_length:
+	if _hk_type == BridgeConfig.horn_type and _hk_shift == BridgeConfig.horn_shift and _hk_len == ship.hull_length \
+			and _hk_ver == BridgeConfig.version:
 		return false
+	_hk_ver = BridgeConfig.version
 	_hk_type = BridgeConfig.horn_type
 	_hk_shift = BridgeConfig.horn_shift
 	_hk_len = ship.hull_length
@@ -334,7 +337,7 @@ func _horn_key_dirty(ship: Ship) -> bool:
 func _update_horn(ship: Ship, want: float, delta: float) -> void:
 	var T: Dictionary = ShipSounds.HORN_TYPES[BridgeConfig.horn_type]
 	# 種類・音程・船の長さが変わったときだけ音を作り直す (毎フレーム文字列を作らない)
-	var key := "%s/%d/%d" % [BridgeConfig.horn_type, BridgeConfig.horn_shift, int(ship.hull_length)] if _horn_key_dirty(ship) else _horn_key
+	var key := "%s/%d/%d/%d" % [BridgeConfig.horn_type, BridgeConfig.horn_shift, int(ship.hull_length), BridgeConfig.version] if _horn_key_dirty(ship) else _horn_key
 	if key != _horn_key:
 		_horn_key = key
 		var notes := BridgeConfig.horn_midi(ship.hull_length)

@@ -269,6 +269,13 @@ func _make_model_panel() -> void:
 		if cam.bridge and not Gizmo3D.dragging_any:
 			cam.bridge_eye = _bridge_eye(ship))
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
+	model_panel.get_ship_length = func(): return ship.hull_length if is_instance_valid(ship) else 50.0
+	BridgeConfig.on_changed = func():
+		hud.telegraph.set_design(BridgeConfig.telegraph)
+		hud.wheel.set_design(BridgeConfig.wheel)
+		if bridge_panel:
+			bridge_panel._refresh()
+		model_panel.gear_changed()
 	model_panel.autoload_last.call_deferred()
 
 
