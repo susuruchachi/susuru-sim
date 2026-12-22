@@ -8,11 +8,14 @@ extends RefCounted
 const LANE_TYPES: Array[String] = ["separation_lane", "recommended_track", "fairway", "navigation_line"]
 const STEP := 400.0
 ## 航路へ乗る・降りる・乗り換える線の長さの上限 [m]
-const LINK := 2500.0
-const JOIN := 900.0
+const LINK := 15000.0
+const JOIN := 2500.0
+## 出発点・目的地から航路へつなぐ線の数の上限 (近い順に、海の上だけを通るもの)
+const MAX_LINKS := 16
 ## 航路の上・外の距離の重み
 const ON_LANE := 0.75
-const OFF_LANE := 1.0
+## 航路の外は 1.5 倍に数える (航路があれば少し遠回りでも航路を通る。本物の船も航路に乗る)
+const OFF_LANE := 1.5
 
 var terrain: Object
 var draft := 5.0
@@ -40,12 +43,16 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_adj.append([])
 	var near_s := _near(from, LINK)
 	var near_t := _near(to, LINK)
-	for i in near_s:
-		if _clear(from, _pts[i]):
+	var cnt := 0
+	for i in near_s.slice(0, MAX_LINKS * 4):
+		if cnt < MAX_LINKS and _clear(from, _pts[i]):
 			_adj[S].append([i, from.distance_to(_pts[i]) * OFF_LANE])
-	for i in near_t:
-		if _clear(_pts[i], to):
+			cnt += 1
+	cnt = 0
+	for i in near_t.slice(0, MAX_LINKS * 4):
+		if cnt < MAX_LINKS and _clear(_pts[i], to):
 			_adj[i].append([T, _pts[i].distance_to(to) * OFF_LANE])
+			cnt += 1
 	# まっすぐ (陸は Autopilot が先読みでよける)
 	_adj[S].append([T, direct * OFF_LANE])
 	var path := _astar(S, T)
