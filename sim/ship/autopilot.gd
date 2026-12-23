@@ -45,6 +45,11 @@ var phase := Phase.SAIL
 var router := LaneRouter.new()
 var _land_t := 0.0
 var _stuck := false
+## 引っかかって進めないまま (前進の指令なのに止まっている、または前が塞がって止まっている) の時間 [s]
+var _jam_t := 0.0
+const JAM_S := 10.0
+## 切り返しの後進を続ける残り時間 [s]
+var _back_t := 0.0
 ## 陸をよける道を探している途中 (無ければ null)、探し始めたときの次の点、見つからなかったときに次に探すまでの時間 [s]
 var _detour: LaneRouter.Detour
 var _detour_to := Vector2.ZERO
@@ -134,6 +139,8 @@ func go_to(p: Vector3) -> void:
 	resume_target = target
 	set_mode(Mode.NAV)
 	_last_o = 99
+	_jam_t = 0.0
+	_back_t = 0.0
 	var sh := ship()
 	if sh == null:
 		return
@@ -433,6 +440,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	brg = avoider.course(brg)
 	if _stuck:
 		o = (-1 if kn > 2.0 else 0)
+	o = _unjam(o, kn, L, delta)
 	# 段が変わったときだけ指令する (途中で人がテレグラフを動かしたら、次に段が変わるまでそれに従う)
 	if o != _last_o:
 		_last_o = o
@@ -447,6 +455,8 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	status = "%s目的地へ %s  針路 %03d°%s" % [lane, _fmt(dist), roundi(fposmod(brg + _avoid, 360.0)), "  (陸・浅瀬をよけています)" if absf(_avoid) > 0.5 else ""]
 	if avoider.note != "":
 		status += "\n" + avoider.note
+	if _back_t > 0.0:
+		status = "引っかかったので後進で切り返しています"
 	return fposmod(brg + _avoid, 360.0)
 
 
@@ -551,6 +561,30 @@ func remaining_route() -> PackedVector2Array:
 
 static func _dir_deg(d: Vector2) -> float:
 	return fposmod(rad_to_deg(atan2(d.x, -d.y)), 360.0)
+
+
+## 引っかかったら後進で切り返す: 前進なのに行き足が付かない、または前が塞がって止まったままなら
+## しばらく下がって (舵は次の点の方へ。後進中は逆に効くので _steer が裏返す)、道を引き直す。返り値は指令する段
+func _unjam(o: int, kn: float, L: float, delta: float) -> int:
+	var astern := -1 if L > 60.0 else -2
+	if _back_t > 0.0:
+		_back_t -= delta
+		if _back_t <= 0.0:
+			_back_t = 0.0
+			_stuck = false
+			_land_t = 0.0
+			_detour_wait = 0.0
+		return astern
+	# 他船のために止まっているときは切り返さない
+	if absf(kn) < 0.3 and (_stuck or o > 0) and not avoider.active:
+		_jam_t += delta
+	else:
+		_jam_t = maxf(_jam_t - 2.0 * delta, 0.0)
+	if _jam_t > (4.0 if _stuck else JAM_S + L / 20.0):
+		_jam_t = 0.0
+		_back_t = clampf(6.0 + L / 10.0, 8.0, 25.0)
+		return astern
+	return o
 
 
 ## 止まったら岸壁へ寄せる: 大きな船はタグボート、小さな船は自分で索を取ってウインチで寄せる

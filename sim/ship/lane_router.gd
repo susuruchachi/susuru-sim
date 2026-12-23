@@ -138,6 +138,9 @@ func detour(a: Vector2, b: Vector2, cap := 300000, budget_us := -1) -> PackedVec
 class Detour:
 	enum { SEARCH, SMOOTH, CHECK, DONE }
 	const ENCLOSE_N := 3000
+	## 川・細い水路の真ん中を通るよう、岸に近い升ほど高く数える (隣が陸 3 倍、2 升 2 倍 … 5 升より遠ければ 1 倍)
+	const CLR_K := 4
+	const CLR_W: Array[float] = [3.0, 2.0, 1.5, 1.2, 1.0]
 	const NBS: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
 	var path := PackedVector2Array()
 	## 始めたときの原点 (Geo.epoch)。途中で原点が移ったらやり直す
@@ -168,6 +171,7 @@ class Detour:
 	var _cb := Vector2i.ZERO
 	var _land := {}   # 升 → 陸か
 	var _near := {}   # 升 → 隣に陸があるか
+	var _cl := {}     # 升 → 陸までの升の数 (1 = 隣が陸 … CLR_K + 1 = 遠い)
 	var _g := {}
 	var _came := {}
 	var _open := []
@@ -184,7 +188,7 @@ class Detour:
 		# 目的地 (または出発点) が囲まれた水 (堤防の内側の池など) なら、探す前にやめる (何十万升も調べて十秒以上かかった)
 		if r.water != null:
 			_start(FINE_CELL, 1.0, 0)
-			if _closed_in(_cb) or _closed_in(_ca):
+			if _closed_in(_cb, _ca) or _closed_in(_ca, _cb):
 				path = PackedVector2Array([b])
 				_stage = DONE
 				return
@@ -201,7 +205,7 @@ class Detour:
 		_org = box.position
 		_ca = _cell(_a)
 		_cb = _cell(_b)
-		for d: Dictionary in [_land, _near, _came, _done]:
+		for d: Dictionary in [_land, _near, _cl, _came, _done]:
 			d.clear()
 		_g = {_ca.y * _w + _ca.x: 0.0}
 		_open = [[Vector2(_ca).distance_to(_cb) * hw, _ca]]
@@ -237,6 +241,28 @@ class Detour:
 				or (y + 1 < _h and _is_land(x, y + 1)) or (y > 0 and _is_land(x, y - 1))
 			_near[k] = v
 		return v
+
+	## 陸までの升の数 (1〜CLR_K + 1)。四角い輪を内側から調べる
+	func _clr(x: int, y: int) -> int:
+		var k := y * _w + x
+		var v = _cl.get(k)
+		if v != null:
+			return v
+		var d := CLR_K + 1
+		for r in range(1, CLR_K + 1):
+			var hit := false
+			for i in range(-r, r + 1):
+				for c: Vector2i in [Vector2i(x + i, y - r), Vector2i(x + i, y + r), Vector2i(x - r, y + i), Vector2i(x + r, y + i)]:
+					if c.x >= 0 and c.y >= 0 and c.x < _w and c.y < _h and _is_land(c.x, c.y):
+						hit = true
+						break
+				if hit:
+					break
+			if hit:
+				d = r
+				break
+		_cl[k] = d
+		return d
 
 	func step(budget: int) -> bool:
 		var until := Time.get_ticks_usec() + budget
@@ -300,7 +326,7 @@ class Detour:
 			if _r.water != null and _r.water.wall_cross(_at(cur), _at(Vector2i(x, y))):
 				continue
 			# 陸の隣の升は 3 倍に数える (岸から一升は離す)
-			var ng := g0 + (1.41421356 if diag else 1.0) * (3.0 if _is_near(x, y) else 1.0)
+			var ng := g0 + (1.41421356 if diag else 1.0) * CLR_W[_clr(x, y) - 1]
 			if ng < _g.get(nk, INF):
 				_g[nk] = ng
 				_came[nk] = ck
@@ -309,7 +335,7 @@ class Detour:
 
 	## 見通せる所まで飛ばして点を減らす (1 組ずつ)
 	func _smooth() -> void:
-		if _j > _i + 1 and not _r._clear(_pts[_i], _pts[_j], minf(_cs * 0.4, 10.0)):
+		if _j > _i + 1 and not (_keeps_off(_pts[_i], _pts[_j]) and _r._clear(_pts[_i], _pts[_j], minf(_cs * 0.4, 10.0))):
 			_j -= 1
 			return
 		path.append(_pts[_j])
@@ -318,9 +344,22 @@ class Detour:
 		if _i >= _j:
 			_end_grid(path)
 
+	## a → b の近道が、両端より岸に寄らないか (曲がり角の内側の岸へ寄って、川の真ん中を外れないように)
+	func _keeps_off(a: Vector2, b: Vector2) -> bool:
+		var ca := _cell(a)
+		var cb := _cell(b)
+		var need := mini(_clr(ca.x, ca.y), _clr(cb.x, cb.y))
+		var n := maxi(1, ceili(a.distance_to(b) / (_cs * 0.5)))
+		for i in range(1, n):
+			var c := _cell(a.lerp(b, float(i) / n))
+			if _clr(c.x, c.y) < need:
+				return false
+		return true
+
 	func _end_grid(d: PackedVector2Array) -> void:
 		path = d
 		if _fine or _cs <= FINE_CELL:
+			path = _r.center(_a, d) if d.size() > 1 else d
 			_stage = DONE
 		elif d.size() > 1:
 			_i = 0
@@ -331,6 +370,7 @@ class Detour:
 	## 粗い格子の道が細い川の角を切っていないか (10 m ごと、1 区間ずつ)
 	func _check() -> void:
 		if _i >= path.size():
+			path = _r.center(_a, path)
 			_stage = DONE
 		elif _r._clear(_a if _i == 0 else path[_i - 1], path[_i], 10.0):
 			_i += 1
@@ -356,7 +396,7 @@ class Detour:
 		_start(FINE_CELL, 2.0, fine_cap)
 
 	## c から水の升をたどって ENCLOSE_N 升より先へ広がらず、範囲の縁にも着かないか
-	func _closed_in(c: Vector2i) -> bool:
+	func _closed_in(c: Vector2i, other: Vector2i) -> bool:
 		var seen := {c: true}
 		var q: Array[Vector2i] = [c]
 		var i := 0
@@ -373,9 +413,83 @@ class Detour:
 					continue
 				if _r.water != null and _r.water.wall_cross(_at(cur), _at(n)):
 					continue
+				if n == other:
+					return false   # 両端が同じ水 (湖・川) の中
 				seen[n] = true
 				q.append(n)
 		return true
+
+
+## 川・細い水路では道を両岸の真ん中へ寄せる。道を 40 m ごとに区切り、道に直角に左右の岸までの距離を測って
+## (CENTER_R 以内に両岸があれば川の中)、真ん中へずらす。そのあと川幅に応じた許しで点を減らす。広い海はそのまま
+const CENTER_R := 400.0
+func center(a: Vector2, path: PackedVector2Array) -> PackedVector2Array:
+	if (terrain == null and water == null) or path.is_empty():
+		return path
+	var pts := PackedVector2Array([a])
+	pts.append_array(path)
+	var dense := PackedVector2Array()
+	for i in pts.size() - 1:
+		var n := maxi(1, ceili(pts[i].distance_to(pts[i + 1]) / 40.0))
+		for t in n:
+			dense.append(pts[i].lerp(pts[i + 1], float(t) / n))
+	dense.append(pts[-1])
+	if dense.size() > 3000:
+		return path   # 長すぎる道 (大洋) は寄せない
+	var m := dense.size()
+	var off := PackedFloat32Array()
+	off.resize(m)
+	var tol := PackedFloat32Array()
+	tol.resize(m)
+	var nrm := PackedVector2Array()
+	nrm.resize(m)
+	for i in m:
+		tol[i] = 40.0
+		if i == 0 or i == m - 1:
+			continue
+		var dir := (dense[i + 1] - dense[i - 1]).normalized()
+		nrm[i] = Vector2(-dir.y, dir.x)
+		var dl := _bank(dense[i], nrm[i])
+		var dr := _bank(dense[i], -nrm[i])
+		if dl < CENTER_R and dr < CENTER_R and dl > 0.0 and dr > 0.0:
+			off[i] = (dl - dr) * 0.5
+			tol[i] = clampf((dl + dr) * 0.12, 6.0, 40.0)
+	# ずらす量をならす (岸の小さな凸凹でじぐざぐにならないよう)
+	var cen := dense.duplicate()
+	for i in range(1, m - 1):
+		var o := (off[maxi(i - 1, 1)] + 2.0 * off[i] + off[mini(i + 1, m - 2)]) * 0.25
+		var q := dense[i] + nrm[i] * o
+		if not _blocked(q):
+			cen[i] = q
+	# 点を減らす: i から先へ、間の点が許し (川幅の 12%) 以内に収まり、陸にかからない所まで飛ぶ
+	var out := PackedVector2Array()
+	var i := 0
+	while i < m - 1:
+		var j := mini(i + 60, m - 1)
+		while j > i + 1:
+			var ok := true
+			for k in range(i + 1, j):
+				var c := Geometry2D.get_closest_point_to_segment(cen[k], cen[i], cen[j])
+				if c.distance_to(cen[k]) > tol[k]:
+					ok = false
+					break
+			if ok and _clear(cen[i], cen[j], 10.0):
+				break
+			j -= 1
+		out.append(cen[j])
+		i = j
+	out[-1] = pts[-1]
+	return out
+
+
+## p から dir の向きに岸 (陸・浅瀬) までの距離。CENTER_R より遠ければ CENTER_R
+func _bank(p: Vector2, dir: Vector2) -> float:
+	var d := 10.0
+	while d < CENTER_R:
+		if _blocked(p + dir * d):
+			return d
+		d += 10.0
+	return CENTER_R
 
 
 static func _length(a: Vector2, path: PackedVector2Array) -> float:

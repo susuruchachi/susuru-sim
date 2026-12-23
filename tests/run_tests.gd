@@ -10,10 +10,10 @@ const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
-		"test_collision_avoider", "test_autopilot_turn_circle", "test_autopilot_resume", "test_bridge_gear",
+		"test_collision_avoider", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
 		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
-		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river"],
+		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center"],
 	["test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
@@ -2311,6 +2311,65 @@ func test_autopilot_resume() -> void:
 	var back: float = cf.get_value("last", "dest_lon", 0.0)
 	Geo.clear_last()
 	check("閉じる直前の位置と目的地を覚える", is_equal_approx(back, 139.8) and not FileAccess.file_exists(Geo.LAST_PATH))
+
+
+## 前進なのに岸に引っかかって行き足が付かないと、後進で切り返し、終わったら道を引き直して前進に戻る。
+## 他船を待って止まっているときは切り返さない
+func test_autopilot_unjam() -> void:
+	var a := Autopilot.new()
+	var o := 2
+	var t := 0.0
+	while o > 0 and t < 30.0:
+		o = a._unjam(2, 0.0, 100.0, 0.1)
+		t += 0.1
+	var back_at := t
+	var n := 0
+	while o < 0 and n < 400:
+		o = a._unjam(2, -1.0, 100.0, 0.1)
+		n += 1
+	var replan := a._land_t <= 0.0 and o == 2
+	var b := Autopilot.new()
+	b.avoider.active = true
+	var held := 2
+	for i in 300:
+		held = b._unjam(2, 0.0, 100.0, 0.1)
+	check("引っかかったら後進で切り返し、道を引き直して前進に戻る (他船待ちでは切り返さない)",
+		back_at > 9.0 and back_at < 20.0 and n > 50 and replan and held == 2, "%.1f s で後進, %d 歩, 戻り %d, 他船待ち %d" % [back_at, n, o, held])
+
+
+class FakeBend extends WaterMap:
+	## 幅 200 m の川が直角に曲がる: x -100〜100 を南北に (z -3000〜500)、z -3000〜-2800 を東へ x 3000 まで
+	func water_at(q: Vector2) -> int:
+		if absf(q.x) < 100.0 and q.y > -3000.0 and q.y < 500.0:
+			return 1
+		if q.y > -3000.0 and q.y < -2800.0 and q.x > -100.0 and q.x < 3000.0:
+			return 1
+		return 0
+
+
+## 曲がった川では、曲がり角の内側の岸に寄らず、川の真ん中あたりを通る
+func test_route_river_center() -> void:
+	var w := FakeBend.new()
+	var r := LaneRouter.new()
+	r.water = w
+	var a := Vector2(-60, 0)
+	var go := r.plan([], a, Vector2(2500, -2900))
+	var worst := INF
+	var p := a
+	for b in go:
+		var n := ceili(p.distance_to(b) / 10.0)
+		for i in n:
+			var q := p.lerp(b, float(i) / n)
+			if q.y < -300.0 and q.x < 2200.0:
+				var bank := INF
+				for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+					var k := 0.0
+					while k < 200.0 and w.water_at(q + d * k) == 1:
+						k += 5.0
+					bank = minf(bank, k)
+				worst = minf(worst, bank)
+		p = b
+	check("曲がった川では岸に寄らず真ん中あたりを通る", go.size() > 1 and worst >= 55.0, "%d 点, 岸まで最小 %.0f m" % [go.size(), worst])
 
 
 class FakeRivers extends WaterMap:
