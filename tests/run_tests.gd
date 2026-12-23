@@ -10,7 +10,7 @@ const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
-		"test_collision_avoider", "test_autopilot_turn_circle", "test_autopilot_resume", "test_bridge_gear",
+		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_bridge_gear",
 		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river"],
@@ -1816,6 +1816,147 @@ func _encounter(ship: Ship, type: String, deg: float, obeys: bool) -> Dictionary
 			res.ahead = true
 		res.min = minf(res.min, rel.length())
 	res.back = not av.active and order == 3
+	tr.ships.clear()
+	s.free()
+	tr.free()
+	return res
+
+
+## 川でのすれ違い・並んだ川。自船は簡単な式、他船は Traffic の判断で動かす
+func test_river_traffic() -> void:
+	var lat := Geo.origin_lat
+	var lon := Geo.origin_lon
+	Geo.origin_lat = 30.0
+	Geo.origin_lon = 150.0
+	# [自船の長さ, 幅, 相手]。川の中心線は x = amp sin(z / 180)、幅 w。x = +w + 25 に平行な川がもう 1 本 (間は 25 m の堤防)
+	for c in [[12.0, 4.0, "tug", 90.0, 0.0], [12.0, 4.0, "coaster", 110.0, 40.0], [80.0, 13.0, "coaster", 170.0, 40.0], [80.0, 13.0, "tug", 120.0, 0.0]]:
+		var world := Node3D.new()
+		root.add_child(world)
+		var ocean := Ocean.new()
+		world.add_child(ocean)
+		var ship := Ship.new()
+		if c[0] > 12.0:
+			ship.hull_length = c[0]
+			ship.hull_beam = c[1]
+			ship.hull_depth = 6.0
+			ship.hull_freeboard = 4.0
+			ship.design_waterline = -2.0
+			ship.center_of_mass_y = -2.5
+			ship.max_thrust = 300000.0
+			ship.propeller_diameter = 3.0
+			ship.rudder_area = 10.0
+			ship.rudder_span = 4.0
+			ship.hull_tris = HullBuilder.build(c[0], c[1], 6.0, 4.0)
+		ship.ocean = ocean
+		world.add_child(ship)
+		ship.set_physics_process(false)
+		ship.set_process(false)
+		ship.freeze = true
+		await create_timer(0.3).timeout
+		var tag := "%d m の船と%s, 幅 %d m%s" % [int(c[0]), TrafficBuilder.TYPES[c[2]]["name"], int(c[3]), " の曲がった川" if c[4] > 0.0 else ""]
+		var bad := PackedStringArray()
+		# 相手の始めのずれ (川の中心から) と向きを変えて、角度の付いた行き会いも
+		for off in [-0.25, 0.0, 0.25]:
+			for deg in [-15.0, 0.0, 15.0]:
+				# 曲がった川で始めから岸へ向いている形は、相手がいなくても曲がりきれず岸に着くので除く
+				if c[4] > 0.0 and off * deg > 0.0:
+					continue
+				var r := _river(ship, c[2], c[3], c[4], off * c[3], deg, 0.0, true)
+				if r.hit or r.land or not r.passed or r.stop > 20.0:
+					bad.append("ずれ %.2f 向き %.0f°: %s" % [off, deg, r])
+		check("川のすれ違い (%s): 始めの位置と向きを変えても、ぶつからず止まり込まずに通る" % tag, bad.is_empty(), "\n  ".join(bad))
+		var q := _river(ship, c[2], c[3], c[4], 0.0, 0.0, c[3] + 25.0, true)
+		check("堤防の向こうの川の船には反応しない (%s)" % tag, not q.acted and q.passed and q.stop < 1.0, str(q))
+		q = _river(ship, c[2], c[3], c[4], 0.0, 0.0, 0.0, false)
+		check("川で止まっている船は、空いている側を通ってよける (%s)" % tag, not q.hit and not q.land and q.passed, str(q))
+		world.free()
+	Geo.origin_lat = lat
+	Geo.origin_lon = lon
+
+
+func _river(ship: Ship, type: String, w: float, amp: float, off: float, deg: float, other_river: float, moving: bool) -> Dictionary:
+	var mid := func(z: float) -> float: return amp * sin(z / 180.0)
+	var g := FakeGround.new()
+	g.f = func(p: Vector3) -> float:
+		var x: float = p.x - mid.call(p.z)
+		return -15.0 if absf(x) < 0.5 * w or absf(x - w - 25.0) < 0.5 * w else 4.0
+	var tr := Traffic.new()
+	tr.get_ship = func(): return ship
+	tr.terrain = g
+	var s := TrafficShip.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4
+	s.setup(type, rng)
+	s.draft = 3.0
+	var span := 900.0
+	var mine := PackedVector2Array()
+	var z := 0.0
+	while z > -span * 1.6:
+		z -= 60.0
+		mine.append(Vector2(mid.call(z), z))
+		s.route.insert(0, Vector2(mid.call(z) + other_river, z + 60.0))
+	for k in 20:
+		s.route.append(Vector2(mid.call(60.0 * (k + 1)) + other_river, 60.0 * (k + 1)))
+	s.pos = Vector2(mid.call(-span) + other_river + off, -span)
+	while s.route[0].y < s.pos.y + 30.0:
+		s.route.remove_at(0)
+	var to := s.route[0] - s.pos
+	s.psi = atan2(to.x, -to.y) + deg_to_rad(deg)
+	s.psi_cmd = s.psi
+	s.service_speed = minf(s.service_speed, 4.0) if moving else 0.0
+	s.u = s.service_speed
+	tr.ships = [s]
+	var av := CollisionAvoider.new()
+	av._s = ship
+	av._build_accel()
+	var L := ship.hull_length
+	var water := NarrowWater.new(g, 2.0)
+	var pos := Vector2(mid.call(0.0), 0.0)
+	var psi := atan2(mine[0].x - pos.x, -(mine[0].y - pos.y))
+	var r := 0.0
+	var u := 0.0
+	for i in 300:
+		u += av._acc(2, u)
+	var res := {"hit": false, "land": false, "passed": false, "stop": 0.0, "acted": false, "gap": INF}
+	var wp := 0
+	var order := 2
+	var dt := 0.25
+	var still := 0.0
+	for k in 2400:
+		while wp < mine.size() - 1 and pos.distance_to(mine[wp]) < maxf(1.5 * L, 30.0):
+			wp += 1
+		if k % 4 == 0:
+			var f := Vector2(sin(psi), -cos(psi))
+			ship.global_transform = Transform3D(Basis(Vector3.UP, -psi), Vector3(pos.x, 0.0, pos.y))
+			ship.linear_velocity = Vector3(f.x * u, 0.0, f.y * u)
+			ship.angular_velocity = Vector3(0.0, -r, 0.0)
+			if moving:
+				tr._think(s, ship)
+			av.update(ship, tr.vessels(), 0.0, mine.slice(wp), mine[wp - 1] if wp > 0 else Vector2(mid.call(0.0), 0.0), 2,
+				func(b): return not water.land_between(pos, pos + Vector2(sin(deg_to_rad(b)), -cos(deg_to_rad(b))) * 600.0), water)
+			order = av.limit(2, u * 1.944)
+			res.acted = res.acted or av.active
+		var a := mine[wp] - pos
+		var want := deg_to_rad(av.course(rad_to_deg(atan2(a.x, -a.y))))
+		var tau := 1.6 * L / maxf(u, 1.0)
+		var rm := 0.35 * u / L
+		r += (clampf(wrapf(want - psi, -PI, PI) / tau - 0.5 * r, -rm, rm) - r) * dt / tau * 2.0
+		psi += r * dt
+		u = maxf(u + av._acc(order, u) * dt, 0.0)
+		pos += Vector2(sin(psi), -cos(psi)) * u * dt
+		if moving:
+			s.step(dt)
+		var fw := Vector2(sin(psi), -cos(psi)) * 0.5 * (L - ship.hull_beam)
+		res.gap = minf(res.gap, pos.distance_to(s.pos))
+		if not Traffic._capsule_hit([pos + fw, pos - fw, 0.5 * ship.hull_beam], s.capsule()).is_empty():
+			res.hit = true
+		if not water.passable(pos) or not water.passable(s.pos):
+			res.land = true
+		still = still + dt if u < 0.3 or (moving and s.u < 0.3) else 0.0
+		res.stop = maxf(res.stop, still)
+		if pos.y < s.pos.y - L - s.length:
+			res.passed = true
+			break
 	tr.ships.clear()
 	s.free()
 	tr.free()
