@@ -203,7 +203,8 @@ func add_walls(segs: PackedVector2Array, is_coast := false) -> void:
 
 
 ## 世界の点 q が防波堤から r [m] 以内か
-func wall_near(q: Vector2) -> bool:
+## k: 離れる距離の倍率 (細い水門・水路を抜ける道を探すときは小さく)
+func wall_near(q: Vector2, k := 1.0) -> bool:
 	if wall_box.size == Vector2.ZERO:
 		return false
 	var t := Geo.tile_at(WZ, Vector3(q.x, 0.0, q.y))
@@ -211,7 +212,7 @@ func wall_near(q: Vector2) -> bool:
 		return false
 	var c := Vector2i(floori(t.x / WCELL), floori(t.y / WCELL))
 	var ts := Geo.tile_size(WZ)
-	for pair in [[walls, WALL_R / ts], [coast, COAST_R / ts]]:
+	for pair in [[walls, WALL_R * k / ts], [coast, COAST_R * k / ts]]:
 		var arr: PackedVector2Array = pair[0].get(c, PackedVector2Array())
 		for i in range(0, arr.size() - 1, 2):
 			if t.distance_to(Geometry2D.get_closest_point_to_segment(t, arr[i], arr[i + 1])) < pair[1]:

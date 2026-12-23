@@ -41,16 +41,22 @@ var _no_corr := false
 var _ends: Array = []        # [出発点, 目的地]
 var _corr := {}              # Vector2i(500 m) → [[a, b], ...] 航路筋の線分
 var _nojoin: PackedByteArray = []  # 1 = 乗り換え線を作らない点 (世界の航路網)
+## 正なら plan の中の陸よけ探しを 1 フレームにこの時間 [マイクロ秒] ずつに分ける (await router.plan(...) で使う)。
+## 何秒も画面を止めない (iPad で自動航行中に落ちることがあった)
+var slice_us := -1
+## 細い水門・水路を抜ける道を探している間 (岸・防波堤に近くても通す)
+var tight := false
+const TIGHT_CELL := 10.0
 
 
 ## routes: Seamarks.all_marks()[1] と SeaRoutes.routes_for() を足したもの。from → to の道 (世界の x,z の点の列。最後が to)。航路を使わないなら [to]
 func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_ends = [from, to]
-	_build(routes)
+	await _build(routes)
 	var n := _pts.size()
 	var direct := from.distance_to(to)
 	if n == 0 and water == null:
-		return avoid_land(from, PackedVector2Array([to]))
+		return await avoid_land(from, PackedVector2Array([to]))
 	var S := n
 	var T := n + 1
 	_pts.append(from)
@@ -73,7 +79,7 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 			# 比べるためだけなので軽く (見つからなければ航路を使う。区間ごとの陸よけは後で細かくやる)
 			# 近くに航路が無い (川の奥どうしなど) ときだけ、見つかるまで探す。航路があれば 0.15 秒だけ探す
 			var inland := _near(from, LINK).size() <= 0 or _near(to, LINK).size() <= 0
-			water_path = detour(from, to, 300000, -1 if inland else 150000)
+			water_path = await _detour_y(from, to, 300000, -1 if inland else 150000)
 			if water_path.size() > 1:
 				dcost = _length(from, water_path) * OFF_LANE
 	_adj[S].append([T, dcost])
@@ -86,7 +92,7 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 			out.append(_pts[i])
 	if out.is_empty():
 		out.append(to)
-	return avoid_land(from, _simplify(out))
+	return await avoid_land(from, _simplify(out))
 
 
 ## 道の各区間が陸・浅瀬にかかっていたら、そこを海の上だけを通る道 (格子の A*) に置き換える
@@ -103,10 +109,10 @@ func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
 		if k < path.size() - 1 and _blocked(b):
 			continue   # 陸の上の点 (航路の線が陸にかかっている所) は飛ばす
 		if not _clear(a, b):
-			var d := detour(a, b)
+			var d: PackedVector2Array = await _detour_y(a, b)
 			if d.size() <= 1 and a != from:
 				# a から出られない (囲まれた池の中・堤防の上の航路の点だった)。a をやめて一つ前から行く
-				var d2 := detour(prev, b) if not _clear(prev, b) else PackedVector2Array([b])
+				var d2: PackedVector2Array = (await _detour_y(prev, b)) if not _clear(prev, b) else PackedVector2Array([b])
 				if d2.size() > 1 or _clear(prev, b):
 					out.resize(prev_n)
 					a = prev
@@ -133,11 +139,29 @@ func detour(a: Vector2, b: Vector2, cap := 300000, budget_us := -1) -> PackedVec
 	return d.path
 
 
+## detour と同じ。slice_us が正なら 1 フレームに slice_us ずつ探す (total_us を使い切ったら諦める)
+func _detour_y(a: Vector2, b: Vector2, cap := 300000, total_us := -1) -> PackedVector2Array:
+	if slice_us <= 0:
+		return detour(a, b, cap, total_us)
+	var d := Detour.new(self, a, b)
+	d.fine_cap = cap
+	var used := 0
+	while not d.step(slice_us):
+		used += slice_us
+		if total_us >= 0 and used >= total_us:
+			return PackedVector2Array([b])
+		await (Engine.get_main_loop() as SceneTree).process_frame
+	return d.path
+
+
 ## detour を少しずつ進める探し物 (1 回で終わらせると、出口の無い入り江や岸に着いた所では何秒も画面が止まる)。
 ## step(使ってよい時間 [マイクロ秒]) を true が返るまで呼ぶ。負なら最後まで。結果は path
 class Detour:
 	enum { SEARCH, SMOOTH, CHECK, DONE }
 	const ENCLOSE_N := 3000
+	## 川・細い水路の真ん中を通るよう、岸に近い升ほど高く数える (隣が陸 3 倍、2 升 2 倍 … 5 升より遠ければ 1 倍)
+	const CLR_K := 4
+	const CLR_W: Array[float] = [3.0, 2.0, 1.5, 1.2, 1.0]
 	const NBS: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
 	var path := PackedVector2Array()
 	## 始めたときの原点 (Geo.epoch)。途中で原点が移ったらやり直す
@@ -151,6 +175,11 @@ class Detour:
 	var _grow := 0.5
 	var _edge := false
 	var _found := false            # 粗い格子で道が見つかった
+	var _tight := false            # 細い水門を抜ける道を探している
+	var _long := PackedVector2Array()  # そのとき見つかっていた遠回りの道
+	const TIGHT_D := 3000.0
+	const TIGHT_CAP := 60000
+	const TIGHT_DRAFT := 3.5      # 細い水門を抜けるのは小さな船だけ
 	var _corr := {}                # 細かく探してよい粗い升 (空なら全部)
 	var _ccs := 0.0
 	var _corg := Vector2.ZERO
@@ -168,6 +197,7 @@ class Detour:
 	var _cb := Vector2i.ZERO
 	var _land := {}   # 升 → 陸か
 	var _near := {}   # 升 → 隣に陸があるか
+	var _cl := {}     # 升 → 陸までの升の数 (1 = 隣が陸 … CLR_K + 1 = 遠い)
 	var _g := {}
 	var _came := {}
 	var _open := []
@@ -184,7 +214,7 @@ class Detour:
 		# 目的地 (または出発点) が囲まれた水 (堤防の内側の池など) なら、探す前にやめる (何十万升も調べて十秒以上かかった)
 		if r.water != null:
 			_start(FINE_CELL, 1.0, 0)
-			if _closed_in(_cb) or _closed_in(_ca):
+			if _closed_in(_cb, _ca) or _closed_in(_ca, _cb):
 				path = PackedVector2Array([b])
 				_stage = DONE
 				return
@@ -201,7 +231,7 @@ class Detour:
 		_org = box.position
 		_ca = _cell(_a)
 		_cb = _cell(_b)
-		for d: Dictionary in [_land, _near, _came, _done]:
+		for d: Dictionary in [_land, _near, _cl, _came, _done]:
 			d.clear()
 		_g = {_ca.y * _w + _ca.x: 0.0}
 		_open = [[Vector2(_ca).distance_to(_cb) * hw, _ca]]
@@ -238,6 +268,28 @@ class Detour:
 			_near[k] = v
 		return v
 
+	## 陸までの升の数 (1〜CLR_K + 1)。四角い輪を内側から調べる
+	func _clr(x: int, y: int) -> int:
+		var k := y * _w + x
+		var v = _cl.get(k)
+		if v != null:
+			return v
+		var d := CLR_K + 1
+		for r in range(1, CLR_K + 1):
+			var hit := false
+			for i in range(-r, r + 1):
+				for c: Vector2i in [Vector2i(x + i, y - r), Vector2i(x + i, y + r), Vector2i(x - r, y + i), Vector2i(x + r, y + i)]:
+					if c.x >= 0 and c.y >= 0 and c.x < _w and c.y < _h and _is_land(c.x, c.y):
+						hit = true
+						break
+				if hit:
+					break
+			if hit:
+				d = r
+				break
+		_cl[k] = d
+		return d
+
 	func step(budget: int) -> bool:
 		var until := Time.get_ticks_usec() + budget
 		while _stage != DONE:
@@ -256,7 +308,7 @@ class Detour:
 				_corr.clear()   # 粗い道のまわりに無ければ、範囲全部を探し直す
 				_start(_cs, _hw, _cap)
 				return
-			if _open.is_empty() and _edge and _grow < 4.0:
+			if _open.is_empty() and _edge and _grow < 4.0 and not _tight:
 				_grow *= 3.0
 				_start(_cs, _hw, _cap)
 				return
@@ -294,13 +346,13 @@ class Detour:
 				continue
 			# 斜めに進むときは角を切らない (両脇のどちらかが陸なら通れない)
 			var diag := o.x != 0 and o.y != 0
-			if diag and (_is_land(x, cur.y) or _is_land(cur.x, y)):
+			if diag and not _tight and (_is_land(x, cur.y) or _is_land(cur.x, y)):
 				continue
 			# 升の間に細い防波堤・堤防がある (升の真ん中だけ見ると飛び越してしまう)
 			if _r.water != null and _r.water.wall_cross(_at(cur), _at(Vector2i(x, y))):
 				continue
 			# 陸の隣の升は 3 倍に数える (岸から一升は離す)
-			var ng := g0 + (1.41421356 if diag else 1.0) * (3.0 if _is_near(x, y) else 1.0)
+			var ng := g0 + (1.41421356 if diag else 1.0) * CLR_W[_clr(x, y) - 1]
 			if ng < _g.get(nk, INF):
 				_g[nk] = ng
 				_came[nk] = ck
@@ -309,7 +361,7 @@ class Detour:
 
 	## 見通せる所まで飛ばして点を減らす (1 組ずつ)
 	func _smooth() -> void:
-		if _j > _i + 1 and not _r._clear(_pts[_i], _pts[_j], minf(_cs * 0.4, 10.0)):
+		if _j > _i + 1 and not (_keeps_off(_pts[_i], _pts[_j]) and _r._clear(_pts[_i], _pts[_j], minf(_cs * 0.4, 10.0))):
 			_j -= 1
 			return
 		path.append(_pts[_j])
@@ -318,20 +370,55 @@ class Detour:
 		if _i >= _j:
 			_end_grid(path)
 
+	## a → b の近道が、両端より岸に寄らないか (曲がり角の内側の岸へ寄って、川の真ん中を外れないように)
+	func _keeps_off(a: Vector2, b: Vector2) -> bool:
+		var ca := _cell(a)
+		var cb := _cell(b)
+		var need := mini(_clr(ca.x, ca.y), _clr(cb.x, cb.y))
+		var n := maxi(1, ceili(a.distance_to(b) / (_cs * 0.5)))
+		for i in range(1, n):
+			var c := _cell(a.lerp(b, float(i) / n))
+			if _clr(c.x, c.y) < need:
+				return false
+		return true
+
 	func _end_grid(d: PackedVector2Array) -> void:
 		path = d
-		if _fine or _cs <= FINE_CELL:
+		if _tight:
+			_r.tight = false
+			# 細い水門を抜ける道が、遠回りより短ければそれを使う
+			if d.size() > 1 and LaneRouter._length(_a, d) < LaneRouter._length(_a, _long):
+				path = d
+			else:
+				path = _long
 			_stage = DONE
+		elif _fine or _cs <= FINE_CELL:
+			_finish(d)
 		elif d.size() > 1:
 			_i = 0
 			_stage = CHECK
 		else:
 			_go_fine()
 
+	## 見つかった道を川の真ん中へ寄せて終わる
+	func _finish(d: PackedVector2Array) -> void:
+		path = _r.center(_a, d) if d.size() > 1 else d
+		# 近いのに大回り (または道が無い): 幅 10 m ほどの水門・水路を抜けられないか、細かい格子で近くだけ探す
+		var direct := _a.distance_to(_b)
+		if direct < TIGHT_D and _r.draft <= TIGHT_DRAFT and (d.size() <= 1 or LaneRouter._length(_a, path) > 2.5 * direct + 500.0):
+			_tight = true
+			_long = path
+			_r.tight = true
+			_corr.clear()
+			_grow = 0.25
+			_start(LaneRouter.TIGHT_CELL, 1.5, TIGHT_CAP)
+			return
+		_stage = DONE
+
 	## 粗い格子の道が細い川の角を切っていないか (10 m ごと、1 区間ずつ)
 	func _check() -> void:
 		if _i >= path.size():
-			_stage = DONE
+			_finish(path)
 		elif _r._clear(_a if _i == 0 else path[_i - 1], path[_i], 10.0):
 			_i += 1
 		else:
@@ -356,7 +443,7 @@ class Detour:
 		_start(FINE_CELL, 2.0, fine_cap)
 
 	## c から水の升をたどって ENCLOSE_N 升より先へ広がらず、範囲の縁にも着かないか
-	func _closed_in(c: Vector2i) -> bool:
+	func _closed_in(c: Vector2i, other: Vector2i) -> bool:
 		var seen := {c: true}
 		var q: Array[Vector2i] = [c]
 		var i := 0
@@ -373,9 +460,83 @@ class Detour:
 					continue
 				if _r.water != null and _r.water.wall_cross(_at(cur), _at(n)):
 					continue
+				if n == other:
+					return false   # 両端が同じ水 (湖・川) の中
 				seen[n] = true
 				q.append(n)
 		return true
+
+
+## 川・細い水路では道を両岸の真ん中へ寄せる。道を 40 m ごとに区切り、道に直角に左右の岸までの距離を測って
+## (CENTER_R 以内に両岸があれば川の中)、真ん中へずらす。そのあと川幅に応じた許しで点を減らす。広い海はそのまま
+const CENTER_R := 300.0
+func center(a: Vector2, path: PackedVector2Array) -> PackedVector2Array:
+	if (terrain == null and water == null) or path.is_empty():
+		return path
+	var pts := PackedVector2Array([a])
+	pts.append_array(path)
+	var dense := PackedVector2Array()
+	for i in pts.size() - 1:
+		var n := maxi(1, ceili(pts[i].distance_to(pts[i + 1]) / 40.0))
+		for t in n:
+			dense.append(pts[i].lerp(pts[i + 1], float(t) / n))
+	dense.append(pts[-1])
+	if dense.size() > 3000:
+		return path   # 長すぎる道 (大洋) は寄せない
+	var m := dense.size()
+	var off := PackedFloat32Array()
+	off.resize(m)
+	var tol := PackedFloat32Array()
+	tol.resize(m)
+	var nrm := PackedVector2Array()
+	nrm.resize(m)
+	for i in m:
+		tol[i] = 40.0
+		if i == 0 or i == m - 1:
+			continue
+		var dir := (dense[i + 1] - dense[i - 1]).normalized()
+		nrm[i] = Vector2(-dir.y, dir.x)
+		var dl := _bank(dense[i], nrm[i])
+		var dr := _bank(dense[i], -nrm[i])
+		if dl < CENTER_R and dr < CENTER_R and dl > 0.0 and dr > 0.0:
+			off[i] = (dl - dr) * 0.5
+			tol[i] = clampf((dl + dr) * 0.12, 6.0, 40.0)
+	# ずらす量をならす (岸の小さな凸凹でじぐざぐにならないよう)
+	var cen := dense.duplicate()
+	for i in range(1, m - 1):
+		var o := (off[maxi(i - 1, 1)] + 2.0 * off[i] + off[mini(i + 1, m - 2)]) * 0.25
+		var q := dense[i] + nrm[i] * o
+		if not _blocked(q):
+			cen[i] = q
+	# 点を減らす: i から先へ、間の点が許し (川幅の 12%) 以内に収まり、陸にかからない所まで飛ぶ
+	var out := PackedVector2Array()
+	var i := 0
+	while i < m - 1:
+		var j := mini(i + 60, m - 1)
+		while j > i + 1:
+			var ok := true
+			for k in range(i + 1, j):
+				var c := Geometry2D.get_closest_point_to_segment(cen[k], cen[i], cen[j])
+				if c.distance_to(cen[k]) > tol[k]:
+					ok = false
+					break
+			if ok and _clear(cen[i], cen[j], 10.0):
+				break
+			j -= 1
+		out.append(cen[j])
+		i = j
+	out[-1] = pts[-1]
+	return out
+
+
+## p から dir の向きに岸 (陸・浅瀬) までの距離。CENTER_R より遠ければ CENTER_R
+func _bank(p: Vector2, dir: Vector2) -> float:
+	var d := 10.0
+	while d < CENTER_R:
+		if _blocked(p + dir * d):
+			return d
+		d += 10.0 if d < 60.0 else 20.0
+	return CENTER_R
 
 
 static func _length(a: Vector2, path: PackedVector2Array) -> float:
@@ -390,7 +551,7 @@ func _blocked(q: Vector2) -> bool:
 	if canal and PanamaCanal.on_channel(q):
 		return false   # 運河の航路・閘室
 	# 細い防波堤 (水域の地図にも地形の格子にも入らない) のそばは通らない
-	if water != null and water.wall_near(q):
+	if water != null and water.wall_near(q, 0.3 if tight else 1.0):
 		var far := true
 		for e in _ends:
 			far = far and q.distance_to(e) > 60.0
@@ -481,7 +642,11 @@ func _build(routes: Array) -> void:
 	_corr = {}
 	var joints := {}
 	var li := 0
+	var yt := Time.get_ticks_usec()
 	for r in routes:
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
 		# builtin: SeaRoutes の航路 (端は同じ点どうしでつながる)。net: 世界の航路網 (どの点もつながり、乗り換え線は作らない)
 		var builtin: bool = r.get("builtin", false)
 		if not builtin and not (r.type in LANE_TYPES):
@@ -523,6 +688,9 @@ func _build(routes: Array) -> void:
 	for i in n:
 		if _nojoin[i]:
 			continue
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
 		var cnt := 0
 		for j in _near(_pts[i], JOIN):
 			if _nojoin[j] or _line[j] == _line[i] or _has_edge(i, j):

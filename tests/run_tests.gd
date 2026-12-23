@@ -10,10 +10,10 @@ const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
-		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_bridge_gear",
+		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
 		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
-		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river"],
+		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
@@ -1550,17 +1550,17 @@ func _horn_ok(L: float, lo: float, hi: float) -> bool:
 func test_lane_router() -> void:
 	var lane := {"type": "separation_lane", "pts": PackedVector2Array([Vector2(0, -1000), Vector2(0, -9000)])}
 	var r := LaneRouter.new()
-	var go := r.plan([lane], Vector2(600, 0), Vector2(600, -10000))
+	var go := await r.plan([lane], Vector2(600, 0), Vector2(600, -10000))
 	var on := 0
 	for p in go:
 		if absf(p.x) < 1.0:
 			on += 1
-	var back := r.plan([lane], Vector2(600, -10000), Vector2(600, 0))
+	var back := await r.plan([lane], Vector2(600, -10000), Vector2(600, 0))
 	check("自動航行の道順: 航路の向きに進むときは航路に乗り、逆向きでは使わない", on >= 2 and back.size() == 1,
 		"行き %d 点 (航路の上 %d)、帰り %d 点" % [go.size(), on, back.size()])
 	# 航路が 3 km 離れていても (港を出てから航路に乗る)、航路を通る
 	var far := {"type": "separation_lane", "pts": PackedVector2Array([Vector2(0, 0), Vector2(0, -30000)])}
-	var g2 := r.plan([far], Vector2(3000, 0), Vector2(3000, -30000))
+	var g2 := await r.plan([far], Vector2(3000, 0), Vector2(3000, -30000))
 	var on2 := 0
 	for p in g2:
 		if absf(p.x) < 1.0:
@@ -1573,7 +1573,7 @@ func test_lane_router() -> void:
 		for j in 30:
 			pts.append(Vector2(k * 700.0, -j * 600.0))
 		many.append({"type": "fairway", "pts": pts})
-	r.plan(many, Vector2(-500, 0), Vector2(27000, -17000))
+	await r.plan(many, Vector2(-500, 0), Vector2(27000, -17000))
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	check("自動航行の道順: 航路 40 本 (約 2000 点) でも 1 秒以内に決まる", ms < 1000.0, "%.0f ms" % ms)
 
@@ -1619,7 +1619,7 @@ func test_sea_routes() -> void:
 	var dk := Geo.to_world(35.452, 139.688)
 	var to := Vector2(dk.x, dk.z)
 	var t0 := Time.get_ticks_usec()
-	var go := r.plan(SeaRoutes.routes_for(from, to), from, to)
+	var go := await r.plan(SeaRoutes.routes_for(from, to), from, to)
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	var dev := 0.0
 	for p in go:
@@ -1629,7 +1629,7 @@ func test_sea_routes() -> void:
 	var sg := Geo.to_world(1.25, 103.8)
 	var to2 := Vector2(sg.x, sg.z)
 	t0 = Time.get_ticks_usec()
-	var far := r.plan(SeaRoutes.routes_for(from, to2), from, to2)
+	var far := await r.plan(SeaRoutes.routes_for(from, to2), from, to2)
 	ms = (Time.get_ticks_usec() - t0) / 1000.0
 	check("組み込みの航路: シンガポールへは世界の航路網を通り、3 秒以内に決まる", far.size() >= 6 and ms < 3000.0,
 		"%d 点, %.0f ms" % [far.size(), ms])
@@ -1646,9 +1646,9 @@ func test_route_land() -> void:
 	var r := LaneRouter.new()
 	r.terrain = FakeLand.new()
 	var t0 := Time.get_ticks_usec()
-	var go := r.plan([], Vector2.ZERO, Vector2(0, -10000))
+	var go := await r.plan([], Vector2.ZERO, Vector2(0, -10000))
 	var lane := {"type": "fairway", "pts": PackedVector2Array([Vector2(500, -1000), Vector2(500, -9000)])}
-	var go2 := r.plan([lane], Vector2.ZERO, Vector2(0, -10000))
+	var go2 := await r.plan([lane], Vector2.ZERO, Vector2(0, -10000))
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	var ok := go.size() >= 2 and go2.size() >= 2
 	for path in [go, go2]:
@@ -1678,7 +1678,7 @@ func test_route_river() -> void:
 	var ok := true
 	var n := 0
 	for pair in [[from, Vector2(500, 3000)], [Vector2(-800, 2000), Vector2(2990, -5800)]]:
-		var go := r.plan([], pair[0], pair[1])
+		var go := await r.plan([], pair[0], pair[1])
 		ok = ok and go.size() >= 3
 		n += go.size()
 		var a: Vector2 = pair[0]
@@ -1705,8 +1705,8 @@ func test_route_water_map() -> void:
 	r.water = FakeWater.new()
 	var lane := {"type": "fairway", "pts": PackedVector2Array([Vector2(-5000, 2000), Vector2(5000, 2000)])}
 	var t0 := Time.get_ticks_usec()
-	var up := r.plan([lane], Vector2(14000, -20000), Vector2(0, -39000))
-	var inland := r.plan([lane], Vector2(4000, 3000), Vector2(14500, -20000))
+	var up := await r.plan([lane], Vector2(14000, -20000), Vector2(0, -39000))
+	var inland := await r.plan([lane], Vector2(4000, 3000), Vector2(14500, -20000))
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	var ok := up.size() >= 2 and inland.size() >= 2
 	var sea := false
@@ -2093,7 +2093,7 @@ func test_buoy_channels() -> void:
 			var ll := Geo.to_latlon(Vector3(q.x, 0.0, q.y))
 			marks.append({"kind": "buoy", "type": "buoy_lateral", "category": side[0], "lat": ll.x, "lon": ll.y})
 	var r := LaneRouter.new()
-	var go := r.plan(BuoyChannels.build(marks), Vector2(0, 0), Vector2(3500, -3600))
+	var go := await r.plan(BuoyChannels.build(marks), Vector2(0, 0), Vector2(3500, -3600))
 	var hit := 0
 	for c in centers:
 		for p in go:
@@ -2123,7 +2123,7 @@ func test_route_shoal() -> void:
 	# 世界の航路網の線が浅瀬の上を通っている (航路網は粗く、浚渫した航路筋ではない)
 	var lane := {"type": "net", "builtin": true, "net": true, "one_way": false, "step": 400.0,
 		"pts": PackedVector2Array([Vector2(0, -500), Vector2(0, -9500)])}
-	var go := r.plan([lane], Vector2.ZERO, Vector2(0, -10000))
+	var go := await r.plan([lane], Vector2.ZERO, Vector2(0, -10000))
 	var ok := go.size() >= 2
 	var a := Vector2.ZERO
 	r._no_corr = true
@@ -2386,7 +2386,7 @@ func test_panama_canal() -> void:
 		lr.canal = true
 		var from := Vector2(a.x, a.z)
 		var to := Vector2(b.x, b.z)
-		var p := lr.plan(r.routes_for(from, to, PanamaCanal.paths_for(l, w, t)), from, to)
+		var p := await lr.plan(r.routes_for(from, to, PanamaCanal.paths_for(l, w, t)), from, to)
 		var bad := 0
 		var len := 0.0
 		var q := from
@@ -2474,7 +2474,7 @@ func test_route_breakwater() -> void:
 	w.add_walls(PackedVector2Array([Geo.tile_at(14, a3), Geo.tile_at(14, b3)]))
 	var r := LaneRouter.new()
 	r.water = w
-	var go := r.plan([], Vector2(0, 0), Vector2(0, -4000))
+	var go := await r.plan([], Vector2(0, 0), Vector2(0, -4000))
 	var prev := Vector2.ZERO
 	var cross := 0
 	for p in go:
@@ -2523,6 +2523,87 @@ func test_autopilot_resume() -> void:
 	check("閉じる直前の位置と目的地を覚える", is_equal_approx(back, 139.8) and not FileAccess.file_exists(Geo.LAST_PATH))
 
 
+## 前進なのに岸に引っかかって行き足が付かないと、後進で切り返し、終わったら道を引き直して前進に戻る。
+## 他船を待って止まっているときは切り返さない
+func test_autopilot_unjam() -> void:
+	var a := Autopilot.new()
+	var o := 2
+	var t := 0.0
+	while o > 0 and t < 30.0:
+		o = a._unjam(2, 0.0, 100.0, 0.1)
+		t += 0.1
+	var back_at := t
+	var n := 0
+	while o < 0 and n < 400:
+		o = a._unjam(2, -1.0, 100.0, 0.1)
+		n += 1
+	var replan := a._land_t <= 0.0 and o == 2
+	var b := Autopilot.new()
+	b.avoider.active = true
+	var held := 2
+	for i in 300:
+		held = b._unjam(2, 0.0, 100.0, 0.1)
+	check("引っかかったら後進で切り返し、道を引き直して前進に戻る (他船待ちでは切り返さない)",
+		back_at > 9.0 and back_at < 20.0 and n > 50 and replan and held == 2, "%.1f s で後進, %d 歩, 戻り %d, 他船待ち %d" % [back_at, n, o, held])
+
+
+class FakeBend extends WaterMap:
+	## 幅 200 m の川が直角に曲がる: x -100〜100 を南北に (z -3000〜500)、z -3000〜-2800 を東へ x 3000 まで
+	func water_at(q: Vector2) -> int:
+		if absf(q.x) < 100.0 and q.y > -3000.0 and q.y < 500.0:
+			return 1
+		if q.y > -3000.0 and q.y < -2800.0 and q.x > -100.0 and q.x < 3000.0:
+			return 1
+		return 0
+
+
+## 曲がった川では、曲がり角の内側の岸に寄らず、川の真ん中あたりを通る
+func test_route_river_center() -> void:
+	var w := FakeBend.new()
+	var r := LaneRouter.new()
+	r.water = w
+	var a := Vector2(-60, 0)
+	var go := await r.plan([], a, Vector2(2500, -2900))
+	var worst := INF
+	var p := a
+	for b in go:
+		var n := ceili(p.distance_to(b) / 10.0)
+		for i in n:
+			var q := p.lerp(b, float(i) / n)
+			if q.y < -300.0 and q.x < 2200.0:
+				var bank := INF
+				for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+					var k := 0.0
+					while k < 200.0 and w.water_at(q + d * k) == 1:
+						k += 5.0
+					bank = minf(bank, k)
+				worst = minf(worst, bank)
+		p = b
+	check("曲がった川では岸に寄らず真ん中あたりを通る", go.size() > 1 and worst >= 55.0, "%d 点, 岸まで最小 %.0f m" % [go.size(), worst])
+
+
+class FakeGate extends FakeBend:
+	## FakeBend の川の北の端の近くから、幅 12 m の斜めの水路 (水門) が東の別の川 (x 600〜900) へ抜ける
+	func water_at(q: Vector2) -> int:
+		if super.water_at(q) == 1 or (q.x > 600.0 and q.x < 900.0 and q.y > -3000.0 and q.y < 500.0):
+			return 1
+		var t := (q.x - 100.0) / 500.0
+		return 1 if t > -0.1 and t < 1.1 and absf(q.y - (-200.0 - 300.0 * t)) < 8.0 else 0
+
+
+## 近くの川へ細い水門で抜けられるなら、何 km も回らずそこを通る (小さな船だけ)
+func test_route_narrow_gate() -> void:
+	var r := LaneRouter.new()
+	r.water = FakeGate.new()
+	r.draft = 2.0
+	var go := await r.plan([], Vector2(0, -100), Vector2(750, -600))
+	var len := LaneRouter._length(Vector2(0, -100), go)
+	r.draft = 9.0
+	var big := await r.plan([], Vector2(0, -100), Vector2(750, -600))
+	check("近くの川へ細い水門で抜ける (大きな船は回る)", go.size() > 1 and len < 2000.0 and LaneRouter._length(Vector2(0, -100), big) > 4000.0,
+		"小さな船 %.0f m, 大きな船 %.0f m" % [len, LaneRouter._length(Vector2(0, -100), big)])
+
+
 class FakeRivers extends WaterMap:
 	## 南北の川 2 本 (x = -1000 と 1000、幅 200 m) が 7 km 南の海につながる。ほかは陸。
 	## 加えて x 3000〜3400, z -400〜0 に、まわりを陸に囲まれた池
@@ -2541,7 +2622,7 @@ class FakeRivers extends WaterMap:
 func test_route_river_to_river() -> void:
 	var r := LaneRouter.new()
 	r.water = FakeRivers.new()
-	var go := r.plan([], Vector2(-1000, 0), Vector2(1000, 0))
+	var go := await r.plan([], Vector2(-1000, 0), Vector2(1000, 0))
 	var deep := 0.0
 	var ok := go.size() > 2
 	var a := Vector2(-1000, 0)

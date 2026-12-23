@@ -45,6 +45,11 @@ var phase := Phase.SAIL
 var router := LaneRouter.new()
 var _land_t := 0.0
 var _stuck := false
+## 引っかかって進めないまま (前進の指令なのに止まっている、または前が塞がって止まっている) の時間 [s]
+var _jam_t := 0.0
+const JAM_S := 10.0
+## 切り返しの後進を続ける残り時間 [s]
+var _back_t := 0.0
 ## 陸をよける道を探している途中 (無ければ null)、探し始めたときの次の点、見つからなかったときに次に探すまでの時間 [s]
 var _detour: LaneRouter.Detour
 var _detour_to := Vector2.ZERO
@@ -58,6 +63,9 @@ var route: PackedVector2Array = []
 var _wp := 0
 var _routes_n := -1
 var _replan_t := 0.0
+## 何回目の道順探しか (探している間に次の探しが始まったら、古い結果は捨てる)
+var _plan_id := 0
+var _planning := false
 ## 目的地が岸壁のそば: 岸壁の向き (止まる点から岸壁への向き) と、止まるときの船首の向き
 var _quay_n := Vector2.ZERO
 var _berth_dir := Vector2.ZERO
@@ -98,6 +106,8 @@ func set_mode(m: Mode, msg := "") -> void:
 	_set_order = 99
 	if m != Mode.NAV:
 		route = PackedVector2Array()
+		_plan_id += 1
+		_planning = false
 		if tugs and tugs.job != ShipTugs.Job.NONE:
 			tugs.cancel()
 		phase = Phase.SAIL
@@ -135,6 +145,8 @@ func go_to(p: Vector3) -> void:
 	resume_target = target
 	set_mode(Mode.NAV)
 	_last_o = 99
+	_jam_t = 0.0
+	_back_t = 0.0
 	var sh := ship()
 	if sh == null:
 		return
@@ -251,7 +263,22 @@ func _plan(sh: Ship) -> void:
 	_routes_n = routes.size()
 	# ブイ・立標のルールどおりに通る門をつないだ道 (港の中の航路筋)
 	var buoys: Array = BuoyChannels.routes(seamarks.all_marks()[0]) if seamarks else []
-	route = router.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
+	# 陸よけ探しは 1 フレーム 4 ms ずつ (重い道順で画面が何秒も止まらないよう)。探している間は今の道のまま
+	_plan_id += 1
+	var id := _plan_id
+	var epoch := Geo.epoch
+	router.slice_us = 4000
+	_planning = true
+	var got: PackedVector2Array = await router.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
+	if id != _plan_id:
+		return
+	_planning = false
+	if mode != Mode.NAV or not is_instance_valid(sh):
+		return
+	if epoch != Geo.epoch:
+		_plan(sh)   # 探している間に原点が移った: 座標がずれるので引き直す
+		return
+	route = got
 	_on_lanes = route.size() > 1
 	# 岸壁に着けるときは、手前で岸壁と平行に入る点を足す
 	if _quay_n != Vector2.ZERO:
@@ -370,6 +397,9 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		if seamarks and _wp == 0 and _replans < 3 and dist > 3000.0 and seamarks.all_marks()[1].size() != _routes_n:
 			_replans += 1
 			_plan(s)
+	if _planning and route.is_empty():
+		status = "道順を探しています…"
+		return hdg
 	# 次の点へ: 近づいた (船の長さの 2 倍か 150 m) か、通り過ぎたら次へ
 	var wp := Vector3(route[_wp].x, 0.0, route[_wp].y) if _wp < route.size() else target
 	# 回りきれない角 (旋回円の内側) や、ぐるぐる回って届かない角は通ったことにする
@@ -437,6 +467,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	brg = avoider.course(brg)
 	if _stuck:
 		o = (-1 if kn > 2.0 else 0)
+	o = _unjam(o, kn, L, delta)
 	# 段が変わったときだけ指令する (途中で人がテレグラフを動かしたら、次に段が変わるまでそれに従う)
 	if o != _last_o:
 		_last_o = o
@@ -451,6 +482,8 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	status = "%s目的地へ %s  針路 %03d°%s" % [lane, _fmt(dist), roundi(fposmod(brg + _avoid, 360.0)), "  (陸・浅瀬をよけています)" if absf(_avoid) > 0.5 else ""]
 	if avoider.note != "":
 		status += "\n" + avoider.note
+	if _back_t > 0.0:
+		status = "引っかかったので後進で切り返しています"
 	return fposmod(brg + _avoid, 360.0)
 
 
@@ -561,6 +594,30 @@ func remaining_route() -> PackedVector2Array:
 
 static func _dir_deg(d: Vector2) -> float:
 	return fposmod(rad_to_deg(atan2(d.x, -d.y)), 360.0)
+
+
+## 引っかかったら後進で切り返す: 前進なのに行き足が付かない、または前が塞がって止まったままなら
+## しばらく下がって (舵は次の点の方へ。後進中は逆に効くので _steer が裏返す)、道を引き直す。返り値は指令する段
+func _unjam(o: int, kn: float, L: float, delta: float) -> int:
+	var astern := -1 if L > 60.0 else -2
+	if _back_t > 0.0:
+		_back_t -= delta
+		if _back_t <= 0.0:
+			_back_t = 0.0
+			_stuck = false
+			_land_t = 0.0
+			_detour_wait = 0.0
+		return astern
+	# 他船のために止まっているときは切り返さない
+	if absf(kn) < 0.3 and (_stuck or o > 0) and not avoider.active:
+		_jam_t += delta
+	else:
+		_jam_t = maxf(_jam_t - 2.0 * delta, 0.0)
+	if _jam_t > (4.0 if _stuck else JAM_S + L / 20.0):
+		_jam_t = 0.0
+		_back_t = clampf(6.0 + L / 10.0, 8.0, 25.0)
+		return astern
+	return o
 
 
 ## 止まったら岸壁へ寄せる: 大きな船はタグボート、小さな船は自分で索を取ってウインチで寄せる
