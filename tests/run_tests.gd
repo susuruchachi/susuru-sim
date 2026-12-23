@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river"],
-	["test_restricted_water", "test_mooring", "test_wind"],
+	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 ]
@@ -91,6 +91,46 @@ func turning_test(ship: Ship) -> Dictionary:
 	out.turned = turned
 	ship.rudder_cmd = 0.0
 	return out
+
+
+## 乗り物の設定で決めた旋回径 (全長の倍数) のとおりに、本体の船が回る。船は離して同時に走らせる
+func test_turn_setting() -> void:
+	var w := make_world(0)
+	var hz := Engine.physics_ticks_per_second
+	var ships: Array[Ship] = [w[2]]
+	for i in 2:
+		var s := Ship.new()
+		s.ocean = w[1]
+		s.position = Vector3(2000.0 * (i + 1), 1.5, 0.0)
+		w[0].add_child(s)
+		ships.append(s)
+	var want := [1.5, 4.0, 8.0]
+	for i in 3:
+		ships[i].turn_diameter = want[i]
+		ships[i].throttle_cmd = 1.0
+	await steps(hz * 40)
+	var p0: Array = ships.map(func(s): return s.global_position)
+	var right0: Array = ships.map(func(s): return s.global_transform.basis.x)
+	var h_prev: Array = ships.map(func(s): return s.info().heading_deg)
+	var turned := [0.0, 0.0, 0.0]
+	var got := [0.0, 0.0, 0.0]
+	for s in ships:
+		s.rudder_cmd = 1.0
+	for t in hz * 90:
+		await physics_frame
+		for i in 3:
+			var h: float = ships[i].info().heading_deg
+			turned[i] += wrapf(h - h_prev[i], -180.0, 180.0)
+			h_prev[i] = h
+			if turned[i] >= 180.0 and got[i] == 0.0:
+				got[i] = (ships[i].global_position - p0[i]).dot(right0[i]) / ships[i].hull_length
+		if got.min() > 0.0:
+			break
+	for i in 3:
+		check("旋回径の設定 %.1f 倍のとおりに回る (±15%%)" % want[i], absf(got[i] - want[i]) / want[i] < 0.15,
+			"実際 %.2f 倍 / 計算 %.2f 倍 / 自動 %.2f 倍" % [got[i], ships[i].turn_result.x, ships[i].turn_result.y])
+	w[0].queue_free()
+	await steps(2)
 
 
 ## 同じ係数で 3自由度の MMG 計算をして旋回試験の値を返す

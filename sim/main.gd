@@ -272,6 +272,10 @@ func _make_model_panel() -> void:
 	model_panel.bridge_changed.connect(func():
 		if cam.bridge and not Gizmo3D.dragging_any:
 			cam.bridge_eye = _bridge_eye(ship))
+	model_panel.turn_changed.connect(func(d): ship.turn_diameter = d)
+	ship.turn_tuned.connect(func(): model_panel.show_turn(ship))
+	if ship.turn_result.y > 0.0:
+		model_panel.show_turn(ship)
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
 	model_panel.get_ship_length = func(): return ship.hull_length if is_instance_valid(ship) else 50.0
 	BridgeConfig.on_changed = func():
@@ -372,6 +376,8 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.name = "Ship"
 	s.ocean = ocean
 	s.spec = spec
+	s.turn_diameter = model_panel.turn_diameter()
+	s.turn_tuned.connect(func(): model_panel.show_turn(s))
 	s.waterway = waterway
 	s.terrain = terrain
 	if spec and model:

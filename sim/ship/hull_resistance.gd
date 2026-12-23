@@ -43,6 +43,7 @@ var _dzeta := PackedFloat32Array()  # 三角形の上下の広がり
 
 ## 計算が終わって表が使えるか (造波抵抗の表は別スレッドで作る。それまでは造波抵抗 0。
 ## 起動直後は止まっているので、低速では造波抵抗はもともとほとんど無い)
+signal ready_changed
 var is_ready := false
 var _task := -1
 
@@ -84,6 +85,7 @@ func _finish(sp: PackedFloat32Array, wr: PackedFloat32Array) -> void:
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
+	ready_changed.emit()
 
 
 ## 表を作り始めたか (作り終えたか)

@@ -40,6 +40,14 @@ var throttle := 0.0   # -0.5 〜 1
 var rudder := 0.0     # -1 〜 1 (正 = 右へ曲がる)
 ## 機関の出力が変わる速さ [1/秒] (ディーゼルが回転を上げ下げする時間)
 @export var engine_rate := 0.25
+## 全速・舵いっぱいで回る円の直径 (旋回径) を全長の何倍にするか。0 = 船の形から自動
+var turn_diameter := 0.0:
+	set(v):
+		turn_diameter = v
+		_tune_turn()
+## 計算した旋回径 [全長の倍]: x = 今の設定, y = 自動のとき (0 = まだ計算していない)
+var turn_result := Vector2.ZERO
+signal turn_tuned
 ## 舵取機の速さ [度/秒]
 @export var steering_gear_deg_s := 20.0
 ## アジポッド (旋回式の電気推進ポッド): true なら舵の代わりに推進器ごと向きを変える。
@@ -186,6 +194,23 @@ func _setup_maneuvering(volume: float) -> void:
 	maneuver.H_R = rudder_span
 	# 係留推力 T = ρ n² D⁴ K_T(0) から最大回転を決める
 	max_rps = sqrt(max_thrust / (maneuver.RHO * maneuver.k0 * pow(propeller_diameter, 4.0) * maneuver.n_props))
+	if res.is_ready:
+		_tune_turn()
+	else:
+		res.ready_changed.connect(_tune_turn, CONNECT_ONE_SHOT)
+
+
+## 旋回径の設定に合わせて舵の効きを決める (抵抗の表ができてから)
+func _tune_turn() -> void:
+	if maneuver == null or not maneuver.resistance.is_ready:
+		return
+	turn_result = maneuver.tune_turn(turn_diameter, max_rps, deg_to_rad(max_rudder_deg), deg_to_rad(steering_gear_deg_s))
+	turn_tuned.emit()
+
+
+## 自動のときに比べて何倍大きく回るか (自動操船の舵の加減に使う)
+func turn_ratio() -> float:
+	return turn_result.x / turn_result.y if turn_diameter > 0.0 and turn_result.y > 0.0 else 1.0
 
 
 ## 読み込んだモデルの船体の寸法・重さ・機関を使う
@@ -397,7 +422,7 @@ func _apply_water_forces() -> void:
 	var n_pod := 0.0
 	if azipod:
 		var th := PI * rudder
-		y_pod = -x_p * sin(th)
+		y_pod = -x_p * sin(th) * minf(m.turn_gain, 2.0)
 		x_p *= cos(th)
 		n_pod = -_prop_pos.z * y_pod
 		delta = 0.0

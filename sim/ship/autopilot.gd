@@ -337,7 +337,9 @@ func _steer(s: Ship, want: float, hdg: float) -> void:
 	# 回頭の時定数はおよそ 船の長さ / 速さ。長い船ほど早めに当て舵を取る
 	var td := clampf(0.8 * s.hull_length / u, 3.0, 40.0)
 	var max_deg := minf(s.max_rudder_deg, 35.0)
-	var deg := clampf(1.2 * err - 1.2 * td * rate, -max_deg, max_deg)
+	# 小さく回る設定の船は舵がよく効くので控えめに、大きく回る船は多めに切る
+	var gain := 1.2 * clampf(s.turn_ratio(), 0.4, 2.0)
+	var deg := clampf(gain * (err - td * rate), -max_deg, max_deg)
 	# 後進中は舵の効きが逆
 	if s.speed_knots() < -0.3:
 		deg = -deg
@@ -471,10 +473,11 @@ func _aim(p: Vector3, wp: Vector3, L: float) -> Vector3:
 
 
 ## 旋回の半径: いま舵を切って回っていればその実測 (速さ / 回頭の速さ)、でなければ船の長さの 2.5 倍
+## (大きく回る設定の船は、設定の半径に 2 割の余裕を足した値)
 func _turn_r(s: Ship, L: float) -> float:
 	var r := absf(s.angular_velocity.y)
 	var u := absf(s.speed_knots()) * 0.5144
-	var est := 2.5 * L
+	var est := maxf(2.5, 0.6 * s.turn_result.x if s.turn_diameter > 0.0 else 0.0) * L
 	if r > deg_to_rad(1.0) and u > 1.0:
 		_r_meas = lerpf(_r_meas if _r_meas > 0.0 else u / r, u / r, 0.05)
 	return maxf(est, _r_meas) if _r_meas > 0.0 else est
