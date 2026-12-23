@@ -153,6 +153,8 @@ func go_to(p: Vector3) -> void:
 	_find_berth(sh)
 	_replans = 0
 	router.water = null
+	# 目的地を変えたら前の道はすぐ捨てる (新しい道が見つかるまで今の針路のまま)
+	route = PackedVector2Array()
 	_plan(sh)
 	_load_water(sh)
 	phase = Phase.SAIL
@@ -250,13 +252,17 @@ func _find_berth(sh: Ship) -> void:
 func _plan(sh: Ship) -> void:
 	var from := Vector2(sh.global_position.x, sh.global_position.z)
 	var to := Vector2(target.x, target.z)
-	router.terrain = terrain
-	router.draft = sh.hull_depth + sh.design_waterline
+	# 探すのは毎回新しい LaneRouter で (探し物は何フレームにも分かれるので、前の探しが残っていても混ざらない)。
+	# 見つかるまでは今の router (前の道の陸よけ・見通し) を使い続ける
+	var pr := LaneRouter.new()
+	pr.water = router.water
+	pr.terrain = terrain
+	pr.draft = sh.hull_depth + sh.design_waterline
 	var cp := []
-	router.canal = PanamaCanal.crosses(from, to) or PanamaCanal.near
-	if router.canal:
+	pr.canal = PanamaCanal.crosses(from, to) or PanamaCanal.near
+	if pr.canal:
 		PanamaCanal.sync()
-		cp = PanamaCanal.paths_for(sh.hull_length, sh.hull_beam, router.draft)
+		cp = PanamaCanal.paths_for(sh.hull_length, sh.hull_beam, pr.draft)
 		if cp.is_empty():
 			note.emit("この船は大きすぎてパナマ運河の閘門に入れません")
 	var routes: Array = seamarks.all_marks()[1] if seamarks else []
@@ -267,12 +273,13 @@ func _plan(sh: Ship) -> void:
 	_plan_id += 1
 	var id := _plan_id
 	var epoch := Geo.epoch
-	router.slice_us = 4000
+	pr.slice_us = 4000
 	_planning = true
-	var got: PackedVector2Array = await router.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
+	var got: PackedVector2Array = await pr.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
 	if id != _plan_id:
 		return
 	_planning = false
+	router = pr
 	if mode != Mode.NAV or not is_instance_valid(sh):
 		return
 	if epoch != Geo.epoch:

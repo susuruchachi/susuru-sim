@@ -1497,7 +1497,16 @@ func test_bridge() -> void:
 	var p := ship.global_position
 	var b := deg_to_rad(ship.info().heading_deg + 45.0)
 	var dest := p + Vector3(sin(b), 0.0, -cos(b)) * 250.0
+	# 途中で目的地を変える: 前の目的地への道は残らない
+	ap.go_to(p + Vector3(-sin(b), 0.0, cos(b)) * 800.0)
+	await steps(3)
 	ap.go_to(dest)
+	for i in 600:
+		if not ap._planning:
+			break
+		await physics_frame
+	var last: Vector2 = ap.route[-1] if not ap.route.is_empty() else Vector2.INF
+	check("自動操船: 目的地を変えたら新しい目的地への道になる", last.distance_to(Vector2(ap.target.x, ap.target.z)) < 1.0, "道の終わり %s, 目的地 %s" % [last, ap.target])
 	var t := 0.0
 	while t < 200.0 and ap.mode == Autopilot.Mode.NAV:
 		await physics_frame
