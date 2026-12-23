@@ -38,6 +38,10 @@ var arrived := false
 var wander := false
 ## 避航で針路を右へずらしている角度 [rad]
 var avoid := 0.0
+## 相手の id → [あと何回このまま使うか, 陸で隔てられているか]
+var sep := {}
+## 狭い水路で、相手のどちら側を通るか (右 = 1、左 = -1、まだ = 0)
+var pass_side := 0
 ## 衝突のあと、機関を止めている残り時間 [秒]
 var stopped := 0.0
 

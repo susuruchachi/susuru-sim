@@ -6,6 +6,8 @@ extends RefCounted
 ## - 避ける側: 横切りは減速・停止 (足りなければ右へ変針)、行会いは右へ変針、追越しは左右どちらかへ変針。
 ##   候補を小さい動作から順に同じ計算で試し、安全に離れて、相手の前を横切らない最初のものを選ぶ
 ## - 避けない側 (保持船): 針路と速力を保つ。相手が避けずに迫り、これ以上待つと避けきれなくなる前に、減速・停止か右への変針で避ける
+## - 川や狭い水路では、岸までの幅から安全距離を縮め、行き合う船とは止まらずに右側へ寄ってすれ違う (NarrowWater)。
+##   陸で隔てられた隣の川の船は数えない
 ## - 避ける動作は、元の針路と速さに戻しても安全と分かるまで続ける
 
 ## 針路をずらす角度 [度、右が正] と、テレグラフの段の上限
@@ -13,6 +15,9 @@ var turn := 0.0
 var cap := 3
 ## 避ける動作をしている
 var active := false
+## 狭い水路で、道の線に沿ったまま右へ寄る量 [m] (左は負)。shifting のときだけ使う
+var shift := 0.0
+var shifting := false
 ## いま相手にしている船の説明 (無ければ空)
 var note := ""
 
@@ -22,6 +27,10 @@ const CROSS := [[0.0, 2], [0.0, 1], [0.0, 0], [0.0, -2], [30.0, 3], [45.0, 3], [
 const HEAD := [[20.0, 3], [30.0, 3], [45.0, 3], [60.0, 3], [90.0, 3], [30.0, 1], [60.0, 1], [60.0, 0], [0.0, 0], [0.0, -2]]
 const PASS := [[20.0, 3], [-20.0, 3], [30.0, 3], [-30.0, 3], [45.0, 3], [-45.0, 3], [60.0, 3], [-60.0, 3],
 	[0.0, 2], [0.0, 1], [0.0, 0], [0.0, -2]]
+## 狭い水路 (3 つ目 = 横へ寄る): 行き合いは止まらない。前の船には、追い越せなければ続く
+const MEET := [[0.0, 3, true], [0.0, 2, true], [0.0, 1, true]]
+const FOLLOW := [[0.0, 3, true], [0.0, 2, true], [0.0, 2], [0.0, 1], [0.0, 0], [0.0, -2]]
+const ROUND := [[0.0, 2, true], [0.0, 1, true]]
 ## 先を計算する刻みの数
 const STEPS := 40
 
@@ -38,11 +47,21 @@ var _route: PackedVector2Array
 var _prev := Vector2.INF
 var _heading := 0.0
 var _horizon := 300.0
+var _water: NarrowWater
+var _dir := Vector2.ZERO        # 道順の今の区間の向き
+var _width := Vector2.INF       # 左右の岸までの距離
+var _free := INF                # 水路の幅 (広い海なら INF)
+var _sep := {}                  # 相手の id → [あと何回このまま使うか, 陸で隔てられているか]
+var _pass_id := 0                # _pass_side を決めた相手
+var _pass_side := 0             # 相手のどちら側を通るか (右 = 1、左 = -1)
+var _stall := 0.0               # 互いに止まったまま動けないでいる時間 [s]
 
 
 func reset() -> void:
 	_release()
 	_duty.clear()
+	_sep.clear()
+	_stall = 0.0
 	_said = 0
 
 
@@ -50,6 +69,8 @@ func reset() -> void:
 func _release() -> void:
 	turn = 0.0
 	cap = 3
+	shifting = false
+	_pass_side = 0
 	active = false
 	note = ""
 
@@ -62,13 +83,16 @@ func limit(order: int, kn: float) -> int:
 
 ## heading: 道順が無いときに保つ針路 [度]。route: これから通る点。prev: 一つ前の点 (無ければ INF)。order: 避けないときのテレグラフの段。
 ## clear.call(方位 [度]) -> bool: その向きに陸・浅瀬が無いか
+## water: 岸の調べもの (無ければ広い海とみなす)
 ## 避け始めたときだけ、知らせる文を返す
-func update(s: Ship, others: Array, heading: float, route: PackedVector2Array, prev: Vector2, order: int, clear: Callable) -> String:
+func update(s: Ship, others: Array, heading: float, route: PackedVector2Array, prev: Vector2, order: int, clear: Callable,
+		water: NarrowWater = null) -> String:
 	_s = s
 	_me = NavRules.of_ship(s)
 	_route = route
 	_prev = prev
 	_heading = heading
+	_water = water
 	_build_accel()
 	var u := _me.vel.length()
 	_horizon = clampf(20.0 * _me.length / maxf(u, 1.0), 300.0, 900.0)
@@ -76,24 +100,37 @@ func update(s: Ship, others: Array, heading: float, route: PackedVector2Array, p
 	for o in others:
 		# その時間のうちに近づける船だけ
 		if o.pos.distance_to(_me.pos) < (maxf(u, 1.0) + o.vel.length()) * _horizon + 1500.0:
-			near.append(o)
+			if not _separated(o):
+				near.append(o)
+	_measure(near)
+	if _free < INF:
+		_horizon = clampf(8.0 * _me.length / maxf(u, 1.0), 90.0, 400.0)
 	# 避けないで進むと、どの船に近づくか
 	var margin := 1.25 if active else 1.0
 	var risky: Array[NavRules.Vessel] = []
 	var alive := {}
 	for o in near:
 		# すれ違って離れていくまでは、同じ出会いのうち
-		if Traffic.cpa(_me.pos, _me.vel, o.pos, o.vel).y > 0.0 or o.pos.distance_to(_me.pos) < _safe(o):
+		if Traffic.cpa(_me.pos, _me.vel, o.pos, o.vel).y > 0.0 or o.pos.distance_to(_me.pos) < maxf(_safe(o), _me.length + o.length):
 			alive[o.id] = true
 		var r := _try(FREE, order, [o], 0.0)
-		if r.ratio < margin:
+		# 寄ってすれ違う間は、船尾が替わるまで元の線へ戻らない
+		var passing: bool = shifting and _duty.has(o.id) and _duty[o.id].give_way and _duty[o.id].geometry != NavRules.Geometry.CROSSING \
+			and (o.pos - _me.pos).dot(_dir) > -0.6 * (_me.length + o.length)
+		if r.ratio < margin or passing:
 			risky.append(o)
 			alive[o.id] = true
 			if not _duty.has(o.id):
-				_duty[o.id] = NavRules.duty(_me, o)
+				_duty[o.id] = _narrow_duty(o) if _free < INF else NavRules.duty(_me, o)
 	for id in _duty.keys():
 		if not alive.has(id):
 			_duty.erase(id)
+	# 互いに止まってしまったら、間隔を少しずつ詰めて抜け出す
+	var stuck := active and u < 0.5
+	for o in risky:
+		if o.vel.length() > 0.7 and not (_free < INF and _duty[o.id].geometry == NavRules.Geometry.HEAD_ON):
+			stuck = false
+	_stall = minf(_stall + 1.0, 60.0) if stuck else maxf(_stall - 0.2, 0.0)
 	if risky.is_empty():
 		_release()
 		return ""
@@ -112,10 +149,26 @@ func update(s: Ship, others: Array, heading: float, route: PackedVector2Array, p
 	if give == null and late == null:
 		turn = 0.0
 		cap = 3
+		shifting = false
 		note = "%s%sが避ける番 (%s)。針路と速力を保っています" % [where, main.name, d.reason]
 		return ""
 	var list: Array = CROSS
-	if give:
+	if _free < INF and d.geometry != NavRules.Geometry.CROSSING:
+		if main.id != _pass_id:
+			_pass_side = 0
+			_pass_id = main.id
+		var meeting := d.geometry == NavRules.Geometry.HEAD_ON
+		if meeting and _pass_side == 0:
+			_pass_side = NarrowWater.meet_side(_me, main)
+		shift = NarrowWater.lateral(_me, main, _width, _dir, meeting, _pass_side)
+		if not meeting:
+			_pass_side = 1 if (main.pos - _me.pos).dot(Vector2(-_dir.y, _dir.x)) < shift else -1
+		list = MEET
+		if main.vel.length() < 0.7:
+			list = ROUND
+		elif d.geometry == NavRules.Geometry.OVERTAKING:
+			list = FOLLOW
+	elif give:
 		if d.geometry == NavRules.Geometry.HEAD_ON:
 			list = HEAD
 		elif d.geometry == NavRules.Geometry.OVERTAKING or main.vel.length() < 2.0:
@@ -123,6 +176,8 @@ func update(s: Ship, others: Array, heading: float, route: PackedVector2Array, p
 	_choose(list, order, near, clear)
 	active = true
 	var act := "右へ %d° 変針" % roundi(turn) if turn > 0.0 else ("左へ %d° 変針" % roundi(-turn) if turn < 0.0 else "")
+	if shifting:
+		act = "右へ寄って通過" if shift >= 0.0 else "左へ寄って通過"
 	if cap < order:
 		act += ("、" if act != "" else "") + ("停止" if cap <= 0 else "減速")
 	note = "%s%sを避けています: %s (%s)" % [where, main.name, act, d.reason if give else "相手が避けないため"]
@@ -138,12 +193,12 @@ func _choose(list: Array, order: int, near: Array[NavRules.Vessel], clear: Calla
 	var best := -INF
 	var pick: Array = [0.0, -2]
 	if active and (turn == 0.0 or clear.call(base + turn)):
-		var r := _try([turn, cap], order, near, 0.0)
+		var r := _try([turn, cap, shifting], order, near, 0.0)
 		if r.ratio >= 1.0 and not r.ahead:
 			return
 		# ずっと良い動作があるときだけ変える
 		best = minf(r.ratio, 1.1) - (0.5 if r.ahead else 0.0) + 0.1
-		pick = [turn, cap]
+		pick = [turn, cap, shifting]
 	for c in list:
 		if c[0] != 0.0 and not clear.call(base + c[0]):
 			continue
@@ -156,6 +211,62 @@ func _choose(list: Array, order: int, near: Array[NavRules.Vessel], clear: Calla
 				break
 	turn = pick[0]
 	cap = pick[1]
+	shifting = pick.size() > 2 and pick[2]
+
+
+## 相手と陸で隔てられているか (3 回に 1 回だけ調べ直す)
+func _separated(o: NavRules.Vessel) -> bool:
+	if _water == null:
+		return false
+	var c: Array = _sep.get(o.id, [0, false])
+	if c[0] <= 0:
+		var t := maxf(Traffic.cpa(_me.pos, _me.vel, o.pos, o.vel).y, 0.0)
+		c = [3, _water.separated(_me.pos, o.pos, _along(_me.vel.length() * t), o.pos + o.vel * t)]
+	c[0] -= 1
+	_sep[o.id] = c
+	return c[1]
+
+
+## 道順に沿って s [m] 進んだ所
+func _along(s: float) -> Vector2:
+	if _route.is_empty():
+		return _me.pos + _me.vel.normalized() * s
+	var p := _me.pos
+	for q in _route:
+		var d := p.distance_to(q)
+		if d >= s:
+			return p.move_toward(q, s)
+		s -= d
+		p = q
+	return p
+
+
+## 近くに船がいるとき、水路の幅を測る
+func _measure(near: Array[NavRules.Vessel]) -> void:
+	_free = INF
+	var a := deg_to_rad(_leg_deg(_me.pos, 0))
+	_dir = Vector2(sin(a), -cos(a))
+	if _water == null:
+		return
+	for o in near:
+		if o.pos.distance_to(_me.pos) < 2500.0:
+			_width = _water.width(_me.pos, _dir, 1.5 * _me.length + 30.0)
+			if _width.x + _width.y < NarrowWater.WIDE:
+				_free = _width.x + _width.y
+			return
+
+
+## 狭い水路での役目。曲がった水路では向きが斜めにずれるので、横切りとみなすのは本当に横を向いた船だけ
+func _narrow_duty(o: NavRules.Vessel) -> NavRules.Duty:
+	var ahead := (o.pos - _me.pos).dot(_dir) > 0.0
+	if o.vel.length() < 0.5 and ahead:
+		return NavRules.Duty.new(true, "止まっている船", NavRules.Geometry.OVERTAKING)
+	match NarrowWater.flow(_dir, o):
+		-1:
+			return NavRules.Duty.new(true, "狭い水路では右側を通る", NavRules.Geometry.HEAD_ON)
+		1:
+			return NavRules.Duty.new(ahead, "追い越す船が避ける", NavRules.Geometry.OVERTAKING)
+	return NavRules.duty(_me, o)
 
 
 ## 保持船が動くとき: 最接近が近い、または 30 秒待ってから避けたのでは十分に離れられない
@@ -174,6 +285,8 @@ func _must_act(o: NavRules.Vessel, order: int) -> bool:
 
 ## 変針して避けている間の針路 [度]。道の区間の向きからずらす (道の線へは戻ろうとしない)。変針していなければ brg のまま
 func course(brg: float) -> float:
+	if shifting:
+		return fposmod(_leg_deg(_me.pos, 0) + rad_to_deg(NarrowWater.lateral_angle(shift, _me.length)), 360.0)
 	return brg if turn == 0.0 else fposmod(_leg_deg(_me.pos, 0) + turn, 360.0)
 
 
@@ -204,6 +317,8 @@ func _try(plan: Array, order: int, others: Array, wait: float) -> Dictionary:
 	var r := -_s.angular_velocity.y
 	var u := maxf(_me.vel.dot(Vector2(sin(psi), -cos(psi))), 0.0)
 	var dt := _horizon / STEPS
+	var side: bool = plan.size() > 2 and plan[2]
+	var right := Vector2(-_dir.y, _dir.x)
 	var wp := 0
 	var ratio := INF
 	var ahead := false
@@ -234,7 +349,9 @@ func _try(plan: Array, order: int, others: Array, wait: float) -> Dictionary:
 				if s >= 0.0 and s + look < l and absf((p - a).cross(d)) <= 2.0 * look:
 					to = a + d * (s + look) - p
 			want = atan2(to.x, -to.y)
-		if on and plan[0] != 0.0:
+		if on and side and wp == 0:
+			want = atan2(_dir.x, -_dir.y) + NarrowWater.lateral_angle(shift - (p - _me.pos).dot(right), L)
+		elif on and plan[0] != 0.0:
 			want = deg_to_rad(_leg_deg(p, wp) + plan[0])
 		# 2 つに分けて進める (曲がり始めの遅れが粗くならないように)
 		var h := dt * 0.5
@@ -267,7 +384,11 @@ func _try(plan: Array, order: int, others: Array, wait: float) -> Dictionary:
 ## 安全に離す距離。追越しは近くを通ってよい
 func _safe(o: NavRules.Vessel) -> float:
 	var geo: NavRules.Geometry = _duty[o.id].geometry if _duty.has(o.id) else NavRules.geometry(_me, o)
-	return Traffic.safe_dist(_me.length, o.length) * (0.6 if geo == NavRules.Geometry.OVERTAKING else 1.0)
+	var d := Traffic.safe_dist(_me.length, o.length)
+	if _free < INF:
+		d = minf(d, NarrowWater.safe_gap(_me, o, _free))
+	d *= 0.6 if geo == NavRules.Geometry.OVERTAKING else 1.0
+	return maxf(d * clampf(1.0 - (_stall - 15.0) / 30.0, 0.2, 1.0), NarrowWater.touch_gap(_me, o))
 
 
 ## 段 o、速さ u [m/s] での前後の加速度 (表から)

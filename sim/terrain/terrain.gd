@@ -528,6 +528,74 @@ func _land_height_at(p: Vector3, abs_h := false) -> float:
 	return h if not g or h > 0.0 else 0.0
 
 
+## 点 p の「陸らしさ」s (0..1, 0.5 が海岸線) とその傾き (世界の x, z 方向、1/m): Vector3(s, ∂s/∂x, ∂s/∂z)。
+## 描画 (terrain.gdshader の land_s) と同じく、画素ごとの陸/水を 3 次の B スプラインでならす。高さの補間で海岸線を
+## 決めると画素の階段で波打ち、船が岸に引っかかるので、当たり判定 (ShipGrounding) はこちらで岸の壁を作る。
+## 高さのタイルが無ければ s = -1
+func coast_at(p: Vector3) -> Vector3:
+	var t := Geo.tile_at(HEIGHT_MAX_Z, p)
+	var k := Vector2i(floori(t.x), int(t.y))
+	var frame := Engine.get_process_frames()
+	if frame != _hit_frame or Geo.epoch != _hit_epoch:
+		_hit_frame = frame
+		_hit_epoch = Geo.epoch
+		_hit.clear()
+	var e = _hit.get(k)
+	if e == null:
+		e = _height_tile(k)
+		_hit[k] = e
+	if e.is_empty():
+		return Vector3(-1.0, 0.0, 0.0)
+	var z: int = e[0]
+	var img: Image = e[1]
+	var g: bool = e[2]
+	if z != HEIGHT_MAX_Z:
+		t = Geo.tile_at(z, p)
+	var px := (t - t.floor()) * 256.0 - Vector2(0.5, 0.5)
+	var i0 := Vector2i(px.floor())
+	var f := px - px.floor()
+	var wx := _bsw(f.x)
+	var wy := _bsw(f.y)
+	var dx := _bsd(f.x)
+	var dy := _bsd(f.y)
+	var sv := 0.0
+	var sx := 0.0
+	var sy := 0.0
+	for j in 4:
+		for i in 4:
+			var l := _landpix(img, i0 + Vector2i(i - 1, j - 1), g)
+			if l == 0.0:
+				continue
+			sv += wx[i] * wy[j]
+			sx += dx[i] * wy[j]
+			sy += wx[i] * dy[j]
+	var ppm := 256.0 / Geo.tile_size(z)
+	return Vector3(sv, sx * ppm, sy * ppm)
+
+
+static func _bsw(f: float) -> Array[float]:
+	var f2 := f * f
+	var f3 := f2 * f
+	return [(1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0, (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) / 6.0, f3 / 6.0]
+
+
+static func _bsd(f: float) -> Array[float]:
+	var f2 := f * f
+	return [(-3.0 + 6.0 * f - 3.0 * f2) / 6.0, (9.0 * f2 - 12.0 * f) / 6.0, (-9.0 * f2 + 6.0 * f + 3.0) / 6.0, 3.0 * f2 / 6.0]
+
+
+## 画素が陸なら 1 (地理院の形式: 値なし = 海、2^23 + 水面の高さ = 運河の湖。terrain.gdshader の landi と同じ)
+static func _landpix(img: Image, p: Vector2i, gsi: bool) -> float:
+	var c := img.get_pixelv(p.clamp(Vector2i.ZERO, Vector2i(255, 255)))
+	var r := roundf(c.r * 255.0)
+	var gg := roundf(c.g * 255.0)
+	var b := roundf(c.b * 255.0)
+	if gsi:
+		var x := r * 65536.0 + gg * 256.0 + b
+		return 0.0 if x >= 8388608.0 and x < 8398608.0 else 1.0
+	return 1.0 if r * 256.0 + gg + b / 256.0 - 32768.0 > 0.0 else 0.0
+
+
 ## 高さ画像の 1 画素 [m]。gsi: 地理院の形式 (x = R*65536 + G*256 + B, 0.01 m 単位, 2^23 = 値なし (海) → -0.5、陸は 0.05 m 以上)
 ## dat: 高さ 0 とする海抜。abs_h: 運河の湖を水面の海抜で返す (でなければ水 = -0.5)
 static func _hpix(img: Image, p: Vector2i, gsi: bool, dat := 0.0, abs_h := false) -> float:

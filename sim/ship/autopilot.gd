@@ -78,6 +78,7 @@ var _on_lanes := false
 var _replans := 0
 var _spin := 0.0       # いまの点へ向かい始めてから回頭した角度 [rad]
 var _r_meas := 0.0     # 実測の旋回半径 [m]
+var _r_set := 1.0      # それを測ったときの旋回の設定 (Ship.turn_ratio)
 ## 途中で切れた自動航行の目的地 (再開できる)。着いたら消す。無ければ INF
 var resume_target := Vector3.INF
 
@@ -332,7 +333,8 @@ func _avoid_ships(s: Ship, hdg: float, path: PackedVector2Array, order: int, del
 	var draft := s.hull_depth + s.design_waterline
 	var msg := avoider.update(s, traffic.vessels(), hdg, path,
 		route[_wp - 1] if not path.is_empty() and _wp > 0 else Vector2.INF, order,
-		func(b: float) -> bool: return terrain == null or _clear(Vector3(p.x, 0.0, p.z), b, look, draft))
+		func(b: float) -> bool: return terrain == null or _clear(Vector3(p.x, 0.0, p.z), b, look, draft),
+		NarrowWater.new(terrain, draft, router.water))
 	if msg != "":
 		note.emit(msg)
 
@@ -344,7 +346,9 @@ func _steer(s: Ship, want: float, hdg: float) -> void:
 	# 回頭の時定数はおよそ 船の長さ / 速さ。長い船ほど早めに当て舵を取る
 	var td := clampf(0.8 * s.hull_length / u, 3.0, 40.0)
 	var max_deg := minf(s.max_rudder_deg, 35.0)
-	var deg := clampf(1.2 * err - 1.2 * td * rate, -max_deg, max_deg)
+	# 小さく回る設定の船は舵がよく効くので控えめに、大きく回る船は多めに切る
+	var gain := 1.2 * clampf(s.turn_ratio(), 0.4, 2.0)
+	var deg := clampf(gain * (err - td * rate), -max_deg, max_deg)
 	# 後進中は舵の効きが逆
 	if s.speed_knots() < -0.3:
 		deg = -deg
@@ -481,10 +485,16 @@ func _aim(p: Vector3, wp: Vector3, L: float) -> Vector3:
 
 
 ## 旋回の半径: いま舵を切って回っていればその実測 (速さ / 回頭の速さ)、でなければ船の長さの 2.5 倍
+## (旋回の大きさを設定した船は、それに合わせて増減する。大きく回る船でも設定の半径 + 2 割は取る)
 func _turn_r(s: Ship, L: float) -> float:
 	var r := absf(s.angular_velocity.y)
 	var u := absf(s.speed_knots()) * 0.5144
 	var est := 2.5 * L
+	if s.turn_diameter > 0.0:
+		est = maxf(2.5 * sqrt(s.turn_ratio()), 0.6 * s.turn_result.x) * L
+	if not is_equal_approx(_r_set, s.turn_ratio()):
+		_r_set = s.turn_ratio()
+		_r_meas = 0.0   # 設定が変わった: 前の大きさで測った半径は使わない
 	if r > deg_to_rad(1.0) and u > 1.0:
 		_r_meas = lerpf(_r_meas if _r_meas > 0.0 else u / r, u / r, 0.05)
 	return maxf(est, _r_meas) if _r_meas > 0.0 else est

@@ -79,6 +79,11 @@ var l_R_nd := -0.8     ## 整流の有効位置 l'R
 var stall_deg := 35.0  ## これより大きい迎角では平板の値へ移る
 var f_alpha_given := -1.0  ## 揚力傾斜が実測で分かっている場合 (>0 ならこちらを使う)
 
+# ---- 旋回の大きさの調整 (tune_turn) ----
+## 舵の効き [倍]。1 = 船の形から決めたまま。大きいほど小さく回る
+var turn_gain := 1.0
+var _yaw_damp := 1.0   ## 回頭を止めようとする船体の力 [倍] (= 1/√turn_gain)
+
 # ---- 大きな横流れ・低速用 ----
 var crossflow_cd := 0.8   ## 船体断面の横流れ抗力係数 (丸いビルジの船で 0.6〜1.0)
 
@@ -170,8 +175,8 @@ func hull_forces(u: float, v: float, r: float) -> Vector3:
 		var X := q * (-R0 + X_vv * vp * vp + X_vr * vp * rp + X_rr * rp * rp + X_vvvv * pow(vp, 4.0))
 		var Y := q * (Y_v * vp + Y_r * rp + Y_vvv * vp * vp * vp + Y_vvr * vp * vp * rp
 			+ Y_vrr * vp * rp * rp + Y_rrr * rp * rp * rp)
-		var N := q * L * (N_v * vp + N_r * rp + N_vvv * vp * vp * vp + N_vvr * vp * vp * rp
-			+ N_vrr * vp * rp * rp + N_rrr * rp * rp * rp)
+		var N := q * L * (N_v * vp + N_vvv * vp * vp * vp + N_vrr * vp * rp * rp
+			+ _yaw_damp * (N_r * rp + N_vvr * vp * vp * rp + N_rrr * rp * rp * rp))
 		f += (1.0 - w) * Vector3(X, Y, N)
 	if w > 0.0:
 		f += w * _crossflow(u, v, r)
@@ -313,7 +318,75 @@ func rudder_forces(u: float, v: float, r: float, delta: float, n: float) -> Vect
 	var X := -(1.0 - t_R) * F_N * sin(delta)
 	var Y := -(1.0 + a_H) * F_N * cos(delta)
 	var N := -(x_R_nd + a_H * x_H_nd) * L * F_N * cos(delta)
-	return Vector3(X, Y, N)
+	# 小さく回る設定でも、舵の抵抗までは増やさない (回るたびに止まりかけてしまう)
+	return Vector3(X * minf(turn_gain, 1.0), Y * turn_gain, N * turn_gain)
+
+
+func set_turn_gain(k: float) -> void:
+	turn_gain = k
+	_yaw_damp = 1.0 / sqrt(k)
+
+
+## 直進 (回転 n) で釣り合う速さ [m/s]
+func steady_speed(n: float) -> float:
+	var lo := 0.0
+	var hi := n * D_p * 2.0
+	for i in 30:
+		var mid := 0.5 * (lo + hi)
+		if forces(mid, 0.0, 0.0, 0.0, n).x > 0.0:
+			lo = mid
+		else:
+			hi = mid
+	return maxf(lo, 0.1)
+
+
+## 直進から舵いっぱいで 180° 回ったときの横のずれ (旋回径) を L の倍数で返す。
+## gear: 舵を切る速さ [rad/s]。回りきれなければ 99
+func turning_diameter(u0: float, n: float, max_rudder: float, gear: float) -> float:
+	var st := PackedFloat64Array([u0, 0.0, 0.0, 0.0, 0.0, 0.0])
+	var dt := 0.1 * L / u0
+	var delta := 0.0
+	for i in 800:
+		delta = move_toward(delta, max_rudder, gear * dt)
+		var y0 := st[4]
+		var psi0 := st[5]
+		st = step_3dof(st, delta, n, dt)
+		if not is_finite(st[5]):
+			break
+		if st[5] >= PI:
+			return lerpf(y0, st[4], (PI - psi0) / (st[5] - psi0)) / L
+	return 99.0
+
+
+## 旋回径が L の target 倍になるように舵の効きを決める (target <= 0 なら船の形から決めたまま)。
+## 水深は一時的に深い水にして計算する (浅い所で大きく回るのはそのまま残る)。
+## 返り値は [決めたあとの旋回径, 自動のときの旋回径] (L の倍数)。届かない値は一番近い所になる。
+func tune_turn(target: float, n: float, max_rudder: float, gear: float) -> Vector2:
+	var h := water_depth
+	set_water_depth(INF)
+	set_turn_gain(1.0)
+	var u0 := steady_speed(n)
+	var auto := turning_diameter(u0, n, max_rudder, gear)
+	var got := auto
+	if target > 0.0:
+		var lo := log(MIN_TURN_GAIN)
+		var hi := log(MAX_TURN_GAIN)
+		for i in 10:
+			var mid := 0.5 * (lo + hi)
+			set_turn_gain(exp(mid))
+			got = turning_diameter(u0, n, max_rudder, gear)
+			if absf(got - target) < 0.01 * target:
+				break
+			if got > target:
+				lo = mid
+			else:
+				hi = mid
+	set_water_depth(h)
+	return Vector2(got, auto)
+
+
+const MIN_TURN_GAIN := 0.05
+const MAX_TURN_GAIN := 6.0
 
 
 ## 舵の直圧力係数 C_N(α)。失速角までは MMG の f_α sin α、その先は平板 (1.2 sin α) へ。
