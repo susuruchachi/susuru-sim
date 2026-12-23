@@ -63,6 +63,9 @@ var route: PackedVector2Array = []
 var _wp := 0
 var _routes_n := -1
 var _replan_t := 0.0
+## 何回目の道順探しか (探している間に次の探しが始まったら、古い結果は捨てる)
+var _plan_id := 0
+var _planning := false
 ## 目的地が岸壁のそば: 岸壁の向き (止まる点から岸壁への向き) と、止まるときの船首の向き
 var _quay_n := Vector2.ZERO
 var _berth_dir := Vector2.ZERO
@@ -103,6 +106,8 @@ func set_mode(m: Mode, msg := "") -> void:
 	_set_order = 99
 	if m != Mode.NAV:
 		route = PackedVector2Array()
+		_plan_id += 1
+		_planning = false
 		if tugs and tugs.job != ShipTugs.Job.NONE:
 			tugs.cancel()
 		phase = Phase.SAIL
@@ -258,7 +263,22 @@ func _plan(sh: Ship) -> void:
 	_routes_n = routes.size()
 	# ブイ・立標のルールどおりに通る門をつないだ道 (港の中の航路筋)
 	var buoys: Array = BuoyChannels.routes(seamarks.all_marks()[0]) if seamarks else []
-	route = router.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
+	# 陸よけ探しは 1 フレーム 4 ms ずつ (重い道順で画面が何秒も止まらないよう)。探している間は今の道のまま
+	_plan_id += 1
+	var id := _plan_id
+	var epoch := Geo.epoch
+	router.slice_us = 4000
+	_planning = true
+	var got: PackedVector2Array = await router.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
+	if id != _plan_id:
+		return
+	_planning = false
+	if mode != Mode.NAV or not is_instance_valid(sh):
+		return
+	if epoch != Geo.epoch:
+		_plan(sh)   # 探している間に原点が移った: 座標がずれるので引き直す
+		return
+	route = got
 	_on_lanes = route.size() > 1
 	# 岸壁に着けるときは、手前で岸壁と平行に入る点を足す
 	if _quay_n != Vector2.ZERO:
@@ -377,6 +397,9 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		if seamarks and _wp == 0 and _replans < 3 and dist > 3000.0 and seamarks.all_marks()[1].size() != _routes_n:
 			_replans += 1
 			_plan(s)
+	if _planning and route.is_empty():
+		status = "道順を探しています…"
+		return hdg
 	# 次の点へ: 近づいた (船の長さの 2 倍か 150 m) か、通り過ぎたら次へ
 	var wp := Vector3(route[_wp].x, 0.0, route[_wp].y) if _wp < route.size() else target
 	# 回りきれない角 (旋回円の内側) や、ぐるぐる回って届かない角は通ったことにする

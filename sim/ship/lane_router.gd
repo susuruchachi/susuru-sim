@@ -41,16 +41,19 @@ var _no_corr := false
 var _ends: Array = []        # [出発点, 目的地]
 var _corr := {}              # Vector2i(500 m) → [[a, b], ...] 航路筋の線分
 var _nojoin: PackedByteArray = []  # 1 = 乗り換え線を作らない点 (世界の航路網)
+## 正なら plan の中の陸よけ探しを 1 フレームにこの時間 [マイクロ秒] ずつに分ける (await router.plan(...) で使う)。
+## 何秒も画面を止めない (iPad で自動航行中に落ちることがあった)
+var slice_us := -1
 
 
 ## routes: Seamarks.all_marks()[1] と SeaRoutes.routes_for() を足したもの。from → to の道 (世界の x,z の点の列。最後が to)。航路を使わないなら [to]
 func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_ends = [from, to]
-	_build(routes)
+	await _build(routes)
 	var n := _pts.size()
 	var direct := from.distance_to(to)
 	if n == 0 and water == null:
-		return avoid_land(from, PackedVector2Array([to]))
+		return await avoid_land(from, PackedVector2Array([to]))
 	var S := n
 	var T := n + 1
 	_pts.append(from)
@@ -73,7 +76,7 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 			# 比べるためだけなので軽く (見つからなければ航路を使う。区間ごとの陸よけは後で細かくやる)
 			# 近くに航路が無い (川の奥どうしなど) ときだけ、見つかるまで探す。航路があれば 0.15 秒だけ探す
 			var inland := _near(from, LINK).size() <= 0 or _near(to, LINK).size() <= 0
-			water_path = detour(from, to, 300000, -1 if inland else 150000)
+			water_path = await _detour_y(from, to, 300000, -1 if inland else 150000)
 			if water_path.size() > 1:
 				dcost = _length(from, water_path) * OFF_LANE
 	_adj[S].append([T, dcost])
@@ -86,7 +89,7 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 			out.append(_pts[i])
 	if out.is_empty():
 		out.append(to)
-	return avoid_land(from, _simplify(out))
+	return await avoid_land(from, _simplify(out))
 
 
 ## 道の各区間が陸・浅瀬にかかっていたら、そこを海の上だけを通る道 (格子の A*) に置き換える
@@ -103,10 +106,10 @@ func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
 		if k < path.size() - 1 and _blocked(b):
 			continue   # 陸の上の点 (航路の線が陸にかかっている所) は飛ばす
 		if not _clear(a, b):
-			var d := detour(a, b)
+			var d: PackedVector2Array = await _detour_y(a, b)
 			if d.size() <= 1 and a != from:
 				# a から出られない (囲まれた池の中・堤防の上の航路の点だった)。a をやめて一つ前から行く
-				var d2 := detour(prev, b) if not _clear(prev, b) else PackedVector2Array([b])
+				var d2: PackedVector2Array = (await _detour_y(prev, b)) if not _clear(prev, b) else PackedVector2Array([b])
 				if d2.size() > 1 or _clear(prev, b):
 					out.resize(prev_n)
 					a = prev
@@ -130,6 +133,21 @@ func detour(a: Vector2, b: Vector2, cap := 300000, budget_us := -1) -> PackedVec
 	d.fine_cap = cap
 	if not d.step(budget_us):
 		return PackedVector2Array([b])   # 時間内に見つからなかった
+	return d.path
+
+
+## detour と同じ。slice_us が正なら 1 フレームに slice_us ずつ探す (total_us を使い切ったら諦める)
+func _detour_y(a: Vector2, b: Vector2, cap := 300000, total_us := -1) -> PackedVector2Array:
+	if slice_us <= 0:
+		return detour(a, b, cap, total_us)
+	var d := Detour.new(self, a, b)
+	d.fine_cap = cap
+	var used := 0
+	while not d.step(slice_us):
+		used += slice_us
+		if total_us >= 0 and used >= total_us:
+			return PackedVector2Array([b])
+		await (Engine.get_main_loop() as SceneTree).process_frame
 	return d.path
 
 
@@ -422,7 +440,7 @@ class Detour:
 
 ## 川・細い水路では道を両岸の真ん中へ寄せる。道を 40 m ごとに区切り、道に直角に左右の岸までの距離を測って
 ## (CENTER_R 以内に両岸があれば川の中)、真ん中へずらす。そのあと川幅に応じた許しで点を減らす。広い海はそのまま
-const CENTER_R := 400.0
+const CENTER_R := 300.0
 func center(a: Vector2, path: PackedVector2Array) -> PackedVector2Array:
 	if (terrain == null and water == null) or path.is_empty():
 		return path
@@ -488,7 +506,7 @@ func _bank(p: Vector2, dir: Vector2) -> float:
 	while d < CENTER_R:
 		if _blocked(p + dir * d):
 			return d
-		d += 10.0
+		d += 10.0 if d < 60.0 else 20.0
 	return CENTER_R
 
 
@@ -595,7 +613,11 @@ func _build(routes: Array) -> void:
 	_corr = {}
 	var joints := {}
 	var li := 0
+	var yt := Time.get_ticks_usec()
 	for r in routes:
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
 		# builtin: SeaRoutes の航路 (端は同じ点どうしでつながる)。net: 世界の航路網 (どの点もつながり、乗り換え線は作らない)
 		var builtin: bool = r.get("builtin", false)
 		if not builtin and not (r.type in LANE_TYPES):
@@ -637,6 +659,9 @@ func _build(routes: Array) -> void:
 	for i in n:
 		if _nojoin[i]:
 			continue
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
 		var cnt := 0
 		for j in _near(_pts[i], JOIN):
 			if _nojoin[j] or _line[j] == _line[i] or _has_edge(i, j):
