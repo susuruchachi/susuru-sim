@@ -18,6 +18,8 @@ signal funnels_changed
 signal bridge_changed
 ## 元に戻す・やり直しの段数が変わった (ボタンの押せる・押せないを直す)
 signal history_changed
+## 回る円の直径の設定を変えた [全長の倍] (0 = 自動)
+signal turn_changed(diameter: float)
 
 const ACCENT := Color(0.55, 0.85, 1.0)
 
@@ -63,6 +65,9 @@ var _kind: OptionButton
 ## 船の種類 (航法の優先順位。NavRules.CLASSES)
 var _class: OptionButton
 var _parts: Label
+## 旋回径 [全長の倍] (0 = 自動)
+var _turn: SpinBox
+var _turn_note: Label
 var _light_w: SpinBox
 var _light_emit: SpinBox
 var light_note: Label
@@ -152,6 +157,7 @@ func _ready() -> void:
 		_status.text = "内蔵の船に戻しました"
 		_result.text = ""
 		_set_class("power")
+		_turn.set_value_no_signal(0.0)
 		ship_requested.emit(null, null))
 	row.add_child(back)
 	var newb := _button("新しく作る")
@@ -245,6 +251,12 @@ func _ready() -> void:
 	vb.add_child(_result)
 
 	vb = _tab(tabs, "推進・舵")
+	var tg := GridContainer.new()
+	tg.columns = 2
+	vb.add_child(tg)
+	_turn = _spin(tg, "回る円の直径 [全長の何倍]\n(0 = 自動)", 0.0, 10.0, 0.1)
+	_turn.value_changed.connect(func(_v): _turn_edited())
+	_turn_note = _note(vb, "")
 	_parts = _note(vb, "モデルを開くと、形から決めたスクリューと舵がここに出ます。\n"
 		+ "（数・位置・大きさをここで変えられるようにする予定です）")
 
@@ -402,6 +414,32 @@ func axes_edited() -> void:
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 	ship_requested.emit(spec, model)
+
+
+## 回る円の直径 (旋回径) の設定 [全長の倍]。0 = 自動
+func turn_diameter() -> float:
+	return _turn.value
+
+
+## 船が計算した旋回径を出す
+func show_turn(s: Ship) -> void:
+	var t := s.turn_result
+	var L := s.hull_length
+	var txt := "全速で舵をいっぱいに切ったとき: 直径 %.1f 倍 = %.0f m (半径 %.0f m)" % [t.x, t.x * L, 0.5 * t.x * L]
+	if s.turn_diameter > 0.0:
+		txt += "\n自動なら %.1f 倍" % t.y
+		if absf(t.x - s.turn_diameter) > 0.05 * s.turn_diameter:
+			txt += "。この船では %.1f 倍にはできないので、いちばん近い値にしました" % s.turn_diameter
+	_turn_note.text = txt
+
+
+func _turn_edited() -> void:
+	turn_changed.emit(_turn.value)
+	_hist_push("turn")
+	if not _settling and int(_record.get("rev", 0)) > 0 and spec and float(_record.get("turn_diameter", 0.0)) != _turn.value:
+		_record["turn_diameter"] = _turn.value
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
 
 func _lights_edited() -> void:
@@ -613,7 +651,7 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
-		"ship_class": NavRules.own_class, "ship": _ship_settings(), "parts": _record.get("parts", []), "lights": light_settings(),
+		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels, "bridge": _bridge_record(), "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
@@ -734,6 +772,7 @@ func _store_record() -> void:
 		_record["model"] = await sync.threaded(func(): return VehicleLibrary.store_model(fn, sp, sb))
 	_record["ship"] = _ship_settings()
 	_record["lights"] = light_settings()
+	_record["turn_diameter"] = _turn.value
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
 	_record["bridge"] = _bridge_record()
@@ -1182,6 +1221,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["bridge"] = v.get("bridge", [])
 		_record["ship_class"] = v.get("ship_class", "power")
 		_record["gear"] = v.get("gear", {})
+		_record["turn_diameter"] = v.get("turn_diameter", 0.0)
 		_name.text = _record["name"]
 		Glyphs.can_show(_name.text)
 		_cfg_pending = _record
@@ -1191,6 +1231,7 @@ func _model_loaded(m: Node3D) -> void:
 		_want = want_from_record(_cfg_pending)
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
 		_set_light_inputs(_cfg_pending)
+		_turn.set_value_no_signal(float(_cfg_pending.get("turn_diameter", 0.0)))
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
 		_set_bridge_from(_cfg_pending)
@@ -1208,6 +1249,7 @@ func _model_loaded(m: Node3D) -> void:
 			_name.text = ""
 			_set_class("power")
 		_set_light_inputs({})
+		_turn.set_value_no_signal(0.0)
 		funnel_tab.set_funnels([], funnel_tab.mt)
 		bridge_model = null
 	_kg.set_meta("user", _want["kg"] > 0.0)
@@ -1315,7 +1357,7 @@ func _finished() -> void:
 # ======================================================================
 
 func _snapshot() -> Dictionary:
-	return {"ship": _ship_settings(), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
+	return {"ship": _ship_settings(), "turn": _turn.value, "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels.duplicate(true), "bridge": _bridge_record()}
 
 
@@ -1369,6 +1411,8 @@ func _hist_go(d: int) -> void:
 	if var_to_str(cur["lights"]) != var_to_str(s["lights"]):
 		_set_light_inputs(s)
 		_lights_edited()
+	if cur["turn"] != s["turn"]:
+		_turn.value = s["turn"]
 	if var_to_str(cur["funnels"]) != var_to_str(s["funnels"]):
 		funnel_tab.set_funnels(s["funnels"], funnel_tab.mt)
 		_funnels_edited(true)
