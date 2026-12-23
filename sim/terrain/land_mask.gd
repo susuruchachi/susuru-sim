@@ -34,7 +34,7 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 	for i in 65536:
 		var v := src[i * 3] * 65536 + src[i * 3 + 1] * 256 + src[i * 3 + 2]
 		hs[i] = -1.0 if v >= NA else v * 0.01
-	var low: PackedByteArray = rivers(wl, hs)[1]
+	var low: PackedByteArray = rivers(wl, hs, Mvt.read_lines(pbf, "waterway"))[1]
 	var na := Color8(128, 0, 0)
 	var fill := Color8(0, (int(round(FILL_H * 100.0)) >> 8) & 255, int(round(FILL_H * 100.0)) & 255)
 	var changed := false
@@ -80,7 +80,7 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 		var d := img.get_data()
 		for i in 65536:
 			hs[i] = d[i * 3] * 256.0 + d[i * 3 + 1] + d[i * 3 + 2] / 256.0 - 32768.0
-		var rl := rivers(wl, hs)
+		var rl := rivers(wl, hs, Mvt.read_lines(pbf, "waterway"))
 		river = rl[0]
 		low = rl[1]
 	var pier := PackedByteArray()
@@ -181,7 +181,7 @@ static func apply_breakwaters(img: Image, pbf: PackedByteArray) -> bool:
 ## 標高データは川の中にも高い画素 (SRTM の木・橋・古い地形。パナマ運河の 2016 年の新しい水路は 2000 年の地形では山) を含み、
 ## 画素ごとに見ると水路が途切れ途切れになる。
 ## 細い川 (平均の幅が 2 画素未満) は縁が通る画素も塗る (画素の中心で判定すると、点線のように切れる)
-static func rivers(layer: Dictionary, hs: PackedFloat32Array) -> Array:
+static func rivers(layer: Dictionary, hs: PackedFloat32Array, lines := {}) -> Array:
 	var river := PackedByteArray()
 	river.resize(65536)
 	river.fill(0)
@@ -230,6 +230,39 @@ static func rivers(layer: Dictionary, hs: PackedFloat32Array) -> Array:
 						river[i] = 1
 						if all_low or hs[i] < RIVER_MAX_H:
 							low[i] = 1
+	# 橋・水門: OpenStreetMap の川の面は橋や水門の所で切れていることがある (地図によっては水門は陸)。
+	# 川の中心線 (層 waterway の river・canal) は続いているので、川の面の近く (4 画素) を通る所を幅 3 画素の水にしてつなぐ
+	if not lines.is_empty() and not lines.features.is_empty():
+		var kl := 256.0 / float(lines.extent)
+		var lm := PackedByteArray()
+		lm.resize(65536)
+		lm.fill(0)
+		for f in lines.features:
+			var pr: Dictionary = f.props
+			if pr.get("brunnel", "") == "tunnel" or not pr.get("class", "") in ["river", "canal"]:
+				continue
+			for line: PackedVector2Array in f.lines:
+				_mark_edges(lm, line, kl, false)
+		for y in 256:
+			for x in 256:
+				var i := y * 256 + x
+				if lm[i] == 0 or hs[i] >= RIVER_MAX_H:
+					continue
+				var near := false
+				for oy in range(maxi(y - 4, 0), mini(y + 5, 256)):
+					for ox in range(maxi(x - 4, 0), mini(x + 5, 256)):
+						if river[oy * 256 + ox] and lm[oy * 256 + ox] == 0:
+							near = true
+							break
+					if near:
+						break
+				if not near:
+					continue
+				for o: Vector2i in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var q: Vector2i = Vector2i(x, y) + o
+					if q.x >= 0 and q.y >= 0 and q.x < 256 and q.y < 256 and hs[q.y * 256 + q.x] < RIVER_MAX_H:
+						river[q.y * 256 + q.x] = 1
+						low[q.y * 256 + q.x] = 1
 	return [river, low]
 
 
