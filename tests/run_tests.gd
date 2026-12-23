@@ -2334,6 +2334,18 @@ func test_autopilot_turn_circle() -> void:
 	var ahead: bool = a._inside_turn(f, Vector3.ZERO, Vector3(60, 0, -600), 100.0)
 	var wide: bool = a._inside_turn(f, Vector3.ZERO, Vector3(-300, 0, -50), 100.0)
 	check("旋回円の内側の角は通ったことにし、外の角はそのまま", inside and not ahead and not wide, "%s %s %s" % [inside, ahead, wide])
+	# 曲がり始める位置を決める半径は、乗り物の設定の旋回径に合わせて変わる
+	var s := Ship.new()
+	var rs: Array[float] = [a._turn_r(s, 100.0)]
+	for d in [1.0, 4.0, 10.0]:
+		s.turn_diameter = d
+		s.turn_result = Vector2(d, 2.0)
+		a._r_meas = 900.0  # 前の設定で測った値は捨てる
+		rs.append(a._turn_r(s, 100.0))
+	check("曲がり始める位置が旋回の設定に合わせて変わる", is_equal_approx(rs[0], 250.0) and rs[1] < 200.0
+		and rs[2] > 300.0 and rs[2] < 400.0 and rs[3] >= 550.0 and rs[3] < 700.0, str(rs))
+	s.free()
+	a.free()
 
 
 ## 途中で手動にした自動航行は、目的地を覚えていて再開でき、着いたら消える

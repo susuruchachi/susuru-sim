@@ -73,6 +73,7 @@ var _on_lanes := false
 var _replans := 0
 var _spin := 0.0       # いまの点へ向かい始めてから回頭した角度 [rad]
 var _r_meas := 0.0     # 実測の旋回半径 [m]
+var _r_set := 1.0      # それを測ったときの旋回の設定 (Ship.turn_ratio)
 ## 途中で切れた自動航行の目的地 (再開できる)。着いたら消す。無ければ INF
 var resume_target := Vector3.INF
 
@@ -473,11 +474,16 @@ func _aim(p: Vector3, wp: Vector3, L: float) -> Vector3:
 
 
 ## 旋回の半径: いま舵を切って回っていればその実測 (速さ / 回頭の速さ)、でなければ船の長さの 2.5 倍
-## (大きく回る設定の船は、設定の半径に 2 割の余裕を足した値)
+## (旋回の大きさを設定した船は、それに合わせて増減する。大きく回る船でも設定の半径 + 2 割は取る)
 func _turn_r(s: Ship, L: float) -> float:
 	var r := absf(s.angular_velocity.y)
 	var u := absf(s.speed_knots()) * 0.5144
-	var est := maxf(2.5, 0.6 * s.turn_result.x if s.turn_diameter > 0.0 else 0.0) * L
+	var est := 2.5 * L
+	if s.turn_diameter > 0.0:
+		est = maxf(2.5 * sqrt(s.turn_ratio()), 0.6 * s.turn_result.x) * L
+	if not is_equal_approx(_r_set, s.turn_ratio()):
+		_r_set = s.turn_ratio()
+		_r_meas = 0.0   # 設定が変わった: 前の大きさで測った半径は使わない
 	if r > deg_to_rad(1.0) and u > 1.0:
 		_r_meas = lerpf(_r_meas if _r_meas > 0.0 else u / r, u / r, 0.05)
 	return maxf(est, _r_meas) if _r_meas > 0.0 else est
