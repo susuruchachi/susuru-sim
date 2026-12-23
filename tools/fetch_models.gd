@@ -1,7 +1,7 @@
 extends SceneTree
 ## クラウドの作業環境 (Claude など) から、Supabase に同期した乗り物とモデルを取ってくる。
 ## 環境変数 SUSURU_EMAIL / SUSURU_PASSWORD (アプリで登録したもの) でログインする。
-##   godot --headless --path . -s tools/fetch_models.gd -- [出力先 (既定 /tmp/susuru-models)]
+##   godot --headless --path . -s tools/fetch_models.gd -- [出力先 (既定 /tmp/susuru-models)] [--name=名前の一部]
 ## 出力: <出力先>/<名前>.<拡張子> (モデル、縮める前の形) と <名前>.json (設定)
 
 
@@ -11,8 +11,12 @@ func _initialize() -> void:
 
 func _go() -> void:
 	var out := "/tmp/susuru-models"
+	var only := ""
 	for a in OS.get_cmdline_user_args():
-		out = a
+		if a.begins_with("--name="):
+			only = a.trim_prefix("--name=").to_lower()
+		else:
+			out = a
 	var mail := OS.get_environment("SUSURU_EMAIL")
 	var pw := OS.get_environment("SUSURU_PASSWORD")
 	if mail == "" or pw == "":
@@ -36,6 +40,8 @@ func _go() -> void:
 	for row in r["json"]:
 		var rec: Dictionary = row["data"]
 		var nm := String(rec.get("name", rec["id"])).validate_filename()
+		if only != "" and not nm.to_lower().contains(only):
+			continue
 		var f := FileAccess.open(out.path_join(nm + ".json"), FileAccess.WRITE)
 		f.store_string(JSON.stringify(rec, "\t"))
 		f.close()

@@ -132,7 +132,11 @@ static func measure(model: Node3D, spec: HullSpec) -> void:
 		var below := clampf(-bb.position.y / maxf(bb.size.y, 1e-6), 0.0, 1.0)  # 水面下の割合
 		area += float(info.area) * below
 		span = maxf(span, minf(bb.size.y, -bb.position.y))
-		center += bb.get_center()
+		# 力の中心は水面下の部分の真ん中。舵頭材や水面上まで伸びた舵の全体の真ん中を使うと、
+		# 水面より上になって「舵が水から出ている」とみなされ、舵が効かなくなる
+		var c := bb.get_center()
+		c.y = 0.5 * (bb.position.y + minf(bb.end.y, 0.0))
+		center += c
 		n += 1
 	if n == 0:
 		return
