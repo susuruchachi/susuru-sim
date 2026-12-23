@@ -13,7 +13,7 @@ const GROUPS := [
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
 		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
-		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center"],
+		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
@@ -2563,6 +2563,28 @@ func test_route_river_center() -> void:
 				worst = minf(worst, bank)
 		p = b
 	check("曲がった川では岸に寄らず真ん中あたりを通る", go.size() > 1 and worst >= 55.0, "%d 点, 岸まで最小 %.0f m" % [go.size(), worst])
+
+
+class FakeGate extends FakeBend:
+	## FakeBend の川の北の端の近くから、幅 12 m の斜めの水路 (水門) が東の別の川 (x 600〜900) へ抜ける
+	func water_at(q: Vector2) -> int:
+		if super.water_at(q) == 1 or (q.x > 600.0 and q.x < 900.0 and q.y > -3000.0 and q.y < 500.0):
+			return 1
+		var t := (q.x - 100.0) / 500.0
+		return 1 if t > -0.1 and t < 1.1 and absf(q.y - (-200.0 - 300.0 * t)) < 8.0 else 0
+
+
+## 近くの川へ細い水門で抜けられるなら、何 km も回らずそこを通る (小さな船だけ)
+func test_route_narrow_gate() -> void:
+	var r := LaneRouter.new()
+	r.water = FakeGate.new()
+	r.draft = 2.0
+	var go := await r.plan([], Vector2(0, -100), Vector2(750, -600))
+	var len := LaneRouter._length(Vector2(0, -100), go)
+	r.draft = 9.0
+	var big := await r.plan([], Vector2(0, -100), Vector2(750, -600))
+	check("近くの川へ細い水門で抜ける (大きな船は回る)", go.size() > 1 and len < 2000.0 and LaneRouter._length(Vector2(0, -100), big) > 4000.0,
+		"小さな船 %.0f m, 大きな船 %.0f m" % [len, LaneRouter._length(Vector2(0, -100), big)])
 
 
 class FakeRivers extends WaterMap:
