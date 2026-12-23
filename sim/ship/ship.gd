@@ -55,6 +55,8 @@ signal turn_tuned
 var azipod := false
 ## ポッドが回る速さ [度/秒] (本物は 1 分に 2 回転ほど)
 @export var pod_slew_deg_s := 12.0
+## この長さ [m] までの小さいボートは、舵 (ポッド・船外機) が舵輪に直結していて遅れない
+const DIRECT_STEER_LENGTH := 50.0
 var hydro := HullHydrodynamics.new()
 ## 三角形ごとの水の力 (一番重い計算) で、各三角形を何ステップに 1 回計算し直すか。
 ## 三角形を組に分けて 1 ステップに 1 組ずつ計算するので、重さは毎ステップ均等になる。
@@ -167,6 +169,9 @@ func _ready() -> void:
 
 ## 船体の寸法・排水量から MMG の係数を推定する (小型船の推定式)
 func _setup_maneuvering(volume: float) -> void:
+	if hull_length <= DIRECT_STEER_LENGTH:
+		steering_gear_deg_s = 1.0e6
+		pod_slew_deg_s = 1.0e6
 	var draft := hull_depth + design_waterline
 	var cb := volume / (hull_length * hull_beam * draft)
 	# 竜骨線の傾き (船尾の喫水 - 船首の喫水) を「トリム」とみなす。推定式のトリムは
@@ -367,6 +372,12 @@ func rudder_angle_deg() -> float:
 	return rudder * (180.0 if azipod else max_rudder_deg)
 
 
+## 舵のうち水に入っている割合 (静かに浮いているとき = 1)。h: 舵の中心の水面からの高さ
+func _rudder_wet(h: float) -> float:
+	var rest := clampf(0.5 - (_rudder_pos.y - design_waterline) / rudder_span, 0.05, 1.0)
+	return clampf((0.5 - h / rudder_span) / rest, 0.0, 1.0)
+
+
 ## 水の力をまとめて加える。
 ## - 浮力・前後の抵抗・上下/横揺れ/縦揺れ・波の力: HullHydrodynamics (三角形ごと)
 ## - 横流れ・回頭による船体の力、プロペラ、舵: ShipManeuvering (MMG)
@@ -426,8 +437,9 @@ func _apply_water_forces() -> void:
 		x_p *= cos(th)
 		n_pod = -_prop_pos.z * y_pod
 		delta = 0.0
-	if ocean.signed_height(rud_world) < 0.0:
-		rud = m.rudder_forces(u, v, r, delta, n)
+	var wet := _rudder_wet(ocean.signed_height(rud_world))
+	if wet > 0.0:
+		rud = m.rudder_forces(u, v, r, delta, n) * wet
 	rud += Vector3(0.0, y_pod, n_pod)
 
 	# 船体中央まわり → 重心まわり (x_G = 重心の前方へのずれ)
