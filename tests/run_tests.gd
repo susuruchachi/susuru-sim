@@ -374,6 +374,12 @@ func test_core() -> void:
 	var fwd := -ship.global_transform.basis.z
 	check("進む向きが船首方向", ship.linear_velocity.normalized().dot(fwd) > 0.95)
 
+	ship.rudder_cmd = 0.5
+	await steps(2)
+	check("小さいボートは舵が舵輪に遅れない", is_equal_approx(ship.rudder, 0.5), "%.2f" % ship.rudder)
+	ship.rudder_cmd = 0.0
+	await steps(hz * 10)
+
 	# 3) 旋回試験 (全速から舵 35°)。IMO 操縦性基準 (MSC.137(76)): 縦距 < 4.5L, 旋回径 < 5L。
 	# 小型の肥えた船 (L/B ≈ 3) の実測は旋回径 2〜3L 程度 (Yoshimura & Ma 2003 の漁船など)。
 	var res := await turning_test(ship)
@@ -812,6 +818,17 @@ func test_rudder_prop_parts() -> void:
 	ShipAppendages.measure(n, sp)
 	check("舵: モデルの舵の面積 (横から 4 m × 3 m = 12 m²) を使う", sp.rudder_from_model and absf(sp.rudder_area - 12.0) < 0.3,
 		"%.2f m² span %.2f m" % [sp.rudder_area, sp.rudder_span])
+	# 水面の上まで伸びた舵: 力の中心は水面下の部分の真ん中 (NiceBoat で舵が効かず、旋回から抜け出せなかった)
+	var tall := Node3D.new()
+	_mesh_part(tall, _box_tris(Vector3(-0.15, -4.0, 50.5), Vector3(0.15, 6.0, 53.5)))
+	tall.get_child(0).name = "Rudder"
+	var sp2 := HullSpec.new()
+	sp2.length = 100.0
+	sp2.draft = 6.0
+	ShipAppendages.measure(tall, sp2)
+	check("舵: 水面の上まで伸びていても、力の中心は水面下の真ん中", sp2.rudder_from_model
+		and absf(sp2.rudder_center.y + 2.0) < 0.05 and absf(sp2.rudder_area - 12.0) < 0.3, "%s %.1f m²" % [sp2.rudder_center, sp2.rudder_area])
+	tall.free()
 	check("スクリュー: モデルから 2 個・直径 3.2 m・船尾の位置", sp.prop_from_model and sp.n_props == 2
 		and absf(sp.propeller_diameter - 3.2) < 0.1 and sp.prop_center.z > 0.4 * sp.length and absf(sp.prop_center.y + 4.0) < 0.3,
 		"%d 個 D %.2f m %s" % [sp.n_props, sp.propeller_diameter, sp.prop_center])
