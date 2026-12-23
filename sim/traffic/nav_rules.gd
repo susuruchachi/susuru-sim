@@ -28,6 +28,7 @@ class Vessel:
 	var vel := Vector2.ZERO
 	var psi := 0.0
 	var length := 0.0
+	var beam := 10.0
 	var gt := 0.0
 	var cls := "power"
 
@@ -58,6 +59,7 @@ static func of_ship(s: Ship) -> Vessel:
 	var f := -s.global_transform.basis.z
 	v.psi = atan2(f.x, -f.z)
 	v.length = s.spec.length_overall if s.spec else s.hull_length
+	v.beam = s.hull_beam
 	v.gt = gross_tonnage(s.mass / 1025.0)
 	v.cls = own_class
 	return v
@@ -71,6 +73,7 @@ static func of_traffic(s: TrafficShip) -> Vessel:
 	v.vel = s.velocity()
 	v.psi = s.psi
 	v.length = s.length
+	v.beam = s.beam
 	v.gt = gross_tonnage(s.mass / 1025.0)
 	v.cls = {"fishing": "fishing", "warship": "warship"}.get(s.type, "power")
 	return v

@@ -326,7 +326,8 @@ func _avoid_ships(s: Ship, hdg: float, path: PackedVector2Array, order: int, del
 	var draft := s.hull_depth + s.design_waterline
 	var msg := avoider.update(s, traffic.vessels(), hdg, path,
 		route[_wp - 1] if not path.is_empty() and _wp > 0 else Vector2.INF, order,
-		func(b: float) -> bool: return terrain == null or _clear(Vector3(p.x, 0.0, p.z), b, look, draft))
+		func(b: float) -> bool: return terrain == null or _clear(Vector3(p.x, 0.0, p.z), b, look, draft),
+		NarrowWater.new(terrain, draft, router.water))
 	if msg != "":
 		note.emit(msg)
 
