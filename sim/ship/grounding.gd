@@ -96,6 +96,7 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 	contact_force = 0.0
 	if not _near:
 		return
+	var has_coast := ground.has_method("coast_at")
 	var m := body.mass
 	var k := m * pow(TAU * FREQ, 2.0) / N_SHARE
 	var c := 2.0 * ZETA * sqrt(k * m / N_SHARE)
@@ -119,7 +120,24 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 					_touch[i] = 1
 				continue
 		var h: float = ground.height_at(p)
-		if is_nan(h) or h <= p.y or absf(h) < 0.02:
+		if is_nan(h):
+			continue
+		# 岸の壁: 描画と同じ滑らかな海岸線 (Terrain.coast_at) で。高さの補間の海岸線は画素の階段で波打ち、引っかかる
+		var cs: Vector3 = ground.coast_at(p) if has_coast else Vector3(-1.0, 0.0, 0.0)
+		if cs.x >= 0.0:
+			if cs.x > 0.5:
+				if p.y >= maxf(h, 0.5):
+					continue
+				_touch[i] = 1
+				var gs := Vector2(cs.y, cs.z).length()
+				var nw := Vector3.UP if gs < 1e-4 else Vector3(-cs.y, 0.0, -cs.z) / gs
+				var pw := MAX_PEN if gs < 1e-4 else minf((cs.x - 0.5) / gs, MAX_PEN)
+				ashore = true
+				total += _push(body, p, nw, pw, com, k, c)
+				continue
+			if h > 0.0:
+				continue
+		if h <= p.y or absf(h) < 0.02:
 			continue
 		_touch[i] = 1
 		var gx: float = (ground.height_at(p + Vector3(GRAD_STEP, 0, 0)) - h) / GRAD_STEP
