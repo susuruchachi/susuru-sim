@@ -49,6 +49,10 @@ var _rain_snd: AudioStreamPlayer
 var _wind_snd: AudioStreamPlayer
 var _horns: Array[AudioStreamPlayer] = []
 var _horn_strike: AudioStreamPlayer
+## 蒸気の「シュー」と、その強さ (吹き始めと止めた直後に強く、鳴っている間はかすか)
+var _horn_hiss: AudioStreamPlayer
+var _hiss_vol := 0.0
+var _hiss_want := 0.0
 var _horn_key := ""
 var _horn_pitch := 1.0
 var _horn_strike_t := 0.0
@@ -246,9 +250,13 @@ func _horn_bus() -> String:
 	var rv := AudioEffectReverb.new()
 	rv.room_size = 0.9
 	rv.damping = 0.6
-	rv.wet = 0.35
-	rv.dry = 0.85
+	rv.wet = 0.1  # 多いと、残響と音が打ち消し合って音量が大きく変わる
+	rv.dry = 0.9
 	AudioServer.add_bus_effect(i, rv)
+	# 和音や他船の汽笛が重なっても音が割れないように、大きすぎる所だけ抑える
+	var lim := AudioEffectHardLimiter.new()
+	lim.ceiling_db = -2.0
+	AudioServer.add_bus_effect(i, lim)
 	return name
 
 
@@ -387,6 +395,7 @@ func _update_horn(ship: Ship, want: float, delta: float) -> void:
 		return
 	if want > 0.5 and _horn_vol < 0.003:
 		_horn_pitch = T["rise"]
+	_update_hiss(want, delta, T.get("steam", false))
 	var tau: float = T["attack"] if want > _horn_vol else T["release"]
 	_horn_vol = lerpf(_horn_vol, want, 1.0 - exp(-delta / tau))
 	if want > 0.5:
@@ -397,7 +406,25 @@ func _update_horn(ship: Ship, want: float, delta: float) -> void:
 	for i in _horns.size():
 		var p := _horns[i]
 		var f: float = p.get_meta("f")
-		_set_loop(p, vol, f * _horn_pitch * (1.0 + 0.004 * sin(_time * (5.0 + i))))
+		# 蒸気・空気の圧のむら (5 Hz・0.2%)。ゆっくり大きく揺らすと、残響と干渉して音量がうねる
+		_set_loop(p, vol, f * _horn_pitch * (1.0 + 0.002 * sin(_time * TAU * (5.0 + 0.3 * i))))
+
+
+func _update_hiss(want: float, delta: float, steam: bool) -> void:
+	if not steam:
+		if _horn_hiss:
+			_set_loop(_horn_hiss, 0.0, 1.0)
+		_hiss_vol = 0.0
+		_hiss_want = 0.0
+		return
+	if want != _hiss_want:
+		_hiss_want = want
+		_hiss_vol = 0.2 if want > 0.5 else 0.12
+		if _horn_hiss == null:
+			_horn_hiss = _player(ShipSounds.steam_hiss(), _horn_bus())
+	_hiss_vol = lerpf(_hiss_vol, 0.03 * want, 1.0 - exp(-delta / 0.2))
+	if _horn_hiss:
+		_set_loop(_horn_hiss, _hiss_vol, 1.0)
 
 
 static func _sum(a: Array) -> float:

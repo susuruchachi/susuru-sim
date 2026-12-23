@@ -1534,8 +1534,27 @@ func test_bridge() -> void:
 			var bw := ShipSounds.bell(k, ans)
 			ok = ok and bw != null and bw.data.size() > 1000
 	check("船橋の音: 汽笛 12 種類とテレグラフのベル 4 種類が作れる", ok)
+	# 蒸気汽笛は澄んだ音: 音量 (2 周期ごとの実効値) が細かく揺れると、バリバリと割れて聞こえる
+	var rough := 0.0
+	for k in ShipSounds.HORN_TYPES:
+		if ShipSounds.HORN_TYPES[k].get("steam", false):
+			rough = maxf(rough, _wobble(ShipSounds.horn_loop(k)))
+	check("蒸気汽笛: 音量の細かい揺れが 6% 以内 (割れて聞こえない)", rough < 0.06, "%.1f%%" % (rough * 100.0))
 	check("汽笛の音程: 200 m の船は 70〜200 Hz、50 m の船は 250〜700 Hz", 
 		_horn_ok(250.0, 70.0, 200.0) and _horn_ok(50.0, 250.0, 700.0))
+
+
+func _wobble(a: AudioStreamWAV) -> float:
+	var win := ShipSounds.RATE / 105 * 2
+	var rms: Array[float] = []
+	for j in a.data.size() / 2 / win:
+		var e := 0.0
+		for i in win:
+			e += pow(a.data.decode_s16((j * win + i) * 2) / 32768.0, 2.0)
+		rms.append(sqrt(e / win))
+	var mean: float = rms.reduce(func(x, y): return x + y) / rms.size()
+	var dev: float = rms.reduce(func(x, y): return x + (y - mean) * (y - mean), 0.0) / rms.size()
+	return sqrt(dev) / mean
 
 
 func _horn_ok(L: float, lo: float, hi: float) -> bool:
