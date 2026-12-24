@@ -17,7 +17,7 @@ const BASE_URL_WORLD := "https://cyberjapandata.gsi.go.jp/xyz/std/%d/%d/%d.png"
 ## (CARTO はキーが要るようになり「API KEY REQUIRED」の絵が返ってきた)
 const BASE_URL_OSM := "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/%d/%d/%d"
 const SEAMARK_URL := "https://tiles.openseamap.org/seamark/%d/%d/%d.png"
-const ATTRIBUTION := "地図: 地理院タイル  航路標識: © OpenSeaMap contributors"
+const ATTRIBUTION := "地図: 地理院タイル  航路標識: © OpenSeaMap contributors, 海しる (海上保安庁)"
 const ATTRIBUTION_OSM := "地図: Esri, HERE, Garmin, © OpenStreetMap contributors  航路標識: © OpenSeaMap contributors"
 const MIN_ZOOM := 5.0
 const MAX_ZOOM := 18.0
@@ -364,6 +364,7 @@ func _draw() -> void:
 		if layer == "b" and show_depth and bathy != null and zoom >= DEPTH_MIN_ZOOM:
 			_draw_depth(c, ppt, z)
 	_draw_routes()
+	_draw_msil_marks()
 	_draw_mark_names()
 	_draw_track()
 	_draw_route()
@@ -465,6 +466,40 @@ func _mark_at(sp: Vector2):
 			bd = d
 			best = m
 	return best
+
+
+## 海しる (海上保安庁) から足した標識は OpenSeaMap の画像に無いので、記号をここで描く
+func _draw_msil_marks() -> void:
+	if seamarks == null or zoom < 11.0:
+		return
+	var s := clampf((zoom - 10.0) * 2.5, 3.0, 9.0)
+	var rect := Rect2(Vector2(-20, -20), size + Vector2(40, 40))
+	var ink := Color(0.1, 0.1, 0.1)
+	var lit := Color(0.9, 0.1, 0.75, 0.75)
+	for m in seamarks.all_marks()[0]:
+		if not m.get("msil", false) or m.kind == "other" or (m.get("no_shape", false) and zoom < 15.0):
+			continue
+		var q := _to_screen(Vector3(m.pos.x, 0.0, m.pos.y))
+		if not rect.has_point(q):
+			continue
+		if m.kind == "lighthouse" or m.kind == "light":
+			draw_circle(q, s * 1.1, Color(0.9, 0.1, 0.75, 0.35))
+			var pts := PackedVector2Array()
+			for i in 10:
+				var a := TAU * i / 10.0
+				pts.append(q + Vector2(sin(a), -cos(a)) * (s * 1.3 if i % 2 == 0 else s * 0.5))
+			draw_colored_polygon(pts, ink)
+		elif m.kind == "beacon":
+			draw_line(q, q + Vector2(0, -s * 2.2), ink, 1.5)
+			draw_circle(q, s * 0.45, ink)
+			if m.has("light"):
+				draw_circle(q + Vector2(s * 0.6, -s * 1.6), s * 0.6, lit)
+		else:
+			var dm := PackedVector2Array([q + Vector2(0, -s * 1.4), q + Vector2(s * 0.7, 0), q + Vector2(0, s * 0.4), q + Vector2(-s * 0.7, 0)])
+			draw_colored_polygon(dm, Seamarks.chart_colour(m))
+			draw_polyline(dm + PackedVector2Array([dm[0]]), ink, 1.0)
+			if m.has("light"):
+				draw_circle(q + Vector2(s * 0.7, -s * 1.1), s * 0.55, lit)
 
 
 func _draw_mark_names() -> void:
