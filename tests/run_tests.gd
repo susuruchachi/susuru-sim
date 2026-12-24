@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear",
-		"test_views", "test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
@@ -291,6 +291,19 @@ func test_graphics_detail() -> void:
 	else:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(gq.SETTINGS_PATH))
 	gq.load_all()
+
+
+func test_screenshot_file() -> void:
+	var n := Screenshot.file_name({"year": 2026, "month": 1, "day": 2, "hour": 3, "minute": 4, "second": 5}, 6)
+	check("スクショの名前に日時が入る", n == "SusuruSim_20260102_030405_006.jpg", n)
+	var img := Image.create(32, 16, false, Image.FORMAT_RGB8)
+	img.fill(Color.RED)
+	var path := Screenshot.write_to("user://test_shots", n, img.save_jpg_to_buffer(Screenshot.JPG_QUALITY))
+	var back := Image.load_from_file(path)
+	check("スクショを書いて読み戻せる", back != null and back.get_size() == Vector2i(32, 16))
+	check("書けない場所では空を返す", Screenshot.write_to(path, n, PackedByteArray([1])) == "")
+	DirAccess.remove_absolute(path)
+	DirAccess.remove_absolute("user://test_shots")
 
 
 func test_core() -> void:

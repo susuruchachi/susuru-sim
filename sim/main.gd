@@ -210,6 +210,13 @@ func _ready() -> void:
 	chart.bathy = terrain.bathy
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
+	var shot := Screenshot.new()
+	add_child(shot)
+	shot.finished.connect(func(t):
+		hud.flash()
+		hud.toast(t))
+	hud.shot_requested.connect(shot.shoot)
+	hud.add_top_button("撮影", Color(1.0, 0.75, 0.8)).pressed.connect(shot.shoot)
 	# 海図は画面全体を隠すので、開いている間は後ろの 3D を描かない (電池と熱の節約)
 	get_viewport().disable_3d = false
 	chart.visibility_changed.connect(func():
