@@ -10,6 +10,7 @@ extends Node3D
 ##   stop = この geometricError 以下のタイルを一番細かいものとして使う (それより下は写真が大きいだけで重い),
 ##   geoid = 地形がまだない時に高さから引く値 [m] (省くと日本の 37),
 ##   hi = 画質「高」(スマホ以外) の時に代わりに使う、もっと細かい tileset.json, hi_r = それを出す半径の上限 [m] (重いので狭く),
+##   i3s = Esri の I3S (I3s が読む)。u は …/SceneServer/layers/0
 ##   facade = 写真のない建物の壁に窓を描く
 
 const INDEX_PATH := "res://sim/terrain/plateau_index.json"
@@ -160,6 +161,12 @@ func _process(delta: float) -> void:
 				var c := fa.lerp(fb, float(j) / maxf(n, 1))
 				_visit(code, s, 0, Vector3(c.x, 0.0, c.y), focus_r, shown)
 	_update_marks(cam, q, shown)
+	# 覆いが増えると OSM の建物を作り直すので、少しまとめてから
+	if _tick % 8 == 0:
+		for s in _sets.values():
+			if s.dirty:
+				s.dirty = false
+				_update_covers(s)
 	_update_mask(cam)
 	_watchdog()
 	_schedule()
@@ -251,7 +258,8 @@ func _paint_mask(img: Image, tex: ImageTexture, xf_name: String, c: Vector2, siz
 		var s: Dictionary = _sets.get(parts[0], {})
 		if s.is_empty():
 			continue
-		var rect: Rect2 = s.nodes[int(parts[1])].rect
+		var node: Dictionary = s.nodes[int(parts[1])]
+		var rect: Rect2 = node.get("cov", node.rect)
 		var a := ((rect.position - o) * k).floor()
 		var b := ((rect.end - o) * k).ceil()
 		var ri := Rect2i(Vector2i(a), Vector2i(b - a)).intersection(Rect2i(0, 0, n, n))
@@ -340,9 +348,12 @@ func _update_sets(cam: Vector3) -> void:
 			continue
 		var s := {state = 0, base = url.get_base_dir(), nodes = [], covers = [], bounds = rect,
 			stop = float(e.get("stop", -1.0)), geoid = float(e.get("geoid", 37.0)), facade = bool(e.get("facade", false)),
-			r_max = float(e.get("hi_r", INF)) if code.ends_with("+") else INF}
+			r_max = float(e.get("hi_r", INF)) if code.ends_with("+") else INF, i3s = bool(e.get("i3s", false)), dirty = false}
 		_sets[code] = s
-		_fetch_tileset(code, s, url, -1)
+		if s.i3s:
+			_fetch_i3s(s, url + "/nodes/root", -1)
+		else:
+			_fetch_tileset(code, s, url, -1)
 	if ll == Vector2.ZERO:
 		return
 
@@ -372,7 +383,8 @@ static func _rect_dist(r: Rect2, p: Vector2) -> float:
 
 
 func _cache_name(url: String) -> String:
-	return "plateau/%s.%s" % [url.md5_text(), url.get_extension()]
+	var ext := url.get_extension()
+	return "plateau/%s.%s" % [url.md5_text(), ext if not ext.is_empty() else "bin"]
 
 
 ## tileset.json を取って節の表に加える。parent >= 0 なら外部タイルセットとしてその子にする
@@ -394,6 +406,40 @@ func _fetch_tileset(code: String, s: Dictionary, url: String, parent: int) -> vo
 		else:
 			s.state = 1
 		_update_covers(s))
+
+
+## I3S の節を取る。子があれば子の節を足し、なければ形を持つタイルにする
+func _fetch_i3s(s: Dictionary, url: String, parent: int) -> void:
+	buildings.fetcher.fetch([url], [_cache_name(url)], func(body: PackedByteArray, _i: int):
+		var j = JSON.parse_string(I3s.unzip(body).get_string_from_utf8()) if body.size() > 0 else null
+		if not (j is Dictionary) or not j.has("mbs"):
+			if parent < 0:
+				s.state = -1
+			else:
+				s.nodes[parent].ext = -1
+			return
+		if parent < 0:
+			s.nodes.append(_i3s_node(url, j.mbs))
+			parent = 0
+			s.state = 1
+		var n: Dictionary = s.nodes[parent]
+		var kids := PackedInt32Array()
+		var kids_j = j.get("children")
+		if kids_j is Array:
+			for c in kids_j:
+				kids.append(s.nodes.size())
+				s.nodes.append(_i3s_node(url.get_base_dir().path_join(str(c.id)), c.mbs))
+		n.ch = kids
+		if kids.is_empty() and j.get("geometryData"):
+			n.uri = url + "/geometries/0"
+			n.ext = 0
+		else:
+			n.ext = 2)
+
+
+static func _i3s_node(url: String, mbs: Array) -> Dictionary:
+	return {ge = 0.0, uri = url, ch = PackedInt32Array(), ext = 1, add = false, rect = I3s.rect(mbs), y0 = 0.0, y1 = 0.0,
+		xf = IDENTITY, mbs = mbs, cov = Rect2()}
 
 
 ## 3D Tiles の transform (列優先の 4x4)。地球中心の座標は 32 bit では粗いので 64 bit で掛ける
@@ -444,8 +490,9 @@ func _add_node(s: Dictionary, n: Dictionary, base: String, refine: String, xf: P
 func _update_covers(s: Dictionary) -> void:
 	var covers: Array = []
 	for n in s.nodes:
-		if n.ch.is_empty() and not n.uri.is_empty() and n.ext == 0 and n.rect.size.x > 0.0:
-			covers.append(n.rect)
+		var rect: Rect2 = n.get("cov", n.rect)
+		if n.ch.is_empty() and not n.uri.is_empty() and n.ext == 0 and rect.size.x > 0.0:
+			covers.append(rect)
 	# 外部のタイルセットを読むたびに OSM の建物を作り直さないよう、増えた時だけ
 	if covers.size() != s.covers.size():
 		_covers_ver += 1
@@ -463,7 +510,10 @@ func _visit(code: String, s: Dictionary, i: int, cam: Vector3, r: float, shown: 
 	# 外部のタイルセット
 	if n.ext == 1:
 		n.ext = 3
-		_fetch_tileset(code, s, n.uri, i)
+		if s.i3s:
+			_fetch_i3s(s, n.uri, i)
+		else:
+			_fetch_tileset(code, s, n.uri, i)
 		return
 	if n.ext == 3 or n.ext == -1:
 		return
@@ -481,7 +531,7 @@ func _visit(code: String, s: Dictionary, i: int, cam: Vector3, r: float, shown: 
 func _need(key: String, n: Dictionary, prio: float) -> bool:
 	var t: Dictionary = _tiles.get(key, {})
 	if t.is_empty():
-		t = {state = 0, mi = null, used = _tick, want = _tick, prio = prio, url = n.uri, xf = n.xf, at = n.rect.get_center(), fetching = false}
+		t = {state = 0, mi = null, used = _tick, want = _tick, prio = prio, url = n.uri, xf = n.xf, at = n.rect.get_center(), mbs = n.get("mbs", []), fetching = false}
 		_tiles[key] = t
 	t.want = _tick
 	t.prio = prio
@@ -542,10 +592,11 @@ func _decode(key: String) -> void:
 	var data: PackedByteArray = t.data
 	t.erase("data")
 	var xf: PackedFloat64Array = t.xf
+	var mbs: Array = t.mbs
 	var mobile := OS.has_feature("mobile")
 	var tex_max: int = (TEX_MAX_MOBILE if mobile else TEX_MAX)[buildings.quality]
 	WorkerThreadPool.add_task(func():
-		var res := parse_tile(data, tex_max, mobile, xf)
+		var res := parse_tile(data, tex_max, mobile, xf) if mbs.is_empty() else I3s.parse(data, mbs)
 		_decoded.call_deferred(key, res, id))
 
 
@@ -644,6 +695,12 @@ func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
 	mi.visible = false
 	add_child(mi)
 	t.mi = mi
+	if not t.mbs.is_empty():
+		# I3S の節の範囲は大きな球なので、建物の本当の範囲を覆いにする
+		var s: Dictionary = _sets[key.get_slice("/", 0)]
+		var bb := mesh.get_aabb()
+		s.nodes[int(key.get_slice("/", 1))].cov = Rect2(mi.position.x + bb.position.x, mi.position.z + bb.position.z, bb.size.x, bb.size.z)
+		s.dirty = true
 	_schedule()
 
 
@@ -1047,6 +1104,8 @@ func geo_rebase(sh: Geo.Shift) -> void:
 		s.bounds = sh.rect(s.bounds)
 		for n in s.nodes:
 			n.rect = sh.rect(n.rect)
+			if n.has("cov"):
+				n.cov = sh.rect(n.cov)
 		for i in s.covers.size():
 			s.covers[i] = sh.rect(s.covers[i])
 	_timer = 0.0   # 印の画像の位置もすぐに直す

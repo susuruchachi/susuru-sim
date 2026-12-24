@@ -10,7 +10,7 @@ const HEIGHT_URL := "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/%d/
 const GSI_DEM_URL := "https://cyberjapandata.gsi.go.jp/xyz/dem_png/%d/%d/%d.png"
 const GSI_PHOTO_URL := "https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/%d/%d/%d.jpg"
 const EOX_URL := "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/%d/%d/%d.jpg"
-const ATTRIBUTION := "地形: 地理院タイル (標高) / Mapzen Terrarium (SRTM, GEBCO ほか)  写真: 地理院タイル / Sentinel-2 cloudless by EOX (Copernicus 2020)  建物: © OpenStreetMap contributors / OpenFreeMap, 国土交通省 Project PLATEAU, City of Helsinki (CC BY 4.0), Freie und Hansestadt Hamburg LGV (dl-de/by-2-0)  水深: GMRT / EMODnet Bathymetry"
+const ATTRIBUTION := "地形: 地理院タイル (標高) / Mapzen Terrarium (SRTM, GEBCO ほか)  写真: 地理院タイル / Sentinel-2 cloudless by EOX (Copernicus 2020)  建物: © OpenStreetMap contributors / OpenFreeMap, 国土交通省 Project PLATEAU, City of Helsinki (CC BY 4.0), Freie und Hansestadt Hamburg LGV (dl-de/by-2-0), NYC OTI, City of Seattle  水深: GMRT / EMODnet Bathymetry"
 
 const ROOT_Z := 8
 const HEIGHT_MAX_Z := 14
