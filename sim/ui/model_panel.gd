@@ -297,7 +297,7 @@ func _ready() -> void:
 	vb.add_child(funnel_tab)
 	funnel_tab.changed.connect(_funnels_edited)
 
-	vb = _tab(tabs, "汽笛・テレグラフ")
+	vb = _tab(tabs, "汽笛・機関音・テレグラフ")
 	gear_tab = BridgeTab.new()
 	gear_tab.get_length = func(): return float(get_ship_length.call()) if get_ship_length.is_valid() else 50.0
 	vb.add_child(gear_tab)

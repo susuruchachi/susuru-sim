@@ -3,8 +3,13 @@ extends VBoxContainer
 ## 乗り物の画面の「船橋・汽笛」の欄: テレグラフ・舵輪のデザイン、ベル、汽笛の種類と音 (和音は 1 音ずつ変えられる)。
 ## 値は BridgeConfig に入れ、BridgeConfig.changed() で乗り物の記録に保存される。
 
+const ENGINE_VOLS := {"0": "切", "0.5": "50%", "1": "100%", "1.5": "150%", "2": "200%"}
+
 ## 船の長さ [m] (汽笛の音程を自動で決めるのに使う)
 var get_length := Callable()
+
+## 「自動」のときに選ばれる機関の形式
+var get_auto_engine := Callable()
 
 var _tg: OptionButton
 var _bell: OptionButton
@@ -14,6 +19,12 @@ var _auto: CheckBox
 var _notes: VBoxContainer
 var _info: Label
 var _players: Array[AudioStreamPlayer] = []
+var _engine: OptionButton
+var _engine_vol: OptionButton
+var _engine_now: Label
+var _engine_try: EngineVoice
+var _engine_on := false
+var _engine_r := 0.0
 
 
 func _ready() -> void:
@@ -72,6 +83,7 @@ func _ready() -> void:
 	play.button_down.connect(func(): _preview(true))
 	play.button_up.connect(func(): _preview(false))
 	add_child(row)
+	_make_engine()
 	_info = Label.new()
 	_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_info.custom_minimum_size = Vector2(300, 0)
@@ -80,6 +92,55 @@ func _ready() -> void:
 	_info.text = "▼▲ = 半音、▼▼▲▲ = 1 オクターブ。音を 1 つ変えると自動は切れます。ここでの設定は乗り物ごとに保存され、その乗り物を開くと戻ります。音の高さは国際規則 (COLREG) の目安: 200 m 以上 70〜200 Hz、75〜200 m 130〜350 Hz、20〜75 m 250〜700 Hz。"
 	add_child(_info)
 	refresh()
+
+
+## 機関音: 形式・大きさと試し聞き (押している間、停止から全速まで回していく)
+func _make_engine() -> void:
+	var t := Label.new()
+	t.text = "機関音"
+	t.add_theme_font_size_override("font_size", 16)
+	add_child(t)
+	var g := GridContainer.new()
+	g.columns = 2
+	g.add_theme_constant_override("h_separation", 8)
+	g.add_theme_constant_override("v_separation", 6)
+	add_child(g)
+	_engine = _option(g, "機関の形式", BridgeConfig.engine_types(), func(k): BridgeConfig.engine_type = k)
+	_engine_vol = _option(g, "機関音の大きさ", ENGINE_VOLS, func(k): BridgeConfig.engine_volume = float(k))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var b := _small(row, "機関を回してみる (押している間)", func(): pass)
+	b.button_down.connect(func(): _engine_on = true)
+	b.button_up.connect(func(): _engine_on = false)
+	_engine_now = Label.new()
+	_engine_now.add_theme_font_size_override("font_size", 13)
+	add_child(row)
+	add_child(_engine_now)
+	_engine_try = EngineVoice.new()
+	_engine_try.flat = true
+	# 乗り物の画面ではシミュレーションが止まっているので、ここだけ動かす
+	_engine_try.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(_engine_try)
+	process_mode = Node.PROCESS_MODE_ALWAYS
+
+
+func _process(delta: float) -> void:
+	if not is_visible_in_tree():
+		_engine_on = false
+	if not _engine_on or ShipSounds.muted:
+		_engine_r = 0.0
+		_engine_try.stop()
+		return
+	_engine_r = move_toward(_engine_r, 1.0, delta / 6.0)
+	var type := _engine_type()
+	# 試し聞きのスクリューの回転: 小さな船ほど速い
+	_engine_try.play(type, _engine_r, clampf(9000.0 / _length(), 75.0, 200.0), _engine_r, 1.0, BridgeConfig.engine_volume * 0.7, delta)
+
+
+func _engine_type() -> String:
+	if BridgeConfig.engine_type != "auto":
+		return BridgeConfig.engine_type
+	return String(get_auto_engine.call()) if get_auto_engine.is_valid() else EngineSounds.auto_type(_length(), 0.0, [])
 
 
 func _length() -> float:
@@ -94,6 +155,11 @@ func refresh() -> void:
 	_select(_bell, ShipSounds.BELLS, BridgeConfig.bell)
 	_select(_wheel, BridgeConfig.WHEELS, BridgeConfig.wheel)
 	_select(_horn, ShipSounds.HORN_TYPES, BridgeConfig.horn_type)
+	_select(_engine, BridgeConfig.engine_types(), BridgeConfig.engine_type)
+	var vol := ENGINE_VOLS.keys()
+	vol.sort_custom(func(a, b): return absf(float(a) - BridgeConfig.engine_volume) < absf(float(b) - BridgeConfig.engine_volume))
+	_select(_engine_vol, ENGINE_VOLS, vol[0])
+	_engine_now.text = "今: %s" % EngineSounds.TYPES[_engine_type()]["label"] if BridgeConfig.engine_type == "auto" else ""
 	_auto.set_block_signals(true)
 	_auto.button_pressed = BridgeConfig.horn_custom.is_empty() and BridgeConfig.horn_shift == BridgeConfig.AUTO_SHIFT
 	_auto.set_block_signals(false)

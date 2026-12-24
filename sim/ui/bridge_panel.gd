@@ -1,7 +1,7 @@
 class_name BridgePanel
 extends PanelContainer
 ## 操船の画面 (上の「操船」ボタンで開く): 自動操船と、テレグラフ・舵輪のデザイン、ベル、汽笛の種類と音程。
-## 汽笛・テレグラフ・舵輪の設定は乗り物ごとに保存するので、「乗り物」画面の「汽笛・テレグラフ」の欄にある。
+## 汽笛・テレグラフ・舵輪の設定は乗り物ごとに保存するので、「乗り物」画面の「汽笛・機関音・テレグラフ」の欄にある。
 
 var autopilot: Autopilot
 var _resume_b: Button
@@ -113,7 +113,7 @@ func _refresh() -> void:
 	var names: Array[String] = []
 	for m in notes:
 		names.append("%s %.0f Hz" % [ShipSounds.midi_name(m), ShipSounds.midi_hz(m)])
-	_pitch_l.text = "汽笛: %s  %s\n(汽笛・テレグラフ・舵輪は「乗り物」画面の「汽笛・テレグラフ」で変えられます。乗り物ごとに保存)" % [ShipSounds.HORN_TYPES[BridgeConfig.horn_type]["label"], "  ".join(names)]
+	_pitch_l.text = "汽笛: %s  %s\n(汽笛・テレグラフ・舵輪は「乗り物」画面の「汽笛・機関音・テレグラフ」で変えられます。乗り物ごとに保存)" % [ShipSounds.HORN_TYPES[BridgeConfig.horn_type]["label"], "  ".join(names)]
 	_status.text = autopilot.status
 
 
