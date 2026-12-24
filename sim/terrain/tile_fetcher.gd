@@ -26,6 +26,8 @@ func _ready() -> void:
 	for i in max_parallel:
 		var h := HTTPRequest.new()
 		h.timeout = 20.0
+		# 1 コマに受け取る量。初めの 64 KB だと、コマ数が低い時に 10 MB 級の建物のタイルが時間切れになる
+		h.download_chunk_size = 1 << 20
 		Updater._use_bundled_ca(h)
 		add_child(h)
 		_free.append(h)
