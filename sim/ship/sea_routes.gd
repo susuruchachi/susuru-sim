@@ -6,6 +6,11 @@ extends RefCounted
 ## 緯度経度で持っていて、使うときに今の原点の世界座標 (x, z) に直す。LaneRouter にそのまま渡せる形で返す。
 
 const PATH := "res://sim/data/sea_routes.json"
+## 海しる (海上保安庁) の港則法航路・海交法航路の真ん中の線 (tools/make_msil_routes.py)。港の中の本物の航路
+const MSIL_PATH := "res://sim/data/msil_routes.json"
+static var _msil = null
+## 港の航路の重み (浦賀水道などの 0.75 より高く: 向きの合わない港の航路の端まで寄り道しない)
+const PORT_LANE := 0.92
 
 static var _data = null
 static var _origin := Vector2(INF, INF)
@@ -18,6 +23,8 @@ static func _load() -> void:
 	if _data == null:
 		var j = load(PATH)
 		_data = j.data if j is JSON and j.data is Dictionary else {}
+		var m = load(MSIL_PATH) if ResourceLoader.exists(MSIL_PATH) else null
+		_msil = m.data if m is JSON and m.data is Dictionary else {}
 	var o := Vector2(Geo.origin_lat, Geo.origin_lon)
 	if o == _origin:
 		return
@@ -32,6 +39,12 @@ static func _load() -> void:
 			continue
 		for pts in _conv(l.p):
 			_lanes.append({"type": l.t, "pts": pts, "one_way": l.o, "builtin": true, "name": l.n})
+	for l in _msil.get("lanes", []):
+		for pts in _conv(l.p):
+			var b := Rect2(pts[0], Vector2.ZERO)
+			for q in pts:
+				b = b.expand(q)
+			_lanes.append({"type": l.t, "pts": pts, "one_way": l.o, "builtin": true, "name": l.n, "box": b, "w": PORT_LANE})
 	for p in _data.get("net", []):
 		# 航路網のパナマ運河の線は粗く陸を通るので使わない (PanamaCanal の道を使う)
 		if p.size() > 6 and absf(p[0] + 80.0) < 0.001 and absf(p[1] - 9.75) < 0.001 and absf(p[2] + 79.901) < 0.001:
@@ -95,8 +108,11 @@ static func routes_for(from: Vector2, to: Vector2, canal: Array = []) -> Array:
 	var d := from.distance_to(to)
 	var box := Rect2(from, Vector2.ZERO).expand(to).grow(maxf(200000.0, d * 0.4))
 	var out := []
+	var pbox := Rect2(from, Vector2.ZERO).expand(to).grow(maxf(20000.0, d * 0.2))
 	for l in _lanes:
-		out.append(l)
+		# 港の航路 (海しる) は道のまわりのものだけ (日本中の港の線を全部つなぐと道探しが重い)
+		if not l.has("box") or pbox.intersects(l.box):
+			out.append(l)
 	for c in canal:
 		var pts := PanamaCanal.path_points(c[0])
 		var b := Rect2(pts[0], Vector2.ZERO)

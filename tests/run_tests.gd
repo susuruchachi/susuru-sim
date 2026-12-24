@@ -10,7 +10,7 @@ const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
-		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
+		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear",
 		"test_views", "test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
@@ -1913,8 +1913,11 @@ func test_sea_routes() -> void:
 	for l in SeaRoutes.routes_for(from, to):
 		if l.has("name"):
 			names.append(l.name)
-	var guess := names.filter(func(n): return "港" in String(n))
+	var guess := names.filter(func(n): return "港" in String(n) and not "(港則法)" in String(n) and not "(海交法)" in String(n))
 	check("組み込みの航路: 浦賀水道はあり、推定の港への線は使わない", "浦賀水道航路 (北航)" in names and guess.is_empty(), str(guess))
+	var msil := names.filter(func(n): return "(港則法)" in String(n))
+	check("組み込みの航路: 港の中は海しるの港則法航路 (横浜航路など)、遠くの港の線は入れない",
+		"京浜 横浜航路 (港則法)" in names and msil.size() < 20, "%d 本" % msil.size())
 	var t0 := 0
 	var ms := 0.0
 	var sg := Geo.to_world(1.25, 103.8)
@@ -2812,6 +2815,16 @@ func test_autopilot_resume() -> void:
 	var back: float = cf.get_value("last", "dest_lon", 0.0)
 	Geo.clear_last()
 	check("閉じる直前の位置と目的地を覚える", is_equal_approx(back, 139.8) and not FileAccess.file_exists(Geo.LAST_PATH))
+
+
+## 大きな船は回るのに場所が要る: 横に抜ける向きがまっすぐ見て空いていても、旋回半径で回る道が陸にかかればだめ
+func test_autopilot_turn_room() -> void:
+	var a := Autopilot.new()
+	a.terrain = FakeLand.new()
+	var small: bool = a._clear_turn(Vector3.ZERO, 0.0, 90.0, 100.0, 6000.0, 3.0, 10.0)
+	var big: bool = a._clear_turn(Vector3.ZERO, 0.0, 90.0, 5000.0, 6000.0, 3.0, 40.0)
+	var ray: bool = a._clear(Vector3.ZERO, 90.0, 6000.0, 3.0)
+	check("大きな船は旋回半径で回る道で陸を見る (小さな船・まっすぐは抜けられる)", small and ray and not big, "%s %s %s" % [small, ray, big])
 
 
 ## 前進なのに岸に引っかかって行き足が付かないと、後進で切り返し、終わったら道を引き直して前進に戻る。
