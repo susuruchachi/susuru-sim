@@ -1,7 +1,7 @@
 shader_type spatial;
 // 建物: 壁に階と窓の格子を描く (画像を使わない)。夜は窓の一部に明かりが灯る。
 // UV = 壁: (壁に沿った長さ, 地面からの高さ) [m] / 屋根: 水平の位置 [m]
-// UV2 = (建物の高さ [m], 屋根なら 1)。COLOR.rgb = 壁の色, COLOR.a = 建物ごとの乱数
+// UV2 = (建物の高さ [m], 0 = 壁, 0.25 = 縦長の窓の壁, 1 = 平らな屋根, 2 = 勾配屋根)。COLOR.rgb = 壁の色, COLOR.a = 建物ごとの乱数
 // CUSTOM0 = (建物の中心 x, z [タイル内 m], PLATEAU にもあるなら 1, 0)
 render_mode cull_back, specular_schlick_ggx;
 #include "res://sim/terrain/marks.gdshaderinc"
@@ -52,7 +52,15 @@ void fragment() {
 	float h = UV2.x;
 	float seed = COLOR.a;
 	vec3 wall = COLOR.rgb;
-	if (UV2.y > 0.5) {
+	if (UV2.y > 1.5) {
+		// 勾配屋根: 瓦・スレートの段 (遠くでは平均の色へ)
+		float row = UV.y / 0.35;
+		float fade = smoothstep(0.25, 0.6, fwidth(row));
+		float n = hash(vec2(floor(UV.x / 0.6 + 0.5 * mod(floor(row), 2.0)), floor(row)) + seed * 31.0);
+		ALBEDO = wall * mix((0.82 + 0.3 * n) * (0.75 + 0.25 * smoothstep(0.0, 0.25, fract(row))), 0.92, fade);
+		ROUGHNESS = 0.85;
+		SPECULAR = 0.25;
+	} else if (UV2.y > 0.5) {
 		// 屋根: 灰色の濃淡と、設備の四角いまだら
 		vec2 c = floor(UV / 4.0);
 		float n = hash(c + seed * 31.0);
@@ -72,6 +80,9 @@ void fragment() {
 		if (h <= 12.0) {
 			win = vec2(0.4, 0.4);
 		}
+		// ヨーロッパの街: 縦長の窓と、明るい窓枠
+		float euro = step(0.1, UV2.y) * (1.0 - tall) * step(h, 40.0);
+		win = mix(win, vec2(0.42, 0.58), euro);
 		float in_win = step(abs(f.x - 0.5) * 2.0, win.x) * step(abs(f.y - 0.55) * 2.0, win.y);
 		// 屋上の手すりの高さより上と、低い家の窓の間引き
 		in_win *= step(UV.y, h - 0.9) * step(0.6, UV.y);
@@ -89,7 +100,9 @@ void fragment() {
 		// 1 階は店の大きなガラス
 		float ground = step(UV.y, fh) * step(12.0, h) * (1.0 - far_fade);
 		wfrac = max(wfrac, ground * step(abs(f.x - 0.5) * 2.0, 0.85) * step(0.15, UV.y / fh));
-		ALBEDO = mix(wall, glass, wfrac);
+		float frame = euro * (1.0 - far_fade) * (1.0 - in_win) * step(abs(f.x - 0.5) * 2.0, win.x + 0.12) * step(abs(f.y - 0.55) * 2.0, win.y + 0.10)
+				* step(12.0, h) * step(0.6, UV.y) * step(UV.y, h - 0.9);
+		ALBEDO = mix(mix(wall, vec3(0.74, 0.72, 0.67), frame * 0.8), glass, wfrac);
 		ROUGHNESS = mix(0.85, 0.12, wfrac);
 		SPECULAR = mix(0.3, 0.7, wfrac);
 		// 夜: 明かりの点いた窓
