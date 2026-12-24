@@ -19,6 +19,13 @@ const LOAD_MARGIN := 350.0
 const FOCUS_MAX := 8500.0
 const BLDG_H := 300.0
 const FOCUS_LEN := 2000.0
+## ランドマーク (高い塔・ビル) は遠くても PLATEAU の本物を出す: 距離 [m] と数 (画質 低・中・高)。iPad・スマホは少なめ
+const LM_RANGE: Array[float] = [6000.0, 10000.0, 15000.0]
+const LM_RANGE_MOBILE: Array[float] = [3000.0, 6000.0, 9000.0]
+const LM_N: Array[int] = [4, 8, 12]
+const LM_N_MOBILE: Array[int] = [2, 4, 6]
+## シェーダーに渡すランドマークの最大数 (plateau_marks の幅)
+const MARKS_MAX := 16
 const TEX_MAX: Array[int] = [512, 1024, 2048]
 ## スマホ・タブレットは画面の記憶が少ない (iPad で落ちた) ので写真を小さく
 const TEX_MAX_MOBILE: Array[int] = [256, 512, 1024]
@@ -51,6 +58,12 @@ const MASK2_SIZE := 3200.0
 var _mask2_img: Image
 var _mask2_tex: ImageTexture
 ## 双眼鏡で覗いている帯 (始まり x, z, 終わり x, z) と半径 (0 = なし)
+## 遠くの高い建物の一覧をくれる (main が入れる)
+var skyline: Skyline
+## いま本物で出すランドマーク [{p, r, h}]
+var _marks: Array = []
+var _marks_img: Image
+var _marks_tex: ImageTexture
 var focus := Vector4.ZERO
 var focus_r := 0.0
 var _job_id := 0
@@ -134,6 +147,7 @@ func _process(delta: float) -> void:
 			for j in n + 1:
 				var c := fa.lerp(fb, float(j) / maxf(n, 1))
 				_visit(code, s, 0, Vector3(c.x, 0.0, c.y), focus_r, shown)
+	_update_marks(cam, q, shown)
 	_update_mask(cam)
 	_watchdog()
 	_schedule()
@@ -154,6 +168,45 @@ func _process(delta: float) -> void:
 				t.mi.queue_free()
 			_tiles.erase(key)
 	_limit_loaded(shown, q)
+
+
+## ランドマーク: 遠くても、その建物のある細かいタイルを読み、その建物だけ描く (シェーダーが plateau_marks で判定)。
+## 読み込めたものは印 (w = 1) を付け、Skyline の柱と OSM の箱はそこで消える
+func _update_marks(cam: Vector3, q: int, shown: Dictionary) -> void:
+	var mobile := OS.has_feature("mobile")
+	if skyline and is_instance_valid(skyline) and cam.y < 3000.0:
+		_marks = skyline.landmarks(cam, (LM_RANGE_MOBILE if mobile else LM_RANGE)[q], mini((LM_N_MOBILE if mobile else LM_N)[q], MARKS_MAX))
+	else:
+		_marks = []
+	if _marks_img == null:
+		_marks_img = Image.create_empty(MARKS_MAX, 1, false, Image.FORMAT_RGBAF)
+	_marks_img.fill(Color(0, 0, 0, 0))
+	var n := 0
+	for mk in _marks:
+		var p: Vector2 = mk.p
+		if not covered(p):
+			continue
+		var ms := {}
+		var lr := float(mk.r) + 15.0
+		for code in _sets:
+			var s: Dictionary = _sets[code]
+			if s.state == 1 and not s.nodes.is_empty() and (s.bounds as Rect2).grow(lr).has_point(p):
+				# 近くの建物より後に取る
+				_visit(code, s, 0, Vector3(p.x, 0.0, p.y), lr, ms, p.distance_to(Vector2(cam.x, cam.z)) * 0.5)
+		for key in ms:
+			_tiles[key].used = _tick
+		# 本物のタイルが出せるときだけ、柱・箱を消す
+		var ready := not ms.is_empty()
+		for key in ms:
+			shown[key] = minf(float(shown.get(key, INF)), ms[key])
+		_marks_img.set_pixel(n, 0, Color(p.x, p.y, lr + 10.0, 1.0 if ready else 0.0))
+		n += 1
+	if _marks_tex == null:
+		_marks_tex = ImageTexture.create_from_image(_marks_img)
+		RenderingServer.global_shader_parameter_set("plateau_marks", _marks_tex)
+	else:
+		_marks_tex.update(_marks_img)
+	RenderingServer.global_shader_parameter_set("plateau_marks_n", n)
 
 
 ## 読み込み済みの PLATEAU のタイルの範囲を印の画像に描く。OSM の箱はここだけ消える
@@ -256,7 +309,12 @@ func _update_sets(cam: Vector3) -> void:
 		var rect := _rect_ll(r[0], r[1], r[2], r[3])
 		var d := _rect_dist(rect, Vector2(cam.x, cam.z))
 		if d > SET_RANGE:
-			continue
+			var has_mark := false
+			for mk in _marks:
+				if rect.has_point(mk.p):
+					has_mark = true
+			if not has_mark:
+				continue
 		if _sets.has(code):
 			continue
 		var s := {state = 0, base = (e.u as String).get_base_dir(), nodes = [], covers = [], bounds = rect}
@@ -340,7 +398,7 @@ func _update_covers(s: Dictionary) -> void:
 
 # ---------------------------------------------------------------- タイルの選び方
 ## 節 i 以下で、半径 r (+ 余裕) にかかる一番細かいタイルを用意し、出せるものを shown に入れる
-func _visit(code: String, s: Dictionary, i: int, cam: Vector3, r: float, shown: Dictionary) -> void:
+func _visit(code: String, s: Dictionary, i: int, cam: Vector3, r: float, shown: Dictionary, bias := 0.0) -> void:
 	var n: Dictionary = s.nodes[i]
 	var rect: Rect2 = n.rect
 	var d := _rect_dist(rect, Vector2(cam.x, cam.z))
@@ -356,11 +414,11 @@ func _visit(code: String, s: Dictionary, i: int, cam: Vector3, r: float, shown: 
 	# 細かい子があれば子へ (REPLACE の粗いタイルは大きな建物しか入っていない)。ADD は自分も
 	if (n.ch.is_empty() or n.add) and not n.uri.is_empty():
 		var key := "%s/%d" % [code, i]
-		if _need(key, n, d):
+		if _need(key, n, d + bias):
 			# 半径からはみ出した長さ (双眼鏡の所と両方に入るなら短い方)
 			shown[key] = minf(float(shown.get(key, INF)), d - r)
 	for c in n.ch:
-		_visit(code, s, c, cam, r, shown)
+		_visit(code, s, c, cam, r, shown, bias)
 
 
 ## タイルを用意する (取る順番は優先度の小さい順)。出せる状態なら true

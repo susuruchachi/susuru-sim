@@ -3,6 +3,7 @@ shader_type spatial;
 // UV2 = (建物の高さ [m], 屋根なら 1)。COLOR.rgb = 壁の色, COLOR.a = 建物ごとの乱数
 // CUSTOM0 = (建物の中心 x, z [タイル内 m], 中心から一番遠い角までの距離 [m], -)
 render_mode cull_back, specular_schlick_ggx;
+#include "res://sim/terrain/marks.gdshaderinc"
 
 uniform float night = 0.0;
 // この距離より近い建物は Buildings / PLATEAU が描く
@@ -13,7 +14,8 @@ void vertex() {
 	float d = distance(c.xz, CAMERA_POSITION_WORLD.xz);
 	// 1 画素が見込む角 [rad]
 	float px = 2.0 / (PROJECTION_MATRIX[1][1] * VIEWPORT_SIZE.y);
-	if (d < near_r || UV2.x < d * px) {
+	// PLATEAU の本物が出ているランドマークは消す
+	if (d < near_r || UV2.x < d * px || mark_at(c.xz) == 2) {
 		VERTEX = vec3(0.0);
 	} else {
 		// 幅が 1 画素ほどより細いと、ちらついたり消えたりするので太らせる

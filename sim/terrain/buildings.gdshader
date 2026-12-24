@@ -4,6 +4,7 @@ shader_type spatial;
 // UV2 = (建物の高さ [m], 屋根なら 1)。COLOR.rgb = 壁の色, COLOR.a = 建物ごとの乱数
 // CUSTOM0 = (建物の中心 x, z [タイル内 m], PLATEAU にもあるなら 1, 0)
 render_mode cull_back, specular_schlick_ggx;
+#include "res://sim/terrain/marks.gdshaderinc"
 
 uniform float night = 0.0;
 // PLATEAU の本物の建物がある建物 (CUSTOM0.z = 1) は、カメラから plateau_r 以内なら描かない
@@ -34,7 +35,8 @@ void vertex() {
 		vec3 c = (MODEL_MATRIX * vec4(CUSTOM0.x, 0.0, CUSTOM0.y, 1.0)).xyz;
 		// PLATEAU 側 (半径 plateau_r まで出る) と少し重ねて、境目で両方消えないように
 		if ((distance(c.xz, plateau_cam.xz) <= plateau_r - 30.0 && in_mask(plateau_mask, plateau_mask_xf, c.xz))
-				|| (seg_dist(c.xz, plateau_focus) <= plateau_focus_r - 30.0 && in_mask(plateau_mask2, plateau_mask2_xf, c.xz))) {
+				|| (seg_dist(c.xz, plateau_focus) <= plateau_focus_r - 30.0 && in_mask(plateau_mask2, plateau_mask2_xf, c.xz))
+				|| mark_at(c.xz) == 2) {
 			VERTEX = vec3(0.0);
 		}
 	}

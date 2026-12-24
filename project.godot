@@ -111,6 +111,14 @@ plateau_mask={
 "type": "sampler2D",
 "value": ""
 }
+plateau_marks={
+"type": "sampler2D",
+"value": ""
+}
+plateau_marks_n={
+"type": "int",
+"value": 0
+}
 plateau_mask2={
 "type": "sampler2D",
 "value": ""
