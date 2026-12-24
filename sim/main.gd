@@ -11,6 +11,7 @@ var model_panel: ModelPanel
 var vehicle_editor: VehicleEditor
 var sky: SkyTime
 var settings_panel: SettingsPanel
+var storage: StorageCare
 var water_fx: HullWaterFx
 var waterway: Waterway
 var env_panel: EnvPanel
@@ -350,7 +351,10 @@ func _make_horn_signals() -> void:
 
 ## 画質・画面・音・操作の設定
 func _make_settings_panel() -> void:
+	storage = StorageCare.new()
+	add_child(storage)
 	settings_panel = SettingsPanel.new()
+	settings_panel.storage = storage
 	settings_panel.graphics_changed.connect(func():
 		_auto_quality = false
 		apply_graphics())
@@ -363,6 +367,7 @@ func _make_settings_panel() -> void:
 ## 画面の大きさ・視野・音量などを今の設定に合わせる
 func _apply_settings() -> void:
 	GameSettings.apply()
+	storage.set_limit(GameSettings.cache_limit())
 	cam.set_base_fov(GameSettings.fov())
 	hud._apply_ui_scale()
 	GraphicsQuality.apply_resolution(get_viewport())

@@ -10,6 +10,7 @@ const ITEMS: Array = [
 	["fov", "視野の広さ", "広いほど遠近が強く、狭いほど望遠", [50.0, 60.0, 75.0, 90.0], ["50°", "60°", "75°", "90°"], 2],
 	["volume", "音量", "汽笛・雨・風・機関などすべて", [0.0, 0.25, 0.5, 0.75, 1.0], ["0", "25", "50", "75", "100%"], 4],
 	["look", "見回す速さ", "ドラッグで視点が回る速さ", [0.6, 1.0, 1.6], ["遅い", "標準", "速い"], 1],
+	["cache", "地図の保存量", "超えると、長く使っていない地図から消す (要るときにまた取る)", [0.5, 1.0, 3.0, 8.0], ["0.5", "1", "3", "8 GB"], 1],
 ]
 static var _v := {}
 
@@ -23,7 +24,7 @@ static func item(key: String) -> Array:
 
 ## この機械で変えられる項目か (垂直同期はスマホ・Web では切れない)
 static func has_item(key: String) -> bool:
-	return key != "vsync" or OS.has_feature("pc")
+	return (key != "vsync" or OS.has_feature("pc")) and (key != "cache" or not OS.has_feature("web"))
 
 
 ## 選んでいる番号
@@ -59,6 +60,11 @@ static func fps_cap() -> int:
 
 static func fov() -> float:
 	return value("fov")
+
+
+## 地図の保存量の上限 [バイト]。Web は保存したものを全部メモリに読み込むので小さく固定
+static func cache_limit() -> int:
+	return int((0.3 if OS.has_feature("web") else value("cache")) * 1e9)
 
 
 static func apply() -> void:

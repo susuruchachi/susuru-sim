@@ -9,6 +9,11 @@ var max_parallel := MAX_PARALLEL
 ## true: 新しく頼まれたものから取る (海図: 今見ている所を先に。古い頼みは後回し)
 var newest_first := false
 const CACHE_DIR := "user://tiles"
+## 保存したファイルの日時は「最後に使った日」の印 (StorageCare が古い順に消す)。
+## 使ったときにこの秒数より古ければ書き直して新しくする
+const TOUCH_AGE := 3 * 86400
+## 最後に数えてから保存した量 [バイト] (StorageCare が見る)
+static var saved_bytes := 0
 
 ## {urls: Array, caches: Array, i: 試している番号, done: Callable}
 var _queue: Array[Dictionary] = []
@@ -43,8 +48,12 @@ func fetch(urls: Array, caches: Array, done: Callable, timeout := 20.0, keep := 
 	for i in caches.size():
 		var path := CACHE_DIR.path_join(caches[i])
 		if FileAccess.file_exists(path):
-			done.call(FileAccess.get_file_as_bytes(path), i)
-			return
+			var kept := FileAccess.get_file_as_bytes(path)
+			if kept.size() > 0:
+				if Time.get_unix_time_from_system() - FileAccess.get_modified_time(path) > TOUCH_AGE:
+					WorkerThreadPool.add_task(_write.bind(path, kept), false, "tile touch")
+				done.call(kept, i)
+				return
 	if offline:
 		done.call(PackedByteArray(), -1)
 		return
@@ -132,9 +141,22 @@ func _process(_delta: float) -> void:
 
 func _save(path: String, body: PackedByteArray) -> void:
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f:
-		f.store_buffer(body)
+	if _write(path, body):
+		saved_bytes += body.size()
+
+
+## 途中で落ちたり空きが無かったりしても半端なファイルが残らないよう、別名で書いてから置き換える
+static func _write(path: String, body: PackedByteArray) -> bool:
+	var tmp := "%s.%d.tmp" % [path, OS.get_thread_caller_id()]
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return false
+	var ok := f.store_buffer(body)
+	f.close()
+	if ok and DirAccess.rename_absolute(tmp, path) == OK:
+		return true
+	DirAccess.remove_absolute(tmp)
+	return false
 
 
 func _finish(job: Dictionary, body: PackedByteArray) -> void:
