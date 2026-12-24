@@ -4,6 +4,7 @@
 #include <godot_cpp/godot.hpp>
 
 #include "ios_file_picker.h"
+#include "ios_photo_saver.h"
 #include "ios_window_info.h"
 
 using namespace godot;
@@ -14,6 +15,7 @@ static void initialize_ios_file_picker(ModuleInitializationLevel p_level) {
 	}
 	GDREGISTER_CLASS(IOSFilePicker);
 	GDREGISTER_CLASS(IOSWindowInfo);
+	GDREGISTER_CLASS(IOSPhotoSaver);
 }
 
 static void uninitialize_ios_file_picker(ModuleInitializationLevel p_level) {

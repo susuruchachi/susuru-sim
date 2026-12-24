@@ -83,6 +83,7 @@ func _ready() -> void:
 	_label.offset_right = -4
 	_label.offset_bottom = -2
 	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_label.visibility_layer |= Screenshot.KEEP_LAYER  # スクショにも出典を残す
 	layer.add_child(_label)
 
 

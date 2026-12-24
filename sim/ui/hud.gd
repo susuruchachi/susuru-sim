@@ -6,7 +6,7 @@ extends CanvasLayer
 ##   W/S: テレグラフを一段ずつ  X: 停止  Q: スタンバイ  E: 機関終了
 ##   A/D: 舵輪を回す  C: 舵中央  1〜5: 海況  T: 時刻  G: 画質
 ##   V: 視点 (外から / 船橋 / 足した視点)  R: 計器 (レーダー / GPS チャート / 隠す)  [ ]: レーダー・チャートの距離
-##   矢印キーでも同じ (↑↓ テレグラフ、←→ 舵輪)  F11 / Alt+Enter: 全画面  H: 操作の説明を出す・隠す
+##   矢印キーでも同じ (↑↓ テレグラフ、←→ 舵輪)  F11 / Alt+Enter: 全画面  F12: スクショ  H: 操作の説明を出す・隠す
 ## 画面の何もない所をドラッグで視点を回し、2本指でズーム。
 
 signal sea_state_requested(level: int)
@@ -15,6 +15,7 @@ signal quality_requested
 signal view_requested
 signal view_list_requested
 signal binoc_requested
+signal shot_requested
 
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
 const ACCENT := Color(0.0, 1.0, 0.8)
@@ -89,7 +90,7 @@ func _ready() -> void:
 	fit_top()
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -428,6 +429,18 @@ func set_time_name(n: String) -> void:
 		_time_button.text = "時刻: " + n
 
 
+## 撮影した合図に、画面を一瞬だけ白くする
+func flash() -> void:
+	var r := ColorRect.new()
+	r.color = Color(1, 1, 1, 0.55)
+	r.set_anchors_preset(Control.PRESET_FULL_RECT)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(r)
+	var tw := r.create_tween()
+	tw.tween_property(r, "color:a", 0.0, 0.25)
+	tw.tween_callback(r.queue_free)
+
+
 ## 画面の上の方に少しのあいだ出すお知らせ
 func toast(text: String, sec := 6.0) -> void:
 	var l := Label.new()
@@ -504,6 +517,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_G: quality_requested.emit()
 		KEY_V: view_requested.emit()
 		KEY_B: binoc_requested.emit()
+		KEY_F12: shot_requested.emit()
 		KEY_R: cycle_nav()
 		KEY_BRACKETLEFT: nav.cycle_range(-1)
 		KEY_BRACKETRIGHT: nav.cycle_range(1)
