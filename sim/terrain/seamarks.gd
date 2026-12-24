@@ -34,6 +34,8 @@ var quality := 1
 var _tiles := {}
 var _retry := {}
 var _inflight := false
+## 海しるから取るもの [タイル key, 層の番号] (OpenSeaMap のタイルができてから順に 1 つずつ)
+var _msil_queue: Array = []
 ## 海図で見ている所 (Vector3、null = なし)。そのまわりのタイルも取る
 var focus = null
 var _t_check := 0.0
@@ -71,6 +73,9 @@ func _process(delta: float) -> void:
 func _check_tiles() -> void:
 	# Overpass は同時に多く頼むと 504 を返すので 1 つずつ (カメラのいるタイルから)
 	if _inflight:
+		return
+	if not _msil_queue.is_empty():
+		_fetch_msil()
 		return
 	var centers := [Geo.tile_at(Z, camera.global_position)]
 	if focus != null:
@@ -143,7 +148,71 @@ func _build_tile(key: String, elements: Array) -> void:
 	var lights := _make_lights(marks)
 	if lights != null:
 		add_child(lights)
-	_tiles[key] = {lights = lights, marks = marks, routes = routes}
+	_tiles[key] = {lights = lights, marks = marks, routes = routes, extra = []}
+	var xy := key.split("/")
+	var n := float(1 << Z)
+	var clon := (xy[0].to_int() + 0.5) / n * 360.0 - 180.0
+	var clat := rad_to_deg(atan(sinh(PI * (1.0 - 2.0 * (xy[1].to_int() + 0.5) / n))))
+	if MsilLights.covers(clat, clon):
+		for i in MsilLights.LAYERS.size():
+			_msil_queue.append([key, i])
+
+
+## 海しるの層を 1 つ取り、OpenSeaMap に無い標識を足す
+func _fetch_msil() -> void:
+	var it: Array = _msil_queue.pop_front()
+	var key: String = it[0]
+	var layer: String = MsilLights.LAYERS[it[1]]
+	var xy := key.split("/")
+	var tx := xy[0].to_int()
+	var ty := xy[1].to_int()
+	var n := float(1 << Z)
+	var w := tx / n * 360.0 - 180.0
+	var e := (tx + 1) / n * 360.0 - 180.0
+	var nl := rad_to_deg(atan(sinh(PI * (1.0 - 2.0 * ty / n))))
+	var sl := rad_to_deg(atan(sinh(PI * (1.0 - 2.0 * (ty + 1) / n))))
+	var cache := "msil/%d/%d/%d_%s.json" % [Z, tx, ty, layer]
+	_inflight = true
+	terrain.fetcher.fetch([MsilLights.url(layer, w, sl, e, nl)], [cache], func(body: PackedByteArray, _i: int):
+		_inflight = false
+		var data = JSON.parse_string(body.get_string_from_utf8()) if not body.is_empty() else null
+		if not (data is Dictionary) or not data.has("features"):
+			# 鍵が止まった・通信なし: 保存したものを消して、しばらくしてからやり直す
+			DirAccess.remove_absolute(ProjectSettings.globalize_path("user://tiles/" + cache))
+			get_tree().create_timer(60.0).timeout.connect(func(): if _tiles.has(key): _msil_queue.append(it))
+			return
+		_add_msil(key, data.features, layer))
+
+
+func _add_msil(key: String, features: Array, layer: String) -> void:
+	var tile = _tiles.get(key)
+	if tile == null:
+		return
+	var have: Array = all_marks()[0]
+	var add: Array = []
+	for f in features:
+		if not (f is Dictionary):
+			continue
+		var m := MsilLights.parse(f, layer)
+		if m.is_empty():
+			continue
+		var w := Geo.to_world(m.lat, m.lon)
+		m.pos = Vector2(w.x, w.z)
+		var dup := false
+		for o in have:
+			if o.kind != "other" and o.pos.distance_squared_to(m.pos) < 80.0 * 80.0:
+				dup = true
+				break
+		if not dup:
+			add.append(m)
+			have.append(m)
+	if add.is_empty():
+		return
+	var lights := _make_lights(add)
+	if lights != null:
+		add_child(lights)
+		tile.extra.append(lights)
+	tile.marks.append_array(add)
 
 
 ## 計器用: 読み込んだ全タイルの標識と航路 ([marks, routes])
@@ -208,6 +277,17 @@ static func describe(m: Dictionary) -> String:
 			out += " %sM" % str(L.range).trim_suffix(".0")
 		if rotating(m):
 			out += " (回転灯)"
+		for S: Dictionary in m.get("lights", []):
+			if S.sector.x < 0.0:
+				continue
+			var sc := ""
+			for c: Color in S.colours:
+				var lc := _light_colour(c)
+				sc += "R" if lc.g < 0.3 else "G" if lc.r < 0.3 else "Y" if lc.b < 0.3 else "W"
+			if S.directional:
+				out += "\n指向灯 %s %d°" % [sc, int(round(fposmod(S.sector.x + 3.0, 360.0)))]
+			else:
+				out += "\n明弧 %s %d°〜%d°" % [sc, int(round(S.sector.x)), int(round(S.sector.y))]
 	if m.get("racon", "") != "":
 		out += "\nレーコン (%s)" % m.racon
 	if m.get("reflector", false):
@@ -218,6 +298,8 @@ static func describe(m: Dictionary) -> String:
 			out += " %ss" % str(m.fog.period).trim_suffix(".0")
 	if m.get("ais", false):
 		out += "\nAIS 航路標識"
+	if m.get("msil", false):
+		out += "\n" + MsilLights.SOURCE + (" (灯質・色は推定)" if m.has("light") else "")
 	return out
 
 
@@ -283,29 +365,19 @@ static func parse(el: Dictionary) -> Dictionary:
 	m.name = Glyphs.pick([t.get("seamark:name", ""), t.get("name:ja", ""), t.get("name", ""), t.get("seamark:name:en", ""),
 		t.get("name:en", ""), t.get("int_name", "")])
 	m.height = float(t.get("height", "0").to_float())
-	# 光 (seamark:light:* か seamark:light:1:*)
-	var lp := "seamark:light:"
-	if not t.has(lp + "colour") and t.has(lp + "1:colour"):
-		lp = "seamark:light:1:"
-	if t.has(lp + "colour") or t.has(lp + "character"):
-		var cols := _colours(t.get(lp + "colour", "white"))
-		var chs: String = t.get(lp + "character", "Fl")
-		var g: String = t.get(lp + "group", "")
-		var n := 0
-		for s in g.split("+", false):
-			n += maxi(s.to_int(), 0)
-		var ch := _character(chs)
-		if ch == Ch.MO:
-			n = 1
-		m.light = {
-			colours = cols,
-			ch = ch,
-			alt = chs.begins_with("Al"),
-			group = n,
-			period = maxf(t.get(lp + "period", "0").to_float(), 0.0),
-			height = t.get(lp + "height", "0").to_float(),
-			range = t.get(lp + "range", "0").to_float(),
-		}
+	# 光: seamark:light:* と seamark:light:N:* (N = 1..)。明弧・分弧 (sector_start / sector_end) や
+	# 指向灯 (orientation) があれば、灯ごとに見える方位を持たせる。m.light は最初の灯 (計器などはこれを使う)
+	var lights: Array = []
+	for lp: String in ["seamark:light:"] + Array(range(1, 13)).map(func(i): return "seamark:light:%d:" % i):
+		if not (t.has(lp + "colour") or t.has(lp + "character")):
+			continue
+		var L := _parse_light(t, lp)
+		if not L.is_empty():
+			lights.append(L)
+	if not lights.is_empty():
+		m.light = lights[0]
+		if lights.size() > 1 or lights[0].sector.x >= 0.0:
+			m.lights = lights
 	# 多機能の標識 (タグにあるものだけ): レーコン、レーダー反射器、霧信号、AIS
 	if t.get("seamark:radar_transponder:category", "") in ["racon", "ramark", "leading"]:
 		m.racon = t.get("seamark:radar_transponder:group", "").strip_edges().to_upper()
@@ -323,6 +395,41 @@ static func parse(el: Dictionary) -> Dictionary:
 	if "ais" in t.get("seamark:radio_station:category", "") or t.has("seamark:radio_station:mmsi"):
 		m.ais = true
 	return m
+
+
+## 灯 1 つ (lp = "seamark:light:" か "seamark:light:N:")。sector = 見える方位 (海側から灯を見た真方位、度、時計回りに start → end)、
+## 無ければ (-1, -1) = 全周
+static func _parse_light(t: Dictionary, lp: String) -> Dictionary:
+	var cols := _colours(t.get(lp + "colour", "white"))
+	var chs: String = t.get(lp + "character", "Fl")
+	var g: String = t.get(lp + "group", "")
+	var n := 0
+	for x in g.split("+", false):
+		n += maxi(x.to_int(), 0)
+	var ch := _character(chs)
+	if ch == Ch.MO:
+		n = 1
+	var sector := Vector2(-1, -1)
+	if t.has(lp + "sector_start") and t.has(lp + "sector_end"):
+		var a: float = t[lp + "sector_start"].to_float()
+		var b: float = t[lp + "sector_end"].to_float()
+		if not is_equal_approx(fposmod(b - a, 360.0), 0.0):
+			sector = Vector2(fposmod(a, 360.0), fposmod(b, 360.0))
+	elif t.has(lp + "orientation"):
+		# 指向灯: 向きの前後 3° (タグに幅が無いので推定)
+		var o: float = t[lp + "orientation"].to_float()
+		sector = Vector2(fposmod(o - 3.0, 360.0), fposmod(o + 3.0, 360.0))
+	return {
+		colours = cols,
+		ch = ch,
+		alt = chs.begins_with("Al"),
+		group = n,
+		period = maxf(t.get(lp + "period", "0").to_float(), 0.0),
+		height = t.get(lp + "height", "0").to_float(),
+		range = t.get(lp + "range", "0").to_float(),
+		sector = sector,
+		directional = not t.has(lp + "sector_start") and t.has(lp + "orientation"),
+	}
 
 
 static func _character(s: String) -> int:
@@ -452,6 +559,15 @@ void vertex() {
 	float rng = CUSTOM1.x;
 	float k = clamp(d / max(rng, 1.0), 0.0, 1.0);
 	float fade = 1.0 - smoothstep(rng * 0.8, rng * 1.2, d);
+	// 明弧: 自分から灯を見た方位 (phi + 180°) が start → end (時計回り) の外なら見えない (境目は 0.5° でぼかす)
+	if (UV2.x >= 0.0) {
+		float brg = mod(phi + 3.14159265, 6.2831853);
+		float w = mod(UV2.y - UV2.x, 6.2831853);
+		float a = mod(brg - UV2.x, 6.2831853);
+		float e = 0.0087;
+		float inside = a <= w ? min(smoothstep(0.0, e, a), smoothstep(0.0, e, w - a)) : 0.0;
+		fade *= inside;
+	}
 	float t = TIME + CUSTOM0.w;
 	vec2 ls = light_state(t, CUSTOM0.x, CUSTOM0.y, CUSTOM0.z, CUSTOM1.y >= 0.0, phi);
 	v_col = COLOR;
@@ -581,8 +697,9 @@ func _update_haze() -> void:
 
 
 ## 灯の頂点データ: CUSTOM0 = (灯質 (+16 で回転灯), 群, 周期, 位相)、CUSTOM1 = (交互の 2 色目があれば 1 / 光達距離, rgb)
-static func flash_params(m: Dictionary) -> Array:
-	var L: Dictionary = m.light
+static func flash_params(m: Dictionary, L: Dictionary = {}) -> Array:
+	if L.is_empty():
+		L = m.light
 	var cols: Array = L.colours if not L.colours.is_empty() else [Color.WHITE]
 	var c1 := _light_colour(cols[0])
 	var c2 := Color(-1, 0, 0)
@@ -625,22 +742,27 @@ func _make_lights(marks: Array) -> MeshInstance3D:
 	for m in marks:
 		if not m.has("light") or m.kind == "other":
 			continue
-		var L: Dictionary = m.light
 		var p := Geo.to_world(m.lat, m.lon)
 		var ground := ground_at(p) if m.kind in ["lighthouse", "light"] else 0.0
 		if n == 0:
 			anchor = p
 		p.y = light_height(m, ground)
-		var rng: float = L.range * 1852.0 if L.range > 0.0 else (20000.0 if m.kind == "lighthouse" else 5000.0)
-		var fp := flash_params(m)
-		var c1: Color = fp[0]
-		var c2: Color = fp[1]
-		for uv in [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 0), Vector2(1, 1), Vector2(0, 1)]:
-			st.set_color(c1)
-			st.set_uv(uv)
-			st.set_custom(0, fp[2])
-			st.set_custom(1, Color(rng, c2.r, c2.g, c2.b))
-			st.add_vertex(p - anchor)
+		for L: Dictionary in m.get("lights", [m.light]):
+			var rng: float = L.range * 1852.0 if L.range > 0.0 else (20000.0 if m.kind == "lighthouse" else 5000.0)
+			var fp := flash_params(m, L)
+			var c1: Color = fp[0]
+			var c2: Color = fp[1]
+			# UV2 = 見える方位 (海側から灯を見た方位 [rad] start → end)。全周は (-1, -1)
+			var sec: Vector2 = L.get("sector", Vector2(-1, -1))
+			if sec.x >= 0.0:
+				sec = Vector2(deg_to_rad(sec.x), deg_to_rad(sec.y))
+			for uv in [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 0), Vector2(1, 1), Vector2(0, 1)]:
+				st.set_color(c1)
+				st.set_uv(uv)
+				st.set_uv2(sec)
+				st.set_custom(0, fp[2])
+				st.set_custom(1, Color(rng, c2.r, c2.g, c2.b))
+				st.add_vertex(p - anchor)
 		n += 1
 	if n == 0:
 		return null
@@ -673,7 +795,7 @@ func _update_near() -> void:
 		if tile == null:
 			continue
 		for m in tile.marks:
-			if m.kind == "other":
+			if m.kind == "other" or m.get("no_shape", false):
 				continue
 			var p := Geo.to_world(m.lat, m.lon)
 			var near: float = (NEAR_BUOY if m.kind == "buoy" or m.kind == "beacon" else NEAR_TOWER) * scale
@@ -1097,6 +1219,8 @@ func geo_rebase(sh: Geo.Shift) -> void:
 			continue
 		if t.lights != null:
 			sh.tile(t.lights)
+		for x in t.extra:
+			sh.tile(x)
 		for m in t.marks:
 			m.pos = sh.v2(m.pos)
 			if m.get("node") != null:
