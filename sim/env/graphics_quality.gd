@@ -37,6 +37,44 @@ static func save(q: int) -> void:
 	cfg.save(SETTINGS_PATH)
 
 
+## 電池の使い方 (スマホ・タブレットだけ)。
+## 標準: 60 コマ/秒。3D の解像度の上限を画面より少し下げ、GPU が全力で回り続けないようにする
+## 長持ち: 30 コマ/秒、3D の解像度は画質の段階の下限のまま
+## 画質優先: 60 コマ/秒を保てるかぎり、3D の解像度を画面そのままの細かさまで上げる
+enum Power { NORMAL, SAVER, FINE }
+const POWER_NAMES: Array[String] = ["標準", "長持ち (30 コマ/秒)", "画質優先"]
+const SAVER_FPS := 30
+static var power := Power.NORMAL
+
+
+static func load_power() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) == OK:
+		power = clampi(int(cfg.get_value("graphics", "power", 0)), 0, 2) as Power
+
+
+static func set_power(p: int, q: int, viewport: Viewport) -> void:
+	power = posmod(p, POWER_NAMES.size()) as Power
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS_PATH)
+	cfg.set_value("graphics", "power", power)
+	cfg.save(SETTINGS_PATH)
+	apply_resolution(q, viewport)
+
+
+## 3D の解像度の範囲 (画面の短い辺の画素数): x = 下限、y = 上限
+static func short_side_range(q: int, mobile: bool, p: Power) -> Vector2:
+	if not mobile:
+		return Vector2([720.0, 1080.0, 1.0e9][q], [1080.0, 1.0e9, 1.0e9][q])
+	var lo: float = [540.0, 810.0, 1080.0][q]
+	match p:
+		Power.SAVER:
+			return Vector2(lo, lo)
+		Power.FINE:
+			return Vector2(lo, [1080.0, 1.0e9, 1.0e9][q])
+	return Vector2(lo, [810.0, 1200.0, 1400.0][q])
+
+
 # 太陽の影が届く距離の基準 (遠くから船を見る時は main がカメラの距離に合わせて広げる)
 static var shadow_base := 200.0
 # 影の区切りの境目をつなぐか (実際の切り替えは main._fit_sun_shadow)
@@ -79,15 +117,15 @@ static func apply(q: int, viewport: Viewport, ocean: Ocean, sky: SkyTime) -> voi
 ## 画面の大きさが変わったとき (縦横の回転) にも呼ぶ。
 static func apply_resolution(q: int, viewport: Viewport) -> void:
 	var mobile := is_mobile()
-	var target: float = ([540.0, 810.0, 1080.0] if mobile else [720.0, 1080.0, 1.0e9])[q]
-	# FPS に余裕があるときに上げてよい上限 (スマホ・タブレットの「中」「高」は画面そのまま)
-	var top: float = ([1080.0, 1.0e9, 1.0e9] if mobile else [1080.0, 1.0e9, 1.0e9])[q]
+	# FPS に余裕があるときは x から y まで上げる
+	var span := short_side_range(q, mobile, power)
+	Engine.max_fps = SAVER_FPS if mobile and power == Power.SAVER else 0
 	var h := float(DisplayServer.window_get_size().y)
 	var w := float(DisplayServer.window_get_size().x)
 	# 縦長の画面では短い辺で比べる
 	var short_side := maxf(minf(h, w), 1.0)
-	var lo := clampf(target / short_side, 0.25, 1.0)
-	var hi := clampf(top / short_side, lo, 1.0)
+	var lo := clampf(span.x / short_side, 0.25, 1.0)
+	var hi := clampf(span.y / short_side, lo, 1.0)
 	viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	if dyn == null or not is_instance_valid(dyn):
 		viewport.scaling_3d_scale = lo

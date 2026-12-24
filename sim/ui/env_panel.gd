@@ -4,6 +4,8 @@ extends PanelContainer
 ## 押すたびに次の値へ切り替わるボタンを並べる (スマホでも押しやすいように)。
 
 signal lights_changed
+## 電池の設定を次へ
+signal power_requested
 
 var ocean: Ocean
 var waterway: Waterway
@@ -41,6 +43,7 @@ var _swell_b: Button
 var _swell_dir_b: Button
 var _sound_b: Button
 var _traffic_b: Button
+var _power_b: Button
 
 
 func _ready() -> void:
@@ -86,6 +89,10 @@ func _ready() -> void:
 	_sound_b = _button(vb, func():
 		weather.set_sound(not weather.sound_on)
 		_refresh())
+	if GraphicsQuality.is_mobile():
+		_power_b = _button(vb, func():
+			power_requested.emit()
+			_refresh())
 	var horn_b := _button(vb, func(): pass)
 	horn_b.text = "汽笛を鳴らす (押している間・F キー)"
 	horn_b.button_down.connect(func(): weather.horn(true))
@@ -168,6 +175,8 @@ func _set_quay(i: int) -> void:
 
 
 func _refresh() -> void:
+	if _power_b:
+		_power_b.text = "電池: " + GraphicsQuality.POWER_NAMES[GraphicsQuality.power]
 	_weather_b.text = "天気: %s" % weather.preset_name()
 	_auto_b.text = "天気の変化: %s" % ("自動で移り変わる" if weather.auto_change else "変えない")
 	var sh := SWELL_HS[swell_i]

@@ -2,7 +2,7 @@ class_name DynamicResolution
 extends Node
 ## 3D を描く解像度を、FPS に余裕があれば上げ、足りなければ下げる。
 ## 画質の段階ごとの下限 (GraphicsQuality.apply_resolution で決まる値) から上限 (段階ごとの値、
-## スマホ・タブレットの「中」「高」は画面そのままの細かさ) までの間で動かす。
+## スマホ・タブレットは電池の設定でも変わる) までの間で動かす。
 ## 画素が増えて重くなるのは GPU なので、CPU が足りなくて FPS が出ないときは下限のまま
 ## (下げても速くならないので、上げる条件 = FPS が画面の更新に追いついていることを満たさない)。
 
@@ -24,7 +24,10 @@ func set_range(lo: float, hi: float) -> void:
 
 
 func _process(delta: float) -> void:
-	if viewport == null:
+	# 海図などで 3D を描いていない間の FPS は、3D の重さと関係ないので見ない
+	if viewport == null or viewport.disable_3d:
+		_t = 0.0
+		_frames = 0
 		return
 	_t += delta
 	_frames += 1
@@ -40,6 +43,8 @@ func _process(delta: float) -> void:
 	var target := minf(DisplayServer.screen_get_refresh_rate(), 60.0)
 	if target <= 0.0:
 		target = 60.0
+	if Engine.max_fps > 0:
+		target = minf(target, Engine.max_fps)
 	var s := viewport.scaling_3d_scale
 	if fps < target * 0.8 and s > floor_scale + 0.01:
 		_bad_scale = s
