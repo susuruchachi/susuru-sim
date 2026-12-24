@@ -627,7 +627,7 @@ func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
 # ---------------------------------------------------------------- b3dm → 網 (別スレッド)
 ## b3dm か glb (3D Tiles 1.1) を解く。xf = タイルの transform。{lat, lon: 網の原点 (anchor) の緯度経度, prims: [{pos, nrm, uv, batch, idx, img}], images: {番号: Image},
 ##  centers: 建物ごとの (中心 x, 一番低い y, 中心 z) (anchor からの相対)}
-static func parse_tile(data: PackedByteArray, tex_max: int, mobile: bool, xf := IDENTITY) -> Dictionary:
+static func parse_tile(data: PackedByteArray, tex_max: int, mobile: bool, xf := IDENTITY, keep_bottom := false) -> Dictionary:
 	if data.size() < 28:
 		return {}
 	var magic := data.slice(0, 4).get_string_from_ascii()
@@ -755,9 +755,9 @@ static func parse_tile(data: PackedByteArray, tex_max: int, mobile: bool, xf := 
 					img_i = _tex_image(gj, int(pbr.baseColorTexture.index))
 			if img_i >= 0:
 				used_imgs[img_i] = true
-			# 写真のない下向きの面 (建物の底) は地面の下で見えない
+			# 写真のない下向きの面 (建物の底) は地面の下で見えない (keep_bottom: 橋の桁の下面は残す)
 			var idx: PackedInt32Array = att.idx
-			if img_i < 0 and norms.size() == nv:
+			if img_i < 0 and norms.size() == nv and not keep_bottom:
 				var keep := PackedInt32Array()
 				for t in idx.size() / 3:
 					if norms[idx[t * 3]].y > -0.95:
