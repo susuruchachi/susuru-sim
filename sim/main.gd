@@ -136,6 +136,7 @@ func _ready() -> void:
 	skyline.camera = cam
 	skyline.quality = quality
 	add_child(skyline)
+	buildings.plateau.skyline = skyline
 	seamarks = Seamarks.new()
 	seamarks.name = "Seamarks"
 	seamarks.terrain = terrain
