@@ -10,6 +10,11 @@ const WIDTH := {motorway = 11.0, trunk = 10.0, primary = 9.0, secondary = 8.0, t
 	minor = 6.0, service = 5.0, rail = 5.0, transit = 5.0}
 const CLEAR := {motorway = 50.0, trunk = 50.0, primary = 20.0, secondary = 15.0, rail = 25.0, transit = 20.0}
 const DECK := 2.2
+## 道の種類ごとの桁の厚み [m] (幅の狭い道ほど薄い)。無いものは 1.0
+const THICK := {motorway = 2.0, trunk = 1.9, primary = 1.6, secondary = 1.4, tertiary = 1.2, rail = 1.6, transit = 1.5}
+## 橋脚の間隔 [m]: 陸の上の高架 / 水の上
+const PIER_LAND := 40.0
+const PIER_WATER := 65.0
 const ASPHALT := Color(0.19, 0.19, 0.2)
 const CONCRETE := Color(0.6, 0.6, 0.58)
 const TOWER := Color(0.86, 0.87, 0.88)
@@ -111,7 +116,7 @@ static func build(data: PackedByteArray, size: float, gr: Ground) -> Array:
 				break
 		if not open:
 			m.id = pr[5]
-			_box(m, pp, pr[1], pr[2], 1.4, pr[3], pr[4], CONCRETE)
+			_pier(m, pp, pr[1], pr[2], pr[3], pr[4])
 	if m.v.is_empty():
 		return []
 	var arr := []
@@ -170,6 +175,7 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		y[i] = maxf(g + 6.0 * lay, minf(cmax, 6.0 * lay + 0.07 * dl[i]))
 	var id := _real(pts, s, y, size, gr)
 	var hw: float = WIDTH[cls] * 0.5
+	var thick: float = THICK.get(cls, 1.0)
 	# パナマ運河をまたぐ橋: 航路の上は水面から 60 m (大きな船が通れる高さ)、両側へ 5% で下る
 	var cd := _canal_dist(pts, gr, hw)
 	if cd.size() == 1:
@@ -183,7 +189,7 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		var b := Vector3(pts[i + 1].x, y[i + 1], pts[i + 1].y)
 		var d := Vector3(b.x - a.x, 0, b.z - a.z).normalized()
 		var side := Vector3(-d.z, 0, d.x) * hw
-		var up := Vector3(0, DECK, 0)
+		var up := Vector3(0, thick, 0)
 		# 少し重ねて、曲がり角のすき間を隠す
 		var ov := d * 0.6
 		var a0 := a - ov
@@ -196,22 +202,22 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 	if cls == "motorway" or cls == "trunk":
 		_real_towers(pts, s, y, id, hw, size, gr, m)
 		_towers(pts, s, gnd, y, ext0, ext1, hw, m, id)
-	# 橋脚 (約 40 m ごと)
+	# 橋脚
 	var next := 20.0
 	for i in n:
 		if s[i] < next:
 			continue
-		next = s[i] + 40.0
+		next = s[i] + (PIER_LAND if gnd[i] > 0.3 else PIER_WATER)
 		if cd.size() > 0 and cd[i].x < 100.0:
 			continue
 		var g := gnd[i]
 		var bottom := g if g > 0.3 else -20.0
-		if y[i] - DECK - bottom < 3.0:
+		if y[i] - thick - bottom < 3.0:
 			continue
 		var p := Vector3(pts[i].x, 0, pts[i].y)
 		var j := mini(i + 1, n - 1)
 		var d := Vector3(pts[j].x - pts[maxi(i - 1, 0)].x, 0, pts[j].y - pts[maxi(i - 1, 0)].y).normalized()
-		m.piers.append([p, d, minf(hw * 1.2, 7.0), bottom, y[i] - DECK, id[i]])
+		m.piers.append([p, d, hw, bottom, y[i] - thick, id[i]])
 
 
 ## 本物の橋がある所の点に番号を付け (無い所は 0)、高さ y を本物の床版に合わせる。
@@ -610,6 +616,18 @@ static func _beam(m: Dictionary, a: Vector3, b: Vector3, d: Vector3, hs: float) 
 		var c1 := c[(e + 1) % 4]
 		var nrm := (c0 + c1).normalized()
 		_quad(m, a + c0, a + c1, b + c1, b + c0, nrm, TOWER)
+
+
+## T 型の橋脚: 橋の向き d に薄く (太さ 1.8〜3 m)、横に桁の幅の半分ほどの柱と、桁を受ける梁
+static func _pier(m: Dictionary, p: Vector3, d: Vector3, hw: float, bottom: float, top: float) -> void:
+	var t := clampf(0.8 + (top - maxf(bottom, 0.0)) * 0.015, 0.9, 1.5)
+	var cap := minf(1.6, (top - bottom) * 0.3)
+	_box(m, p, d, t, maxf(hw * 0.4, 1.0), bottom, top - cap, CONCRETE)
+	_box(m, p, d, t, hw * 0.85, top - cap, top, CONCRETE)
+	# 梁の下の面 (船から見上げると見える)
+	var side := Vector3(-d.z, 0, d.x) * hw * 0.85
+	var c := p + Vector3(0, top - cap, 0)
+	_quad(m, c - d * t - side, c + d * t - side, c + d * t + side, c - d * t + side, Vector3.DOWN, CONCRETE)
 
 
 ## 縦の箱: 中心 p (水平), 向き d の方へ半分の長さ hl, 横に半分の幅 hd, 高さ y0..y1
