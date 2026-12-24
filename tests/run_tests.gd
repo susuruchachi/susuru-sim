@@ -7,7 +7,7 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
+	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_vehicle_library", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_city_style", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
@@ -775,6 +775,13 @@ func test_ios_pick_model_file() -> void:
 	check("iPad: いっしょに選んだファイルからモデル本体を選ぶ", got == "/t/ship.OBJ", got)
 	check("iPad: glb を優先", ModelPanel.pick_model_file(PackedStringArray(["/t/a.obj", "/t/b.glb"])) == "/t/b.glb")
 	check("iPad: モデルが無ければ空", ModelPanel.pick_model_file(PackedStringArray(["/t/a.png"])) == "")
+
+
+func test_top_shift() -> void:
+	# iPad の窓のボタン (高さ 40 pt、2 倍の画面、1 基準単位 = 1.6 px) の下に上の段が来る
+	check("上の段: 隠すものが無ければ動かない", UiScale.top_shift(0.0, 1.6) == 0.0)
+	var y := UiScale.TOP_MARGIN + UiScale.top_shift(80.0, 1.6)
+	check("上の段: 窓のボタンの下に来る", y * 1.6 >= 80.0 and y * 1.6 < 100.0, "%.1f" % y)
 
 
 func test_vehicle_library() -> void:
