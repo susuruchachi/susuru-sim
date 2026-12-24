@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
 		"test_horn_signals", "test_power_setting", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",

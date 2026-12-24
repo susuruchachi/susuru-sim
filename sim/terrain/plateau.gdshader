@@ -43,7 +43,8 @@ void vertex() {
 	vec2 dc = v_wpos.xz - CAMERA_POSITION_WORLD.xz;
 	VERTEX.y -= dot(dc, dc) / (2.0 * 6371000.0);
 	v_base = c.y;
-	v_seed = hash(floor(c.xz * 0.5) * 0.01);
+	// 網からの相対で決める (世界の座標だと、原点が移るたびに壁の色や明かりが変わる)
+	v_seed = hash(floor(CUSTOM0.xy * 0.5) * 0.01);
 }
 
 void fragment() {
