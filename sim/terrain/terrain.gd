@@ -314,11 +314,12 @@ func _fill_reclaimed(rk: String) -> void:
 	_res[rk].masked = true
 	var img: Image = _res[rk].img
 	# 「値なし」(海) も低い所 (川になりうる、LandMask.RIVER_MAX_H 未満) も無ければ変える所は無い
-	# (R >= 128 は値なしか負の高さ、R = 0 で G < 4 は 10.24 m 未満)
+	# (R >= 128 は値なしか負の高さ、R = 0 で G < gl は gl × 2.56 m 未満)
 	var data := img.get_data()
 	var low := false
+	var gl := ceili(LandMask.RIVER_MAX_H * 100.0 / 256.0)
 	for i in range(0, data.size(), 3):
-		if data[i] >= 128 or (data[i] == 0 and data[i + 1] < 4):
+		if data[i] >= 128 or (data[i] == 0 and data[i + 1] < gl):
 			low = true
 			break
 	if not low:
