@@ -228,6 +228,19 @@ func wall_cross(a: Vector2, b: Vector2) -> bool:
 	var tb := Geo.tile_at(WZ, Vector3(b.x, 0.0, b.y))
 	if not Rect2(ta, Vector2.ZERO).expand(tb).intersects(wall_box, true):
 		return false
+	# 短い線分 (道探しの升の間): 囲む四角の升だけ見る (辞書を作らない)
+	var c0 := Vector2i(floori(minf(ta.x, tb.x) / WCELL), floori(minf(ta.y, tb.y) / WCELL))
+	var c1 := Vector2i(floori(maxf(ta.x, tb.x) / WCELL), floori(maxf(ta.y, tb.y) / WCELL))
+	if (c1.x - c0.x + 1) * (c1.y - c0.y + 1) <= 4:
+		for cx in range(c0.x, c1.x + 1):
+			for cy in range(c0.y, c1.y + 1):
+				var cc := Vector2i(cx, cy)
+				for d: Dictionary in [walls, coast]:
+					var arr: PackedVector2Array = d.get(cc, PackedVector2Array())
+					for j in range(0, arr.size() - 1, 2):
+						if Geometry2D.segment_intersects_segment(ta, tb, arr[j], arr[j + 1]) != null:
+							return true
+		return false
 	var n := clampi(ceili(ta.distance_to(tb) / (WCELL * 0.5)), 1, 4000)
 	var seen := {}
 	for i in n + 1:

@@ -1,6 +1,6 @@
 class_name EnvPanel
 extends PanelContainer
-## 風と水深・岸壁を変える小さな画面 (上の「風・水深」ボタンで開く)。
+## 風と水深・岸壁を変える小さな画面 (「メニュー」の「天候・海」で開く)。
 ## 押すたびに次の値へ切り替わるボタンを並べる (スマホでも押しやすいように)。
 
 signal lights_changed

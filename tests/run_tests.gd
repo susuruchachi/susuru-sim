@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
-		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_horn_signals", "test_power_setting", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
@@ -174,6 +174,52 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 電池の設定: iPad (短い辺 1640) で、標準は画面そのままより粗く、長持ちは下限に固定。PC は変わらない
+func test_power_setting() -> void:
+	var gq := GraphicsQuality
+	for q in 3:
+		var n := gq.short_side_range(q, true, gq.Power.NORMAL)
+		var s := gq.short_side_range(q, true, gq.Power.SAVER)
+		var f := gq.short_side_range(q, true, gq.Power.FINE)
+		check("電池 %s: 長持ち ≦ 標準 < 画質優先" % gq.NAMES[q], s.x == s.y and s.y <= n.y and n.y < f.y and n.y < 1640.0)
+		check("電池 %s: PC は設定によらない" % gq.NAMES[q],
+			gq.short_side_range(q, false, gq.Power.SAVER) == gq.short_side_range(q, false, gq.Power.FINE))
+
+
+## 細かい画質: 項目を変えると「カスタム」、元に戻すか段階を選ぶと消える。保存して読み直しても同じ
+func test_graphics_detail() -> void:
+	var gq := GraphicsQuality
+	var old_exists := FileAccess.file_exists(gq.SETTINGS_PATH)
+	var old := FileAccess.get_file_as_bytes(gq.SETTINGS_PATH) if old_exists else PackedByteArray()
+	gq.set_preset(1)
+	check("段階どおり", gq.preset_name() == "中" and gq.value("ocean") == 1 and gq.value("shadow") == 2)
+	gq.set_item("shadow", 0)
+	gq.set_item("terrain", 2)
+	gq.load_all()
+	check("項目だけ変わり、保存される", gq.preset_name() == gq.CUSTOM_NAME and gq.value("shadow") == 0
+		and gq.value("terrain") == 2 and gq.value("ocean") == 1)
+	gq.set_item("shadow", 2)
+	gq.set_item("terrain", 1)
+	check("全部戻すと段階の名前に戻る", gq.preset_name() == "中")
+	gq.set_item("spray", 0)
+	gq.set_preset(2)
+	gq.load_all()
+	check("段階を選ぶと細かい変更は消える", gq.preset_name() == "高" and gq.value("spray") == 2)
+	for it in gq.ITEMS:
+		for q in 3:
+			var v := gq.default_value(it[0], q)
+			check("%s の値が範囲内" % it[1], v >= 0 and v < it[3].size())
+	for it in GameSettings.ITEMS:
+		check("%s の名前の数" % it[1], it[3].size() == it[4].size() and it[5] < it[3].size())
+	if old_exists:
+		var f := FileAccess.open(gq.SETTINGS_PATH, FileAccess.WRITE)
+		f.store_buffer(old)
+		f.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(gq.SETTINGS_PATH))
+	gq.load_all()
 
 
 func test_core() -> void:

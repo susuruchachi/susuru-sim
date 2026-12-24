@@ -71,10 +71,23 @@ static func compute(win_px: Vector2, dens: float, k: Kind) -> Dictionary:
 	return {"text": text, "control": maxf(control, 0.3), "kind": k}
 
 
+## 設定画面で選んだ文字・ボタンの大きさの倍率
+static var user := 1.0
+## 倍率を上げても、画面の高さがこれ [基準単位] より狭くならないようにする (設定などの画面が入る高さ)
+const MIN_H := 460.0
+
+
 static func current(win: Window) -> Dictionary:
 	var px := Vector2(win.size)
 	var d := density()
-	return compute(px, d, kind(px, d))
+	var s := compute(px, d, kind(px, d))
+	if user != 1.0:
+		var stretch := maxf(minf(px.x / BASE.x, px.y / BASE.y), 0.01)
+		var t: float = s.text
+		s.text = t * minf(user, maxf(px.y / (stretch * t * MIN_H), 1.0))
+		# テレグラフ・舵輪は画面の高さの 55% まで
+		s.control = minf(s.control, maxf(0.55 * px.y / (TELEGRAPH_H * 1.27 * stretch * s.text), 0.3))
+	return s
 
 
 ## ブラウザ: 描いている画素数 ÷ CSS px。devicePixelRatio だけだと、ページの拡大・
