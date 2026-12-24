@@ -173,6 +173,19 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 	for i in n:
 		var g := maxf(gnd[i], 0.0)
 		y[i] = maxf(g + 6.0 * lay, minf(cmax, 6.0 * lay + 0.07 * dl[i]))
+	# ふつうの道の橋 (高架の高速道路・幹線道路でなく、層 1): 端は道が地面に続くので、端の地面の高さへ下ろす。
+	# (そうしないと端が地面から 6 m 浮いて、空中で切れて見える。土地の高い上流の川で目立つ)
+	if lay == 1 and not cls in ["motorway", "trunk"]:
+		var g0 := maxf(gnd[0], 0.0)
+		var g1 := maxf(gnd[n - 1], 0.0)
+		# タイルの縁で切られた端・水の上の端 (市境などで線が分かれている) は本当の端ではないので下ろさない
+		var in0 := gnd[0] > 0.3 and pts[0].x > 0.5 and pts[0].y > 0.5 and pts[0].x < size - 0.5 and pts[0].y < size - 0.5
+		var in1 := gnd[n - 1] > 0.3 and pts[n - 1].x > 0.5 and pts[n - 1].y > 0.5 and pts[n - 1].x < size - 0.5 and pts[n - 1].y < size - 0.5
+		for i in n:
+			var e0 := s[i] if in0 else 1e9
+			var e1 := s[n - 1] - s[i] if in1 else 1e9
+			var ge := g0 + 0.15 * e0 if e0 < e1 else g1 + 0.15 * e1
+			y[i] = maxf(minf(y[i], ge + 0.8), maxf(gnd[i], 0.0) + 0.8)
 	var id := _real(pts, s, y, size, gr)
 	var hw: float = WIDTH[cls] * 0.5
 	var thick: float = THICK.get(cls, 1.0)
