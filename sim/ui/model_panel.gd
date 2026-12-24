@@ -21,6 +21,9 @@ signal history_changed
 ## 回る円の直径の設定を変えた [全長の倍] (0 = 自動)
 signal turn_changed(diameter: float)
 
+## サイドスラスターの設定を変えた (SideThrusters.setup の cfg)
+signal thrusters_changed(cfg: Dictionary)
+
 const ACCENT := Color(0.55, 0.85, 1.0)
 
 var model: Node3D
@@ -68,6 +71,11 @@ var _parts: Label
 ## 旋回径 [全長の倍] (0 = 自動)
 var _turn: SpinBox
 var _turn_note: Label
+## サイドスラスターの設定 (空 = 自動。モデルに部品があれば付く)
+var thruster_cfg := {}
+var _thr_on := {}
+var _thr_kw := {}
+var _thr_note: Label
 var _light_w: SpinBox
 var _light_emit: SpinBox
 var light_note: Label
@@ -167,6 +175,7 @@ func _ready() -> void:
 		_result.text = ""
 		_set_class("power")
 		_turn.set_value_no_signal(0.0)
+		thruster_cfg = {}
 		ship_requested.emit(null, null))
 	row.add_child(back)
 	var newb := _button("新しく作る")
@@ -266,6 +275,7 @@ func _ready() -> void:
 	_turn = _spin(tg, "回る円の直径 [全長の何倍]\n(0 = 自動)", 0.0, 10.0, 0.1)
 	_turn.value_changed.connect(func(_v): _turn_edited())
 	_turn_note = _note(vb, "")
+	_make_thruster_ui(vb)
 	_parts = _note(vb, "モデルを開くと、形から決めたスクリューと舵がここに出ます。\n"
 		+ "（数・位置・大きさをここで変えられるようにする予定です）")
 
@@ -624,6 +634,62 @@ func _turn_edited() -> void:
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
 
+## サイドスラスター: 船首・船尾それぞれ、付けるかどうかと出力
+func _make_thruster_ui(vb: VBoxContainer) -> void:
+	var g := GridContainer.new()
+	g.columns = 2
+	vb.add_child(g)
+	for k: String in SideThrusters.KEYS:
+		var on := CheckBox.new()
+		on.text = "付ける"
+		on.focus_mode = Control.FOCUS_NONE
+		var l := Label.new()
+		l.text = SideThrusters.LABELS[k]
+		l.add_theme_font_size_override("font_size", 14)
+		g.add_child(l)
+		g.add_child(on)
+		on.toggled.connect(func(v): set_thruster(k, v))
+		_thr_on[k] = on
+		_thr_kw[k] = _spin(g, "　出力 [kW] (0 = 自動)", 0.0, SideThrusters.MAX_KW, 1.0)
+		(_thr_kw[k] as SpinBox).value_changed.connect(func(v): _thruster_edit({k + "_kw": v}))
+	_thr_note = _note(vb, "")
+
+
+func set_thruster(key: String, on: bool) -> void:
+	_thruster_edit({key: on})
+
+
+func _thruster_edit(change: Dictionary) -> void:
+	var c := {"bow_kw": _thr_kw["bow"].value, "stern_kw": _thr_kw["stern"].value}
+	for k: String in SideThrusters.KEYS:
+		c[k] = _thr_on[k].button_pressed
+	c.merge(change, true)
+	_put_thrusters(c)
+
+
+func _put_thrusters(c: Dictionary) -> void:
+	thruster_cfg = c
+	thrusters_changed.emit(c)
+	_hist_push("thrusters")
+	if not _settling and int(_record.get("rev", 0)) > 0 and spec and _record.get("thrusters", {}) != c:
+		_record["thrusters"] = c
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+
+
+## 船に付いたスラスターを画面に出す
+func show_thrusters(s: Ship) -> void:
+	var r := s.thrusters.resolved(thruster_cfg)
+	var txt := "自動の出力はこの船で %.0f kW です。" % s.thrusters.auto_kw
+	for k: String in SideThrusters.KEYS:
+		_thr_on[k].set_pressed_no_signal(r[k])
+		_thr_kw[k].set_value_no_signal(r[k + "_kw"])
+		var u := s.thrusters.get_unit(k)
+		if u:
+			txt += "\n%s: %.0f kW、横へ押す力 約 %.1f トン" % [SideThrusters.LABELS[k], u.kw, u.kw * SideThrusters.N_PER_KW / 9806.65]
+	_thr_note.text = txt + "\n船が止まっているときに一番よく効き、7 ノットほどで効かなくなります。名前に「スラスター」「thruster」を含む部品があれば、その場所に付きます。"
+
+
 func _lights_edited() -> void:
 	if _light_loading:
 		return
@@ -833,7 +899,7 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
-		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "parts": _record.get("parts", []), "lights": light_settings(),
+		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
@@ -955,6 +1021,7 @@ func _store_record() -> void:
 	_record["ship"] = _ship_settings()
 	_record["lights"] = light_settings()
 	_record["turn_diameter"] = _turn.value
+	_record["thrusters"] = thruster_cfg.duplicate()
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
 	_record["bridge"] = _bridge_record()
@@ -1406,6 +1473,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["ship_class"] = v.get("ship_class", "power")
 		_record["gear"] = v.get("gear", {})
 		_record["turn_diameter"] = v.get("turn_diameter", 0.0)
+		_record["thrusters"] = v.get("thrusters", {})
 		_name.text = _record["name"]
 		Glyphs.can_show(_name.text)
 		_cfg_pending = _record
@@ -1416,6 +1484,7 @@ func _model_loaded(m: Node3D) -> void:
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
 		_set_light_inputs(_cfg_pending)
 		_turn.set_value_no_signal(float(_cfg_pending.get("turn_diameter", 0.0)))
+		thruster_cfg = (_cfg_pending.get("thrusters", {}) as Dictionary).duplicate()
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
 		_set_bridge_from(_cfg_pending)
@@ -1434,6 +1503,7 @@ func _model_loaded(m: Node3D) -> void:
 			_set_class("power")
 		_set_light_inputs({})
 		_turn.set_value_no_signal(0.0)
+		thruster_cfg = {}
 		funnel_tab.set_funnels([], funnel_tab.mt)
 		bridge_model = null
 		views = []
@@ -1542,7 +1612,7 @@ func _finished() -> void:
 # ======================================================================
 
 func _snapshot() -> Dictionary:
-	return {"ship": _ship_settings(), "turn": _turn.value, "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
+	return {"ship": _ship_settings(), "turn": _turn.value, "thrusters": thruster_cfg.duplicate(), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels.duplicate(true), "bridge": _bridge_record(), "views": views.duplicate(true)}
 
 
@@ -1598,6 +1668,8 @@ func _hist_go(d: int) -> void:
 		_lights_edited()
 	if cur["turn"] != s["turn"]:
 		_turn.value = s["turn"]
+	if cur["thrusters"] != s["thrusters"]:
+		_put_thrusters(s["thrusters"].duplicate())
 	if var_to_str(cur["funnels"]) != var_to_str(s["funnels"]):
 		funnel_tab.set_funnels(s["funnels"], funnel_tab.mt)
 		_funnels_edited(true)

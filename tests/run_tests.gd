@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_weather_radar", "test_history_weather", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
+	["test_turn_setting", "test_side_thrusters", "test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 ]
@@ -2811,6 +2811,63 @@ func test_autopilot_turn_circle() -> void:
 		and rs[2] > 300.0 and rs[2] < 400.0 and rs[3] >= 550.0 and rs[3] < 700.0, str(rs))
 	s.free()
 	a.free()
+
+
+## サイドスラスター: 止まった船の船首を横へ押して回す。速いと効かない。設定で付け外しできる
+func test_side_thrusters() -> void:
+	var w := make_world(0)
+	var hz := Engine.physics_ticks_per_second
+	var s: Ship = w[2]
+	check("内蔵の船は船首だけに付いている", s.thrusters.units.size() == 1 and s.thrusters.get_unit("bow").size() > 0)
+	await steps(hz * 5)
+	var h0: float = s.info().heading_deg
+	s.thrusters.get_unit("bow").cmd = 1.0
+	await steps(hz * 20)
+	var dh := wrapf(s.info().heading_deg - h0, -180.0, 180.0)
+	check("バウスラスターを右へ: 止まった船が右へ回る", dh > 15.0 and dh < 150.0 and s.speed_knots() < 1.5, "20 秒で %.0f°, %.1f kn" % [dh, s.speed_knots()])
+	s.thrusters.get_unit("bow").cmd = 0.0
+	s.thruster_cfg = {"bow": true, "stern": true, "bow_kw": 8.0, "stern_kw": 8.0}
+	await steps(hz * 30)
+	var p0 := s.global_position
+	h0 = s.info().heading_deg
+	var right := s.global_transform.basis.x
+	for u in s.thrusters.units:
+		u.cmd = -1.0
+	await steps(hz * 15)
+	var moved := (s.global_position - p0).dot(right)
+	dh = wrapf(s.info().heading_deg - h0, -180.0, 180.0)
+	check("船首と船尾を同じ左へ: ほぼ真横に動く", moved < -1.0 and absf(dh) < 20.0, "横 %.1f m, 向き %+.0f°" % [moved, dh])
+	check("走ると効かなくなる", SideThrusters.speed_factor(0.0) == 1.0 and SideThrusters.speed_factor(4.0) == 0.0
+		and absf(SideThrusters.speed_factor(-1.75) - 0.5) < 0.01)
+	s.thruster_cfg = {"bow": false, "stern": false}
+	check("設定で外せる", s.thrusters.units.is_empty())
+	# モデルの部品の名前から場所を見つける
+	var vis := Node3D.new()
+	var mi := MeshInstance3D.new()
+	mi.name = "Bow_Thruster"
+	mi.mesh = BoxMesh.new()
+	mi.position = Vector3(0, -0.9, -4.5)
+	vis.add_child(mi)
+	s.add_child(vis)
+	var f := SideThrusters.find_parts(s, vis)
+	check("モデルのスラスターの部品を見つける", f.size() == 1 and (f.get("bow", Vector3.ZERO) as Vector3).is_equal_approx(mi.position), str(f))
+	# レバー: 右端をタップで全力、真ん中で停止
+	s.thruster_cfg = {"bow": true}
+	var pad := ThrusterPad.new()
+	pad.ship = s
+	pad.size = ThrusterPad.SIZE
+	root.add_child(pad)
+	var got: Array[float] = []
+	for x: float in [0.9, 0.5, 0.3]:
+		var e := InputEventScreenTouch.new()
+		e.pressed = true
+		e.position = Vector2(pad.size.x * x, pad.size.y * 0.8)
+		pad._gui_input(e)
+		got.append(s.thrusters.get_unit("bow").cmd)
+	check("レバーの位置が指示になる", got == [1.0, 0.0, -0.5], str(got))
+	pad.queue_free()
+	w[0].queue_free()
+	await process_frame
 
 
 ## 途中で手動にした自動航行は、目的地を覚えていて再開でき、着いたら消える

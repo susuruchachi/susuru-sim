@@ -218,6 +218,7 @@ func _process(delta: float) -> void:
 	var inv := xf.affine_inverse()
 	var com := xf * ship.center_of_mass
 	_paddle_spray(xf, ship.linear_velocity, dt)
+	_thruster_wash(xf, dt)
 	var v := ship.linear_velocity
 	var w := ship.angular_velocity
 
@@ -501,6 +502,30 @@ func _paddle_spray(xf: Transform3D, v_hull: Vector3, dt: float) -> void:
 			var vel := v_hull + xf.basis * (vt * k) + Vector3(randf_range(-0.5, 0.5), randf_range(0.0, 1.0), randf_range(-0.5, 0.5)) * sc
 			var wp := xf * lp
 			spray.emit(wp, vel, randf_range(0.25, 0.6) * sc * (1.0 if exit else 0.6), randf_range(0.8, 1.5) * sqrt(sc), ocean.height_at(wp.x, wp.z))
+
+
+## サイドスラスターの噴流: 押す向きと反対の舷から水が吹き出し、水面が白く泡立って外へ流れる
+func _thruster_wash(xf: Transform3D, dt: float) -> void:
+	for u in ship.thrusters.units:
+		var s := absf(float(u.force)) / (float(u.kw) * SideThrusters.N_PER_KW)
+		if s < 0.05:
+			continue
+		var sc := clampf(float(u.dia), 0.35, 3.0)
+		var acc: float = u.get("emit", 0.0) + dt * s * 20.0 * (1 + fx_quality)
+		var n := int(acc)
+		u["emit"] = acc - n
+		var side := -signf(float(u.force))
+		var out := xf.basis.x * side
+		out.y = 0.0
+		out = out.normalized()
+		var along := xf.basis.z
+		for i in n:
+			var d := sc * randf_range(0.1, 5.0)   # 舷からの距離。遠いほど広がって弱い
+			var p := xf * Vector3(side * float(u.half_beam), 0.0, (u.pos as Vector3).z) + out * d + along * randf_range(-0.4, 0.4) * (sc + 0.5 * d)
+			var y := ocean.height_at(p.x, p.z)
+			p.y = y + 0.05 * sc
+			var vel := out * randf_range(0.8, 2.0) * sqrt(sc) * s + Vector3.UP * randf_range(0.5, 1.4) * sqrt(sc) * s
+			spray.emit(p, vel, randf_range(0.5, 1.1) * sc, randf_range(0.6, 1.2) * sqrt(sc), y - 0.3 * sc)
 
 
 func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, vn: float, len: float, v_hull: Vector3, dt: float, eta: float) -> void:
