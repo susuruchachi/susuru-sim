@@ -71,7 +71,8 @@ func set_ship(s: Ship) -> void:
 
 
 func _setup() -> void:
-	var q := ocean.quality
+	var q := fx_quality
+	_setup_q = q
 	_bins = ocean.hull_source_capacity()
 	for arr in [_eta, _foam, _ell, _elln, _emit_acc, _deck_d, _deck_prev_s]:
 		arr.resize(_bins)
@@ -196,15 +197,20 @@ func _build_deck() -> void:
 	ship.add_child(_deck_mesh)
 
 
+## しぶきの量 (0: 少, 1: 中, 2: 多)
+var fx_quality := 1
+var _setup_q := -1
+
+
 func _process(delta: float) -> void:
 	if ocean == null or ship == null or not is_instance_valid(ship) or not ship.is_inside_tree():
 		return
-	if _bins != ocean.hull_source_capacity() or _deck_mesh == null or not is_instance_valid(_deck_mesh):
+	if _bins != ocean.hull_source_capacity() or _setup_q != fx_quality or _deck_mesh == null or not is_instance_valid(_deck_mesh):
 		_setup()
 	# 画質「低」では 2 フレームに 1 回だけ計算する (船体の三角形を全部見るので CPU を使う)
 	_frame += 1
 	_dt_acc += delta
-	if ocean.quality == 0 and _frame % 2 == 1:
+	if fx_quality == 0 and _frame % 2 == 1:
 		return
 	var dt := minf(_dt_acc, 0.1)
 	_dt_acc = 0.0
@@ -450,7 +456,7 @@ func _update_sheet(xf: Transform3D, inv: Transform3D, v: Vector3, lo_p: PackedVe
 	# 膜の上の縁がちぎれて飛ぶしぶき: 縁の水の速さ (上・外) をそのまま受けつぎ、前後にはほぼ止まっている
 	var h := maxf(_sheet_h[0], _sheet_h[1])
 	var bs := clampf(h * 0.5, 0.3, 3.0)
-	_sheet_acc += dt * float([25.0, 90.0, 200.0][ocean.quality]) * smoothstep(0.4, 2.5, h)
+	_sheet_acc += dt * float([25.0, 90.0, 200.0][fx_quality]) * smoothstep(0.4, 2.5, h)
 	while _sheet_acc >= 1.0:
 		_sheet_acc -= 1.0
 		var side := 0 if randf() * (_sheet_h[0] + _sheet_h[1]) < _sheet_h[0] else 1
@@ -478,7 +484,7 @@ func _paddle_spray(xf: Transform3D, v_hull: Vector3, dt: float) -> void:
 			continue
 		var dz := sqrt(R * R - h * h)
 		var tip := absf(w) * R
-		var acc: float = p.get("emit", 0.0) + dt * clampf(tip / 4.0, 0.2, 2.0) * 60.0 * (1 + ocean.quality)
+		var acc: float = p.get("emit", 0.0) + dt * clampf(tip / 4.0, 0.2, 2.0) * 60.0 * (1 + fx_quality)
 		var n := int(acc)
 		p["emit"] = acc - n
 		var sc := clampf(R / 3.0, 0.4, 2.0)
@@ -504,8 +510,8 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 		return
 	# かたまりの大きさ: 船首波の高さに比例 (船の長さ 25 m ごとに 1 倍まで。小さな船は今までどおり)
 	var sc := clampf(minf(eta / 0.35, ship.hull_length / 25.0), 1.0, 8.0)
-	var rate: float = 23.0 * push * push * len * [0.4, 1.0, 1.8][ocean.quality] / minf(sc, 3.0)
-	rate = minf(rate, [90.0, 220.0, 450.0][ocean.quality] / float(_bins) * 6.0)
+	var rate: float = 23.0 * push * push * len * [0.4, 1.0, 1.8][fx_quality] / minf(sc, 3.0)
+	rate = minf(rate, [90.0, 220.0, 450.0][fx_quality] / float(_bins) * 6.0)
 	# 船首材のまわりは膜 (BowSheet) の縁からしぶきが出るので、ここからは少しだけ
 	if k < 3 or k >= _bins - 3:
 		rate *= 0.3
@@ -556,7 +562,7 @@ func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: flo
 				var out := (p - com)
 				out.y = 0.0
 				out = out.normalized()
-				var n := int(ceil(minf(rising * 120.0, 20.0) * float([0.4, 1.0, 1.6][ocean.quality])))
+				var n := int(ceil(minf(rising * 120.0, 20.0) * float([0.4, 1.0, 1.6][fx_quality])))
 				var vh := v + w.cross(p - com)
 				for i in n:
 					spray.emit(p + Vector3(randf_range(-0.4, 0.4), 0.05, randf_range(-0.4, 0.4)),
