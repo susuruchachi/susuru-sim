@@ -142,12 +142,7 @@ func detour(a: Vector2, b: Vector2, cap := 300000, budget_us := -1) -> PackedVec
 ## detour と同じ。slice_us が正なら 1 フレームに slice_us ずつ探す (total_us を使い切ったら諦める)
 func _detour_y(a: Vector2, b: Vector2, cap := 300000, total_us := -1) -> PackedVector2Array:
 	if slice_us <= 0:
-		var t0 := Time.get_ticks_usec()
-		var dd := Detour.new(self, a, b)
-		dd.fine_cap = cap
-		var ok := dd.step(total_us)
-		print("  detour %.0f m: %d ms, pts %d, cs %.0f fine %s tight %s cells %d" % [a.distance_to(b), (Time.get_ticks_usec() - t0) / 1000, dd.path.size(), dd._cs, dd._fine, dd._tight, dd._done.size()])
-		return dd.path if ok else PackedVector2Array([b])
+		return detour(a, b, cap, total_us)
 	var d := Detour.new(self, a, b)
 	d.fine_cap = cap
 	var used := 0
@@ -181,6 +176,8 @@ class Detour:
 	var _edge := false
 	var _found := false            # 粗い格子で道が見つかった
 	var _tight := false            # 細い水門を抜ける道を探している
+	var _mid := false              # 60 m の格子で探した
+	const MID_CELL := 60.0
 	var _long := PackedVector2Array()  # そのとき見つかっていた遠回りの道
 	const TIGHT_D := 3000.0
 	const TIGHT_CAP := 60000
@@ -272,12 +269,25 @@ class Detour:
 			var free := maxf(1.5, 100.0 / _cs)
 			v = c.distance_to(_ca) > free and c.distance_to(_cb) > free and \
 				((not _corr.is_empty() and not _corr.has(Vector2i(((q - _corg) / _ccs).floor()))) \
-				or (_r.water != null and _r.water.outside(q)) or _r._blocked(q))
+				or (_r.water != null and _r.water.outside(q)) or _blocked_cell(q))
 			if _lg.is_empty():
 				_land[k] = v
 			else:
 				_lg[k] = 2 if v else 1
 		return v
+
+	## 升が通れないか。粗い格子では升の中の 5 点のどれかが水なら通れるとみなす (升より細い川が途切れないように。
+	## 角を切った道は CHECK で見つかり、細かい格子でその道のまわりだけ探し直す)
+	func _blocked_cell(q: Vector2) -> bool:
+		if not _r._blocked(q):
+			return false
+		if _fine or _tight or _cs <= FINE_CELL:
+			return true
+		var h := _cs * 0.35
+		for o: Vector2 in [Vector2(h, 0), Vector2(-h, 0), Vector2(0, h), Vector2(0, -h)]:
+			if not _r._blocked(q + o):
+				return false
+		return true
 
 	## 上下左右のどれかが陸か (格子の外は陸でないとみなす)
 	func _is_near(x: int, y: int) -> bool:
@@ -299,18 +309,20 @@ class Detour:
 			var v = _cl.get(k)
 			if v != null:
 				return v
+		# 8 方向にまっすぐ CLR_K 升まで見る (四角い輪を全部見るより速い。川の岸ならこれで十分)
 		var d := CLR_K + 1
-		for r in range(1, CLR_K + 1):
-			var hit := false
-			for i in range(-r, r + 1):
-				for c: Vector2i in [Vector2i(x + i, y - r), Vector2i(x + i, y + r), Vector2i(x - r, y + i), Vector2i(x + r, y + i)]:
-					if c.x >= 0 and c.y >= 0 and c.x < _w and c.y < _h and _is_land(c.x, c.y):
-						hit = true
-						break
-				if hit:
+		for o in NBS:
+			var cx := x
+			var cy := y
+			for r in range(1, d):
+				cx += o.x
+				cy += o.y
+				if cx < 0 or cy < 0 or cx >= _w or cy >= _h:
 					break
-			if hit:
-				d = r
+				if _is_land(cx, cy):
+					d = r
+					break
+			if d == 1:
 				break
 		if _cg.is_empty():
 			_cl[k] = d
@@ -425,6 +437,10 @@ class Detour:
 		elif d.size() > 1:
 			_i = 0
 			_stage = CHECK
+		elif not _mid and _cs > MID_CELL * 1.5:
+			# 粗い格子では川が途切れる: 60 m の格子で探す (30 m で範囲全部を探すと何万升も調べて何秒もかかった)
+			_mid = true
+			_start(MID_CELL, 2.0, fine_cap)
 		else:
 			_go_fine()
 
@@ -649,8 +665,10 @@ func _link_end(e: int, p: Vector2, out: bool) -> void:
 		for i in _near(p, r, r > LINK).slice(0, MAX_LINKS * 2):
 			if i >= n or cnt >= MAX_LINKS:
 				continue
-			if r > LINK or _clear(p, _pts[i]):
-				var d := p.distance_to(_pts[i]) * OFF_LANE
+			var clear := _clear(p, _pts[i])
+			if r > LINK or clear:
+				# 遠くの航路へ陸越しにつなぐ線は高く数える (川の奥から湾の航路の端へ陸越しに寄り道しない)
+				var d := p.distance_to(_pts[i]) * OFF_LANE * (1.0 if clear else 2.0)
 				if out:
 					_adj[e].append([i, d])
 				else:
@@ -697,6 +715,7 @@ func _build(routes: Array) -> void:
 			for k in pts.size() - 1:
 				_add_corridor(pts[k], pts[k + 1])
 		var step: float = r.get("step", STEP)
+		var lw: float = r.get("w", ON_LANE)
 		li += 1
 		var prev := -1
 		for k in pts.size() - 1:
@@ -708,9 +727,9 @@ func _build(routes: Array) -> void:
 				else:
 					id = _add(pts[k].lerp(pts[k + 1], float(j) / m), li, net)
 				if prev >= 0:
-					_link(prev, id, one_way, GUESS_LANE if guess else ON_LANE)
+					_link(prev, id, one_way, GUESS_LANE if guess else lw)
 				prev = id
-		_link(prev, _joint(pts[-1], li, joints, net) if builtin else _add(pts[-1], li), one_way, GUESS_LANE if guess else ON_LANE)
+		_link(prev, _joint(pts[-1], li, joints, net) if builtin else _add(pts[-1], li), one_way, GUESS_LANE if guess else lw)
 	# 近い航路どうしをつなぐ (乗り換え)
 	var n := _pts.size()
 	for i in n:

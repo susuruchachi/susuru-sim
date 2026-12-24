@@ -428,8 +428,10 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	# 回りきれない角 (旋回円の内側) や、ぐるぐる回って届かない角は通ったことにする
 	var R := _turn_r(s, L)
 	_spin += absf(s.angular_velocity.y) * delta
-	while _wp < route.size() - 1 and (flat.distance_to(wp) < maxf(clampf(2.0 * L, 30.0, 150.0), 0.5 * R)
-			or _turn_now(flat, R) or _inside_turn(-s.global_transform.basis.z, flat, wp, R) or _spin > 1.5 * PI):
+	# 通った判定は旋回半径の 3 割 (15〜120 m) と狭く、しかも次の次の点までまっすぐ行けるときだけ
+	# (広いと岸の角の点を早めに通ったことにして、角を回りきれずに陸へ寄る)
+	var reach := clampf(0.3 * R, 15.0, 120.0)
+	while _wp < route.size() - 1 and _passed(s, flat, wp, R, reach):
 		_wp += 1
 		_spin = 0.0
 		wp = Vector3(route[_wp].x, 0.0, route[_wp].y)
@@ -500,7 +502,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	_scan_t -= delta
 	if _scan_t <= 0.0:
 		_scan_t = 1.0
-		_scan(s, flat, brg, minf(leg, maxf(6.0 * L, 600.0)))
+		_scan(s, flat, brg, minf(leg, maxf(6.0 * L, 600.0)), hdg, R)
 	var lane := "航路に沿って " if _on_lanes and _wp < route.size() - 1 else ""
 	status = "%s目的地へ %s  針路 %03d°%s" % [lane, _fmt(dist), roundi(fposmod(brg + _avoid, 360.0)), "  (陸・浅瀬をよけています)" if absf(_avoid) > 0.5 else ""]
 	if avoider.note != "":
@@ -547,6 +549,15 @@ func _turn_r(s: Ship, L: float) -> float:
 
 
 ## 点が左右どちらかの旋回円の内側にあると、いくら舵を切っても届かずに回り続ける
+## 次の点を通ったことにするか
+func _passed(s: Ship, flat: Vector3, wp: Vector3, R: float, reach: float) -> bool:
+	var d := flat.distance_to(wp)
+	if d < 0.4 * reach or _turn_now(flat, R) or _spin > 1.5 * PI:
+		return true
+	return (d < reach or _inside_turn(-s.global_transform.basis.z, flat, wp, R)) \
+		and router.clear(Vector2(flat.x, flat.z), route[_wp + 1])
+
+
 func _inside_turn(f: Vector3, p: Vector3, wp: Vector3, R: float) -> bool:
 	f.y = 0.0
 	if f.length() < 0.01:
@@ -656,7 +667,7 @@ func _start_berth(s: Ship) -> void:
 	set_mode.call_deferred(Mode.OFF, "着岸しました (係留索を取りました)" if err == "" else "目的地に着きました (停止)。" + err)
 
 
-func _scan(s: Ship, p: Vector3, brg: float, look: float) -> void:
+func _scan(s: Ship, p: Vector3, brg: float, look: float, hdg := INF, R := 0.0) -> void:
 	_slow = false
 	if terrain == null:
 		_avoid = 0.0
@@ -667,7 +678,7 @@ func _scan(s: Ship, p: Vector3, brg: float, look: float) -> void:
 	for k in 13:
 		# 0, ±10, ±20 … ±60 の順 (今よけている側を先に)
 		var off := ceili(k / 2.0) * 10.0 * (pref if k % 2 == 1 else -pref)
-		if _clear(p, fposmod(brg + off, 360.0), look, draft):
+		if _clear_turn(p, hdg, fposmod(brg + off, 360.0), R, look, draft, s.hull_beam):
 			best = off
 			break
 	if best > 900.0:
@@ -687,6 +698,44 @@ func _scan(s: Ship, p: Vector3, brg: float, look: float) -> void:
 			return
 	_stuck = false
 	_avoid = best
+
+
+## 今の針路 h0 から旋回半径 R で針路 b へ回り、そのまま look [m] 進む道に、船幅ぶん (左右) 陸・浅瀬がかからないか。
+## 大きな船は回るのに場所が要るので、まっすぐの線だけ見ると避けるのが間に合わない
+func _clear_turn(p: Vector3, h0: float, b: float, R: float, look: float, draft: float, beam: float) -> bool:
+	if not is_finite(h0) or R < 1.0:
+		return _clear(p, b, look, draft)
+	var step := maxf(15.0, look / 160.0)
+	var h := h0
+	var q := p
+	var prev := p
+	var hw := beam * 0.5 + 5.0
+	var turn := rad_to_deg(step / R)
+	var n := maxi(int(look / step), 4)
+	for i in range(1, n + 1):
+		var e := wrapf(b - h, -180.0, 180.0)
+		h += clampf(e, -turn, turn)
+		var dir := Vector3(sin(deg_to_rad(h)), 0.0, -cos(deg_to_rad(h)))
+		q += dir * step
+		var side := Vector3(-dir.z, 0.0, dir.x) * hw
+		for o: Vector3 in [Vector3.ZERO, side, -side]:
+			if _bad(q + o, draft):
+				return false
+		if i % 4 == 0 or i == n:
+			if router.water and router.water.wall_cross(Vector2(prev.x, prev.z), Vector2(q.x, q.z)):
+				return false
+			prev = q
+	return true
+
+
+## そこは陸・浅瀬か
+func _bad(q: Vector3, draft: float) -> bool:
+	if PanamaCanal.near and PanamaCanal.on_channel(Vector2(q.x, q.z)):
+		return false
+	var h: float = terrain.height_at(q)
+	if is_nan(h):
+		return false
+	return h > 0.0 or (h <= -1.0 and -h < draft * 1.3 + 1.0)
 
 
 func _clear(p: Vector3, b: float, look: float, draft: float) -> bool:
