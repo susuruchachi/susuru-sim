@@ -1,7 +1,7 @@
 extends Node3D
 ## シーンをコードで組み立てる。
 ## 起動オプション: -- --model=パス.glb  でそのモデルの形の船にする
-## 画面左上の「船のモデル」からも読み込める。
+## 「メニュー」の「乗り物」からも読み込める。
 
 var ocean: Ocean
 var ship: Ship
@@ -10,7 +10,7 @@ var cam: OrbitCamera
 var model_panel: ModelPanel
 var vehicle_editor: VehicleEditor
 var sky: SkyTime
-var quality := 1
+var settings_panel: SettingsPanel
 var water_fx: HullWaterFx
 var waterway: Waterway
 var env_panel: EnvPanel
@@ -83,9 +83,9 @@ func _ready() -> void:
 	GraphicsQuality.dyn.name = "DynamicResolution"
 	add_child(GraphicsQuality.dyn)
 	GraphicsQuality.load_power()
-	quality = GraphicsQuality.initial()
-	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
-	get_viewport().size_changed.connect(func(): GraphicsQuality.apply_resolution(quality, get_viewport()))
+	GraphicsQuality.load_all()
+	GameSettings.load_all()
+	get_viewport().size_changed.connect(func(): GraphicsQuality.apply_resolution(get_viewport()))
 
 	waterway = Waterway.new()
 	waterway.name = "Waterway"
@@ -114,7 +114,7 @@ func _ready() -> void:
 
 	terrain = Terrain.new()
 	terrain.name = "Terrain"
-	terrain.quality = quality
+	terrain.quality = GraphicsQuality.value("terrain")
 	terrain.camera = cam
 	terrain.view_range = cam.far
 	add_child(terrain)
@@ -129,20 +129,18 @@ func _ready() -> void:
 	buildings.name = "Buildings"
 	buildings.terrain = terrain
 	buildings.camera = cam
-	buildings.quality = quality
 	add_child(buildings)
 	skyline = Skyline.new()
 	skyline.name = "Skyline"
 	skyline.terrain = terrain
 	skyline.camera = cam
-	skyline.quality = quality
 	add_child(skyline)
+	buildings.plateau.skyline = skyline
 	seamarks = Seamarks.new()
 	seamarks.name = "Seamarks"
 	seamarks.terrain = terrain
 	seamarks.ocean = ocean
 	seamarks.camera = cam
-	seamarks.quality = quality
 	add_child(seamarks)
 	sky.changed.connect(_update_building_night)
 	_update_building_night()
@@ -159,7 +157,6 @@ func _ready() -> void:
 	hud.quality_requested.connect(_next_quality)
 	add_child(hud)
 	hud.set_time_name(sky.preset_name())
-	hud.set_quality_name(GraphicsQuality.NAMES[quality])
 	add_child(Updater.new())
 	_auto_quality = not GraphicsQuality.has_saved() and not OS.has_feature("editor")
 
@@ -167,7 +164,6 @@ func _ready() -> void:
 	weather.name = "Weather"
 	weather.ocean = ocean
 	weather.sky = sky
-	weather.quality = quality
 	weather.get_ship = func(): return ship
 	weather.message.connect(func(t): hud.toast(t))
 	seamarks.weather = weather
@@ -199,9 +195,11 @@ func _ready() -> void:
 	canal.message.connect(func(t): hud.toast(t))
 	add_child(canal)
 
+	apply_graphics()
 	_make_model_panel()
 	_make_env_panel()
 	_make_bridge_panel()
+	_make_settings_panel()
 	var chart_layer := CanvasLayer.new()
 	chart_layer.layer = 20
 	add_child(chart_layer)
@@ -223,7 +221,7 @@ func _ready() -> void:
 	hud.nav.chart = chart
 	hud.nav.seamarks = seamarks
 	chart.seamarks = seamarks
-	_moor_btn = hud.add_top_button("係留", Color(0.85, 0.75, 0.5))
+	_moor_btn = hud.add_menu_button("船", "係留", Color(0.85, 0.75, 0.5), true)
 	_moor_btn.pressed.connect(toggle_mooring)
 	_make_place_menu(place)
 	_restore_last()
@@ -245,7 +243,7 @@ func _apply_debug_args() -> void:
 				c.visible = false
 		ocean.set_process(false)
 	if "--no-shadow" in args:
-		sky.sun.shadow_enabled = false
+		sky.set_shadows(false)
 	if "--no-fx" in args:
 		water_fx.process_mode = Node.PROCESS_MODE_DISABLED
 		water_fx.visible = false
@@ -260,10 +258,8 @@ func _make_model_panel() -> void:
 	model_panel = ModelPanel.new()
 	vehicle_editor = VehicleEditor.new(model_panel)
 	add_child(vehicle_editor)
-	var b := hud.add_top_button("乗り物", Color(0.55, 0.85, 1.0))
+	var b := hud.add_menu_button("船", "乗り物", Color(0.55, 0.85, 1.0), true)
 	b.pressed.connect(func():
-		if env_panel:
-			env_panel.visible = false
 		hud.visible = false
 		vehicle_editor.open())
 	vehicle_editor.closed.connect(func(): hud.visible = true)
@@ -273,7 +269,7 @@ func _make_model_panel() -> void:
 			vehicle_lights.set_strength(w, e))
 	model_panel.funnels_changed.connect(func():
 		if is_instance_valid(funnel_smoke):
-			funnel_smoke.setup(model_panel.funnel_tab.funnels, model_panel.funnel_tab.mt, quality))
+			funnel_smoke.setup(model_panel.funnel_tab.funnels, model_panel.funnel_tab.mt, GraphicsQuality.value("particles")))
 	model_panel.bridge_changed.connect(func():
 		if cam.bridge and not Gizmo3D.dragging_any:
 			cam.bridge_eye = _bridge_eye(ship))
@@ -303,19 +299,8 @@ func _make_env_panel() -> void:
 	env_panel.lights_changed.connect(func():
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.refresh())
-	env_panel.power_requested.connect(func():
-		GraphicsQuality.set_power(GraphicsQuality.power + 1, quality, get_viewport()))
-	env_panel.visible = false
-	env_panel.position = Vector2(10, 62)
-	hud.add_child(env_panel)
-	var b := hud.add_top_button("天候・海", Color(0.6, 0.95, 0.75))
-	b.pressed.connect(func():
-		if bridge_panel:
-			bridge_panel.visible = false
-		if horn_panel:
-			horn_panel.visible = false
-		env_panel.visible = not env_panel.visible
-		pass)
+	hud.add_panel(env_panel)
+	hud.add_menu_button("環境", "天候・海…", Color(0.6, 0.95, 0.75)).pressed.connect(func(): hud.toggle_panel(env_panel))
 
 
 func _make_bridge_panel() -> void:
@@ -336,14 +321,8 @@ func _make_bridge_panel() -> void:
 	bridge_panel.wheel = hud.wheel
 	bridge_panel.weather = weather
 	bridge_panel.get_ship = func(): return ship
-	bridge_panel.visible = false
-	bridge_panel.position = Vector2(10, 62)
-	hud.add_child(bridge_panel)
-	var b := hud.add_top_button("操船", Color(1.0, 0.8, 0.45))
-	b.pressed.connect(func():
-		env_panel.visible = false
-		horn_panel.visible = false
-		bridge_panel.visible = not bridge_panel.visible)
+	hud.add_panel(bridge_panel)
+	hud.add_top_button("操船", Color(1.0, 0.8, 0.45)).pressed.connect(func(): hud.toggle_panel(bridge_panel))
 	hud.autopilot = autopilot
 	_make_horn_signals()
 
@@ -361,17 +340,68 @@ func _make_horn_signals() -> void:
 	add_child(horn_signals)
 	horn_panel = HornPanel.new()
 	horn_panel.signals = horn_signals
-	horn_panel.visible = false
-	horn_panel.position = Vector2(10, 62)
-	hud.add_child(horn_panel)
+	hud.add_panel(horn_panel)
 	var col := Color(1.0, 0.75, 0.6)
 	var h := hud.add_side_button("汽笛", col)
 	h.button_down.connect(func(): weather.horn(true))
 	h.button_up.connect(func(): weather.horn(false))
-	hud.add_side_button("信号", col).pressed.connect(func():
-		env_panel.visible = false
-		bridge_panel.visible = false
-		horn_panel.visible = not horn_panel.visible)
+	hud.add_side_button("信号", col).pressed.connect(func(): hud.toggle_panel(horn_panel))
+
+
+## 画質・画面・音・操作の設定
+func _make_settings_panel() -> void:
+	settings_panel = SettingsPanel.new()
+	settings_panel.graphics_changed.connect(func():
+		_auto_quality = false
+		apply_graphics())
+	settings_panel.settings_changed.connect(_apply_settings)
+	hud.add_panel(settings_panel)
+	hud.add_menu_button("画面", "設定…", Color(1.0, 1.0, 1.0)).pressed.connect(func(): hud.toggle_panel(settings_panel))
+	_apply_settings()
+
+
+## 画面の大きさ・視野・音量などを今の設定に合わせる
+func _apply_settings() -> void:
+	GameSettings.apply()
+	cam.set_base_fov(GameSettings.fov())
+	hud._apply_ui_scale()
+	GraphicsQuality.apply_resolution(get_viewport())
+
+
+## 画質の項目ごとに、最後に渡した値
+var _applied := {}
+
+
+## 今の画質の設定を、変わった所だけに渡す (海や地形は作り直しに時間がかかる)
+func apply_graphics() -> void:
+	GraphicsQuality.apply(get_viewport(), sky)
+	for it in GraphicsQuality.ITEMS:
+		var key: String = it[0]
+		var v := GraphicsQuality.value(key)
+		if _applied.get(key, -1) == v:
+			continue
+		_applied[key] = v
+		match key:
+			"ocean":
+				# 海面の格子 (600 m 四方を何分割するか)。波長の短い成分波 (海況「やや波」で約 2 m) を表せる細かさ
+				ocean.set_quality(v, [128, 192, 256][v])
+			"spray":
+				water_fx.fx_quality = v
+			"terrain":
+				if terrain.quality != v:
+					terrain.set_quality(v)
+			"city":
+				buildings.quality = v
+				skyline.quality = v
+			"marks":
+				seamarks.quality = v
+			"particles":
+				weather.quality = v
+				if is_instance_valid(funnel_smoke):
+					funnel_smoke.setup(funnel_smoke.funnels, funnel_smoke.model_xf, v)
+			"lights":
+				if is_instance_valid(vehicle_lights):
+					vehicle_lights.set_quality(v)
 
 
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
@@ -393,14 +423,14 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		model.transform = spec.model_transform
 		var vis := Node3D.new()
 		vis.add_child(model)
-		vehicle_lights = VehicleLights.attach(model, vis, quality)
+		vehicle_lights = VehicleLights.attach(model, vis, GraphicsQuality.value("lights"))
 		if vehicle_lights:
 			var ls: Dictionary = model_panel.light_settings()
 			vehicle_lights.set_strength(ls["area_w"], ls["emit_scale"])
 			vehicle_lights.set_sun_elevation(sky.sun_elevation_deg())
 		funnel_smoke = FunnelSmoke.new()
 		vis.add_child(funnel_smoke)
-		funnel_smoke.setup(model_panel.funnel_tab.funnels, spec.model_transform, quality)
+		funnel_smoke.setup(model_panel.funnel_tab.funnels, spec.model_transform, GraphicsQuality.value("particles"))
 		funnel_smoke.get_wind = func() -> Vector3: return ocean.wind_velocity()
 		funnel_smoke.get_velocity = func() -> Vector3: return s.linear_velocity
 		funnel_smoke.get_power = func() -> float: return s.throttle
@@ -681,7 +711,8 @@ func _restore_last() -> void:
 ## 位置・向き・自動航行の目的地を覚える。スマホは閉じる処理なしで落とされることがあるので 5 秒ごとにも
 func _save_last() -> void:
 	# テストや画面なしの実行では覚えない (次の実行の始まりが変わってしまう)
-	if ship == null or autopilot == null or DisplayServer.get_name() == "headless":
+	# (終了の途中で船が先に外れたあとは、位置が原点に見えるので覚えない)
+	if ship == null or not ship.is_inside_tree() or autopilot == null or DisplayServer.get_name() == "headless":
 		return
 	var p := ship.global_position
 	if not p.is_finite():
@@ -731,40 +762,22 @@ func _process(delta: float) -> void:
 	_fps_time = 0.0
 	_fps_frames = 0
 	_fps_wait = 2.0
-	if fps >= (28.0 if Engine.max_fps <= 0 else minf(28.0, Engine.max_fps * 0.8)) or quality == 0:
+	if fps >= (28.0 if Engine.max_fps <= 0 else minf(28.0, Engine.max_fps * 0.8)) or GraphicsQuality.preset == 0:
 		_auto_quality = false
 		return
-	quality -= 1
-	weather.quality = quality
-	terrain.set_quality(quality)
-	buildings.quality = quality
-	skyline.quality = quality
-	seamarks.quality = quality
-	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
-	GraphicsQuality.save(quality)
-	if is_instance_valid(vehicle_lights):
-		vehicle_lights.set_quality(quality)
-	if is_instance_valid(funnel_smoke):
-		funnel_smoke.setup(funnel_smoke.funnels, funnel_smoke.model_xf, quality)
-	hud.set_quality_name(GraphicsQuality.NAMES[quality])
-	hud.toast("動きが重いので画質を「%s」にしました（%d コマ/秒）。G キー・左上のボタンで変えられます" % [GraphicsQuality.NAMES[quality], int(fps)])
+	GraphicsQuality.set_preset(GraphicsQuality.preset - 1)
+	apply_graphics()
+	settings_panel.refresh()
+	hud.toast("動きが重いので画質を「%s」にしました（%d コマ/秒）。「メニュー」の「設定」で変えられます" % [GraphicsQuality.preset_name(), int(fps)])
 
 
+## G キー: 低 → 中 → 高
 func _next_quality() -> void:
 	_auto_quality = false
-	quality = (quality + 1) % GraphicsQuality.NAMES.size()
-	weather.quality = quality
-	terrain.set_quality(quality)
-	buildings.quality = quality
-	skyline.quality = quality
-	seamarks.quality = quality
-	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
-	GraphicsQuality.save(quality)
-	if is_instance_valid(vehicle_lights):
-		vehicle_lights.set_quality(quality)
-	if is_instance_valid(funnel_smoke):
-		funnel_smoke.setup(funnel_smoke.funnels, funnel_smoke.model_xf, quality)
-	hud.set_quality_name(GraphicsQuality.NAMES[quality])
+	GraphicsQuality.set_preset((GraphicsQuality.preset + 1) % GraphicsQuality.NAMES.size())
+	apply_graphics()
+	settings_panel.refresh()
+	hud.toast("画質: " + GraphicsQuality.preset_name(), 2.0)
 
 
 # 重さの記録: Web は URL に ?perf、PC は -- --perf で、3 秒ごとにコンソールへ出す
@@ -798,7 +811,7 @@ func _perf_log(delta: float) -> void:
 	var n := float(_perf_n)
 	print("PERF fps %.1f  process %.2f ms  physics %.2f ms  render_cpu %.2f ms  gpu %.2f ms  q %d  3D %s" % [
 		n / _perf_t, _perf_proc / n * 1000.0, _perf_phys / n * 1000.0, _perf_rcpu / n, _perf_gpu / n,
-		quality, GraphicsQuality.render_size(get_viewport())])
+		GraphicsQuality.preset, GraphicsQuality.render_size(get_viewport())])
 	_perf_t = 0.0
 	_perf_n = 0
 	_perf_proc = 0.0
@@ -819,7 +832,7 @@ func _update_building_night() -> void:
 
 ## 「場所」: 船を出す海を選ぶ (選ぶと世界を作り直す)
 func _make_place_menu(current: int) -> void:
-	var b := hud.add_top_button("場所", Color(0.7, 0.95, 0.85))
+	var b := hud.add_menu_button("船", "場所…", Color(0.7, 0.95, 0.85))
 	b.tooltip_text = Geo.PLACES[current].name
 	var pm := PopupMenu.new()
 	for i in Geo.PLACES.size():

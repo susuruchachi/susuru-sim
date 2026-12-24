@@ -3,6 +3,7 @@ shader_type spatial;
 // 中心がカメラから plateau_r より遠い建物は描かない (そこは OSM の箱の建物が出る)。
 // 夜 (town_night) は壁に階と窓の格子を想定して、窓の一部に明かりを灯す。
 render_mode cull_back;
+#include "res://sim/terrain/marks.gdshaderinc"
 
 global uniform vec3 plateau_cam;
 global uniform float plateau_r;
@@ -34,10 +35,13 @@ float seg_dist(vec2 p, vec4 s) {
 
 void vertex() {
 	vec3 c = (MODEL_MATRIX * vec4(CUSTOM0.x, CUSTOM0.z, CUSTOM0.y, 1.0)).xyz;
-	if (distance(c.xz, plateau_cam.xz) > plateau_r && seg_dist(c.xz, plateau_focus) > plateau_focus_r) {
+	if (distance(c.xz, plateau_cam.xz) > plateau_r && seg_dist(c.xz, plateau_focus) > plateau_focus_r && mark_at(c.xz) == 0) {
 		VERTEX = vec3(0.0);
 	}
 	v_wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	// 地球の丸み (遠くのランドマークが浮かないよう、地形と同じだけ下げる)
+	vec2 dc = v_wpos.xz - CAMERA_POSITION_WORLD.xz;
+	VERTEX.y -= dot(dc, dc) / (2.0 * 6371000.0);
 	v_base = c.y;
 	v_seed = hash(floor(c.xz * 0.5) * 0.01);
 }

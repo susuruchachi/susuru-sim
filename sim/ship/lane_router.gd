@@ -142,7 +142,12 @@ func detour(a: Vector2, b: Vector2, cap := 300000, budget_us := -1) -> PackedVec
 ## detour と同じ。slice_us が正なら 1 フレームに slice_us ずつ探す (total_us を使い切ったら諦める)
 func _detour_y(a: Vector2, b: Vector2, cap := 300000, total_us := -1) -> PackedVector2Array:
 	if slice_us <= 0:
-		return detour(a, b, cap, total_us)
+		var t0 := Time.get_ticks_usec()
+		var dd := Detour.new(self, a, b)
+		dd.fine_cap = cap
+		var ok := dd.step(total_us)
+		print("  detour %.0f m: %d ms, pts %d, cs %.0f fine %s tight %s cells %d" % [a.distance_to(b), (Time.get_ticks_usec() - t0) / 1000, dd.path.size(), dd._cs, dd._fine, dd._tight, dd._done.size()])
+		return dd.path if ok else PackedVector2Array([b])
 	var d := Detour.new(self, a, b)
 	d.fine_cap = cap
 	var used := 0
@@ -198,6 +203,12 @@ class Detour:
 	var _land := {}   # 升 → 陸か
 	var _near := {}   # 升 → 隣に陸があるか
 	var _cl := {}     # 升 → 陸までの升の数 (1 = 隣が陸 … CLR_K + 1 = 遠い)
+	## 升が GRID_MAX 以下なら辞書の代わりに配列で覚える (速い)。_lg: 0 未調査 1 水 2 陸、_cg: 0 未調査 / _clr
+	var _lg := PackedByteArray()
+	var _cg := PackedByteArray()
+	const GRID_MAX := 3000000
+	## 近道を探す先は 60 升まで (長い道で全部の組を試すと何秒もかかった)
+	const SMOOTH_WIN := 60
 	var _g := {}
 	var _came := {}
 	var _open := []
@@ -218,7 +229,7 @@ class Detour:
 				path = PackedVector2Array([b])
 				_stage = DONE
 				return
-		_start(clampf(a.distance_to(b) / 100.0, 60.0, 600.0), 1.0, 30000)
+		_start(clampf(a.distance_to(b) / 100.0, 60.0, 600.0), 1.5, 30000)
 
 	func _start(cs: float, hw: float, cap: int) -> void:
 		_cs = cs
@@ -233,6 +244,11 @@ class Detour:
 		_cb = _cell(_b)
 		for d: Dictionary in [_land, _near, _cl, _came, _done]:
 			d.clear()
+		_lg = PackedByteArray()
+		_cg = PackedByteArray()
+		if _w * _h <= GRID_MAX:
+			_lg.resize(_w * _h)
+			_cg.resize(_w * _h)
 		_g = {_ca.y * _w + _ca.x: 0.0}
 		_open = [[Vector2(_ca).distance_to(_cb) * hw, _ca]]
 		_stage = SEARCH
@@ -246,7 +262,9 @@ class Detour:
 
 	func _is_land(x: int, y: int) -> bool:
 		var k := y * _w + x
-		var v = _land.get(k)
+		if not _lg.is_empty() and _lg[k] != 0:
+			return _lg[k] == 2
+		var v = null if not _lg.is_empty() else _land.get(k)
 		if v == null:
 			var c := Vector2i(x, y)
 			var q := _org + Vector2(c) * _cs
@@ -255,7 +273,10 @@ class Detour:
 			v = c.distance_to(_ca) > free and c.distance_to(_cb) > free and \
 				((not _corr.is_empty() and not _corr.has(Vector2i(((q - _corg) / _ccs).floor()))) \
 				or (_r.water != null and _r.water.outside(q)) or _r._blocked(q))
-			_land[k] = v
+			if _lg.is_empty():
+				_land[k] = v
+			else:
+				_lg[k] = 2 if v else 1
 		return v
 
 	## 上下左右のどれかが陸か (格子の外は陸でないとみなす)
@@ -271,9 +292,13 @@ class Detour:
 	## 陸までの升の数 (1〜CLR_K + 1)。四角い輪を内側から調べる
 	func _clr(x: int, y: int) -> int:
 		var k := y * _w + x
-		var v = _cl.get(k)
-		if v != null:
-			return v
+		if not _cg.is_empty():
+			if _cg[k] != 0:
+				return _cg[k]
+		else:
+			var v = _cl.get(k)
+			if v != null:
+				return v
 		var d := CLR_K + 1
 		for r in range(1, CLR_K + 1):
 			var hit := false
@@ -287,7 +312,10 @@ class Detour:
 			if hit:
 				d = r
 				break
-		_cl[k] = d
+		if _cg.is_empty():
+			_cl[k] = d
+		else:
+			_cg[k] = d
 		return d
 
 	func step(budget: int) -> bool:
@@ -328,7 +356,7 @@ class Detour:
 			_found = true
 			path = PackedVector2Array()
 			_i = 0
-			_j = pts.size() - 1
+			_j = mini(pts.size() - 1, SMOOTH_WIN)
 			_stage = SMOOTH
 			return
 		if _done.has(ck):
@@ -366,7 +394,7 @@ class Detour:
 			return
 		path.append(_pts[_j])
 		_i = _j
-		_j = _pts.size() - 1
+		_j = mini(_pts.size() - 1, _i + SMOOTH_WIN)
 		if _i >= _j:
 			_end_grid(path)
 

@@ -39,9 +39,14 @@ const ROWS := [["Autopilot", Color(0.0, 1.0, 0.8)], ["Telegraph", Color(0.88, 0.
 	["Memory", Color(0.6, 0.7, 0.75)], ["Build", Color(0.6, 0.7, 0.75)]]
 var _body: Control
 var _since_update := 1.0
+var _top_box: HBoxContainer
 var _sea_button: Button
 var _time_button: Button
-var _quality_button: Button
+var _fold: PanelContainer
+var _fold_box: VBoxContainer
+var _fold_btn: Button
+## 上のボタンで開く画面 (1 つだけ開く)
+var _panels: Array[Control] = []
 var _view_button: Button
 var _nav_button: Button
 var _binoc_button: Button
@@ -189,15 +194,19 @@ func _make_top_buttons() -> void:
 	hb.position = Vector2(10, 10)
 	hb.add_theme_constant_override("separation", 8)
 	_root.add_child(hb)
-	_sea_button = _top_button("海況: " + SEA_NAMES[sea_level], Color(0.5, 0.8, 1.0))
+	_fold_btn = _top_button("メニュー", Color(0.9, 0.95, 1.0))
+	_fold_btn.pressed.connect(func():
+		if panel_open():
+			close_panels()
+		else:
+			toggle_panel(_fold))
+	hb.add_child(_fold_btn)
+	_top_box = hb
+	_make_fold()
+	_sea_button = add_menu_button("環境", "海況: " + SEA_NAMES[sea_level], Color(0.5, 0.8, 1.0))
 	_sea_button.pressed.connect(func(): sea_state_requested.emit((sea_level + 1) % SEA_NAMES.size()))
-	hb.add_child(_sea_button)
-	_time_button = _top_button("時刻: 昼", Color(1.0, 0.85, 0.55))
+	_time_button = add_menu_button("環境", "時刻: 昼", Color(1.0, 0.85, 0.55))
 	_time_button.pressed.connect(func(): time_requested.emit())
-	hb.add_child(_time_button)
-	_quality_button = _top_button("画質: 中", Color(0.75, 0.8, 0.85))
-	_quality_button.pressed.connect(func(): quality_requested.emit())
-	hb.add_child(_quality_button)
 	_view_button = _top_button("視点: 外", Color(0.85, 0.75, 1.0))
 	_view_button.pressed.connect(func(): view_requested.emit())
 	hb.add_child(_view_button)
@@ -208,6 +217,71 @@ func _make_top_buttons() -> void:
 	_nav_button = _top_button("計器: レーダー", Color(0.45, 1.0, 0.55))
 	_nav_button.pressed.connect(cycle_nav)
 	hb.add_child(_nav_button)
+	if OS.has_feature("pc") or OS.has_feature("web"):
+		add_menu_button("画面", "全画面", Color(0.75, 0.8, 0.85), true).pressed.connect(toggle_fullscreen)
+	if not DisplayServer.is_touchscreen_available():
+		add_menu_button("画面", "キーの説明", Color(0.75, 0.8, 0.85)).pressed.connect(func(): _help.visible = not _help.visible)
+
+
+## 「メニュー」で開く画面。たまにしか使わないボタンは、見出しごとにここへ入れる
+func _make_fold() -> void:
+	_fold = PanelContainer.new()
+	var sb := _panel_style(Color(0.9, 0.95, 1.0, 0.7))
+	sb.bg_color.a = 0.9
+	sb.set_content_margin_all(12)
+	_fold.add_theme_stylebox_override("panel", sb)
+	_fold_box = VBoxContainer.new()
+	_fold_box.add_theme_constant_override("separation", 6)
+	_fold.add_child(_fold_box)
+	for g in ["環境", "船", "画面"]:
+		var l := Label.new()
+		l.text = g
+		l.add_theme_font_size_override("font_size", 13)
+		l.add_theme_color_override("font_color", Color(0.65, 0.75, 0.82))
+		_fold_box.add_child(l)
+		var grid := GridContainer.new()
+		grid.name = g
+		grid.columns = 3
+		grid.add_theme_constant_override("h_separation", 8)
+		grid.add_theme_constant_override("v_separation", 8)
+		_fold_box.add_child(grid)
+	add_panel(_fold)
+
+
+## メニューの中にボタンを足す (group = 環境・船・画面)。close: 押したらメニューを閉じる
+func add_menu_button(group: String, text: String, col: Color, close := false) -> Button:
+	var b := _top_button(text, col)
+	b.custom_minimum_size = Vector2(150, 44)
+	_fold_box.get_node(group).add_child(b)
+	if close:
+		b.pressed.connect(close_panels)
+	return b
+
+
+## 上のボタンで開く画面を足す (上のボタンの下、左寄せ)
+func add_panel(p: Control) -> void:
+	p.visible = false
+	p.position = Vector2(10, 62)
+	add_child(p)
+	_panels.append(p)
+
+
+## p を開く・閉じる。ほかの画面は閉じる
+func toggle_panel(p: Control) -> void:
+	var on := not p.visible
+	close_panels()
+	p.visible = on
+	_fold_btn.text = "閉じる" if on else "メニュー"
+
+
+func close_panels() -> void:
+	for p in _panels:
+		p.visible = false
+	_fold_btn.text = "メニュー"
+
+
+func panel_open() -> bool:
+	return _panels.any(func(p): return p.visible)
 
 
 ## レーダー → GPS → 海図 → レーダー+海図 → 隠す → レーダー
@@ -267,10 +341,10 @@ func set_binoc(on: bool, zoom: float) -> void:
 	_binoc_button.text = "双眼鏡 %.0f×" % zoom if on else "双眼鏡"
 
 
-## 上の段にボタンを足す (船のモデルなど)
+## 上の段にボタンを足す (よく使うものだけ。ほかは add_menu_button)
 func add_top_button(text: String, col: Color) -> Button:
 	var b := _top_button(text, col)
-	_sea_button.get_parent().add_child(b)
+	_top_box.add_child(b)
 	return b
 
 
@@ -323,11 +397,6 @@ func set_sea_level(level: int) -> void:
 func set_time_name(n: String) -> void:
 	if _time_button:
 		_time_button.text = "時刻: " + n
-
-
-func set_quality_name(n: String) -> void:
-	if _quality_button:
-		_quality_button.text = "画質: " + n
 
 
 ## 画面の上の方に少しのあいだ出すお知らせ
@@ -411,7 +480,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_BRACKETRIGHT: nav.cycle_range(1)
 		KEY_H: _help.visible = not _help.visible
 		KEY_ESCAPE:
-			if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN:
+			if panel_open():
+				close_panels()
+			elif DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN:
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 		_:
 			var k: int = event.keycode
