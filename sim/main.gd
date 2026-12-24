@@ -710,7 +710,8 @@ func _restore_last() -> void:
 ## 位置・向き・自動航行の目的地を覚える。スマホは閉じる処理なしで落とされることがあるので 5 秒ごとにも
 func _save_last() -> void:
 	# テストや画面なしの実行では覚えない (次の実行の始まりが変わってしまう)
-	if ship == null or autopilot == null or DisplayServer.get_name() == "headless":
+	# (終了の途中で船が先に外れたあとは、位置が原点に見えるので覚えない)
+	if ship == null or not ship.is_inside_tree() or autopilot == null or DisplayServer.get_name() == "headless":
 		return
 	var p := ship.global_position
 	if not p.is_finite():
