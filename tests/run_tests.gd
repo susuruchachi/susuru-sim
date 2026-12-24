@@ -189,7 +189,8 @@ func test_storage_care() -> void:
 	put.call("tiles/fonts1/a.woff2", 1000)
 	put.call("tiles/h/1/old.png", 1000)
 	put.call("tiles/sm3/1/old.json", 1000)
-	await create_timer(2.1, true, false, true).timeout
+	# 更新時刻は秒単位なので、本当に 2 秒待つ (SceneTree のタイマーは、前の試験が長い 1 コマだとすぐ鳴る)
+	OS.delay_msec(2100)
 	for i in 5:
 		put.call("tiles/h/2/%d.png" % i, 1000)
 	var tiles := u + "/tiles"
