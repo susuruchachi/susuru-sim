@@ -44,6 +44,7 @@ func busy() -> int:
 
 ## urls を順に試して、done(取れた中身 (取れなければ空), 何番目の url か) を呼ぶ。
 ## caches[i] は urls[i] の保存先 (CACHE_DIR からの相対)
+## url の終わりに「#bytes=始め-終わり」を付けると、その範囲だけ取る
 ## timeout: 1 回の通信を待つ秒数 (Overpass の大きな問い合わせは長め)
 ## keep: 取り始める直前に呼ばれ、false なら取らずに dropped を呼んで捨てる (もう見ていない所)
 func fetch(urls: Array, caches: Array, done: Callable, timeout := 20.0, keep := Callable(), dropped := Callable()) -> void:
@@ -80,11 +81,17 @@ func _start(job: Dictionary) -> void:
 		return
 	var url: String = job.urls[job.i]
 	var cache: String = job.caches[job.i]
+	var span := url.get_slice("#bytes=", 1) if url.contains("#bytes=") else ""
+	url = url.get_slice("#bytes=", 0)
+	var most := int(span.get_slice("-", 1)) - int(span.get_slice("-", 0)) + 1 if span != "" else -1
 	if _use_os:
 		var out: String = ProjectSettings.globalize_path(cache + ".part")
 		DirAccess.make_dir_recursive_absolute(cache.get_base_dir())
 		var exe := "curl.exe" if OS.has_feature("windows") else "curl"
-		var pid := OS.create_process(exe, ["-sSf", "--max-time", str(int(maxf(job.timeout + 10.0, 30.0))), "-o", out, url])
+		var args := ["-sSf", "--max-time", str(int(maxf(job.timeout + 10.0, 30.0))), "-o", out, url]
+		if span != "":
+			args.append_array(["-r", span, "--max-filesize", str(most)])
+		var pid := OS.create_process(exe, args)
 		if pid <= 0:
 			job.i += 1
 			_start(job)
@@ -96,7 +103,10 @@ func _start(job: Dictionary) -> void:
 	h.timeout = job.timeout
 	var cb := _on_done.bind(h, job)
 	h.request_completed.connect(cb, CONNECT_ONE_SHOT)
-	if h.request(url) != OK:
+	# 範囲を無視して丸ごと (数百 MB) 送ってくるサーバーなら、途中でやめる
+	h.body_size_limit = most
+	h.accept_gzip = span == ""
+	if h.request(url, PackedStringArray(["Range: bytes=" + span]) if span != "" else PackedStringArray()) != OK:
 		h.request_completed.disconnect(cb)
 		_free.append(h)
 		job.i += 1
@@ -105,13 +115,14 @@ func _start(job: Dictionary) -> void:
 
 func _on_done(result: int, code: int, _h: PackedStringArray, body: PackedByteArray, h: HTTPRequest, job: Dictionary) -> void:
 	_free.append(h)
-	if result != HTTPRequest.RESULT_SUCCESS and result != HTTPRequest.RESULT_TIMEOUT and not OS.has_feature("web") \
+	if result != HTTPRequest.RESULT_SUCCESS and result != HTTPRequest.RESULT_TIMEOUT \
+			and result != HTTPRequest.RESULT_BODY_SIZE_LIMIT_EXCEEDED and not OS.has_feature("web") \
 			and not OS.has_feature("mobile") and not _use_os:
 		# 証明書の検査 (Norton など) やプロキシで Godot の通信が通らない。以後は curl で (同じ URL から取り直す)
 		_use_os = true
 		_start(job)
 		return
-	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and body.size() > 0:
+	if result == HTTPRequest.RESULT_SUCCESS and (code == 200 or code == 206) and body.size() > 0:
 		_save(job.caches[job.i], body)
 		_finish(job, body)
 		return

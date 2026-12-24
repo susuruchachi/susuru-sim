@@ -54,6 +54,13 @@ func advance(delta: float, at: Vector2) -> bool:
 	return true
 
 
+## 今の絵を捨てて作り直す
+func restart() -> void:
+	_row = -1
+	_wait = 0.0
+	texture = null
+
+
 func geo_rebase(sh: Geo.Shift) -> void:
 	center = sh.v2(center)
 	_next = sh.v2(_next)

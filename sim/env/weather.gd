@@ -8,6 +8,11 @@ signal message(text: String)
 ## 汽笛を手で押した / 離した (HornSignals が長さを見て、挨拶などの返事を決める)
 signal horn_pressed(on: bool)
 
+## 天気の種類を手で選んだ
+signal preset_chosen
+## 雨雲の分布を差し替えた
+signal field_changed
+
 var ocean: Ocean
 var sky: SkyTime
 ## 今の船 (船を読み込み直すと変わるので関数で)
@@ -16,6 +21,11 @@ var quality := 1
 
 ## 雨雲の分布。自分の所の雨は、ここから取る
 var field := RainField.new()
+
+## 過去の天気の再現中 (HistoryWeather が決める): [雲の量, 雲を通る光の割合, 視程, 突風の強さ]。空なら PRESETS
+var past: Array = []
+## 再現中の風向と、波を作った風向 (Ocean.wind_dir_deg) の差 [°]
+var past_veer := 0.0
 
 ## 名前, 雲の量 (0〜1), 雲を通る光の割合, 雨の降っていない所の視程 [m], 突風の強さ (倍)。
 ## 雨の降り方は RainField.KINDS (同じ順)
@@ -94,9 +104,16 @@ func _ready() -> void:
 
 func set_preset(i: int, save := true) -> void:
 	preset = posmod(i, PRESETS.size())
+	preset_chosen.emit()
 	field.set_kind(preset, true)
 	if save:
 		_save()
+
+
+func set_field(f: RainField) -> void:
+	field = f
+	_local_t = 0.0
+	field_changed.emit()
 
 
 func set_auto(on: bool) -> void:
@@ -129,13 +146,18 @@ func _process(delta: float) -> void:
 	# 天気の移り変わり: 目標へ時定数 60 秒で近づく (視程は対数で)
 	var p: Array = PRESETS[preset]
 	var k := 1.0 - exp(-delta / 60.0)
+	if not past.is_empty():
+		p = [""] + past
+		k = 1.0 - exp(-delta / 4.0)
 	_dry_vis = exp(lerpf(log(_dry_vis), log(p[3]), k))
 	gust = lerpf(gust, p[4], k)
 	_update_local_rain(delta)
 	# 雨雲の下では雲が厚く暗い
 	cloud = lerpf(cloud, maxf(p[1], minf(rain * 3.0, 1.0)), k)
 	trans = lerpf(trans, lerpf(p[2], 0.14, rain) if rain > 0.0 else p[2], k)
-	if auto_change:
+	if not past.is_empty():
+		_veer = past_veer
+	elif auto_change:
 		_next_change -= delta
 		if _next_change <= 0.0:
 			_next_change = randf_range(240.0, 480.0)

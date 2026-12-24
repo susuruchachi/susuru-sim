@@ -52,6 +52,9 @@ var weather: Weather:
 	set(v):
 		weather = v
 		wx.field = v.field
+		v.field_changed.connect(func():
+			wx.field = weather.field
+			wx.refresh())
 var wx := WeatherRadar.new()
 var _rain_msg := ""
 var _rain_msg_t := 0.0
