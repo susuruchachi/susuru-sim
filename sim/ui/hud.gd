@@ -122,11 +122,19 @@ func _apply_ui_scale() -> void:
 
 ## 上の段のボタンと、その下に開く画面を、窓のボタンなどに隠れない高さに置く (UiScale.top)
 func fit_top() -> void:
-	_top_box.position.y = 10 + UiScale.top
-	_telemetry.position.y = 10 + UiScale.top
+	_move_top(_top_box, 10 + UiScale.top)
+	_move_top(_telemetry, 10 + UiScale.top)
 	for p in _panels:
-		p.position.y = 62 + UiScale.top
+		_move_top(p, 62 + UiScale.top)
 	_place_nav.call_deferred()
+
+
+## 上端だけを y へ動かす。position に入れると今の大きさが最小の大きさとして残り、
+## 中身が減っても (TELEMETRY を畳んでも) 枠が縮まなくなるので、offset をずらす
+func _move_top(c: Control, y: float) -> void:
+	var d := y - c.offset_top
+	c.offset_top += d
+	c.offset_bottom += d
 
 
 ## レーダー・チャートは左上 (上のボタンの下)。テレグラフに重ならない大きさにする

@@ -7,7 +7,7 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_vehicle_library", "test_model_bulb_and_appendages",
+	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
@@ -783,6 +783,33 @@ func test_top_shift() -> void:
 	check("上の段: 隠すものが無ければ動かない", UiScale.top_shift(0.0, 1.6) == 0.0)
 	var y := UiScale.TOP_MARGIN + UiScale.top_shift(80.0, 1.6)
 	check("上の段: 窓のボタンの下に来る", y * 1.6 >= 80.0 and y * 1.6 < 100.0, "%.1f" % y)
+
+
+func test_telemetry_fold() -> void:
+	var hud := Hud.new()
+	hud._root = Control.new()
+	root.add_child(hud._root)
+	hud._make_telemetry()
+	hud._make_top_buttons()
+	hud.nav = NavDisplay.new()
+	await process_frame
+	var tele := hud._telemetry
+	var head := tele.get_child(0).get_child(0) as Button
+	var open_h := tele.size.y
+	UiScale.top = 30.0
+	hud.fit_top()  # 開いたまま上の余白が変わっても、下端が固定されないこと
+	await process_frame
+	check("計器の枠: 上の余白の分だけ下がる", is_equal_approx(tele.position.y, 40.0) and is_equal_approx(tele.size.y, open_h))
+	head.pressed.emit()
+	await process_frame
+	check("計器の枠: 畳むと縮む", tele.size.y < open_h * 0.5, "%.0f -> %.0f" % [open_h, tele.size.y])
+	head.pressed.emit()
+	await process_frame
+	check("計器の枠: 開くと元の高さ", is_equal_approx(tele.size.y, open_h))
+	UiScale.top = 0.0
+	hud._root.queue_free()
+	hud.nav.free()
+	hud.free()
 
 
 func test_vehicle_library() -> void:
