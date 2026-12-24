@@ -29,6 +29,9 @@ static var horn_type := "steam_chime"
 static var horn_shift := AUTO_SHIFT
 ## 自分で決めた汽笛の音 (MIDI の音の高さ、和音なら複数)。空 = 種類の標準の音 (+ horn_shift)
 static var horn_custom: Array[int] = []
+## 機関音の形式 (EngineSounds.TYPES)。auto = 船の長さ・速さ・煙突の煙に合わせる
+static var engine_type := "auto"
+static var engine_volume := 1.0
 ## 変わるたびに増える (汽笛の音を作り直す目印)
 static var version := 0
 ## 変わったときに呼ぶ (main がテレグラフ・舵輪のデザインを変え、乗り物の記録に保存する)
@@ -49,6 +52,8 @@ static func load_cfg() -> void:
 	horn_type = _pick(cfg.get_value("bridge", "horn_type", horn_type), ShipSounds.HORN_TYPES, horn_type)
 	horn_shift = int(cfg.get_value("bridge", "horn_shift", horn_shift))
 	_set_custom(cfg.get_value("bridge", "horn_custom", []))
+	engine_type = _pick(cfg.get_value("bridge", "engine_type", engine_type), engine_types(), engine_type)
+	engine_volume = clampf(float(cfg.get_value("bridge", "engine_volume", engine_volume)), 0.0, 2.0)
 
 
 static func save_cfg() -> void:
@@ -60,6 +65,8 @@ static func save_cfg() -> void:
 	cfg.set_value("bridge", "horn_type", horn_type)
 	cfg.set_value("bridge", "horn_shift", horn_shift)
 	cfg.set_value("bridge", "horn_custom", horn_custom)
+	cfg.set_value("bridge", "engine_type", engine_type)
+	cfg.set_value("bridge", "engine_volume", engine_volume)
 	cfg.save(PATH)
 
 
@@ -74,7 +81,8 @@ static func changed() -> void:
 ## 乗り物の記録に入れる形
 static func to_dict() -> Dictionary:
 	return {"telegraph": telegraph, "wheel": wheel, "bell": bell, "horn_type": horn_type,
-		"horn_shift": horn_shift, "horn_custom": horn_custom.duplicate()}
+		"horn_shift": horn_shift, "horn_custom": horn_custom.duplicate(),
+		"engine_type": engine_type, "engine_volume": engine_volume}
 
 
 ## 乗り物の記録から (無い値は今のまま)
@@ -87,7 +95,18 @@ static func from_dict(d: Dictionary) -> void:
 	horn_type = _pick(d.get("horn_type", horn_type), ShipSounds.HORN_TYPES, horn_type)
 	horn_shift = int(d.get("horn_shift", horn_shift))
 	_set_custom(d.get("horn_custom", []))
+	# 機関音ができる前の記録には無い: 前の乗り物の形式を引き継がず「自動」にする
+	engine_type = _pick(d.get("engine_type", "auto"), engine_types(), "auto")
+	engine_volume = clampf(float(d.get("engine_volume", 1.0)), 0.0, 2.0)
 	changed()
+
+
+## 機関音の形式の選択肢 (鍵 -> 名前)
+static func engine_types() -> Dictionary:
+	var out := {"auto": "自動 (船に合わせる)"}
+	for k in EngineSounds.TYPES:
+		out[k] = EngineSounds.TYPES[k]["label"]
+	return out
 
 
 static func _set_custom(a) -> void:

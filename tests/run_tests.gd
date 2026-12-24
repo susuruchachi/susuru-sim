@@ -10,7 +10,7 @@ const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
-		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear",
+		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_weather_radar", "test_history_weather", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
@@ -2465,6 +2465,77 @@ func test_bridge_gear() -> void:
 	tab._preview(false)
 	tab.queue_free()
 	BridgeConfig.from_dict(saved)
+
+
+## 機関音: 形式ごとの波形が作れて継ぎ目がなく、打の間隔が回転に合い、船の状態で鳴り方が変わる
+func test_engine_sound() -> void:
+	var ok := true
+	var bad := ""
+	var worst := 0.0
+	for type in EngineSounds.TYPES:
+		var s := EngineSounds.sounds(type, true)
+		var T: Dictionary = EngineSounds.TYPES[type]
+		var all: Array = s["bank"] + s["layers"].values()
+		for w: AudioStreamWAV in all:
+			var n := w.data.size() / 2
+			var step := 0.0
+			for i in range(1, n):
+				step = maxf(step, absf(w.data.decode_s16(i * 2) - w.data.decode_s16(i * 2 - 2)))
+			worst = maxf(worst, absf(w.data.decode_s16(0) - w.data.decode_s16(n * 2 - 2)) / step)
+		if T.has("beat"):
+			var B: Dictionary = EngineSounds.BEATS[T["beat"]]
+			if int(B["n"]) % int(T.get("cyl", 2)) != 0:
+				ok = false
+				bad += type + " "
+			for i in s["bank"].size():
+				if absf(EngineVoice._length(s["bank"][i]) * B["rates"][i] - B["n"]) > 0.05:
+					ok = false
+					bad += "%s/%d " % [type, i]
+	check("機関音: 全部の形式の波形が作れ、打の数が合う", ok, bad)
+	check("機関音: 繰り返しの継ぎ目で音が飛ばない", worst <= 1.0, "%.2f" % worst)
+	var rates: Array = EngineSounds.BEATS["recip"]["rates"]
+	var cur := -1
+	var moves := 0
+	var far := 0.0
+	for i in 400:
+		var hz := 0.5 + 6.5 * i / 400.0 + 0.02 * sin(i * 2.0)
+		var k := EngineVoice.pick_step(rates, hz, cur)
+		moves += 1 if k != cur else 0
+		cur = k
+		far = maxf(far, absf(log(hz / rates[k])))
+	check("機関音: 回転を上げると段が 1 つずつ替わり、音色が崩れるほど伸び縮みさせない", moves == rates.size() and far < 0.26, "%d 回, 最大 %.0f%%" % [moves, (exp(far) - 1.0) * 100.0])
+	check("機関音: 自動の形式 (石炭 = レシプロ、重油 = タービン、小型船 = 高速、大型船 = 低速ディーゼル)",
+		EngineSounds.auto_type(200.0, 11.0, ["coal"]) == "steam_recip" and EngineSounds.auto_type(300.0, 15.0, ["oil"]) == "steam_turbine"
+		and EngineSounds.auto_type(12.0, 8.0, []) == "diesel_high" and EngineSounds.auto_type(300.0, 8.0, ["diesel"]) == "diesel_slow")
+	# 船につないで: 停止では直結の機関は打たず、前進で打ち、乗り物の記録で戻る
+	var saved := BridgeConfig.to_dict()
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	var ea := EngineAudio.new()
+	ea.get_ship = func(): return ship
+	root.add_child(ea)
+	BridgeConfig.engine_type = "steam_recip"
+	BridgeConfig.engine_volume = 1.0
+	for i in 5:
+		await process_frame
+	var still: bool = not ea.voice._beat[0].playing and not ea.voice._beat[1].playing and ea.voice._layers["steam"].playing
+	ship.throttle_cmd = 1.0
+	ship.throttle = 1.0
+	for i in 5:
+		await process_frame
+	var beat: bool = ea.voice._beat[0].playing or ea.voice._beat[1].playing
+	check("機関音: 停止中は蒸気の音だけ、前進で「ガッシュン」が鳴る", still and beat, "停止 %s, 前進 %s" % [still, beat])
+	check("機関音: 走り始めは負荷が大きい", EngineAudio.load_of(ship) > 0.95, "%.2f" % EngineAudio.load_of(ship))
+	var d := BridgeConfig.to_dict()
+	BridgeConfig.engine_type = "electric"
+	BridgeConfig.from_dict(d)
+	var back := BridgeConfig.engine_type == "steam_recip"
+	d.erase("engine_type")
+	BridgeConfig.from_dict(d)
+	check("機関音: 形式が乗り物の記録から戻り、前の記録は「自動」になる", back and BridgeConfig.engine_type == "auto")
+	BridgeConfig.from_dict(saved)
+	ea.queue_free()
+	w[0].queue_free()
 
 
 ## 汽笛信号: 並びの長さ、変針・後進・警告を自動で鳴らす、他船が挨拶・追越しに答える

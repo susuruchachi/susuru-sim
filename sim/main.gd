@@ -299,6 +299,7 @@ func _make_model_panel() -> void:
 		model_panel.show_turn(ship)
 	model_panel.debug_toggled.connect(func(on): ship.show_hull_debug(on))
 	model_panel.get_ship_length = func(): return ship.hull_length if is_instance_valid(ship) else 50.0
+	model_panel.gear_tab.get_auto_engine = func(): return EngineAudio.type_for(ship, model_panel.funnel_tab.funnels)
 	BridgeConfig.on_changed = func():
 		hud.telegraph.set_design(BridgeConfig.telegraph)
 		hud.wheel.set_design(BridgeConfig.wheel)
@@ -375,6 +376,13 @@ func _make_horn_signals() -> void:
 	horn_signals.get_ship = func(): return ship
 	horn_signals.message.connect(func(t): hud.toast(t))
 	add_child(horn_signals)
+	var eng := EngineAudio.new()
+	eng.name = "EngineAudio"
+	eng.get_ship = func(): return ship if is_instance_valid(ship) else null
+	eng.get_funnels = func() -> Array: return model_panel.funnel_tab.funnels if model_panel else []
+	eng.telegraph = hud.telegraph
+	eng.camera = cam
+	add_child(eng)
 	horn_panel = HornPanel.new()
 	horn_panel.signals = horn_signals
 	hud.add_panel(horn_panel)
