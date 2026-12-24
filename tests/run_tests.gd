@@ -2842,6 +2842,12 @@ func test_autopilot_unjam() -> void:
 		o = a._unjam(2, -1.0, 100.0, 0.1)
 		n += 1
 	var replan := a._land_t <= 0.0 and o == 2
+	var m := Autopilot.new()
+	m._stuck = true
+	var moving := 1
+	for i in 300:
+		moving = mini(moving, m._unjam(1, 3.0, 100.0, 0.1))
+	check("前が塞がっていても行き足がある (3 ノット) うちは後進しない", moving == 1, str(moving))
 	var b := Autopilot.new()
 	b.avoider.active = true
 	var held := 2

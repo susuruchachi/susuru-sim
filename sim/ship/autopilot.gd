@@ -48,6 +48,7 @@ var _stuck := false
 ## 引っかかって進めないまま (前進の指令なのに止まっている、または前が塞がって止まっている) の時間 [s]
 var _jam_t := 0.0
 const JAM_S := 10.0
+const JAM_KN := 0.5            # これより遅いと「行き足がほとんど無い」
 ## 切り返しの後進を続ける残り時間 [s]
 var _back_t := 0.0
 ## 陸をよける道を探している途中 (無ければ null)、探し始めたときの次の点、見つからなかったときに次に探すまでの時間 [s]
@@ -491,7 +492,9 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	o = avoider.limit(o, kn)
 	brg = avoider.course(brg)
 	if _stuck:
-		o = (-1 if kn > 2.0 else 0)
+		# 前が塞がっても、行き足があるうちは後進で止めず微速で舵を取り続ける (座礁・岸に当たっても進めているなら
+		# そのまま抜ける)。行き足がほとんど無くなったら _unjam が後進で切り返す
+		o = mini(o, 1)
 	o = _unjam(o, kn, L, delta)
 	# 段が変わったときだけ指令する (途中で人がテレグラフを動かしたら、次に段が変わるまでそれに従う)
 	if o != _last_o:
@@ -643,7 +646,7 @@ func _unjam(o: int, kn: float, L: float, delta: float) -> int:
 			_detour_wait = 0.0
 		return astern
 	# 他船のために止まっているときは切り返さない
-	if absf(kn) < 0.3 and (_stuck or o > 0) and not avoider.active:
+	if absf(kn) < JAM_KN and (_stuck or o > 0) and not avoider.active:
 		_jam_t += delta
 	else:
 		_jam_t = maxf(_jam_t - 2.0 * delta, 0.0)
