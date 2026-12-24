@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
-		"test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
@@ -174,6 +174,35 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 足した視点: 位置と向きがそのまま戻る、名前が重ならない、消せる
+func test_views() -> void:
+	var p := ModelPanel.new()
+	root.add_child(p)
+	p.model = Node3D.new()  # 最初の船の視点の保存ファイルに触らない
+	p.spec = HullSpec.new()
+	p.spec.model_transform = Transform3D(Basis(Vector3.UP, PI).scaled(Vector3.ONE * 0.5), Vector3(0, -2, 1))
+	p.views = []
+	var eye := Vector3(3, 12, -20)
+	var dir := Vector3(0.6, -0.2, 0.5).normalized()
+	var a := p.add_view(eye, dir)
+	var b := p.add_view(Vector3.ZERO, Vector3.BACK)
+	check("視点: 位置と向きが戻る", p.view_eye(a).distance_to(eye) < 0.001 and p.view_dir(a).distance_to(dir) < 0.001)
+	check("視点: 名前が重ならない", p.view_name(a) != p.view_name(b))
+	var cam := OrbitCamera.new()
+	cam.set_look_dir(dir)
+	check("視点: カメラの向きにして戻しても同じ", cam.look_dir().distance_to(dir) < 0.001)
+	p.remove_view(a)
+	check("視点: 消すと残りが詰まる", p.views.size() == 1 and p.view_dir(1).distance_to(Vector3.BACK) < 0.001)
+	while p.add_view(Vector3.ZERO, Vector3.FORWARD) > 0:
+		pass
+	check("視点: 上限で止まる", p.views.size() == ModelPanel.MAX_VIEWS)
+	cam.free()
+	p.model.free()
+	p.model = null
+	p.queue_free()
+	await process_frame
 
 
 ## 保存データ: 地図は上限を超えたら古い順に消し、乗り物と記録が指す写しは残す

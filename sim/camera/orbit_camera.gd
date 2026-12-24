@@ -22,6 +22,12 @@ var bridge_eye := Vector3.ZERO
 var look_yaw := 0.0
 var look_pitch := -0.05
 signal bridge_eye_changed
+## 目の高さの範囲 [m]
+var eye_min := 0.5
+var eye_max := 80.0
+## true: 船から離れた所の視点。船の向きには付いていくが、揺れには付いていかない
+## (船と一緒に傾けると、遠いほど大きく上下に振られて海に潜ってしまう)
+var eye_level := false
 ## 双眼鏡 (船橋の視点だけ)。倍率はホイール・ピンチで変える
 var binoc := false
 var binoc_zoom := 7.0
@@ -114,8 +120,32 @@ func _pan_by(rel: Vector2) -> void:
 
 
 func _raise_eye(dy: float) -> void:
-	bridge_eye.y = clampf(bridge_eye.y + dy, 0.5, 80.0)
+	bridge_eye.y = clampf(bridge_eye.y + dy, eye_min, eye_max)
 	bridge_eye_changed.emit()
+
+
+## 目の位置を、見ている向き (左右だけ) を前として d [m] 動かす (保存は呼んだ側)
+func walk(d: Vector3) -> void:
+	bridge_eye += Basis(Vector3.UP, look_yaw) * d
+	bridge_eye.y = clampf(bridge_eye.y, eye_min, eye_max)
+
+
+## 見る向き (船の座標)
+func look_dir() -> Vector3:
+	return Basis(Vector3.UP, look_yaw) * Basis(Vector3.RIGHT, look_pitch) * Vector3.FORWARD
+
+
+func set_look_dir(d: Vector3) -> void:
+	look_yaw = atan2(-d.x, -d.z)
+	look_pitch = asin(clampf(d.y, -1.0, 1.0))
+
+
+## 船の姿勢から、目の土台にする姿勢 (eye_level なら左右の向きだけ)
+func eye_frame(xf: Transform3D) -> Transform3D:
+	if not eye_level:
+		return xf
+	var fw := -xf.basis.z
+	return Transform3D(Basis(Vector3.UP, atan2(-fw.x, -fw.z)), xf.origin)
 
 
 func _rotate_by(rel: Vector2) -> void:
@@ -125,7 +155,7 @@ func _rotate_by(rel: Vector2) -> void:
 		if binoc:
 			rel /= binoc_zoom  # 拡大しているほどゆっくり (指の下の物が指に付いてくる)
 		look_yaw -= rel.x * 0.004
-		look_pitch = clampf(look_pitch - rel.y * 0.004, -1.2, 0.9)
+		look_pitch = clampf(look_pitch - rel.y * 0.004, -1.5, 0.9)
 		return
 	ortho = false
 	yaw -= rel.x * 0.005
@@ -146,7 +176,7 @@ func _process(_delta: float) -> void:
 		projection = PROJECTION_PERSPECTIVE
 		near = 1.0 if binoc else 0.1
 		# 物理の刻み (120/60 Hz) と描画の刻みがずれても揺れないよう、補間後の姿勢を使う
-		var xf := target.get_global_transform_interpolated()
+		var xf := eye_frame(target.get_global_transform_interpolated())
 		global_position = xf * bridge_eye
 		if binoc:
 			# 双眼鏡は人が水平に構えるので、船の横揺れ・縦揺れを打ち消す (向きだけ船に付いていく)
