@@ -1857,8 +1857,11 @@ func test_sea_routes() -> void:
 	for l in SeaRoutes.routes_for(from, to):
 		if l.has("name"):
 			names.append(l.name)
-	var guess := names.filter(func(n): return "港" in String(n))
+	var guess := names.filter(func(n): return "港" in String(n) and not "(港則法)" in String(n) and not "(海交法)" in String(n))
 	check("組み込みの航路: 浦賀水道はあり、推定の港への線は使わない", "浦賀水道航路 (北航)" in names and guess.is_empty(), str(guess))
+	var msil := names.filter(func(n): return "(港則法)" in String(n))
+	check("組み込みの航路: 港の中は海しるの港則法航路 (横浜航路など)、遠くの港の線は入れない",
+		"京浜 横浜航路 (港則法)" in names and msil.size() < 20, "%d 本" % msil.size())
 	var t0 := 0
 	var ms := 0.0
 	var sg := Geo.to_world(1.25, 103.8)
