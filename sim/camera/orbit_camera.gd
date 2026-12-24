@@ -28,6 +28,8 @@ var binoc_zoom := 7.0
 const BINOC_MIN := 2.0
 const BINOC_MAX := 20.0
 var _base_fov := 75.0
+## 見回す速さの倍率 (設定画面)
+static var sensitivity := 1.0
 signal binoc_changed
 
 
@@ -35,6 +37,11 @@ func _ready() -> void:
 	far = 20000.0
 	near = 0.1
 	_base_fov = fov
+
+
+## 視野の広さ (縦の角度 [度])
+func set_base_fov(deg: float) -> void:
+	_base_fov = deg
 
 
 func set_binoc(on: bool) -> void:
@@ -113,7 +120,7 @@ func _raise_eye(dy: float) -> void:
 
 func _rotate_by(rel: Vector2) -> void:
 	# 計器の大きさに合わせて画面全体の倍率 (content_scale_factor) を変えても回る速さが変わらないように
-	rel *= get_window().content_scale_factor
+	rel *= get_window().content_scale_factor * sensitivity
 	if bridge:
 		if binoc:
 			rel /= binoc_zoom  # 拡大しているほどゆっくり (指の下の物が指に付いてくる)

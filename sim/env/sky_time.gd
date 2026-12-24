@@ -93,6 +93,16 @@ func _ready() -> void:
 	set_hour(hour)
 
 
+## 太陽の影を使うか (画質の設定)
+var _shadows := true
+var _sun_up := true
+
+
+func set_shadows(on: bool) -> void:
+	_shadows = on
+	sun.shadow_enabled = _sun_up and on
+
+
 ## 天気を変える。変わったときだけ明るさを計算し直す (霧・雲は少しずつ変わるので小さな差は無視)
 func set_weather(c: float, tr: float, vis: float) -> void:
 	if absf(c - cloud) < 0.004 and absf(tr - cloud_trans) < 0.004 and absf(log(vis / visibility)) < 0.01:
@@ -164,7 +174,8 @@ func set_hour(h: float) -> void:
 		sun.light_color = col
 		sun.light_energy = e
 		sun.visible = true
-		sun.shadow_enabled = e > 0.05
+		_sun_up = e > 0.05
+		sun.shadow_enabled = _sun_up and _shadows
 	if sky_material:
 		sky_material.set_shader_parameter("sun_e0", sun_e0)
 		sky_material.set_shader_parameter("sun_dir_u", sun_dir)
