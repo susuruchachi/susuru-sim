@@ -1475,6 +1475,18 @@ func test_draco() -> void:
 			"面 %d, 位置の和 %s, UV の和 %s" % [idx.size() / 3, sum, uvsum])
 
 
+## 海外の街の 3D Tiles 1.1 (glb + Draco + KTX2、位置はタイルの transform)。見本: City of Helsinki (CC BY 4.0)
+func test_city_tile() -> void:
+	var a := Plateau.IDENTITY.duplicate()
+	a[12] = 2884000.0
+	var xf := Plateau.mul_xf(a, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1341000, 5510000, 1])
+	var r := Plateau.parse_tile(FileAccess.get_file_as_bytes("res://tests/data/helsinki_tile.glb"), 256, false, xf)
+	var ok: bool = not r.is_empty() and absf(r.lat - 60.1716) < 0.001 and absf(r.lon - 24.9374) < 0.001
+	check("海外の街のタイル: 位置", ok, "%s %s" % [r.get("lat"), r.get("lon")])
+	check("海外の街のタイル: 建物 3 つ・底の面なし・写真", ok and r.centers.size() == 3 and r.prims.size() == 1 \
+			and r.images.size() == 1 and r.images.values()[0].get_width() == 256 and r.images.values()[0].has_mipmaps())
+
+
 ## 自動操船 (針路保持・目的地へ)、アジポッド、船橋の音
 func test_bridge() -> void:
 	var hz := Engine.physics_ticks_per_second
