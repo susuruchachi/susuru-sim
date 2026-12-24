@@ -41,6 +41,7 @@ var rain: RainField:
 	set(v):
 		rain = v
 		_rain_map.field = v
+		_rain_map.restart()
 var show_rain := false
 var _rain_map := RainMap.new()
 var _dtex := {}                  # "x/y" → ImageTexture (false = 描く物なし)

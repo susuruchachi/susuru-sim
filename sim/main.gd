@@ -238,6 +238,8 @@ func _ready() -> void:
 	hud.nav.seamarks = seamarks
 	hud.nav.weather = weather
 	chart.rain = weather.field
+	weather.field_changed.connect(func(): chart.rain = weather.field)
+	_make_history()
 	chart.seamarks = seamarks
 	_moor_btn = hud.add_menu_button("船", "係留", Color(0.85, 0.75, 0.5), true)
 	_moor_btn.pressed.connect(toggle_mooring)
@@ -319,6 +321,23 @@ func _make_env_panel() -> void:
 			vehicle_lights.refresh())
 	hud.add_panel(env_panel)
 	hud.add_menu_button("環境", "天候・海…", Color(0.6, 0.95, 0.75)).pressed.connect(func(): hud.toggle_panel(env_panel))
+
+
+func _make_history() -> void:
+	var h := HistoryWeather.new()
+	h.name = "HistoryWeather"
+	h.weather = weather
+	h.ocean = ocean
+	h.sky = sky
+	h.get_ship = func(): return ship
+	h.message.connect(func(t): hud.toast(t))
+	h.sea_wanted.connect(_set_sea_state)
+	h.changed.connect(func(): env_panel.refresh())
+	add_child(h)
+	var p := HistoryPanel.new()
+	p.history = h
+	hud.add_panel(p)
+	hud.add_menu_button("環境", "過去の天気", Color(0.7, 0.8, 1.0)).pressed.connect(func(): hud.toggle_panel(p))
 
 
 func _make_bridge_panel() -> void:

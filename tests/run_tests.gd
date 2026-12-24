@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear",
-		"test_views", "test_weather_radar", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_weather_radar", "test_history_weather", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
@@ -3020,3 +3020,58 @@ func test_weather_radar() -> void:
 	for i in 1200:
 		g.update(0.5, Vector2.ZERO, Vector3(8, 0, 0))
 	check("晴れに変えると雨雲が消える", g.cells.is_empty() and g.rate_at(Vector2.ZERO) < 0.1)
+
+
+## 過去の天気: 圧縮の復号、索引の検索、格子の補間、日付と月
+func test_history_weather() -> void:
+	# 「abcd」のあと 4 文字前から 12 文字くり返し、最後に「xyzzy」
+	var z := PackedByteArray([0x48]) + "abcd".to_ascii_buffer() + PackedByteArray([4, 0, 0x50]) + "xyzzy".to_ascii_buffer()
+	check("LZ4 を戻せる", WxCodec.lz4(z, 0, z.size(), 21).get_string_from_ascii() == "abcdabcdabcdabcdxyzzy")
+	check("LZ4: 壊れたデータは空", WxCodec.lz4(z.slice(0, 9), 0, 9, 21).is_empty())
+	# 索引: 区切り 3 つの節
+	var n := "TREE".to_ascii_buffer()
+	n.resize(24 + 48 * 3 + 40)
+	n[4] = 1
+	n.encode_u16(6, 3)
+	for i in 3:
+		n.encode_u32(24 + i * 48, 1000 + i)
+		n.encode_u64(24 + i * 48 + 24, 64 * i)
+		n.encode_u64(24 + i * 48 + 40, 5000 * (i + 1))
+	var hit := WxCodec.hdf_node(n, Vector3i(0, 0, 64))
+	check("HDF5 の索引から区切りを探せる", hit.get("addr") == 10000 and hit.get("size") == 1001 and WxCodec.hdf_node(n, Vector3i(0, 32, 0)).is_empty())
+	var f := WxFrame.new()
+	f.lat0 = 36.0
+	f.lon0 = 179.5
+	f.nlat = 3
+	f.nlon = 4
+	f.data[0] = PackedFloat32Array([0, 1, 2, 3, 10, 11, 12, 13, 20, 21, 22, 23])
+	check("格子の補間 (日付変更線をまたぐ)", absf(f.at(0, 35.875, -179.875) - 7.5) < 1e-4, "%.3f" % f.at(0, 35.875, -179.875))
+	var t := float(Time.get_unix_time_from_datetime_dict({year = 1912, month = 4, day = 15, hour = 3}))
+	var d := Time.get_datetime_dict_from_unix_time(int(t))
+	check("1970 年より前の日付", d.year == 1912 and d.month == 4 and d.day == 15 and d.hour == 3 and WxArchive.year_of(-4197000000.0) == 1837)
+	check("タイタニック号の夜は新月に近い", HistoryWeather.moon_phase(t) <= 1)
+	var a := WxArchive.new()
+	a.begin(t)
+	check("1912 年は 20 世紀再解析、3 時間ごと", a.kind == WxArchive.Kind.CR20 and a.step() == 10800.0)
+	a.begin(float(Time.get_unix_time_from_datetime_dict({year = 1750, month = 2, day = 3})))
+	check("記録の無い年は同じ月日の別の年で補う", a.kind == WxArchive.Kind.STANDIN and a.standin_year >= 1940 and a.label().begins_with("推定"))
+	a.free()
+	var g := WxFrame.new()
+	g.lat0 = Geo.origin_lat + 2.0
+	g.lon0 = Geo.origin_lon - 2.0
+	g.dlat = -2.0
+	g.dlon = 2.0
+	g.nlat = 3
+	g.nlon = 3
+	g.data[0] = PackedFloat32Array([0, 0, 0, 0, 0, 20, 0, 0, 20])
+	var r := HistoryRain.new(3)
+	r.a = g
+	r.b = g
+	r.update(0.0, Vector2.ZERO, Vector3.ZERO)
+	var east := 0.0
+	var west := 0.0
+	for x in r.sample_line(Vector2.ZERO, Vector2.RIGHT, 1500.0, 100):
+		east += x
+	for x in r.sample_line(Vector2.ZERO, Vector2.LEFT, 1500.0, 100):
+		west += x
+	check("記録の雨が東にあれば東で降る", east > 100.0 and west == 0.0, "東の合計 %.0f" % east)

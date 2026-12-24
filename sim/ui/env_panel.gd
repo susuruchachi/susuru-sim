@@ -168,7 +168,7 @@ func _set_quay(i: int) -> void:
 
 
 func _refresh() -> void:
-	_weather_b.text = "天気: %s" % weather.preset_name()
+	_weather_b.text = "天気: %s" % (weather.preset_name() if weather.past.is_empty() else "過去の再現中 (押すとやめる)")
 	_auto_b.text = "天気の変化: %s" % ("自動で移り変わる" if weather.auto_change else "変えない")
 	var sh := SWELL_HS[swell_i]
 	_swell_b.text = "うねり: なし" if sh <= 0.0 else "うねり: 高さ %.1f m (周期 %.0f 秒)" % [sh, 9.0 + 1.5 * sh]
