@@ -82,6 +82,7 @@ func _ready() -> void:
 	GraphicsQuality.dyn = DynamicResolution.new()
 	GraphicsQuality.dyn.name = "DynamicResolution"
 	add_child(GraphicsQuality.dyn)
+	GraphicsQuality.load_power()
 	quality = GraphicsQuality.initial()
 	GraphicsQuality.apply(quality, get_viewport(), ocean, sky)
 	get_viewport().size_changed.connect(func(): GraphicsQuality.apply_resolution(quality, get_viewport()))
@@ -210,6 +211,10 @@ func _ready() -> void:
 	chart.bathy = terrain.bathy
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
+	# 海図は画面全体を隠すので、開いている間は後ろの 3D を描かない (電池と熱の節約)
+	get_viewport().disable_3d = false
+	chart.visibility_changed.connect(func():
+		get_viewport().disable_3d = chart.visible or vehicle_editor.visible)
 	chart.get_route = func(): return autopilot.remaining_route()
 	chart.start_requested.connect(start_at)
 	chart.autopilot_requested.connect(func(p):
@@ -298,6 +303,8 @@ func _make_env_panel() -> void:
 	env_panel.lights_changed.connect(func():
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.refresh())
+	env_panel.power_requested.connect(func():
+		GraphicsQuality.set_power(GraphicsQuality.power + 1, quality, get_viewport()))
 	env_panel.visible = false
 	env_panel.position = Vector2(10, 62)
 	hud.add_child(env_panel)
@@ -724,7 +731,7 @@ func _process(delta: float) -> void:
 	_fps_time = 0.0
 	_fps_frames = 0
 	_fps_wait = 2.0
-	if fps >= 28.0 or quality == 0:
+	if fps >= (28.0 if Engine.max_fps <= 0 else minf(28.0, Engine.max_fps * 0.8)) or quality == 0:
 		_auto_quality = false
 		return
 	quality -= 1

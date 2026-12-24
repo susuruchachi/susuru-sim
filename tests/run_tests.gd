@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
-		"test_horn_signals", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_horn_signals", "test_power_setting", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
@@ -174,6 +174,18 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 電池の設定: iPad (短い辺 1640) で、標準は画面そのままより粗く、長持ちは下限に固定。PC は変わらない
+func test_power_setting() -> void:
+	var gq := GraphicsQuality
+	for q in 3:
+		var n := gq.short_side_range(q, true, gq.Power.NORMAL)
+		var s := gq.short_side_range(q, true, gq.Power.SAVER)
+		var f := gq.short_side_range(q, true, gq.Power.FINE)
+		check("電池 %s: 長持ち ≦ 標準 < 画質優先" % gq.NAMES[q], s.x == s.y and s.y <= n.y and n.y < f.y and n.y < 1640.0)
+		check("電池 %s: PC は設定によらない" % gq.NAMES[q],
+			gq.short_side_range(q, false, gq.Power.SAVER) == gq.short_side_range(q, false, gq.Power.FINE))
 
 
 func test_core() -> void:
