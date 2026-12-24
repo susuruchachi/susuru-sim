@@ -5,7 +5,7 @@ extends CanvasLayer
 ## スマホ・タブレットは指で、PC はマウスとキーボードで操作できる。
 ##   W/S: テレグラフを一段ずつ  X: 停止  Q: スタンバイ  E: 機関終了
 ##   A/D: 舵輪を回す  C: 舵中央  1〜5: 海況  T: 時刻  G: 画質
-##   V: 視点 (外から / 船橋)  R: 計器 (レーダー / GPS チャート / 隠す)  [ ]: レーダー・チャートの距離
+##   V: 視点 (外から / 船橋 / 足した視点)  R: 計器 (レーダー / GPS チャート / 隠す)  [ ]: レーダー・チャートの距離
 ##   矢印キーでも同じ (↑↓ テレグラフ、←→ 舵輪)  F11 / Alt+Enter: 全画面  H: 操作の説明を出す・隠す
 ## 画面の何もない所をドラッグで視点を回し、2本指でズーム。
 
@@ -13,6 +13,7 @@ signal sea_state_requested(level: int)
 signal time_requested
 signal quality_requested
 signal view_requested
+signal view_list_requested
 signal binoc_requested
 
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
@@ -50,6 +51,7 @@ var _fold_btn: Button
 ## 上のボタンで開く画面 (1 つだけ開く)
 var _panels: Array[Control] = []
 var _view_button: Button
+var _view_more: Button
 var _nav_button: Button
 var _binoc_button: Button
 var _binoc_view: ColorRect
@@ -122,11 +124,19 @@ func _apply_ui_scale() -> void:
 
 ## 上の段のボタンと、その下に開く画面を、窓のボタンなどに隠れない高さに置く (UiScale.top)
 func fit_top() -> void:
-	_top_box.position.y = 10 + UiScale.top
-	_telemetry.position.y = 10 + UiScale.top
+	_move_top(_top_box, 10 + UiScale.top)
+	_move_top(_telemetry, 10 + UiScale.top)
 	for p in _panels:
-		p.position.y = 62 + UiScale.top
+		_move_top(p, 62 + UiScale.top)
 	_place_nav.call_deferred()
+
+
+## 上端だけを y へ動かす。position に入れると今の大きさが最小の大きさとして残り、
+## 中身が減っても (TELEMETRY を畳んでも) 枠が縮まなくなるので、offset をずらす
+func _move_top(c: Control, y: float) -> void:
+	var d := y - c.offset_top
+	c.offset_top += d
+	c.offset_bottom += d
 
 
 ## レーダー・チャートは左上 (上のボタンの下)。テレグラフに重ならない大きさにする
@@ -225,6 +235,9 @@ func _make_top_buttons() -> void:
 	_view_button = _top_button("視点: 外", Color(0.85, 0.75, 1.0))
 	_view_button.pressed.connect(func(): view_requested.emit())
 	hb.add_child(_view_button)
+	_view_more = _top_button("▼", Color(0.85, 0.75, 1.0))
+	_view_more.pressed.connect(func(): view_list_requested.emit())
+	hb.add_child(_view_more)
 	_binoc_button = _top_button("双眼鏡", Color(1.0, 0.9, 0.6))
 	_binoc_button.pressed.connect(func(): binoc_requested.emit())
 	_binoc_button.visible = false
@@ -312,9 +325,10 @@ func cycle_nav() -> void:
 	nav.queue_redraw()
 
 
-func set_view_name(bridge: bool) -> void:
-	_view_button.text = "視点: " + ("船橋" if bridge else "外")
-	_binoc_button.visible = bridge
+## text: 視点の名前 (長い名前は、上のボタンの列があふれないよう縮める)。aboard: 船の上の視点
+func set_view_name(text: String, aboard: bool) -> void:
+	_view_button.text = "視点: " + (text if text.length() <= 6 else text.left(5) + "…")
+	_binoc_button.visible = aboard
 
 
 ## 双眼鏡で覗いた形 (2 つの丸、外は黒) と倍率

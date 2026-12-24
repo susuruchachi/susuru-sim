@@ -7,11 +7,11 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_vehicle_library", "test_model_bulb_and_appendages",
+	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear",
-		"test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
@@ -174,6 +174,35 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 足した視点: 位置と向きがそのまま戻る、名前が重ならない、消せる
+func test_views() -> void:
+	var p := ModelPanel.new()
+	root.add_child(p)
+	p.model = Node3D.new()  # 最初の船の視点の保存ファイルに触らない
+	p.spec = HullSpec.new()
+	p.spec.model_transform = Transform3D(Basis(Vector3.UP, PI).scaled(Vector3.ONE * 0.5), Vector3(0, -2, 1))
+	p.views = []
+	var eye := Vector3(3, 12, -20)
+	var dir := Vector3(0.6, -0.2, 0.5).normalized()
+	var a := p.add_view(eye, dir)
+	var b := p.add_view(Vector3.ZERO, Vector3.BACK)
+	check("視点: 位置と向きが戻る", p.view_eye(a).distance_to(eye) < 0.001 and p.view_dir(a).distance_to(dir) < 0.001)
+	check("視点: 名前が重ならない", p.view_name(a) != p.view_name(b))
+	var cam := OrbitCamera.new()
+	cam.set_look_dir(dir)
+	check("視点: カメラの向きにして戻しても同じ", cam.look_dir().distance_to(dir) < 0.001)
+	p.remove_view(a)
+	check("視点: 消すと残りが詰まる", p.views.size() == 1 and p.view_dir(1).distance_to(Vector3.BACK) < 0.001)
+	while p.add_view(Vector3.ZERO, Vector3.FORWARD) > 0:
+		pass
+	check("視点: 上限で止まる", p.views.size() == ModelPanel.MAX_VIEWS)
+	cam.free()
+	p.model.free()
+	p.model = null
+	p.queue_free()
+	await process_frame
 
 
 ## 保存データ: 地図は上限を超えたら古い順に消し、乗り物と記録が指す写しは残す
@@ -783,6 +812,33 @@ func test_top_shift() -> void:
 	check("上の段: 隠すものが無ければ動かない", UiScale.top_shift(0.0, 1.6) == 0.0)
 	var y := UiScale.TOP_MARGIN + UiScale.top_shift(80.0, 1.6)
 	check("上の段: 窓のボタンの下に来る", y * 1.6 >= 80.0 and y * 1.6 < 100.0, "%.1f" % y)
+
+
+func test_telemetry_fold() -> void:
+	var hud := Hud.new()
+	hud._root = Control.new()
+	root.add_child(hud._root)
+	hud._make_telemetry()
+	hud._make_top_buttons()
+	hud.nav = NavDisplay.new()
+	await process_frame
+	var tele := hud._telemetry
+	var head := tele.get_child(0).get_child(0) as Button
+	var open_h := tele.size.y
+	UiScale.top = 30.0
+	hud.fit_top()  # 開いたまま上の余白が変わっても、下端が固定されないこと
+	await process_frame
+	check("計器の枠: 上の余白の分だけ下がる", is_equal_approx(tele.position.y, 40.0) and is_equal_approx(tele.size.y, open_h))
+	head.pressed.emit()
+	await process_frame
+	check("計器の枠: 畳むと縮む", tele.size.y < open_h * 0.5, "%.0f -> %.0f" % [open_h, tele.size.y])
+	head.pressed.emit()
+	await process_frame
+	check("計器の枠: 開くと元の高さ", is_equal_approx(tele.size.y, open_h))
+	UiScale.top = 0.0
+	hud._root.queue_free()
+	hud.nav.free()
+	hud.free()
 
 
 func test_vehicle_library() -> void:
