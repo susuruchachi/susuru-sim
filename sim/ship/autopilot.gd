@@ -66,6 +66,9 @@ var _replan_t := 0.0
 ## 何回目の道順探しか (探している間に次の探しが始まったら、古い結果は捨てる)
 var _plan_id := 0
 var _planning := false
+var _pr: LaneRouter          # 探している途中の router
+var _plan_t := 0.0           # 探し始めてからの時間 [s]
+const PLAN_GIVE_UP := 90.0
 ## 目的地が岸壁のそば: 岸壁の向き (止まる点から岸壁への向き) と、止まるときの船首の向き
 var _quay_n := Vector2.ZERO
 var _berth_dir := Vector2.ZERO
@@ -274,6 +277,8 @@ func _plan(sh: Ship) -> void:
 	var id := _plan_id
 	var epoch := Geo.epoch
 	pr.slice_us = 4000
+	_pr = pr
+	_plan_t = 0.0
 	_planning = true
 	var got: PackedVector2Array = await pr.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
 	if id != _plan_id:
@@ -401,12 +406,23 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	if _replan_t <= 0.0:
 		_replan_t = 30.0
 		# 決め直しは重いので、航路が増えたときだけ、多くて 3 回
-		if seamarks and _wp == 0 and _replans < 3 and dist > 3000.0 and seamarks.all_marks()[1].size() != _routes_n:
+		if not _planning and seamarks and _wp == 0 and _replans < 3 and dist > 3000.0 and seamarks.all_marks()[1].size() != _routes_n:
 			_replans += 1
 			_plan(s)
-	if _planning and route.is_empty():
-		status = "道順を探しています…"
-		return hdg
+	if _planning:
+		# 道が無くて待っている間は 1 フレームに多めに計算する (iPad では 4 ms ずつだと何十秒もかかった)
+		_plan_t += delta
+		_pr.slice_us = 12000 if route.is_empty() else 4000
+		if _plan_t > PLAN_GIVE_UP:
+			# 見つからない: 探すのをやめて目的地へまっすぐ (陸は先の海を調べてよける)
+			_plan_id += 1
+			_planning = false
+			route = PackedVector2Array([Vector2(target.x, target.z)])
+			_wp = 0
+			note.emit("道順が見つからないので、目的地へまっすぐ向かいます")
+		elif route.is_empty():
+			status = "道順を探しています… %d 秒" % roundi(_plan_t)
+			return hdg
 	# 次の点へ: 近づいた (船の長さの 2 倍か 150 m) か、通り過ぎたら次へ
 	var wp := Vector3(route[_wp].x, 0.0, route[_wp].y) if _wp < route.size() else target
 	# 回りきれない角 (旋回円の内側) や、ぐるぐる回って届かない角は通ったことにする
