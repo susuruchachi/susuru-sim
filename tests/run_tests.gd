@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear",
-		"test_views", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_weather_radar", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
@@ -2958,3 +2958,65 @@ func test_route_river_to_river() -> void:
 	var ms := Time.get_ticks_msec() - t0
 	check("川を下って海を回り別の川を上る、囲まれた池はすぐ諦める", ok and deep > 7000.0 and pond.size() == 1 and ms < 1500,
 		"%d 点, 南へ %.0f m, 池 %d 点 %d ms" % [go.size(), deep, pond.size(), ms])
+
+
+## 気象レーダー: 雨雲が正しい方位・距離に映り、強い雨の向こうは弱まり、雲の頂より上は映らない
+func test_weather_radar() -> void:
+	var f := RainField.new(5)
+	f.update(0.0, Vector2.ZERO, Vector3.ZERO)
+	check("晴れなら雨雲なし", f.rate_at(Vector2(9000, 0)) == 0.0 and f.minutes_to_rain(Vector2.ZERO, Vector2.ZERO) == -1)
+	# 東 15 km に強い雨、その奥 30 km にも同じ強さの雨
+	for x in [15000.0, 30000.0]:
+		var c := f._spawn(Vector2(x, 0.0), false, 60.0, 60.0)
+		c.ra = 3000.0
+		c.rb = 3000.0
+		c.top = 10000.0
+		c.w = 1.0
+		c.age = c.life * 0.5
+		RainField._strength(c)
+	f._noise.frequency = 0.0
+	var r := WeatherRadar.new()
+	r.field = f
+	r.set_range(2)
+	var gate := func(d: float) -> int: return int(d / r.range_m() * WeatherRadar.GATES)
+	var east := WeatherRadar.RAYS / 4
+	for i in 200:
+		r.advance(0.03, Vector3.ZERO, 0.0)
+	var near := r.dbz_at(east, gate.call(15000.0))
+	var far := r.dbz_at(east, gate.call(30000.0))
+	check("気象レーダー: 東の雨雲が東に映り、奥の雨雲は減衰で弱い", near > 40.0 and far > 5.0 and far < near - 5.0
+		and r.dbz_at(east * 3, gate.call(15000.0)) == 0.0, "手前 %.0f, 奥 %.0f dBZ" % [near, far])
+	r.scan_ray(east, Vector3(0, 12000, 0))
+	var above := r.dbz_at(east, gate.call(15000.0))
+	r.tilt_deg = -30.0
+	r.scan_ray(east, Vector3(0, 12000, 0))
+	check("飛行機: 雲の頂より上を水平に見ると映らず、下へ傾けると映る", above == 0.0 and r.dbz_at(east, gate.call(15000.0)) > 40.0)
+	# 前方だけの走査: 北向き ±60° では南を調べない
+	r.tilt_deg = 0.0
+	r.sector_deg = 60.0
+	r.refresh()
+	var ok := true
+	for i in 400:
+		r.advance(0.03, Vector3(15000, 0, -8000), PI)
+		ok = ok and absf(angle_difference(PI, r.sweep)) < deg_to_rad(61.0)
+	check("飛行機: 前方 ±60° だけを往復する", ok and r.dbz_at(WeatherRadar.RAYS / 2, gate.call(8000.0)) > 40.0 and r.dbz_at(east, gate.call(15000.0)) == 0.0)
+	f.motion = Vector2(-10.0, 0.0)
+	var m := f.minutes_to_rain(Vector2.ZERO, Vector2.ZERO)
+	check("近づく雨雲の到着が分かる", m >= 10 and m <= 20, "%d 分" % m)
+	var before := f.rate_at(Vector2(16000, 500))
+	var sh := Geo.Shift.new()
+	sh.cx = 5000.0
+	sh.cz = -3000.0
+	f.geo_rebase(sh)
+	check("原点が移っても雨雲は同じ所", absf(f.rate_at(sh.v2(Vector2(16000, 500))) - before) < 0.01 * before)
+	var g := RainField.new(8)
+	g.set_kind(3)
+	g.update(0.0, Vector2.ZERO, Vector3(8, 0, 0))
+	var t0 := Time.get_ticks_usec()
+	for i in 60:
+		g.sample_line(Vector2.ZERO, Vector2.from_angle(i), 1500.0, 100)
+	check("雨を選ぶと自分の所で降る", g.rate_at(Vector2.ZERO) > 1.0, "%.1f mm/h, 1 方位 %d μs" % [g.rate_at(Vector2.ZERO), (Time.get_ticks_usec() - t0) / 60])
+	g.set_kind(0)
+	for i in 1200:
+		g.update(0.5, Vector2.ZERO, Vector3(8, 0, 0))
+	check("晴れに変えると雨雲が消える", g.cells.is_empty() and g.rate_at(Vector2.ZERO) < 0.1)
