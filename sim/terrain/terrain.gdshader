@@ -98,12 +98,16 @@ void vertex() {
 	if (h > 0.0) {
 		float st = h_rect.z / grid_n;
 		float hw = 1e9;
+		// 8 方向に 1 目先まで 8 歩ずつ調べる (1 目の円の上だけだと、網の目より細い川 (上流など) を見落とし、
+		// 川の上に地面がかぶって船や航跡が隠れる)
 		for (int k = 0; k < 8; k++) {
 			float a = float(k) * 0.785398;
-			vec2 q = tp + vec2(cos(a), sin(a)) * st;
-			float hq = hdec(ivec2(floor(q)));
-			if (landi(ivec2(floor(q))) < 0.5) {
-				hw = min(hw, hq);
+			vec2 dk = vec2(cos(a), sin(a)) * st * 0.125;
+			for (int j = 1; j <= 8; j++) {
+				ivec2 q = ivec2(floor(tp + dk * float(j)));
+				if (landi(q) < 0.5) {
+					hw = min(hw, hdec(q));
+				}
 			}
 		}
 		v_hw = hw;
