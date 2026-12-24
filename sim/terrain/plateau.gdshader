@@ -13,6 +13,8 @@ global uniform vec4 plateau_focus;
 global uniform float plateau_focus_r;
 uniform sampler2D tex : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform bool has_tex = false;
+// 写真のない建物の壁に、昼も階と窓の格子を描く
+uniform bool facade = false;
 uniform vec3 color : source_color = vec3(0.78, 0.77, 0.74);
 
 varying vec3 v_wpos;
@@ -41,7 +43,8 @@ void vertex() {
 	vec2 dc = v_wpos.xz - CAMERA_POSITION_WORLD.xz;
 	VERTEX.y -= dot(dc, dc) / (2.0 * 6371000.0);
 	v_base = c.y;
-	v_seed = hash(floor(c.xz * 0.5) * 0.01);
+	// 網からの相対で決める (世界の座標だと、原点が移るたびに壁の色や明かりが変わる)
+	v_seed = hash(floor(CUSTOM0.xy * 0.5) * 0.01);
 }
 
 void fragment() {
@@ -49,9 +52,18 @@ void fragment() {
 	ALBEDO = alb;
 	ROUGHNESS = 0.9;
 	SPECULAR = 0.3;
-	if (town_night > 0.01) {
+	if (facade) {
+		// 建物ごとに壁の色を変える (白・クリーム・黄土・灰・煉瓦)
+		float k = fract(v_seed * 13.7);
+		alb = k < 0.3 ? vec3(0.62, 0.59, 0.53) : (k < 0.55 ? vec3(0.60, 0.50, 0.34) : (k < 0.75 ? vec3(0.42, 0.42, 0.41) : vec3(0.40, 0.23, 0.17)));
+		ALBEDO = alb;
+	}
+	if (town_night > 0.01 || facade) {
 		vec3 nw = (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz;
 		float h = v_wpos.y - v_base;
+		if (facade && nw.y > 0.5) {
+			ALBEDO = mix(vec3(0.17, 0.17, 0.18), vec3(0.28, 0.26, 0.25), fract(v_seed * 7.3));
+		}
 		if (abs(nw.y) < 0.5 && h > 0.7) {
 			// 壁に沿った長さと高さ → 階 (3.4 m) と窓 (2.4 m おき) の格子
 			vec2 t = normalize(vec2(-nw.z, nw.x) + 1e-5);
@@ -74,7 +86,7 @@ void fragment() {
 			if (has_tex) {
 				e *= mix(0.5, 1.2, smoothstep(0.55, 0.15, dot(alb, vec3(0.3, 0.59, 0.11))));
 			}
-			ALBEDO = mix(alb, alb * 0.4, wfrac * town_night);
+			ALBEDO = mix(alb, facade ? vec3(0.12, 0.15, 0.18) : alb * 0.4, wfrac * (facade ? 1.0 : town_night));
 			EMISSION = lamp * e * town_night * 0.7;
 		}
 	}

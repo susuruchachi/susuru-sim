@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
 		"test_horn_signals", "test_power_setting", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1507,6 +1507,18 @@ func test_draco() -> void:
 				uvsum += Vector2(uv[i * 2], uv[i * 2 + 1])
 		check("Draco %s" % c[0].get_file(), idx.size() / 3 == c[1] and sum.distance_to(c[2]) < 0.5 and uvsum.distance_to(c[3]) < 0.01,
 			"面 %d, 位置の和 %s, UV の和 %s" % [idx.size() / 3, sum, uvsum])
+
+
+## 海外の街の 3D Tiles 1.1 (glb + Draco + KTX2、位置はタイルの transform)。見本: City of Helsinki (CC BY 4.0)
+func test_city_tile() -> void:
+	var a := Plateau.IDENTITY.duplicate()
+	a[12] = 2884000.0
+	var xf := Plateau.mul_xf(a, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1341000, 5510000, 1])
+	var r := Plateau.parse_tile(FileAccess.get_file_as_bytes("res://tests/data/helsinki_tile.glb"), 256, false, xf)
+	var ok: bool = not r.is_empty() and absf(r.lat - 60.1716) < 0.001 and absf(r.lon - 24.9374) < 0.001
+	check("海外の街のタイル: 位置", ok, "%s %s" % [r.get("lat"), r.get("lon")])
+	check("海外の街のタイル: 建物 3 つ・底の面なし・写真", ok and r.centers.size() == 3 and r.prims.size() == 1 \
+			and r.images.size() == 1 and r.images.values()[0].get_width() == 256 and r.images.values()[0].has_mipmaps())
 
 
 ## 自動操船 (針路保持・目的地へ)、アジポッド、船橋の音
