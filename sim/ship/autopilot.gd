@@ -173,6 +173,12 @@ func go_to(p: Vector3) -> void:
 			telegraph.set_order(Telegraph.STANDBY)
 
 
+## これより遠い旅は、出港の所 (FAR_FIX) だけ陸よけして先に出し、目的地から FAR_FIX に入ったら水域の地図を取って引き直す [m]
+const FAR_TRIP := 150000.0
+const FAR_FIX := 40000.0
+var _far_trip := false
+
+
 ## 何回目の go_to か (地図を待つ間に目的地が変わったかを見る。座標は原点が移ると変わるので比べない)
 var _trip := 0
 
@@ -279,6 +285,10 @@ func _plan(sh: Ship) -> void:
 	var id := _plan_id
 	var epoch := Geo.epoch
 	pr.slice_us = 4000
+	# 遠洋の長い旅: 陸よけは出港の所だけ先に。目的地の港の中は近づいてから引き直す
+	_far_trip = from.distance_to(to) > FAR_TRIP
+	if _far_trip:
+		pr.fix_within = FAR_FIX
 	_pr = pr
 	_plan_t = 0.0
 	_planning = true
@@ -416,6 +426,12 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	var p := s.global_position
 	var flat := Vector3(p.x, 0.0, p.z)
 	var dist := flat.distance_to(target)
+	if _far_trip and not _planning and dist < FAR_FIX:
+		# 遠洋から目的地の近くへ来た: 港の中の細かい道を引き直す (水域の地図が届いたらもう一度)
+		_far_trip = false
+		router.water = null
+		_plan(s)
+		_load_water(s)
 	var L := maxf(s.hull_length, 10.0)
 	var kn := s.speed_knots()
 	# 航路が後から読み込まれたら、道順を決め直す (まだ最初の区間のうち)
