@@ -28,7 +28,7 @@ var camera: Camera3D
 var quality := 1
 var fetcher: TileFetcher
 var material: ShaderMaterial
-var bridge_material: StandardMaterial3D
+var bridge_material: ShaderMaterial
 var _template := ""
 ## "x/y" → {state: 0 取得中 1 データあり 2 作成中 3 済, lod: 0 全部 / 1 高い建物だけ, mi, data, want_lod}
 var _tiles := {}
@@ -37,6 +37,8 @@ var _busy := 0
 ## 日本の都市の本物の建物 (PLATEAU)。その範囲では OSM の箱の建物を出さない
 var plateau: Plateau
 var _covers_ver := -1
+## 日本の都市の本物の橋 (PLATEAU)
+var real_bridges: PlateauBridges
 ## 夜の街灯 (近くのタイルの分はここの子、遠くは z12 で StreetLights 自身が作る)
 var lights: StreetLights
 
@@ -44,9 +46,13 @@ var lights: StreetLights
 func _ready() -> void:
 	material = ShaderMaterial.new()
 	material.shader = load("res://sim/terrain/buildings.gdshader")
-	bridge_material = StandardMaterial3D.new()
-	bridge_material.vertex_color_use_as_albedo = true
-	bridge_material.roughness = 0.85
+	real_bridges = PlateauBridges.new()
+	real_bridges.name = "PlateauBridges"
+	real_bridges.buildings = self
+	add_child(real_bridges)
+	bridge_material = ShaderMaterial.new()
+	bridge_material.shader = load("res://sim/terrain/bridges.gdshader")
+	bridge_material.set_shader_parameter("flags", real_bridges.flags_tex)
 	fetcher = TileFetcher.new()
 	fetcher.offline = DisplayServer.get_name() == "headless" or "--no-terrain" in OS.get_cmdline_user_args()
 	add_child(fetcher)
@@ -157,6 +163,8 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 		for i in CG:
 			var h := terrain.elev_at(o + Vector3(s * (3.0 * i / (CG - 1) - 1.0), 0, s * (3.0 * j / (CG - 1) - 1.0))) if terrain else 0.0
 			gr.cg[j * CG + i] = 0.0 if is_nan(h) else h
+	gr.real = real_bridges.cells(x, y)
+	gr.tile = Vector2i(x, y)
 	gr.canal = PanamaCanal.bridge_info(Rect2(o.x, o.z, s, s))
 	var skip: Array = []
 	for r in plateau.covers_in(Rect2(o.x, o.z, s, s)):
@@ -201,7 +209,7 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array, lt: Arr
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 		mesh.surface_set_material(0, material)
 	if not br.is_empty():
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, br)
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, br, [], {}, Mesh.ARRAY_CUSTOM_R_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, bridge_material)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
