@@ -90,6 +90,45 @@ static func current(win: Window) -> Dictionary:
 	return s
 
 
+## 上の段のボタンを下げる量 [基準単位]。iPad を窓で使うと左上に閉じる・小さくするボタンが重なるので、その下へずらす。
+## 変わったら TOP_GROUP の画面の fit_top() が呼ばれる
+static var top := 0.0
+const TOP_GROUP := "fit_top"
+## 上の段のボタンは初めから上に 10 空いている。システムの部品との間はこれだけ空ける
+const TOP_MARGIN := 10.0
+const TOP_GAP := 4.0
+static var _ios_window: Object
+
+
+## システムの部品に隠れる高さ inset_px [物理ピクセル] から、下げる量を決める。per_unit: 1 基準単位の物理ピクセル
+static func top_shift(inset_px: float, per_unit: float) -> float:
+	if inset_px <= 0.0 or per_unit <= 0.0:
+		return 0.0
+	return maxf(inset_px / per_unit + TOP_GAP - TOP_MARGIN, 0.0)
+
+
+## 上の余白を調べ直す。窓の大きさが同じでもボタンが出たり消えたりするので、hud.gd がときどき呼ぶ
+static func update_top(win: Window) -> void:
+	var t := top_shift(_top_inset_px(), float(win.size.y) / maxf(win.get_visible_rect().size.y, 1.0))
+	if absf(t - top) > 0.5:
+		top = t
+		win.get_tree().call_group(TOP_GROUP, "fit_top")
+
+
+## 試験用: `-- --ui-top=40` で上の余白 [論理ピクセル] を真似できる
+static func _top_inset_px() -> float:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--ui-top="):
+			return a.substr(9).to_float() * density()
+	if OS.get_name() != "iOS":
+		return 0.0
+	if _ios_window == null and ClassDB.class_exists("IOSWindowInfo"):
+		_ios_window = ClassDB.instantiate("IOSWindowInfo")
+	if _ios_window == null:
+		return float(DisplayServer.get_display_safe_area().position.y)
+	return float(_ios_window.call("top_inset")) * DisplayServer.screen_get_scale()
+
+
 ## ブラウザ: 描いている画素数 ÷ CSS px。devicePixelRatio だけだと、ページの拡大・
 ## hidpi なしの描画・iPad の「デスクトップ用サイト」で合わないことがあるので実際の大きさで測る
 static func _web_density() -> float:

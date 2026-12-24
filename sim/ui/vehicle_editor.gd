@@ -36,6 +36,7 @@ var _gizmo: FunnelGizmo
 ## 船橋の目の位置 (「船橋」タブを開いているときだけ出す)
 var _bridge_gizmo: Gizmo3D
 var _bridge_mark: MeshInstance3D
+var _bar: HBoxContainer
 
 
 func _init(p: ModelPanel) -> void:
@@ -69,6 +70,7 @@ func _ready() -> void:
 	# 上の帯: 戻る・視点・表示
 	var bar := HBoxContainer.new()
 	bar.position = Vector2(10, 10)
+	_bar = bar
 	root.add_child(bar)
 	var back := _btn("◀ シミュレーターへ戻る")
 	back.pressed.connect(close)
@@ -128,6 +130,7 @@ func _ready() -> void:
 	panel.funnels_changed.connect(_refresh_funnels)
 	panel.funnel_tab.selected.connect(func(_i): _refresh_funnels())
 	get_viewport().size_changed.connect(_fit)
+	add_to_group(UiScale.TOP_GROUP)
 	_fit()
 
 
@@ -153,12 +156,17 @@ func _btn(t: String) -> Button:
 	return b
 
 
+func fit_top() -> void:
+	_fit()
+
+
 func _fit() -> void:
+	_bar.position.y = 10 + UiScale.top
 	var r := get_viewport().get_visible_rect().size
 	var w := clampf(r.x * 0.4, 320.0, 440.0) if r.x > 700.0 else r.x - 20.0
 	panel.custom_minimum_size = Vector2(w, 0)
-	panel.size = Vector2(w, r.y - 72.0 if r.x > 700.0 else r.y * 0.5)
-	panel.position = Vector2(10, 62) if r.x > 700.0 else Vector2(10, r.y * 0.5 - 10.0)
+	panel.size = Vector2(w, r.y - 72.0 - UiScale.top if r.x > 700.0 else r.y * 0.5)
+	panel.position = Vector2(10, 62 + UiScale.top) if r.x > 700.0 else Vector2(10, r.y * 0.5 - 10.0)
 	# モデルが設定の陰に隠れないよう、3D は設定の横 (縦長の画面では上半分) に描く
 	_svc.offset_left = w + 20.0 if r.x > 700.0 else 0.0
 	_svc.offset_bottom = 0.0 if r.x > 700.0 else -r.y * 0.5

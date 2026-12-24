@@ -80,6 +80,7 @@ func _ready() -> void:
 		_storage_row()
 	visibility_changed.connect(_fit)
 	get_viewport().size_changed.connect(_fit)
+	add_to_group(UiScale.TOP_GROUP)
 	refresh()
 
 
@@ -166,6 +167,10 @@ func refresh() -> void:
 	for r in _refreshers:
 		r.call()
 	_show_status()
+
+
+func fit_top() -> void:
+	_fit.call_deferred()  # hud が位置を決めたあとで
 
 
 ## 画面の高さに合わせる (下まで使い、入らない分は動かして見る)

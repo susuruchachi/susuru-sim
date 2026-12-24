@@ -40,6 +40,8 @@ const ROWS := [["Autopilot", Color(0.0, 1.0, 0.8)], ["Telegraph", Color(0.88, 0.
 var _body: Control
 var _since_update := 1.0
 var _top_box: HBoxContainer
+var _telemetry: Control
+var _since_top := 0.0
 var _sea_button: Button
 var _time_button: Button
 var _fold: PanelContainer
@@ -81,6 +83,8 @@ func _ready() -> void:
 	_root.add_child(nav)
 	_apply_ui_scale()
 	get_tree().root.size_changed.connect(_apply_ui_scale)
+	add_to_group(UiScale.TOP_GROUP)
+	fit_top()
 
 	_help = Label.new()
 	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
@@ -113,12 +117,22 @@ func _apply_ui_scale() -> void:
 	if _side:
 		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -136), Vector2(74, 96))
 	_place_nav.call_deferred()
+	UiScale.update_top.call_deferred(win)
+
+
+## 上の段のボタンと、その下に開く画面を、窓のボタンなどに隠れない高さに置く (UiScale.top)
+func fit_top() -> void:
+	_top_box.position.y = 10 + UiScale.top
+	_telemetry.position.y = 10 + UiScale.top
+	for p in _panels:
+		p.position.y = 62 + UiScale.top
+	_place_nav.call_deferred()
 
 
 ## レーダー・チャートは左上 (上のボタンの下)。テレグラフに重ならない大きさにする
 func _place_nav() -> void:
 	var c: float = ui_scale.get("control", 1.0)
-	var top := 64.0
+	var top := 64.0 + UiScale.top
 	var free_h := _root.size.y - top - 222.0 * c - 12.0
 	var s := clampf(minf(250.0 * c, free_h), 120.0, 250.0 * c)
 	_place(nav, Vector2(0, 0), Vector2(10, top), Vector2(s, s))
@@ -158,6 +172,7 @@ func _make_telemetry() -> void:
 	panel.offset_top = 10
 	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_root.add_child(panel)
+	_telemetry = panel
 	var vb := VBoxContainer.new()
 	panel.add_child(vb)
 	var head := Button.new()
@@ -261,7 +276,7 @@ func add_menu_button(group: String, text: String, col: Color, close := false) ->
 ## 上のボタンで開く画面を足す (上のボタンの下、左寄せ)
 func add_panel(p: Control) -> void:
 	p.visible = false
-	p.position = Vector2(10, 62)
+	p.position = Vector2(10, 62 + UiScale.top)
 	add_child(p)
 	_panels.append(p)
 
@@ -418,7 +433,7 @@ func toast(text: String, sec := 6.0) -> void:
 		_toasts[row] = l
 	else:
 		_toasts.append(l)
-	l.offset_top = 64 + 24 * row
+	l.offset_top = 64 + UiScale.top + 24 * row
 	_root.add_child(l)
 	var tw := l.create_tween()
 	tw.tween_interval(sec)
@@ -493,6 +508,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	_since_top += delta
+	if _since_top > 0.5:
+		_since_top = 0.0
+		UiScale.update_top(get_tree().root)
 	if ship == null:
 		return
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):

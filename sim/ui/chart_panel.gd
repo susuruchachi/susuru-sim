@@ -71,6 +71,13 @@ var _redraw_t := 0.0
 var _pick = null
 var _pick_bar: HBoxContainer
 var _press_move := -1.0
+var _bar: HBoxContainer
+
+
+## 上の段を、窓のボタンなどに隠れない高さに置く
+func fit_top() -> void:
+	_bar.position.y = 10 + UiScale.top
+	_info.position.y = 58 + UiScale.top
 
 
 func _ready() -> void:
@@ -87,6 +94,7 @@ func _ready() -> void:
 	add_child(_sfetcher)
 	var bar := HBoxContainer.new()
 	bar.position = Vector2(10, 10)
+	_bar = bar
 	bar.add_theme_constant_override("separation", 8)
 	add_child(bar)
 	var close := _button("閉じる (M)")
@@ -116,6 +124,8 @@ func _ready() -> void:
 	_info.add_theme_constant_override("outline_size", 5)
 	_info.position = Vector2(12, 58)
 	add_child(_info)
+	add_to_group(UiScale.TOP_GROUP)
+	fit_top()
 	_pick_bar = HBoxContainer.new()
 	_pick_bar.add_theme_constant_override("separation", 10)
 	_pick_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
