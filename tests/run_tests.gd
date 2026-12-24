@@ -1847,20 +1847,20 @@ func test_detour_slices() -> void:
 			"%d 点、%d 回に分けて 1 回 %.1f ms まで" % [whole.size(), n, worst / 1000.0])
 
 
-## 組み込みの航路: 最初の位置から大黒ふ頭へは港への道を通り、遠く (シンガポール) へは世界の航路網を通る
+## 組み込みの航路: 法律で決まった航路 (浦賀水道など) はあり、推定の「〇〇港」の線は使わない。遠く (シンガポール) へは世界の航路網を通る
 func test_sea_routes() -> void:
 	var r := LaneRouter.new()
 	var from := Vector2.ZERO
 	var dk := Geo.to_world(35.452, 139.688)
 	var to := Vector2(dk.x, dk.z)
-	var t0 := Time.get_ticks_usec()
-	var go := await r.plan(SeaRoutes.routes_for(from, to), from, to)
-	var ms := (Time.get_ticks_usec() - t0) / 1000.0
-	var dev := 0.0
-	for p in go:
-		dev = maxf(dev, absf((to - from).normalized().cross(p - from)))
-	check("組み込みの航路: 大黒ふ頭へは港への道を通る (まっすぐではない)", go.size() >= 2 and dev > 300.0,
-		"%d 点, 直線から最大 %.0f m, %.0f ms" % [go.size(), dev, ms])
+	var names := []
+	for l in SeaRoutes.routes_for(from, to):
+		if l.has("name"):
+			names.append(l.name)
+	var guess := names.filter(func(n): return "港" in String(n))
+	check("組み込みの航路: 浦賀水道はあり、推定の港への線は使わない", "浦賀水道航路 (北航)" in names and guess.is_empty(), str(guess))
+	var t0 := 0
+	var ms := 0.0
 	var sg := Geo.to_world(1.25, 103.8)
 	var to2 := Vector2(sg.x, sg.z)
 	t0 = Time.get_ticks_usec()
