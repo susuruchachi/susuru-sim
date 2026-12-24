@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_city_style", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
 		"test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1590,6 +1590,42 @@ func test_city_style() -> void:
 			if (vs[ix[t * 3 + 1]] - a).cross(vs[ix[t * 3 + 2]] - a).dot(ns[ix[t * 3]]) >= 0.0:
 				wrong += 1
 	check("街並み: 切妻屋根の面が外向き", wrong == 0, "逆 %d" % wrong)
+
+
+## 本物の橋 (PLATEAU): ます目の表と、推定の橋とのつなぎ
+func test_real_bridges() -> void:
+	var rb := PlateauBridges.new()
+	# 横浜ベイブリッジの真ん中 (z14 のタイル) に本物の橋がある
+	var gr := Bridges.Ground.new()
+	var c := Vector2(35.45467, 139.67401)
+	var f := gr.local(c.x, c.y, 1.0)
+	gr.tile = Vector2i(f.floor())
+	f = gr.local(c.x, c.y, 1.0)
+	gr.real = rb.cells(gr.tile.x, gr.tile.y)
+	var cell := Vector2i(f * PlateauBridges.N)
+	var v: Vector2 = gr.real.get(cell.y * PlateauBridges.N + cell.x, Vector2.ZERO)
+	check("本物の橋: ベイブリッジの床版の高さ", v.x > 0.0 and v.y > 50.0 and v.y < 80.0, "番号 %d, 標高 %.1f m" % [v.x, v.y])
+	check("本物の橋: 無い所は空", rb.cells(0, 0).is_empty())
+	rb.free()
+	# 道の線: 200 m 本物 → その先は推定へなだらかに戻る。短い重なり (下をくぐる道) は無視
+	gr = Bridges.Ground.new()
+	var size := 2560.0
+	for i in 20:
+		gr.real[i] = Vector2(3, 30)
+	gr.real[70] = Vector2(4, 30)
+	var pts: Array[Vector2] = []
+	var s := PackedFloat32Array()
+	var y := PackedFloat32Array()
+	for i in 100:
+		pts.append(Vector2(i * 10.0 + 5.0, 5.0))
+		s.append(i * 10.0)
+		y.append(10.0)
+	var id := Bridges._real(pts, s, y, size, gr)
+	var step := 0.0
+	for i in 99:
+		step = maxf(step, absf(y[i + 1] - y[i]))
+	check("本物の橋: 推定の橋へ段差なくつながる", id[19] == 3.0 and id[20] == 0.0 and y[0] == 30.0 and absf(y[60] - 10.0) < 0.01 and step < 1.0, "段差 %.2f m" % step)
+	check("本物の橋: またぐだけの所は別の道のまま", id[70] == 0.0 and absf(y[70] - 10.0) < 0.01)
 
 
 ## 自動操船 (針路保持・目的地へ)、アジポッド、船橋の音

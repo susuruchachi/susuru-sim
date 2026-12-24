@@ -10,16 +10,30 @@ const WIDTH := {motorway = 11.0, trunk = 10.0, primary = 9.0, secondary = 8.0, t
 	minor = 6.0, service = 5.0, rail = 5.0, transit = 5.0}
 const CLEAR := {motorway = 50.0, trunk = 50.0, primary = 20.0, secondary = 15.0, rail = 25.0, transit = 20.0}
 const DECK := 2.2
+## 道の種類ごとの桁の厚み [m] (幅の狭い道ほど薄い)。無いものは 1.0
+const THICK := {motorway = 2.0, trunk = 1.9, primary = 1.6, secondary = 1.4, tertiary = 1.2, rail = 1.6, transit = 1.5}
+## 橋脚の間隔 [m]: 陸の上の高架 / 水の上
+const PIER_LAND := 40.0
+const PIER_WATER := 65.0
 const ASPHALT := Color(0.19, 0.19, 0.2)
 const CONCRETE := Color(0.6, 0.6, 0.58)
 const TOWER := Color(0.86, 0.87, 0.88)
 const STEP := 15.0
+## 本物の橋 (PLATEAU) がある所: これより短い重なりは下をくぐる・上をまたぐ別の道とみなす [m]
+const REAL_MIN := 45.0
+## 本物の橋の端から、推定の高さへ戻していく長さ [m]
+const REAL_BLEND := 250.0
 ## 有名な橋 (地図の名前で見分ける)。span: 中央径間 m、n: 塔の数、t: 0 斜張橋 / 1 吊り橋、
 ## top: 塔の海面からの高さ、shape: _pylon の形
+## at: 塔の本当の位置 [緯度, 経度] (PLATEAU の立体から測った)。PLATEAU の斜張橋にはケーブルが入っていないので、
+## 位置の分かる塔には、本物の橋が出ているときもケーブルだけは描く (_real_towers)。one_plane: ケーブルが中央の 1 面だけ
 const FAMOUS := {
-	"横浜ベイブリッジ": {span = 460.0, n = 2, t = 0, top = 172.0, shape = 0},
-	"鶴見つばさ橋": {span = 510.0, n = 1, t = 0, top = 183.0, shape = 2},
-	"レインボーブリッジ": {span = 570.0, n = 2, t = 1, top = 126.0, shape = 4},
+	"横浜ベイブリッジ": {span = 460.0, n = 2, t = 0, top = 176.0, shape = 0,
+		at = [[35.456491, 139.675218], [35.452846, 139.672801]]},
+	"鶴見つばさ橋": {span = 510.0, n = 2, t = 0, top = 183.0, shape = 2, one_plane = true,
+		at = [[35.470940, 139.696684], [35.473135, 139.701623]]},
+	"レインボーブリッジ": {span = 570.0, n = 2, t = 1, top = 127.0, shape = 4,
+		at = [[35.635671, 139.765986], [35.637472, 139.760333]]},
 	"明石海峡大橋": {span = 1991.0, n = 2, t = 1, top = 298.0, shape = 4},
 	"多々羅大橋": {span = 890.0, n = 2, t = 0, top = 220.0, shape = 2},
 	"名港中央大橋": {span = 590.0, n = 2, t = 0, top = 195.0, shape = 1},
@@ -37,6 +51,16 @@ class Ground:
 	var cn: int
 	## パナマ運河の航路と閘門 (PanamaCanal.bridge_info)
 	var canal := {}
+	## 本物の橋がある所 (PlateauBridges.cells)
+	var real := {}
+	## z14 のタイルの番号
+	var tile := Vector2i.ZERO
+
+	## 緯度経度 → タイルの中の位置 [m]
+	func local(lat: float, lon: float, size: float) -> Vector2:
+		var k := float(1 << Buildings.Z)
+		var a := deg_to_rad(lat)
+		return Vector2((lon + 180.0) / 360.0 * k - tile.x, (1.0 - log(tan(a) + 1.0 / cos(a)) / PI) * 0.5 * k - tile.y) * size
 
 	func at(uv: Vector2) -> float:
 		if uv.x >= 0.0 and uv.y >= 0.0 and uv.x <= 1.0 and uv.y <= 1.0:
@@ -55,7 +79,7 @@ class Ground:
 static func build(data: PackedByteArray, size: float, gr: Ground) -> Array:
 	var layer := Mvt.read_lines(data, "transportation")
 	var ext := float(layer.extent)
-	var m := {v = PackedVector3Array(), n = PackedVector3Array(), c = PackedColorArray(), i = PackedInt32Array(), tw = [], named = [], piers = [], spans = []}
+	var m := {v = PackedVector3Array(), n = PackedVector3Array(), c = PackedColorArray(), k = PackedFloat32Array(), id = 0.0, i = PackedInt32Array(), tw = [], named = [], piers = [], spans = []}
 	var names := Mvt.read_lines(data, "transportation_name")
 	if names.has("features"):
 		var kn := size / float(names.extent)
@@ -91,7 +115,8 @@ static func build(data: PackedByteArray, size: float, gr: Ground) -> Array:
 				open = true
 				break
 		if not open:
-			_box(m, pp, pr[1], pr[2], 1.4, pr[3], pr[4], CONCRETE)
+			m.id = pr[5]
+			_pier(m, pp, pr[1], pr[2], pr[3], pr[4])
 	if m.v.is_empty():
 		return []
 	var arr := []
@@ -99,6 +124,7 @@ static func build(data: PackedByteArray, size: float, gr: Ground) -> Array:
 	arr[Mesh.ARRAY_VERTEX] = m.v
 	arr[Mesh.ARRAY_NORMAL] = m.n
 	arr[Mesh.ARRAY_COLOR] = m.c
+	arr[Mesh.ARRAY_CUSTOM0] = m.k
 	arr[Mesh.ARRAY_INDEX] = m.i
 	return arr
 
@@ -147,7 +173,9 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 	for i in n:
 		var g := maxf(gnd[i], 0.0)
 		y[i] = maxf(g + 6.0 * lay, minf(cmax, 6.0 * lay + 0.07 * dl[i]))
+	var id := _real(pts, s, y, size, gr)
 	var hw: float = WIDTH[cls] * 0.5
+	var thick: float = THICK.get(cls, 1.0)
 	# パナマ運河をまたぐ橋: 航路の上は水面から 60 m (大きな船が通れる高さ)、両側へ 5% で下る
 	var cd := _canal_dist(pts, gr, hw)
 	if cd.size() == 1:
@@ -156,11 +184,12 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		y[i] = maxf(y[i], cd[i].y + 60.0 + DECK - 0.05 * maxf(cd[i].x - 150.0, 0.0))
 	# 床版
 	for i in n - 1:
+		m.id = id[i] if id[i + 1] > 0.0 else 0.0
 		var a := Vector3(pts[i].x, y[i], pts[i].y)
 		var b := Vector3(pts[i + 1].x, y[i + 1], pts[i + 1].y)
 		var d := Vector3(b.x - a.x, 0, b.z - a.z).normalized()
 		var side := Vector3(-d.z, 0, d.x) * hw
-		var up := Vector3(0, DECK, 0)
+		var up := Vector3(0, thick, 0)
 		# 少し重ねて、曲がり角のすき間を隠す
 		var ov := d * 0.6
 		var a0 := a - ov
@@ -171,23 +200,80 @@ static func _bridge(line: PackedVector2Array, ext: float, size: float, gr: Groun
 		_quad(m, a0 - side, b0 - side, b0 - side - up, a0 - side - up, -side.normalized(), CONCRETE)
 	# 主塔: 水の上が長い高速道路
 	if cls == "motorway" or cls == "trunk":
-		_towers(pts, s, gnd, y, ext0, ext1, hw, m)
-	# 橋脚 (約 40 m ごと)
+		_real_towers(pts, s, y, id, hw, size, gr, m)
+		_towers(pts, s, gnd, y, ext0, ext1, hw, m, id)
+	# 橋脚
 	var next := 20.0
 	for i in n:
 		if s[i] < next:
 			continue
-		next = s[i] + 40.0
+		next = s[i] + (PIER_LAND if gnd[i] > 0.3 else PIER_WATER)
 		if cd.size() > 0 and cd[i].x < 100.0:
 			continue
 		var g := gnd[i]
 		var bottom := g if g > 0.3 else -20.0
-		if y[i] - DECK - bottom < 3.0:
+		if y[i] - thick - bottom < 3.0:
 			continue
 		var p := Vector3(pts[i].x, 0, pts[i].y)
 		var j := mini(i + 1, n - 1)
 		var d := Vector3(pts[j].x - pts[maxi(i - 1, 0)].x, 0, pts[j].y - pts[maxi(i - 1, 0)].y).normalized()
-		m.piers.append([p, d, minf(hw * 1.2, 7.0), bottom, y[i] - DECK])
+		m.piers.append([p, d, hw, bottom, y[i] - thick, id[i]])
+
+
+## 本物の橋がある所の点に番号を付け (無い所は 0)、高さ y を本物の床版に合わせる。
+## 本物の橋の先に続く部分は、推定の高さへなだらかに戻す
+static func _real(pts: Array[Vector2], s: PackedFloat32Array, y: PackedFloat32Array, size: float, gr: Ground) -> PackedFloat32Array:
+	var n := pts.size()
+	var id := PackedFloat32Array()
+	id.resize(n)
+	if gr.real.is_empty():
+		return id
+	var top := PackedFloat32Array()
+	top.resize(n)
+	for i in n:
+		# タイルの外へはみ出した点 (となりと重なる部分) は、端のます目と同じとみなす
+		var c := Vector2i((pts[i] / size * PlateauBridges.N).floor()).clampi(0, PlateauBridges.N - 1)
+		var v: Vector2 = gr.real.get(c.y * PlateauBridges.N + c.x, Vector2.ZERO)
+		id[i] = v.x
+		top[i] = v.y
+	# 短い重なり (両側とも本物が無い) は別の道
+	var i0 := 0
+	while i0 < n:
+		var i1 := i0
+		while i1 + 1 < n and (id[i1 + 1] > 0.0) == (id[i0] > 0.0):
+			i1 += 1
+		if id[i0] > 0.0 and i0 > 0 and i1 < n - 1 and s[i1] - s[i0] < REAL_MIN:
+			for i in range(i0, i1 + 1):
+				id[i] = 0.0
+		i0 = i1 + 1
+	# ます目の高さには吊り橋のケーブルやアーチの上の面も混じる: 坂が 6% を超える出っ張りを削る
+	for i in range(1, n):
+		if id[i] > 0.0 and id[i - 1] > 0.0:
+			top[i] = minf(top[i], top[i - 1] + 0.06 * (s[i] - s[i - 1]))
+	for i in range(n - 2, -1, -1):
+		if id[i] > 0.0 and id[i + 1] > 0.0:
+			top[i] = minf(top[i], top[i + 1] + 0.06 * (s[i + 1] - s[i]))
+	# 高さのずれを、本物の端から両側へ REAL_BLEND かけて減らす
+	var off := PackedFloat32Array()
+	off.resize(n)
+	var dist := PackedFloat32Array()
+	dist.resize(n)
+	dist.fill(INF)
+	for order in [range(n), range(n - 1, -1, -1)]:
+		var last := -1
+		for i in order:
+			if id[i] > 0.0:
+				last = i
+			elif last >= 0 and absf(s[i] - s[last]) < dist[i]:
+				dist[i] = absf(s[i] - s[last])
+				off[i] = top[last] - y[last]
+	for i in n:
+		if id[i] == 0.0:
+			y[i] += off[i] * maxf(1.0 - dist[i] / REAL_BLEND, 0.0)
+	for i in n:
+		if id[i] > 0.0:
+			y[i] = top[i]
+	return id
 
 
 ## 橋の各点の [航路までの距離, その水面の海抜]。運河をまたがない橋は空、閘門の上の橋は 1 個だけ
@@ -226,7 +312,7 @@ static func _canal_dist(pts: Array[Vector2], gr: Ground, _hw: float) -> PackedVe
 
 ## 水の上の区間ごとに、長ければ主塔を 2 本 (区間の 23% と 77%、横浜ベイブリッジの比)
 static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat32Array, y: PackedFloat32Array,
-		ext0: float, ext1: float, hw: float, m: Dictionary) -> void:
+		ext0: float, ext1: float, hw: float, m: Dictionary, id: PackedFloat32Array) -> void:
 	var n := pts.size()
 	var i := 0
 	while i < n:
@@ -248,7 +334,7 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 		for nl in m.named:
 			if _near_line(mid, nl.pts, 120.0):
 				spec = nl.spec
-		if spec.is_empty() and lr < 450.0:
+		if spec.has("at") or (spec.is_empty() and lr < 450.0):
 			continue
 		# 水の上の長さで決まる乱数: 同じ橋の 2 本の塔 (別タイルでも) は同じ形になる
 		var hsh := absi(hash(roundi(lr / 40.0)))
@@ -295,6 +381,7 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 			if dup:
 				continue
 			m.tw.append(p)
+			m.id = maxf(id[q], id[q1])
 			# 主塔の床版からの高さ: 実物は中央径間の 0.2〜0.25 倍、最大でも 150 m ほど
 			# (ベイブリッジ 中央径間 460 m・海面から 172 m、つばさ橋 510 m・183 m)
 			var top: float = spec.top if not spec.is_empty() else deck + clampf(span * (0.19 + 0.05 * float(hsh % 7) / 6.0), 35.0, 140.0)
@@ -342,6 +429,70 @@ static func _towers(pts: Array[Vector2], s: PackedFloat32Array, gnd: PackedFloat
 						var h2: Vector3 = heads[0 if sd < 0.0 else 1] - Vector3(0, dy, 0)
 						var ft: Vector3 = Vector3(f2.x, fy, f2.y) + fside * sd * (2.0 if shape == 3 else hw)
 						_cable(m, h2, ft, TOWER)
+
+
+## 位置の分かっている斜張橋の塔とケーブル。塔は本物の橋が出ていれば消え、ケーブルは残る
+static func _real_towers(pts: Array[Vector2], s: PackedFloat32Array, y: PackedFloat32Array, id: PackedFloat32Array,
+		hw: float, size: float, gr: Ground, m: Dictionary) -> void:
+	for spec in FAMOUS.values():
+		if not spec.has("at"):
+			continue
+		var ps: Array = spec.at.map(func(a): return gr.local(a[0], a[1], size))
+		for j in ps.size():
+			var c: Vector2 = ps[j]
+			# となりのタイルと二重に立てない
+			if c.x < 0.0 or c.y < 0.0 or c.x >= size or c.y >= size:
+				continue
+			var best := 40.0
+			var at := -1.0
+			var q := 0
+			for i in pts.size() - 1:
+				var o := Geometry2D.get_closest_point_to_segment(c, pts[i], pts[i + 1])
+				if o.distance_to(c) < best:
+					best = o.distance_to(c)
+					at = s[i] + o.distance_to(pts[i])
+					q = i
+			var p := Vector3(c.x, 0, c.y)
+			if at < 0.0 or m.tw.any(func(o): return (o as Vector3).distance_to(p) < 150.0):
+				continue
+			m.tw.append(p)
+			var other: Vector2 = ps[1 - j]
+			m.spans.append([p, Vector3(other.x, 0, other.y)])
+			var dv := (other - c).normalized()
+			var d := Vector3(dv.x, 0, dv.y)
+			var side := Vector3(-d.z, 0, d.x)
+			var deck := y[q]
+			var top: float = spec.top
+			var w := maxf(hw, 14.0)
+			m.id = id[q]
+			var heads := _pylon(m, p, d, side, w, deck, top, spec.shape)
+			if spec.t == 1:
+				# 吊り橋: 本物の橋にケーブルも入っているので、塔と一緒に消える
+				for sd in 2:
+					var h := heads[sd]
+					var off := h - p - Vector3(0, top, 0)
+					var prev := h
+					for n in range(1, 9):
+						var u := n / 16.0
+						var pt: Vector3 = p + d * (spec.span * u) + off + Vector3(0, top - (top - deck - 8.0) * (1.0 - pow(1.0 - 2.0 * u, 2.0)), 0)
+						_cable(m, prev, pt, TOWER, 0.45)
+						_cable(m, pt, Vector3(pt.x, deck, pt.z), TOWER)
+						prev = pt
+					_cable(m, h, p - d * (float(spec.span) * 0.2) + off + Vector3(0, deck, 0), TOWER, 0.45)
+				continue
+			# ケーブル: 本物の橋には無いので番号を付けない (いつも描く)
+			m.id = 0.0
+			var reach: float = spec.span * 0.46
+			for sg in [-1.0, 1.0]:
+				for n in 10:
+					var x := (n + 1.5) / 10.5 * reach
+					var foot: Vector3 = p + d * x * sg
+					# 床版の高さ: 道の線の同じ所
+					var dir := 1.0 if (pts[q + 1] - pts[q]).dot(dv) > 0.0 else -1.0
+					foot.y = y[_index_at(s, clampf(at + x * sg * dir, s[0], s[s.size() - 1]))]
+					for sd in 2:
+						var h: Vector3 = heads[sd] - Vector3(0, (top - deck) * 0.45 * (1.0 - n / 9.0) + 3.0, 0)
+						_cable(m, h, foot + side * (1.0 if spec.has("one_plane") else w) * (sd * 2 - 1), TOWER, 0.45)
 
 
 ## 線の上の距離 at の点。線の外は端の向きにまっすぐ延ばす
@@ -412,6 +563,7 @@ static func _quad(m: Dictionary, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
 	for _k in 4:
 		m.n.append(nrm)
 		m.c.append(col)
+		m.k.append(m.id)
 	m.i.append_array([v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3])
 
 
@@ -466,6 +618,18 @@ static func _beam(m: Dictionary, a: Vector3, b: Vector3, d: Vector3, hs: float) 
 		_quad(m, a + c0, a + c1, b + c1, b + c0, nrm, TOWER)
 
 
+## T 型の橋脚: 橋の向き d に薄く (太さ 1.8〜3 m)、横に桁の幅の半分ほどの柱と、桁を受ける梁
+static func _pier(m: Dictionary, p: Vector3, d: Vector3, hw: float, bottom: float, top: float) -> void:
+	var t := clampf(0.8 + (top - maxf(bottom, 0.0)) * 0.015, 0.9, 1.5)
+	var cap := minf(1.6, (top - bottom) * 0.3)
+	_box(m, p, d, t, maxf(hw * 0.4, 1.0), bottom, top - cap, CONCRETE)
+	_box(m, p, d, t, hw * 0.85, top - cap, top, CONCRETE)
+	# 梁の下の面 (船から見上げると見える)
+	var side := Vector3(-d.z, 0, d.x) * hw * 0.85
+	var c := p + Vector3(0, top - cap, 0)
+	_quad(m, c - d * t - side, c + d * t - side, c + d * t + side, c - d * t + side, Vector3.DOWN, CONCRETE)
+
+
 ## 縦の箱: 中心 p (水平), 向き d の方へ半分の長さ hl, 横に半分の幅 hd, 高さ y0..y1
 static func _box(m: Dictionary, p: Vector3, d: Vector3, hl: float, hd: float, y0: float, y1: float, col: Color) -> void:
 	var s := Vector3(-d.z, 0, d.x)
@@ -482,9 +646,9 @@ static func _box(m: Dictionary, p: Vector3, d: Vector3, hl: float, hd: float, y0
 	_quad(m, c[0] + hi, c[1] + hi, c[2] + hi, c[3] + hi, Vector3.UP, col)
 
 
-static func _cable(m: Dictionary, a: Vector3, b: Vector3, col: Color) -> void:
+static func _cable(m: Dictionary, a: Vector3, b: Vector3, col: Color, hw := 0.25) -> void:
 	var d := (b - a).normalized()
-	var s := d.cross(Vector3.UP).normalized() * 0.25
+	var s := d.cross(Vector3.UP).normalized() * hw
 	var nrm := s.cross(d).normalized()
 	_quad(m, a - s, a + s, b + s, b - s, nrm, col)
 	_quad(m, a - s, a + s, b + s, b - s, -nrm, col)
