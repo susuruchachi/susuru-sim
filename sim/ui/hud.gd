@@ -26,6 +26,7 @@ var sea_level := 2
 var telegraph: Telegraph
 var wheel: HelmWheel
 var nav: NavDisplay
+var thruster_pad: ThrusterPad
 var autopilot: Autopilot
 var waterway: Waterway
 ## UiScale.current() の結果 (表示用)
@@ -79,6 +80,9 @@ func _ready() -> void:
 	wheel = HelmWheel.new()
 	wheel.ship = ship
 	_root.add_child(wheel)
+	thruster_pad = ThrusterPad.new()
+	thruster_pad.ship = ship
+	_root.add_child(thruster_pad)
 	nav = NavDisplay.new()
 	nav.ship = ship
 	nav.waterway = waterway
@@ -90,7 +94,7 @@ func _ready() -> void:
 	fit_top()
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -117,6 +121,7 @@ func _apply_ui_scale() -> void:
 	var c: float = s.control
 	_place(telegraph, Vector2(0, 1), Vector2(30, -222) * c, Vector2(196, 216) * c)
 	_place(wheel, Vector2(1, 1), Vector2(-218, -280) * c, Vector2(206, 274) * c)
+	_place(thruster_pad, Vector2(0, 1), Vector2(30 + 196 + 14, -ThrusterPad.SIZE.y - 34 / c) * c, ThrusterPad.SIZE * c)
 	if _side:
 		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -136), Vector2(74, 96))
 	_place_nav.call_deferred()
@@ -396,6 +401,7 @@ func set_ship(s: Ship) -> void:
 	telegraph.ship = s
 	wheel.ship = s
 	wheel.set_design(wheel.design)
+	thruster_pad.ship = s
 	nav.set_ship(s)
 
 

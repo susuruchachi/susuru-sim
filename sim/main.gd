@@ -294,6 +294,10 @@ func _make_model_panel() -> void:
 		_sync_view())
 	_make_view_panel()
 	model_panel.turn_changed.connect(func(d): ship.turn_diameter = d)
+	model_panel.thrusters_changed.connect(func(c):
+		ship.thruster_cfg = c
+		model_panel.show_thrusters(ship))
+	model_panel.show_thrusters(ship)
 	ship.turn_tuned.connect(func(): model_panel.show_turn(ship))
 	if ship.turn_result.y > 0.0:
 		model_panel.show_turn(ship)
@@ -358,6 +362,7 @@ func _make_bridge_panel() -> void:
 	bridge_panel.wheel = hud.wheel
 	bridge_panel.weather = weather
 	bridge_panel.get_ship = func(): return ship
+	bridge_panel.set_thruster = func(k, on): model_panel.set_thruster(k, on)
 	hud.add_panel(bridge_panel)
 	hud.add_top_button("操船", Color(1.0, 0.8, 0.45)).pressed.connect(func(): hud.toggle_panel(bridge_panel))
 	hud.autopilot = autopilot
@@ -455,6 +460,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.ocean = ocean
 	s.spec = spec
 	s.turn_diameter = model_panel.turn_diameter()
+	s.thruster_cfg = model_panel.thruster_cfg
 	s.turn_tuned.connect(func(): model_panel.show_turn(s))
 	s.waterway = waterway
 	s.terrain = terrain
@@ -487,7 +493,13 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	remove_child(old)
 	old.queue_free()
 	add_child(s)
+	for k in SideThrusters.KEYS:
+		var a := old.thrusters.get_unit(k)
+		var b := s.thrusters.get_unit(k)
+		if a and b:
+			b.cmd = a.cmd
 	ship = s
+	model_panel.show_thrusters(s)
 	shelter.target = s
 	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
 	ocean.track_wake(s, s.hull_beam, s.hull_length)

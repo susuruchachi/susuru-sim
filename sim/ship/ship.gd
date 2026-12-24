@@ -57,6 +57,13 @@ var azipod := false
 @export var pod_slew_deg_s := 12.0
 ## この長さ [m] までの小さいボートは、舵 (ポッド・船外機) が舵輪に直結していて遅れない
 const DIRECT_STEER_LENGTH := 50.0
+## 船首・船尾の横向きのスクリュー (サイドスラスター) と、その設定 (SideThrusters.setup の cfg)
+var thrusters := SideThrusters.new()
+var thruster_cfg := {}:
+	set(v):
+		thruster_cfg = v
+		if is_node_ready():
+			thrusters.setup(self, _visual, v)
 var hydro := HullHydrodynamics.new()
 ## 三角形ごとの水の力 (一番重い計算) で、各三角形を何ステップに 1 回計算し直すか。
 ## 三角形を組に分けて 1 ステップに 1 組ずつ計算するので、重さは毎ステップ均等になる。
@@ -152,6 +159,7 @@ func _ready() -> void:
 		if spec.rudder_from_model:
 			_rudder_pos = spec.rudder_center
 	appendages.setup(self, _visual, hull_length, hull_depth)
+	thrusters.setup(self, _visual, thruster_cfg)
 	_setup_maneuvering(disp[0])
 	_volume = disp[0]
 	# 水線面積 = 喫水線の上下で排水容積が変わる割合
@@ -365,6 +373,7 @@ func _follow_commands(delta: float) -> void:
 	# 舵取機: 舵輪の指示へ一定の速さで追いつく (ポッドは旋回の速さで)
 	var rate := pod_slew_deg_s / 180.0 if azipod else steering_gear_deg_s / max_rudder_deg
 	rudder = move_toward(rudder, rudder_cmd, rate * delta)
+	thrusters.follow(delta)
 
 
 ## 舵角 (またはポッドの向き) [度]
@@ -441,6 +450,7 @@ func _apply_water_forces() -> void:
 	if wet > 0.0:
 		rud = m.rudder_forces(u, v, r, delta, n) * wet
 	rud += Vector3(0.0, y_pod, n_pod)
+	var side := thrusters.forces(xf, ocean, u)
 
 	# 船体中央まわり → 重心まわり (x_G = 重心の前方へのずれ)
 	# 4) 浅い水・岸壁・風
@@ -448,8 +458,8 @@ func _apply_water_forces() -> void:
 	var wnd: Vector3 = env[0]
 	var bank: Vector2 = env[1]
 	var X := hull.x + rud.x + x_p + fp.dot(fwd) + wnd.x
-	var Y := hull.y + rud.y + fp.dot(right) + wnd.y + bank.x
-	var N := hull.z + rud.z - m.x_G * (hull.y + rud.y + wnd.y + bank.x) - tp.dot(up) + wnd.z + bank.y
+	var Y := hull.y + rud.y + side.x + fp.dot(right) + wnd.y + bank.x
+	var N := hull.z + rud.z + side.y - m.x_G * (hull.y + rud.y + side.x + wnd.y + bank.x) - tp.dot(up) + wnd.z + bank.y
 
 	# 3) 付加質量を含めた水平面の運動方程式を剛体の力へ
 	var M := mass
@@ -470,6 +480,7 @@ func _apply_water_forces() -> void:
 	lever += (body_up * (z_hull - center_of_mass.y)).cross(right * hull.y)
 	lever += (body_up * (_rudder_pos.y - center_of_mass.y)).cross(right * rud.y + fwd * rud.x)
 	lever += (body_up * (_prop_pos.y - center_of_mass.y)).cross(fwd * x_p)
+	lever += body_up.cross(right) * (side.z - center_of_mass.y * side.x)
 	# 風は水面より上の影の中心のあたりを押す (風下へ傾く)
 	lever += (body_up * (design_waterline + wind.heel_lever() - center_of_mass.y)).cross(right * wnd.y + fwd * wnd.x)
 	torque += lever - up * lever.dot(up)
