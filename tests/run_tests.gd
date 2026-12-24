@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_city_style", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
 		"test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1590,6 +1590,40 @@ func test_city_style() -> void:
 			if (vs[ix[t * 3 + 1]] - a).cross(vs[ix[t * 3 + 2]] - a).dot(ns[ix[t * 3]]) >= 0.0:
 				wrong += 1
 	check("街並み: 切妻屋根の面が外向き", wrong == 0, "逆 %d" % wrong)
+
+
+## 米国の街の I3S: 度の差 → 世界の m、建物ごとの範囲、底の面を捨てること
+func test_i3s() -> void:
+	var lat := 40.7
+	var lon := -74.0
+	var up := Vector3(cos(deg_to_rad(lat)) * cos(deg_to_rad(lon)), cos(deg_to_rad(lat)) * sin(deg_to_rad(lon)), sin(deg_to_rad(lat)))
+	var b := StreamPeerBuffer.new()
+	b.put_u32(6)
+	b.put_u32(2)
+	for p in [[0, 0, 5], [0.001, 0, 5], [0.001, 0.001, 5], [0, 0, -3], [0, 0.001, -3], [0.001, 0.001, -3]]:
+		for x in p:
+			b.put_float(x)
+	for i in 6:
+		var n := up if i < 3 else -up
+		for x in [n.x, n.y, n.z]:
+			b.put_float(x)
+	b.put_data(_zeros(6 * 12 + 2 * 8))
+	for x in [0, 0, 1, 1]:
+		b.put_u32(x)
+	var r := I3s.parse(b.data_array, [lon, lat, 10.0, 100.0])
+	var ok := not r.is_empty()
+	check("I3S: 底の面を捨てる", ok and r.prims[0].idx.size() == 3 and r.centers.size() == 2, str(r.get("centers")))
+	if ok:
+		var want := Geo.to_world(lat + 0.001, lon + 0.001) - Geo.to_world(lat, lon) + Vector3(0, 15, 0)
+		# 原点 (東京湾) から遠い to_world は float32 で約 1 m に丸まる
+		check("I3S: 位置", r.prims[0].verts[2].distance_to(want) < 1.0, "%s %s" % [r.prims[0].verts[2], want])
+		check("I3S: 法線", r.prims[0].norms[0].distance_to(Vector3.UP) < 0.001)
+
+
+func _zeros(n: int) -> PackedByteArray:
+	var z := PackedByteArray()
+	z.resize(n)
+	return z
 
 
 ## 自動操船 (針路保持・目的地へ)、アジポッド、船橋の音
