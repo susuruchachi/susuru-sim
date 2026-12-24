@@ -9,6 +9,7 @@ extends Node3D
 ##   n 名前, c 記号, u tileset.json, r 範囲 [西, 南, 東, 北],
 ##   stop = この geometricError 以下のタイルを一番細かいものとして使う (それより下は写真が大きいだけで重い),
 ##   geoid = 地形がまだない時に高さから引く値 [m] (省くと日本の 37),
+##   hi = 画質「高」(スマホ以外) の時に代わりに使う、もっと細かい tileset.json, hi_r = それを出す半径の上限 [m] (重いので狭く),
 ##   facade = 写真のない建物の壁に窓を描く
 
 const INDEX_PATH := "res://sim/terrain/plateau_index.json"
@@ -149,7 +150,7 @@ func _process(delta: float) -> void:
 		if s.state != 1 or s.nodes.is_empty():
 			continue
 		if r > 0.0:
-			_visit(code, s, 0, cam, r, shown)
+			_visit(code, s, 0, cam, minf(r, s.r_max), shown)
 		if focus_r > 0.0:
 			# 帯に沿って半径おきに円で拾う
 			var fa := Vector2(focus.x, focus.y)
@@ -243,7 +244,8 @@ func _paint_mask(img: Image, tex: ImageTexture, xf_name: String, c: Vector2, siz
 	var k := float(n) / size
 	for key in _tiles:
 		var t: Dictionary = _tiles[key]
-		if t.state != 2 or t.mi == null:
+		# 読んだだけでまだ出していないタイルの所は、箱の建物を残す
+		if t.state != 2 or t.mi == null or not t.mi.visible:
 			continue
 		var parts: PackedStringArray = (key as String).split("/")
 		var s: Dictionary = _sets.get(parts[0], {})
@@ -326,14 +328,35 @@ func _update_sets(cam: Vector3) -> void:
 					has_mark = true
 			if not has_mark:
 				continue
+		var url: String = e.u
+		if e.has("hi"):
+			# 画質に合う方だけを持つ (画質を変えたら入れ替える)
+			var fine: bool = buildings.quality >= 2 and not OS.has_feature("mobile")
+			_drop_set(code if fine else code + "+")
+			if fine:
+				code += "+"
+				url = e.hi
 		if _sets.has(code):
 			continue
-		var s := {state = 0, base = (e.u as String).get_base_dir(), nodes = [], covers = [], bounds = rect,
-			stop = float(e.get("stop", -1.0)), geoid = float(e.get("geoid", 37.0)), facade = bool(e.get("facade", false))}
+		var s := {state = 0, base = url.get_base_dir(), nodes = [], covers = [], bounds = rect,
+			stop = float(e.get("stop", -1.0)), geoid = float(e.get("geoid", 37.0)), facade = bool(e.get("facade", false)),
+			r_max = float(e.get("hi_r", INF)) if code.ends_with("+") else INF}
 		_sets[code] = s
-		_fetch_tileset(code, s, e.u, -1)
+		_fetch_tileset(code, s, url, -1)
 	if ll == Vector2.ZERO:
 		return
+
+
+func _drop_set(code: String) -> void:
+	if not _sets.has(code):
+		return
+	_sets.erase(code)
+	for key: String in _tiles.keys():
+		if key.get_slice("/", 0) == code:
+			if _tiles[key].mi:
+				_tiles[key].mi.queue_free()
+			_tiles.erase(key)
+	_covers_ver += 1
 
 
 static func _rect_ll(w: float, s: float, e: float, n: float) -> Rect2:
@@ -505,7 +528,7 @@ func _fetch_tile(key: String) -> void:
 		if body.is_empty():
 			t.state = -1
 			return
-		t.data = body)
+		t.data = body, 60.0)
 
 
 func _decode(key: String) -> void:
@@ -711,7 +734,10 @@ static func parse_tile(data: PackedByteArray, tex_max: int, mobile: bool, xf := 
 		foot[b] = Vector4(INF, INF, -INF, -INF)
 	var prims: Array = []
 	var used_imgs := {}
-	for mesh in gj.get("meshes", []):
+	for inst in _mesh_nodes(gj):
+		var mesh: Dictionary = gj.meshes[inst[0]]
+		var nx: Transform3D = inst[1]
+		var turned := nx != Transform3D.IDENTITY
 		for pr in mesh.get("primitives", []):
 			if int(pr.get("mode", 4)) != 4:
 				continue
@@ -725,7 +751,10 @@ static func parse_tile(data: PackedByteArray, tex_max: int, mobile: bool, xf := 
 			var bid: PackedInt32Array = att.batch
 			for v in nv:
 				# glTF (x, y, z) → 3D Tiles (x, -z, y)
-				var g := Vector3(pos[v * 3], -pos[v * 3 + 2], pos[v * 3 + 1])
+				var g := Vector3(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2])
+				if turned:
+					g = nx * g
+				g = Vector3(g.x, -g.z, g.y)
 				var e := g.dot(east)
 				var nrt := g.dot(north)
 				var u := g.dot(up) + h0
@@ -745,7 +774,10 @@ static func parse_tile(data: PackedByteArray, tex_max: int, mobile: bool, xf := 
 			if nr.size() == nv * 3:
 				norms.resize(nv)
 				for v in nv:
-					var g := Vector3(nr[v * 3], -nr[v * 3 + 2], nr[v * 3 + 1])
+					var g := Vector3(nr[v * 3], nr[v * 3 + 1], nr[v * 3 + 2])
+					if turned:
+						g = nx.basis * g
+					g = Vector3(g.x, -g.z, g.y)
 					norms[v] = Vector3(g.dot(east), g.dot(up), -g.dot(north)).normalized()
 			var img_i := -1
 			var mi := int(pr.get("material", -1))
@@ -784,6 +816,37 @@ static func parse_tile(data: PackedByteArray, tex_max: int, mobile: bool, xf := 
 		img.generate_mipmaps()
 		images[ii] = img
 	return {lat = rad_to_deg(lat), lon = rad_to_deg(lon), prims = prims, images = images, centers = cmin, foot = foot}
+
+
+## 網を持つ glTF の節 [[網の番号, 節の姿勢], ...] (ハンブルクは網を真っすぐ置き、節の行列で地球上の向きに回す)
+static func _mesh_nodes(gj: Dictionary) -> Array:
+	var out: Array = []
+	var nodes: Array = gj.get("nodes", [])
+	var scenes: Array = gj.get("scenes", [])
+	if nodes.is_empty() or scenes.is_empty():
+		for i in gj.get("meshes", []).size():
+			out.append([i, Transform3D.IDENTITY])
+		return out
+	var stack: Array = []
+	for i in scenes[int(gj.get("scene", 0))].get("nodes", []):
+		stack.append([int(i), Transform3D.IDENTITY])
+	while not stack.is_empty():
+		var e: Array = stack.pop_back()
+		var n: Dictionary = nodes[e[0]]
+		var t: Transform3D = e[1]
+		if n.has("matrix"):
+			var m: Array = n.matrix
+			t = t * Transform3D(Basis(Vector3(m[0], m[1], m[2]), Vector3(m[4], m[5], m[6]), Vector3(m[8], m[9], m[10])), Vector3(m[12], m[13], m[14]))
+		else:
+			var tr: Array = n.get("translation", [0, 0, 0])
+			var ro: Array = n.get("rotation", [0, 0, 0, 1])
+			var sc: Array = n.get("scale", [1, 1, 1])
+			t = t * Transform3D(Basis(Quaternion(ro[0], ro[1], ro[2], ro[3])) * Basis.from_scale(Vector3(sc[0], sc[1], sc[2])), Vector3(tr[0], tr[1], tr[2]))
+		if n.has("mesh"):
+			out.append([int(n.mesh), t])
+		for c in n.get("children", []):
+			stack.append([int(c), t])
+	return out
 
 
 static func _tex_image(gj: Dictionary, ti: int) -> int:
