@@ -240,13 +240,26 @@ func _build_world() -> void:
 	var bm := _flat(Color(0.35, 0.9, 1.0, 0.9))
 	bm.no_depth_test = true
 	_bridge_mark.material_override = bm
+	# 見る向きの三角 (玉から前 = -Z へ)
+	var tip := MeshInstance3D.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 0.45
+	cone.height = 3.2
+	cone.radial_segments = 12
+	cone.rings = 1
+	tip.mesh = cone
+	tip.material_override = bm
+	tip.rotation.x = -PI / 2.0
+	tip.position.z = -2.2
+	_bridge_mark.add_child(tip)
 	_world.add_child(_bridge_mark)
 	_bridge_gizmo = Gizmo3D.new()
 	_bridge_gizmo.allow_rotate = false
 	_bridge_gizmo.local_space = false
 	_world.add_child(_bridge_gizmo)
-	_bridge_gizmo.changed.connect(func(xf): panel.set_bridge_eye(xf.origin, false))
-	_bridge_gizmo.drag_ended.connect(func(xf): panel.set_bridge_eye(xf.origin, true))
+	_bridge_gizmo.changed.connect(func(xf): panel.set_sel_eye(xf.origin, false))
+	_bridge_gizmo.drag_ended.connect(func(xf): panel.set_sel_eye(xf.origin, true))
 	panel.bridge_changed.connect(_refresh_bridge)
 
 
@@ -324,11 +337,11 @@ func _on_tab(_i: int) -> void:
 	_refresh_bridge()
 
 
-## 船橋の目の位置の玉とギズモ (「船橋」タブのときだけ)
+## 選んでいる視点の目の位置の玉とギズモ (「視点」タブのときだけ)
 func _refresh_bridge() -> void:
 	if _bridge_gizmo == null:
 		return
-	var e := panel.bridge_eye()
+	var e := panel.sel_eye()
 	var on := _spec != null and _model != null and e.is_finite() and panel.tabs != null \
 		and panel.tabs.get_current_tab_control() == panel.bridge_tab
 	_bridge_gizmo.visible = on
@@ -336,7 +349,9 @@ func _refresh_bridge() -> void:
 	if not on:
 		return
 	var r := maxf(0.006 * _spec.length_overall, 0.15)
-	_bridge_mark.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 2.0 * r), e)
+	var d := panel.sel_dir()
+	var look := Basis(Vector3.UP, atan2(-d.x, -d.z)) * Basis(Vector3.RIGHT, asin(clampf(d.y, -1.0, 1.0)))
+	_bridge_mark.transform = Transform3D(look.scaled(Vector3.ONE * 2.0 * r), e)
 	if not Gizmo3D.dragging_any:
 		_bridge_gizmo.global_transform = Transform3D(Basis.IDENTITY, e)
 

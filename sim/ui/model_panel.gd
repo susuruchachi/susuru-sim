@@ -85,6 +85,15 @@ var _sync_fields := {}
 const SETTINGS := "user://settings.cfg"
 ## 船橋の目の位置 (モデルの座標)。null = 自動 (auto_bridge)
 var bridge_model: Variant = null
+## 船橋のほかに足した視点。{name, pos: [x,y,z] 目の位置, dir: [x,y,z] 向き} (どちらもモデルの座標)。乗り物と一緒に保存
+var views: Array = []
+const MAX_VIEWS := 12
+## 設定画面で直している視点 (0 = 船橋、1〜 = views[i - 1])
+var view_sel := 0
+var _view_pick: OptionButton
+var _view_name: LineEdit
+var _view_del: Button
+var _view_auto: Button
 var tabs: TabContainer
 var bridge_tab: Control
 var _bridge_fields := {}
@@ -283,12 +292,45 @@ func _ready() -> void:
 	gear_tab.get_length = func(): return float(get_ship_length.call()) if get_ship_length.is_valid() else 50.0
 	vb.add_child(gear_tab)
 
-	vb = _tab(tabs, "船橋")
+	vb = _tab(tabs, "視点")
 	bridge_tab = vb.get_parent()
+	var vrow := HBoxContainer.new()
+	vb.add_child(vrow)
+	_view_pick = OptionButton.new()
+	_view_pick.focus_mode = Control.FOCUS_NONE
+	_view_pick.custom_minimum_size = Vector2(0, 40)
+	_view_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_view_pick.clip_text = true
+	_view_pick.item_selected.connect(func(i):
+		view_sel = i
+		_refresh_bridge()
+		bridge_changed.emit())
+	vrow.add_child(_view_pick)
+	var add_v := _button("＋ 視点を追加")
+	add_v.pressed.connect(func():
+		if spec == null:
+			_save_status.text = "先に 3D モデルを開いてください。"
+			return
+		# 甲板の真ん中に立った人の目から始めて、数字やギズモで動かしてもらう
+		var i := add_view(Vector3(0.0, spec.freeboard + 1.7, 0.0), Vector3.FORWARD)
+		if i > 0:
+			view_sel = i
+			_refresh_bridge()
+			bridge_changed.emit())
+	vrow.add_child(add_v)
+	_view_name = LineEdit.new()
+	_view_name.placeholder_text = "視点の名前"
+	_view_name.max_length = 20
+	_view_name.custom_minimum_size = Vector2(0, 36)
+	_view_name.text_changed.connect(func(t): rename_view(view_sel, t))
+	vb.add_child(_view_name)
+	if OS.has_feature("web"):
+		_web_number_input(_view_name, "視点の名前")
 	var bg := GridContainer.new()
 	bg.columns = 2
 	vb.add_child(bg)
-	for d in [["fwd", "前後 [m]\n(+ = 船首側)"], ["side", "左右 [m]\n(+ = 右舷)"], ["y", "目の高さ [m]\n(喫水線から)"]]:
+	for d in [["fwd", "前後 [m]\n(+ = 船首側)"], ["side", "左右 [m]\n(+ = 右舷)"], ["y", "目の高さ [m]\n(喫水線から)"],
+			["yaw", "向き [度]\n(0 = 船首、+ = 右)"]]:
 		var sp := _spin(bg, d[1], -3000.0, 3000.0, 0.1)
 		sp.value_changed.connect(func(_v): _bridge_spun())
 		_bridge_fields[d[0]] = sp
@@ -297,8 +339,14 @@ func _ready() -> void:
 		bridge_model = null
 		_bridge_edited(true))
 	vb.add_child(auto_b)
-	_note(vb, "船橋からの視点 (シミュレーターの「視点」ボタン・V キー) の目の位置です。"
-		+ "右の 3D の水色の玉と矢印 (ギズモ) を引いても動かせます。乗り物と一緒に保存されます。")
+	_view_auto = auto_b
+	_view_del = _button("この視点を削除")
+	_view_del.pressed.connect(func(): remove_view(view_sel))
+	vb.add_child(_view_del)
+	_note(vb, "シミュレーターの「視点」ボタン・V キーで切り替える、船の上の視点の目の位置です。船橋のほかに 12 個まで足せます。"
+		+ "右の 3D の水色の玉と矢印 (ギズモ) を引いても動かせます (三角が向き)。乗り物と一緒に保存されます。"
+		+ "シミュレーターの「視点」の右の「▼」からは、今見えているままの視点を足せます。")
+	_load_default_views()
 
 	vb = _tab(tabs, "保存")
 	var srow := HBoxContainer.new()
@@ -345,7 +393,116 @@ func is_bridge_auto() -> bool:
 	return bridge_model == null
 
 
-## ギズモ・数字で動かした (船の座標)
+## モデルの座標 → 船の座標 (モデルを開いていない最初の船は同じ)
+func _view_xf() -> Transform3D:
+	return spec.model_transform if spec else Transform3D.IDENTITY
+
+
+func view_name(i: int) -> String:
+	if i <= 0 or i > views.size():
+		return "船橋"
+	var n := String(views[i - 1].get("name", "")).strip_edges()
+	return n if n != "" else "視点 %d" % i
+
+
+## i 番目の視点 (1〜) の目の位置と向き (船の座標)
+func view_eye(i: int) -> Vector3:
+	return _view_xf() * _v3(views[i - 1].get("pos", []), Vector3.ZERO)
+
+
+func view_dir(i: int) -> Vector3:
+	var d := _view_xf().basis * _v3(views[i - 1].get("dir", []), Vector3.ZERO)
+	return d.normalized() if d.length() > 1e-6 else Vector3.FORWARD
+
+
+static func _v3(a, def: Vector3) -> Vector3:
+	return Vector3(a[0], a[1], a[2]) if a is Array and a.size() == 3 else def
+
+
+## 視点を足す (船の座標)。番号 (1〜) を返す。いっぱいなら 0
+func add_view(eye: Vector3, dir: Vector3) -> int:
+	if views.size() >= MAX_VIEWS:
+		return 0
+	var used := {}
+	for i in views.size():
+		used[view_name(i + 1)] = true
+	var n := 1
+	while used.has("視点 %d" % n):
+		n += 1
+	views.append({"name": "視点 %d" % n})
+	_put_view(views.size(), eye, dir)
+	_bridge_edited(true)
+	return views.size()
+
+
+func set_view(i: int, eye: Vector3, dir: Vector3, save: bool) -> void:
+	if i < 1 or i > views.size():
+		return
+	_put_view(i, eye, dir)
+	_bridge_edited(save)
+
+
+func _put_view(i: int, eye: Vector3, dir: Vector3) -> void:
+	var inv := _view_xf().affine_inverse()
+	var p := inv * eye
+	var d := (inv.basis * dir).normalized()
+	views[i - 1]["pos"] = [p.x, p.y, p.z]
+	views[i - 1]["dir"] = [d.x, d.y, d.z]
+
+
+func rename_view(i: int, text: String) -> void:
+	if i < 1 or i > views.size() or String(views[i - 1].get("name", "")) == text:
+		return
+	views[i - 1]["name"] = text
+	Glyphs.can_show(text)
+	_bridge_edited(true)
+
+
+func remove_view(i: int) -> void:
+	if i < 1 or i > views.size():
+		return
+	views.remove_at(i - 1)
+	if view_sel >= i:
+		view_sel -= 1
+	_bridge_edited(true)
+
+
+## 視点が次に開いたときも残るか (保存していないモデルは残らない)
+func views_kept() -> bool:
+	return model == null or int(_record.get("rev", 0)) > 0
+
+
+## モデルを開いていない最初の船の視点は、乗り物の記録が無いのでここに覚える
+func _load_default_views() -> void:
+	var cf := ConfigFile.new()
+	if cf.load("user://bridge_view.cfg") == OK:
+		views = cf.get_value("views", "default", [])
+
+
+func _save_default_views() -> void:
+	var cf := ConfigFile.new()
+	cf.load("user://bridge_view.cfg")
+	cf.set_value("views", "default", views)
+	cf.save("user://bridge_view.cfg")
+
+
+## 設定画面で選んでいる視点の目の位置・向き (船の座標)
+func sel_eye() -> Vector3:
+	return view_eye(view_sel) if spec and view_sel > 0 else bridge_eye()
+
+
+func sel_dir() -> Vector3:
+	return view_dir(view_sel) if view_sel > 0 else Vector3.FORWARD
+
+
+func set_sel_eye(p: Vector3, save: bool) -> void:
+	if view_sel > 0:
+		set_view(view_sel, p, view_dir(view_sel), save)
+	else:
+		set_bridge_eye(p, save)
+
+
+## 船橋の目の位置を、ギズモ・数字で動かした (船の座標)
 func set_bridge_eye(p: Vector3, save: bool) -> void:
 	if spec == null:
 		return
@@ -356,11 +513,31 @@ func set_bridge_eye(p: Vector3, save: bool) -> void:
 func _bridge_spun() -> void:
 	if _bridge_loading:
 		return
-	set_bridge_eye(Vector3(_bridge_fields["side"].value, _bridge_fields["y"].value, -_bridge_fields["fwd"].value), true)
+	var p := Vector3(_bridge_fields["side"].value, _bridge_fields["y"].value, -_bridge_fields["fwd"].value)
+	if view_sel == 0:
+		set_bridge_eye(p, true)
+		return
+	# 上下の向きはそのまま、左右の向きだけ数字に合わせる
+	var pitch := asin(clampf(view_dir(view_sel).y, -1.0, 1.0))
+	var yaw := -deg_to_rad(_bridge_fields["yaw"].value)
+	set_view(view_sel, p, Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch) * Vector3.FORWARD, true)
 
 
 func _refresh_bridge() -> void:
-	var e := bridge_eye()
+	view_sel = clampi(view_sel, 0, views.size())
+	_view_pick.clear()
+	for i in views.size() + 1:
+		_view_pick.add_item(view_name(i))
+	_view_pick.select(view_sel)
+	_view_name.visible = view_sel > 0
+	if view_sel > 0 and _view_name.text != String(views[view_sel - 1].get("name", "")):
+		_view_name.text = String(views[view_sel - 1].get("name", ""))
+	_view_del.visible = view_sel > 0
+	_view_auto.visible = view_sel == 0
+	_bridge_fields["yaw"].editable = view_sel > 0
+	var d := sel_dir()
+	_bridge_fields["yaw"].set_value_no_signal(rad_to_deg(atan2(d.x, -d.z)))
+	var e := sel_eye()
 	if not e.is_finite():
 		return
 	_bridge_loading = true
@@ -380,6 +557,7 @@ func _bridge_record() -> Array:
 func _set_bridge_from(r: Dictionary) -> void:
 	var a: Array = r.get("bridge", [])
 	bridge_model = Vector3(a[0], a[1], a[2]) if a.size() == 3 else null
+	views = r.get("views", []).duplicate(true)
 
 
 func _bridge_edited(save: bool) -> void:
@@ -387,8 +565,12 @@ func _bridge_edited(save: bool) -> void:
 	bridge_changed.emit()
 	if save:
 		_hist_push("bridge")
-	if save and int(_record.get("rev", 0)) > 0 and spec and _record.get("bridge", []) != _bridge_record():
+	if save and spec == null and model == null:
+		_save_default_views()
+	if save and int(_record.get("rev", 0)) > 0 and spec \
+			and (_record.get("bridge", []) != _bridge_record() or _record.get("views", []) != views):
 		_record["bridge"] = _bridge_record()
+		_record["views"] = views.duplicate(true)
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
@@ -653,7 +835,7 @@ func _export() -> void:
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
 		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
-		"funnels": funnel_tab.funnels, "bridge": _bridge_record(), "gear": BridgeConfig.to_dict()}
+		"funnels": funnel_tab.funnels, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
 	DirAccess.make_dir_recursive_absolute("user://export")
 	var out := "user://export/" + fname
@@ -776,6 +958,7 @@ func _store_record() -> void:
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
 	_record["bridge"] = _bridge_record()
+	_record["views"] = views.duplicate(true)
 	_record["gear"] = BridgeConfig.to_dict()
 	_record["parts"] = [
 		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
@@ -1219,6 +1402,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["axes"] = v.get("axes", {})
 		_record["funnels"] = v.get("funnels", [])
 		_record["bridge"] = v.get("bridge", [])
+		_record["views"] = v.get("views", [])
 		_record["ship_class"] = v.get("ship_class", "power")
 		_record["gear"] = v.get("gear", {})
 		_record["turn_diameter"] = v.get("turn_diameter", 0.0)
@@ -1252,6 +1436,7 @@ func _model_loaded(m: Node3D) -> void:
 		_turn.set_value_no_signal(0.0)
 		funnel_tab.set_funnels([], funnel_tab.mt)
 		bridge_model = null
+		views = []
 	_kg.set_meta("user", _want["kg"] > 0.0)
 	_speed.set_meta("user", _want["speed_kn"] > 0.0)
 	_status.text = "%s (%d 三角形) の形を計算中…" % [_file_name, analyzer.raw_tris.size() / 3]
@@ -1358,7 +1543,7 @@ func _finished() -> void:
 
 func _snapshot() -> Dictionary:
 	return {"ship": _ship_settings(), "turn": _turn.value, "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
-		"funnels": funnel_tab.funnels.duplicate(true), "bridge": _bridge_record()}
+		"funnels": funnel_tab.funnels.duplicate(true), "bridge": _bridge_record(), "views": views.duplicate(true)}
 
 
 ## いまの設定を積む。key が同じ変更が続けて来たら (スライダーを動かしている間など) 1 段にまとめる
@@ -1416,7 +1601,7 @@ func _hist_go(d: int) -> void:
 	if var_to_str(cur["funnels"]) != var_to_str(s["funnels"]):
 		funnel_tab.set_funnels(s["funnels"], funnel_tab.mt)
 		_funnels_edited(true)
-	if var_to_str(cur["bridge"]) != var_to_str(s["bridge"]):
+	if var_to_str([cur["bridge"], cur["views"]]) != var_to_str([s["bridge"], s["views"]]):
 		_set_bridge_from(s)
 		_bridge_edited(true)
 	var ship_changed := not _same_settings(cur["ship"], s["ship"])

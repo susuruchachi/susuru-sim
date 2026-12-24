@@ -272,8 +272,8 @@ func _make_model_panel() -> void:
 		if is_instance_valid(funnel_smoke):
 			funnel_smoke.setup(model_panel.funnel_tab.funnels, model_panel.funnel_tab.mt, GraphicsQuality.value("particles")))
 	model_panel.bridge_changed.connect(func():
-		if cam.bridge and not Gizmo3D.dragging_any:
-			cam.bridge_eye = _bridge_eye(ship))
+		_sync_view())
+	_make_view_panel()
 	model_panel.turn_changed.connect(func(d): ship.turn_diameter = d)
 	ship.turn_tuned.connect(func(): model_panel.show_turn(ship))
 	if ship.turn_result.y > 0.0:
@@ -457,10 +457,10 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
 	water_fx.set_ship(s)
 	cam.target = s
-	if cam.bridge:
-		cam.bridge_eye = _bridge_eye(s)
 	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
 	hud.set_ship(s)
+	if view_panel:
+		_sync_view()
 	# 水深は喫水の何倍かで決めているので、新しい船の喫水に合わせ直す
 	env_panel.apply_depth()
 	env_panel.refresh()
@@ -471,18 +471,100 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 const BRIDGE_CFG := "user://bridge_view.cfg"
 
 
-## 外からの視点 ⇔ 船橋からの視点
+## 今の視点 (-1 = 外から、0 = 船橋、1〜 = 乗り物に足した視点 ModelPanel.views)
+var view_index := -1
+var view_panel: ViewPanel
+
+
+## 外から → 船橋 → 足した視点 … → 外から
 func _toggle_view() -> void:
-	cam.bridge = not cam.bridge
+	set_view(view_index + 1 if view_index < model_panel.views.size() else -1)
+
+
+func set_view(i: int) -> void:
+	view_index = clampi(i, -1, model_panel.views.size())
+	cam.bridge = view_index >= 0
 	cam.set_binoc(false)
 	if cam.bridge:
-		cam.bridge_eye = _bridge_eye(ship)
-		cam.look_yaw = 0.0
-		cam.look_pitch = -0.05
-		if not cam.bridge_eye_changed.is_connected(_save_bridge_eye):
-			cam.bridge_eye_changed.connect(_save_bridge_eye)
-		hud.toast("船橋からの視点です。ドラッグで見回し、ホイール・2 本指で目の高さを変えます。前後・左右は乗り物の設定画面の「船橋」タブで直せます", 5.0)
-	hud.set_view_name(cam.bridge)
+		_place_eye()
+		cam.set_look_dir(model_panel.view_dir(view_index) if view_index > 0 else Vector3(0.0, sin(-0.05), -cos(0.05)))
+		if not cam.bridge_eye_changed.is_connected(_save_eye):
+			cam.bridge_eye_changed.connect(_save_eye)
+		if view_index == 0:
+			hud.toast("船橋からの視点です。ドラッグで見回し、ホイール・2 本指で目の高さを変えます。「視点」の右の「▼」で、好きな視点を足せます", 5.0)
+	_view_changed()
+
+
+func view_label() -> String:
+	return "外" if view_index < 0 else model_panel.view_name(view_index)
+
+
+func _view_changed() -> void:
+	hud.set_view_name(view_label(), cam.bridge)
+	view_panel.refresh()
+
+
+## 今の視点の目の位置をカメラに入れる (向きはそのまま)
+func _place_eye() -> void:
+	var own := view_index > 0
+	cam.eye_min = -30.0 if own else 0.5
+	cam.eye_max = 500.0 if own else 80.0
+	cam.bridge_eye = model_panel.view_eye(view_index) if own else _bridge_eye(ship)
+	cam.eye_level = own and _is_off_ship(cam.bridge_eye)
+
+
+## 船から離れた所か (マストの上や、舷側から少し張り出した所は船の上とみなす)
+func _is_off_ship(e: Vector3) -> bool:
+	var l := ship.spec.length_overall if ship.spec else ship.hull_length
+	return absf(e.x) > 0.5 * ship.hull_beam + 3.0 or absf(e.z) > 0.55 * l + 3.0 or e.y > maxf(0.4 * l, 15.0)
+
+
+## 視点が足された・消された・動いた、船が替わった
+func _sync_view() -> void:
+	if view_index > model_panel.views.size():
+		set_view(0)
+		return
+	if cam.bridge and not Gizmo3D.dragging_any:
+		_place_eye()
+	_view_changed()
+
+
+## 今見えているままを、新しい視点として足す
+func add_current_view() -> void:
+	var xf := ship.get_global_transform_interpolated()
+	var eye := xf.affine_inverse() * cam.global_position
+	# 遠くからの視点は揺れに付いていかないので、傾きを除いた姿勢を基準に覚える
+	cam.eye_level = _is_off_ship(eye)
+	var fr := cam.eye_frame(xf)
+	eye = fr.affine_inverse() * cam.global_position
+	var n := model_panel.add_view(eye, fr.basis.orthonormalized().inverse() * -cam.global_basis.z)
+	if n == 0:
+		hud.toast("視点は %d 個までです。使わないものを消してください" % ModelPanel.MAX_VIEWS)
+		_sync_view()
+		return
+	set_view(n)
+	var keep := "" if model_panel.views_kept() else "。次からも使うには「乗り物」画面で乗り物を保存してください"
+	hud.toast("「%s」を足しました%s" % [view_label(), keep], 5.0)
+
+
+func _make_view_panel() -> void:
+	view_panel = ViewPanel.new()
+	view_panel.panel = model_panel
+	view_panel.get_view = func(): return view_index
+	view_panel.view_picked.connect(set_view)
+	view_panel.add_pressed.connect(add_current_view)
+	view_panel.remove_pressed.connect(func():
+		var i := view_index
+		set_view(-1)
+		model_panel.remove_view(i))
+	view_panel.moved.connect(func(d: Vector3, dt: float):
+		cam.walk(d * dt * clampf(0.04 * ship.hull_length, 1.5, 8.0)))
+	view_panel.move_ended.connect(func(): _save_eye())
+	view_panel.look_saved.connect(func():
+		model_panel.set_view(view_index, cam.bridge_eye, cam.look_dir(), true)
+		hud.toast("今の向きを「%s」の向きにしました" % view_label()))
+	hud.add_panel(view_panel)
+	hud.view_list_requested.connect(func(): hud.toggle_panel(view_panel))
 
 
 ## 船ごとの鍵 (全長で見分ける)
@@ -508,7 +590,10 @@ func _bridge_from_panel(s: Ship) -> bool:
 	return model_panel != null and s.spec != null and model_panel.spec == s.spec and not model_panel.is_bridge_auto()
 
 
-func _save_bridge_eye() -> void:
+func _save_eye() -> void:
+	if view_index > 0:
+		model_panel.set_view(view_index, cam.bridge_eye, model_panel.view_dir(view_index), true)
+		return
 	if _bridge_from_panel(ship):
 		model_panel.set_bridge_eye(cam.bridge_eye, true)
 		return
