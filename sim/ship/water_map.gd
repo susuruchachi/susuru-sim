@@ -11,6 +11,7 @@ signal ready
 const Z := 12
 ## これより多くのタイルが要る (遠い海の旅) なら使わない (大洋は航路網で行く)
 const MAX_TILES := 300
+const MAX_TILES_WIDE := 450   # 広げて読み直すとき
 ## 出発点・目的地を囲む四角をこれだけ広げて読む。川を下って海を回り別の川を上る道 (荒川 → 江戸川) は
 ## 川口まで 5〜10 km 南へ出るので、3 km では足りず、範囲の外 (分からない所 = 海とみなす) を近道していた。
 ## タイルが多すぎれば PAD_MIN まで狭める
@@ -39,13 +40,22 @@ var wall_box := Rect2()        # 線のある範囲 (z14 のタイル番号)
 var _wt := {}                  # 取りに行った z14 のタイル
 ## 出発点・目的地のまわりの細かい水域 (z14、1 画素 ≒ 8 m)。z12 の水域は簡略化されていて、港の狭い水路が陸になっていた
 var fine := {}                 # Vector2i (z14) → PackedByteArray (256x256, 1 = 水)
+## 川・運河の中心線 (z12 のタイル番号、小数つき)。川から川への長い道 (荒川の上流 → 海 → 江戸川を上る) は
+## 格子で探すと何十万升にもなるので、中心線を航路のようにつないで道順を探す
+var rivers: Array[PackedVector2Array] = []
+const RIVER_W := 1.0
+const RIVER_STEP := 250.0           # 川の線の重み (航路の外 1.5 より安く、航路 0.75 より高い)
 
 
 ## from, to (世界の x,z) を囲む範囲のタイルを取りに行く。取り終えたら ready。範囲が広すぎれば false
+## 地図を広げる倍率 (川から川へ海を回る道が範囲の外に出るとき、autopilot が大きくして読み直す)
+var pad_scale := 1.0
+
+
 func prepare(fetcher: Object, template: String, from: Vector2, to: Vector2) -> bool:
 	if fetcher == null or template == "":
 		return false
-	var pad := PAD
+	var pad := PAD * pad_scale
 	var x0 := 0
 	var x1 := 0
 	var y0 := 0
@@ -58,7 +68,7 @@ func prepare(fetcher: Object, template: String, from: Vector2, to: Vector2) -> b
 		x1 = floori(maxf(t0.x, t1.x))
 		y0 = floori(minf(t0.y, t1.y))
 		y1 = floori(maxf(t0.y, t1.y))
-		if (x1 - x0 + 1) * (y1 - y0 + 1) <= MAX_TILES:
+		if (x1 - x0 + 1) * (y1 - y0 + 1) <= (MAX_TILES if pad_scale <= 1.0 else MAX_TILES_WIDE):
 			break
 		if pad <= PAD_MIN:
 			return false
@@ -279,10 +289,50 @@ func _got(t: Vector2i, body: PackedByteArray) -> void:
 					if f.props.get("class", "") in ["river", "canal"] and f.props.get("brunnel", "") != "tunnel":
 						for line: PackedVector2Array in f.lines:
 							LandMask._mark_edges(m, line, k, false)
+							var tl := PackedVector2Array()
+							for v in line:
+								tl.append(Vector2(t) + v / float(ww.extent))
+							rivers.append(tl)
 			tiles[t] = m
 	pending -= 1
 	if pending == 0:
 		ready.emit()
+
+
+## 川・運河の中心線を、LaneRouter に渡す航路の形で (世界の x,z)
+func river_routes() -> Array:
+	if _rr_epoch == Geo.epoch and _rr_n == rivers.size():
+		return _rr
+	var out := []
+	for tl in rivers:
+		# 点は RIVER_STEP おきに間引く (地図の線は数 m おきに点があり、つなぐ点が十数万にもなった)
+		var pts := PackedVector2Array([_tile_world(tl[0])])
+		for i in range(1, tl.size() - 1):
+			var q := _tile_world(tl[i])
+			if pts[-1].distance_to(q) >= RIVER_STEP:
+				pts.append(q)
+		var e := _tile_world(tl[-1])
+		if pts.size() > 1 and pts[-1].distance_to(e) < RIVER_STEP * 0.5:
+			pts[-1] = e
+		else:
+			pts.append(e)
+		out.append({"type": "river", "builtin": true, "pts": pts, "w": RIVER_W, "step": 300.0})
+	_rr = out
+	_rr_epoch = Geo.epoch
+	_rr_n = rivers.size()
+	return out
+
+var _rr := []
+var _rr_epoch := -1
+var _rr_n := -1
+
+
+## z12 のタイル番号 (小数つき) → 世界の x,z
+static func _tile_world(v: Vector2) -> Vector2:
+	var c := v.floor()
+	var o := Geo.tile_origin(Z, int(c.x), int(c.y))
+	var ts := Geo.tile_size(Z)
+	return Vector2(o.x + (v.x - c.x) * ts, o.z + (v.y - c.y) * ts)
 
 
 ## q が読んだ範囲の外か (道を探す格子は、範囲の外を陸とみなして範囲の中だけを通る)

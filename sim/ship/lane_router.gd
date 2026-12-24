@@ -40,7 +40,9 @@ var _line: PackedInt32Array = []   # 点ごとの航路の番号
 var _no_corr := false
 var _ends: Array = []        # [出発点, 目的地]
 var _corr := {}              # Vector2i(500 m) → [[a, b], ...] 航路筋の線分
-var _nojoin: PackedByteArray = []  # 1 = 乗り換え線を作らない点 (世界の航路網)
+var _nojoin: PackedByteArray = []  # 1 = 乗り換え線を作らない点 (世界の航路網)。2 = 川の中心線の点 (RIVER_JOIN までだけつなぐ)
+## 川の中心線の点は数が多いので、乗り換え線はすぐそば (合流点・タイルの端で切れた線の続き) だけ
+const RIVER_JOIN := 250.0
 ## 正なら plan の中の陸よけ探しを 1 フレームにこの時間 [マイクロ秒] ずつに分ける (await router.plan(...) で使う)。
 ## 何秒も画面を止めない (iPad で自動航行中に落ちることがあった)
 var slice_us := -1
@@ -82,6 +84,8 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 			water_path = await _detour_y(from, to, 300000, -1 if inland else 150000)
 			if water_path.size() > 1:
 				dcost = _length(from, water_path) * OFF_LANE
+			else:
+				dcost *= 4.0   # 水の上の道が見つからない: 陸を突っ切る線なので、川の線・航路を回る道を選ぶ
 	_adj[S].append([T, dcost])
 	var path := _astar(S, T)
 	if path.size() == 2 and water_path.size() > 1:
@@ -276,12 +280,13 @@ class Detour:
 				_lg[k] = 2 if v else 1
 		return v
 
-	## 升が通れないか。粗い格子では升の中の 5 点のどれかが水なら通れるとみなす (升より細い川が途切れないように。
-	## 角を切った道は CHECK で見つかり、細かい格子でその道のまわりだけ探し直す)
+	## 升が通れないか。升の中の 5 点のどれかが水なら通れるとみなす (升より細い川が途切れないように。
+	## 角を切った道は CHECK で見つかり、細かい格子でその道のまわりだけ探し直す)。細かい格子 (30 m) でも同じ
+	## (山あいの細い川 (荒川の上流) が途切れ、区間ごとの陸よけが何十秒も探して諦めていた)。10 m の格子だけは厳しく
 	func _blocked_cell(q: Vector2) -> bool:
 		if not _r._blocked(q):
 			return false
-		if _fine or _tight or _cs <= FINE_CELL:
+		if _tight:
 			return true
 		var h := _cs * 0.35
 		for o: Vector2 in [Vector2(h, 0), Vector2(-h, 0), Vector2(0, h), Vector2(0, -h)]:
@@ -717,6 +722,7 @@ func _build(routes: Array) -> void:
 		var step: float = r.get("step", STEP)
 		var lw: float = r.get("w", ON_LANE)
 		li += 1
+		var first := _pts.size()
 		var prev := -1
 		for k in pts.size() - 1:
 			var m := maxi(1, ceili(pts[k].distance_to(pts[k + 1]) / step))
@@ -730,17 +736,26 @@ func _build(routes: Array) -> void:
 					_link(prev, id, one_way, GUESS_LANE if guess else lw)
 				prev = id
 		_link(prev, _joint(pts[-1], li, joints, net) if builtin else _add(pts[-1], li), one_way, GUESS_LANE if guess else lw)
+		if r.type == "river":
+			for k in range(first, _pts.size()):
+				_nojoin[k] = 2
+			for k in [_joint(pts[0], li, joints, net), _joint(pts[-1], li, joints, net)]:
+				_nojoin[k] = 2
 	# 近い航路どうしをつなぐ (乗り換え)
 	var n := _pts.size()
 	for i in n:
-		if _nojoin[i]:
+		if _nojoin[i] == 1:
 			continue
 		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
 			await (Engine.get_main_loop() as SceneTree).process_frame
 			yt = Time.get_ticks_usec()
 		var cnt := 0
-		for j in _near(_pts[i], JOIN):
-			if _nojoin[j] or _line[j] == _line[i] or _has_edge(i, j):
+		for j in _near(_pts[i], RIVER_JOIN if _nojoin[i] == 2 else JOIN):
+			if (_nojoin[i] == 2 or _nojoin[j] == 2) and _pts[i].distance_to(_pts[j]) > RIVER_JOIN:
+				if _nojoin[i] == 2:
+					break   # 近い順なので、この先はみな遠い
+				continue
+			if _nojoin[j] == 1 or _line[j] == _line[i] or _has_edge(i, j):
 				continue
 			if cnt >= 4:
 				break
