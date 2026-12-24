@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_vehicle_library", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_city_style", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
 		"test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1560,6 +1560,36 @@ func test_city_tile() -> void:
 	check("海外の街のタイル: 位置", ok, "%s %s" % [r.get("lat"), r.get("lon")])
 	check("海外の街のタイル: 建物 3 つ・底の面なし・写真", ok and r.centers.size() == 3 and r.prims.size() == 1 \
 			and r.images.size() == 1 and r.images.values()[0].get_width() == 256 and r.images.values()[0].has_mipmaps())
+
+
+## 地域ごとの街並み: 地域の判定と、切妻屋根の面の向き (Godot は時計回りが表)
+func test_city_style() -> void:
+	var want := {"日本": [35.45, 139.64], "イギリス・アイルランド": [53.4, -2.98], "北欧": [60.17, 24.95], "オランダ・ベルギー・北ドイツ": [51.9, 4.46],
+		"地中海": [43.3, 5.37], "北米": [33.75, -118.2], "南・東南アジア": [22.29, 114.17], "中国・韓国": [35.1, 129.04],
+		"オーストラリア・ニュージーランド": [-33.86, 151.2], "中南米": [8.95, -79.55], "中東・北アフリカ": [25.2, 55.27]}
+	var bad: Array = []
+	for n in want:
+		if CityStyle.region_at(want[n][0], want[n][1]).name != n:
+			bad.append(n)
+	check("街並み: 地域の判定", bad.is_empty(), str(bad))
+	var wrong := 0
+	for ang in [0.0, 0.7, 2.0]:
+		var ring := PackedVector2Array()
+		for q in [Vector2(-8, -4), Vector2(8, -4), Vector2(8, 4), Vector2(-8, 4)]:
+			ring.append(q.rotated(ang) + Vector2(50, 30))
+		var box := CityStyle.oriented_box(ring)
+		var vs := PackedVector3Array()
+		var ns := PackedVector3Array()
+		var ix := PackedInt32Array()
+		var uv := PackedVector2Array()
+		var uv2 := PackedVector2Array()
+		var cs := PackedColorArray()
+		Buildings._gable(box, 1.0, 6.0, 9.0, 9.0, Color.WHITE, Color.RED, 0.0, vs, ns, uv, uv2, cs, ix)
+		for t in ix.size() / 3:
+			var a := vs[ix[t * 3]]
+			if (vs[ix[t * 3 + 1]] - a).cross(vs[ix[t * 3 + 2]] - a).dot(ns[ix[t * 3]]) >= 0.0:
+				wrong += 1
+	check("街並み: 切妻屋根の面が外向き", wrong == 0, "逆 %d" % wrong)
 
 
 ## 自動操船 (針路保持・目的地へ)、アジポッド、船橋の音

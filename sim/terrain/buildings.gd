@@ -169,8 +169,9 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	t.state = 2
 	_busy += 1
 	var data: PackedByteArray = t.data
+	var style := CityStyle.at(o + Vector3(s * 0.5, 0, s * 0.5))
 	WorkerThreadPool.add_task(func():
-		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip, drop)
+		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip, drop, style)
 		var br := Bridges.build(data, s, gr)
 		var lt := StreetLights.build(data, s, ground, G, lod != 0)
 		_done.call_deferred(key, x, y, lod, arr, br, lt))
@@ -211,8 +212,9 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array, lt: Arr
 
 
 ## ベクトルタイルの建物 → 網の配列 (別スレッドで呼ぶ)。ground = タイルの地面の高さ G x G
+## style = 地域ごとの見た目 (CityStyle)。
 ## skip = PLATEAU の建物がある範囲 (タイルの中の座標 [m])。中心がそこにある建物は印を付け、近くではシェーダーが消す
-static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = [], drop: Array = []) -> Array:
+static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = [], drop: Array = [], style: Dictionary = CityStyle.DEFAULT) -> Array:
 	var layer := Mvt.read_polygons(data, "building")
 	var ext := float(layer.extent)
 	var k := size / ext
@@ -223,6 +225,9 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 	var cols := PackedColorArray()
 	var idx := PackedInt32Array()
 	var custom := PackedFloat32Array()
+	var walls_c: Array = style.walls
+	# 壁の UV2.y: 0.25 = 縦長の窓
+	var wall_kind := 0.25 if style.tall_win else 0.0
 	for f in layer.features:
 		var props: Dictionary = f.props
 		if props.get("hide_3d", false):
@@ -254,7 +259,7 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 					break
 			var v_start := verts.size()
 			var seed := fmod(absf(sin(c.x * 12.9898 + c.y * 78.233)) * 43758.5453, 1.0)
-			var col: Color = PALETTE[int(seed * PALETTE.size()) % PALETTE.size()]
+			var col: Color = walls_c[int(seed * walls_c.size()) % walls_c.size()]
 			if tagcol is String:
 				col = Color.from_string(tagcol, col).lerp(col, 0.35)
 			if top_h > 45.0 and seed > 0.35:
@@ -267,8 +272,23 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 			var base := gmin - 1.0 + bot_h
 			var top := gmin + top_h
 			var hh := top - base
+			# 勾配屋根: 低くてほぼ四角い建物だけ (中庭や複雑な形は平らなまま)
+			var rise := 0.0
+			var box := {}
+			if bot_h <= 0.0 and poly.size() == 1 and top_h <= style.pitched_h and top_h >= 3.0 and fmod(seed * 17.31, 1.0) < style.pitched:
+				box = CityStyle.oriented_box(outer)
+				if box.fill > 0.85 and box.w * k > 1.5 and box.w * k < 9.0:
+					rise = minf(box.w * k * style.slope, top_h * 0.45)
 			for ring in poly:
-				_walls(ring, k, base, top, hh, col, verts, norms, uvs, uv2s, cols, idx)
+				_walls(ring, k, base, top - rise, hh - rise, col, verts, norms, uvs, uv2s, cols, idx, wall_kind)
+			if rise > 0.0:
+				var roofs: Array = style.roofs
+				var rc: Color = roofs[int(seed * 91.7) % roofs.size()]
+				rc.a = seed
+				_gable(box, k, top - rise, top, hh, col, rc, wall_kind, verts, norms, uvs, uv2s, cols, idx)
+				for v in verts.size() - v_start:
+					custom.append_array([c.x * k, c.y * k, covered, 0.0])
+				continue
 			# 屋根
 			var tri := Geometry2D.triangulate_polygon(outer)
 			if tri.is_empty():
@@ -303,7 +323,7 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 
 static func _walls(ring: PackedVector2Array, k: float, base: float, top: float, hh: float, col: Color,
 		verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array,
-		uv2s: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array) -> void:
+		uv2s: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, kind := 0.0) -> void:
 	var along := 0.0
 	var n := ring.size()
 	for i in n:
@@ -319,11 +339,59 @@ static func _walls(ring: PackedVector2Array, k: float, base: float, top: float, 
 		verts.append_array([Vector3(a.x, base, a.y), Vector3(b.x, base, b.y), Vector3(b.x, top, b.y), Vector3(a.x, top, a.y)])
 		for _j in 4:
 			norms.append(nn)
-			uv2s.append(Vector2(hh, 0.0))
+			uv2s.append(Vector2(hh, kind))
 			cols.append(col)
 		uvs.append_array([Vector2(along, 0), Vector2(along + l, 0), Vector2(along + l, hh), Vector2(along, hh)])
 		along += l
 		idx.append_array([v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3])
+
+
+## 切妻屋根: 長方形 box の長い向きに棟を通す。軒は外へ少し出し、妻側の三角は壁の色で塞ぐ
+static func _gable(box: Dictionary, k: float, eave: float, ridge: float, hh: float, col: Color, roof: Color, kind: float,
+		verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array,
+		uv2s: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array) -> void:
+	const OVER := 0.35
+	var c: Vector2 = box.c * k
+	var u: Vector2 = box.u
+	var v := Vector2(-u.y, u.x)
+	var l: float = box.l * k
+	var w: float = box.w * k
+	var rise := ridge - eave
+	var drop := rise * OVER / w
+	var run := Vector2(w + OVER, rise + drop).length()
+	for side in [1.0, -1.0]:
+		var sd: Vector2 = v * side
+		var a := c - u * (l + OVER) + sd * (w + OVER)
+		var b := c + u * (l + OVER) + sd * (w + OVER)
+		var ra := c - u * (l + OVER)
+		var rb := c + u * (l + OVER)
+		var nn := Vector3(sd.x * rise, w, sd.y * rise).normalized()
+		var v0 := verts.size()
+		verts.append_array([Vector3(a.x, eave - drop, a.y), Vector3(b.x, eave - drop, b.y), Vector3(rb.x, ridge, rb.y), Vector3(ra.x, ridge, ra.y)])
+		uvs.append_array([Vector2(0, 0), Vector2(l * 2.0, 0), Vector2(l * 2.0, run), Vector2(0, run)])
+		for _j in 4:
+			norms.append(nn)
+			uv2s.append(Vector2(hh, 2.0))
+			cols.append(roof)
+		# v = u を 90° 回した向きなので、反対側は順番を逆にして表を外に向ける
+		if side > 0.0:
+			idx.append_array([v0, v0 + 2, v0 + 1, v0, v0 + 3, v0 + 2])
+		else:
+			idx.append_array([v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3])
+	for e in [1.0, -1.0]:
+		var ed: Vector2 = u * e
+		var m := c + ed * l
+		var p := m + v * w
+		var q := m - v * w
+		var v0 := verts.size()
+		verts.append_array([Vector3(p.x, eave, p.y), Vector3(q.x, eave, q.y), Vector3(m.x, ridge, m.y)])
+		# 窓は描かない (UV の高さを壁の上の端に置く)
+		uvs.append_array([Vector2(0, hh), Vector2(w * 2.0, hh), Vector2(w, hh)])
+		for _j in 3:
+			norms.append(Vector3(ed.x, 0, ed.y))
+			uv2s.append(Vector2(hh, kind))
+			cols.append(col)
+		idx.append_array([v0, v0 + 1, v0 + 2] if e < 0.0 else [v0, v0 + 2, v0 + 1])
 
 
 static func _ground(g: PackedFloat32Array, uv: Vector2) -> float:
