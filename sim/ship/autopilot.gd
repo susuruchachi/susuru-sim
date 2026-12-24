@@ -178,7 +178,7 @@ var _trip := 0
 
 
 ## 出発点と目的地の周りの水域の地図を取り、届いたら川・水路をたどる道に引き直す
-func _load_water(sh: Ship) -> void:
+func _load_water(sh: Ship, scale := 1.0) -> void:
 	if terrain == null or not ("fetcher" in terrain):
 		return
 	var from := Vector2(sh.global_position.x, sh.global_position.z)
@@ -186,6 +186,7 @@ func _load_water(sh: Ship) -> void:
 	_trip += 1
 	var trip := _trip
 	var wm := WaterMap.new()
+	wm.pad_scale = scale
 	wm.ready.connect(func():
 		if mode == Mode.NAV and trip == _trip and phase == Phase.SAIL and ship():
 			router.water = wm
@@ -281,7 +282,9 @@ func _plan(sh: Ship) -> void:
 	_pr = pr
 	_plan_t = 0.0
 	_planning = true
-	var got: PackedVector2Array = await pr.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys, from, to)
+	# 川・運河の中心線 (川を下って別の川を上る道)
+	var rivers: Array = pr.water.river_routes() if pr.water else []
+	var got: PackedVector2Array = await pr.plan(routes + SeaRoutes.routes_for(from, to, cp) + buoys + rivers, from, to)
 	if id != _plan_id:
 		return
 	_planning = false
@@ -293,6 +296,9 @@ func _plan(sh: Ship) -> void:
 		return
 	route = got
 	_on_lanes = route.size() > 1
+	# 道がまだ陸を横切る (川を下って海を回る道が水域の地図の外に出た): 地図を 3 倍に広げて読み直す
+	if pr.water != null and pr.water.pad_scale <= 1.0 and _crosses_land(pr, from, got):
+		_load_water(sh, 3.0)
 	# 岸壁に着けるときは、手前で岸壁と平行に入る点を足す
 	if _quay_n != Vector2.ZERO:
 		var pre := to - _berth_dir * maxf(3.0 * sh.hull_length, 150.0)
@@ -305,6 +311,16 @@ func _plan(sh: Ship) -> void:
 	_detour = null
 	_detour_wait = 0.0
 	_detour_fails = 0
+
+
+## 道の区間のどれかが陸にかかるか
+static func _crosses_land(r: LaneRouter, from: Vector2, path: PackedVector2Array) -> bool:
+	var a := from
+	for b in path:
+		if not r._clear(a, b):
+			return true
+		a = b
+	return false
 
 
 static func bearing(from: Vector3, to: Vector3) -> float:
