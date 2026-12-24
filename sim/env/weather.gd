@@ -14,17 +14,22 @@ var sky: SkyTime
 var get_ship: Callable
 var quality := 1
 
-## 名前, 雲の量 (0〜1), 雲を通る光の割合, 雨 (0〜1), 視程 [m], 突風の強さ (倍)
+## 雨雲の分布。自分の所の雨は、ここから取る
+var field := RainField.new()
+
+## 名前, 雲の量 (0〜1), 雲を通る光の割合, 雨の降っていない所の視程 [m], 突風の強さ (倍)。
+## 雨の降り方は RainField.KINDS (同じ順)
 const PRESETS := [
-	["晴れ", 0.0, 1.0, 0.0, 35000.0, 1.0],
-	["薄曇り", 0.45, 0.7, 0.0, 22000.0, 1.0],
-	["曇り", 0.9, 0.38, 0.0, 14000.0, 1.2],
-	["雨", 1.0, 0.24, 0.6, 4000.0, 1.5],
-	["霧", 0.75, 0.45, 0.0, 300.0, 0.6],
-	["大雨", 1.0, 0.14, 1.0, 1200.0, 2.0],
+	["晴れ", 0.0, 1.0, 35000.0, 1.0],
+	["薄曇り", 0.45, 0.7, 22000.0, 1.0],
+	["曇り", 0.9, 0.38, 14000.0, 1.2],
+	["雨", 1.0, 0.3, 10000.0, 1.5],
+	["霧", 0.75, 0.45, 300.0, 0.6],
+	["大雨", 1.0, 0.2, 5000.0, 2.0],
+	["にわか雨", 0.4, 0.8, 25000.0, 1.3],
 ]
 ## 自動で変わるときの次の天気の候補 (急に晴れ→大雨にはならない)
-const NEXT := [[1, 4], [0, 2], [1, 3, 4], [2, 5], [0, 1, 2], [3]]
+const NEXT := [[1, 4, 6], [0, 2, 6], [1, 3, 4], [2, 5], [0, 1, 2], [3], [0, 1, 2]]
 
 var preset := 0
 var auto_change := false
@@ -36,6 +41,11 @@ var trans := 1.0
 var rain := 0.0
 var visibility := 35000.0
 var gust := 1.0
+## 船の所の雨の強さ [mm/h]
+var rate := 0.0
+var _rate_want := 0.0
+var _local_t := 0.0
+var _dry_vis := 35000.0
 
 var _next_change := 0.0
 var _sky_timer := 0.0
@@ -73,7 +83,9 @@ func _ready() -> void:
 	sound_on = bool(cfg.get_value("weather", "sound", true))
 	ShipSounds.muted = not sound_on
 	var p: Array = PRESETS[preset]
-	cloud = p[1]; trans = p[2]; rain = p[3]; visibility = p[4]; gust = p[5]
+	cloud = p[1]; trans = p[2]; visibility = p[3]; gust = p[4]
+	_dry_vis = visibility
+	field.set_kind(preset)
 	_build_rain()
 	_build_sounds()
 	_next_change = randf_range(240.0, 480.0)
@@ -82,6 +94,7 @@ func _ready() -> void:
 
 func set_preset(i: int, save := true) -> void:
 	preset = posmod(i, PRESETS.size())
+	field.set_kind(preset, true)
 	if save:
 		_save()
 
@@ -116,17 +129,19 @@ func _process(delta: float) -> void:
 	# 天気の移り変わり: 目標へ時定数 60 秒で近づく (視程は対数で)
 	var p: Array = PRESETS[preset]
 	var k := 1.0 - exp(-delta / 60.0)
-	cloud = lerpf(cloud, p[1], k)
-	trans = lerpf(trans, p[2], k)
-	rain = lerpf(rain, p[3], k)
-	gust = lerpf(gust, p[5], k)
-	visibility = exp(lerpf(log(visibility), log(p[4]), k))
+	_dry_vis = exp(lerpf(log(_dry_vis), log(p[3]), k))
+	gust = lerpf(gust, p[4], k)
+	_update_local_rain(delta)
+	# 雨雲の下では雲が厚く暗い
+	cloud = lerpf(cloud, maxf(p[1], minf(rain * 3.0, 1.0)), k)
+	trans = lerpf(trans, lerpf(p[2], 0.14, rain) if rain > 0.0 else p[2], k)
 	if auto_change:
 		_next_change -= delta
 		if _next_change <= 0.0:
 			_next_change = randf_range(240.0, 480.0)
 			var cand: Array = NEXT[preset]
 			preset = cand[randi() % cand.size()]
+			field.set_kind(preset)
 			message.emit("天気が「%s」に変わっていきます" % preset_name())
 		# 風向は ±25° ほどの範囲をゆっくりふらつく (数分で向きが変わる)。波 (風浪) の向きはすぐには変わらない
 		if randf() < delta / 90.0:
@@ -142,6 +157,34 @@ func _process(delta: float) -> void:
 		_apply_sky()
 	_update_rain()
 	_update_sound(delta)
+
+
+## 船の真上の雨雲から、雨と視程を決める
+func _update_local_rain(delta: float) -> void:
+	var ship: Ship = get_ship.call() if get_ship.is_valid() else null
+	var p := ship.global_position if ship != null and ship.is_inside_tree() else Vector3.ZERO
+	field.update(delta, Vector2(p.x, p.z), ocean.wind_velocity())
+	_local_t -= delta
+	if _local_t <= 0.0:
+		_local_t = 0.5
+		_rate_want = field.rate_at(Vector2(p.x, p.z), maxf(p.y, 0.0))
+	rate = lerpf(rate, _rate_want, 1.0 - exp(-delta / 6.0))
+	rain = rain_look(rate)
+	visibility = rain_visibility(_dry_vis, rate)
+
+
+## 雨の強さ [mm/h] → 見た目・音の強さ (0〜1)。40 mm/h 以上で最大
+static func rain_look(mmh: float) -> float:
+	return clampf(pow(mmh / 40.0, 0.45), 0.0, 1.0) if mmh > 0.1 else 0.0
+
+
+## 雨の中の視程 [m] (Atlas 1953: V ≈ 11.6 R^-0.63 km) を、もとの視程と合わせる
+static func rain_visibility(dry: float, mmh: float) -> float:
+	return 1.0 / (1.0 / dry + pow(maxf(mmh, 0.0), 0.63) / 11600.0)
+
+
+func geo_rebase(sh: Geo.Shift) -> void:
+	field.geo_rebase(sh)
 
 
 func _apply_sky() -> void:

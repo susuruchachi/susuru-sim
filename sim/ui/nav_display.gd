@@ -6,16 +6,29 @@ extends Control
 ## radar_radius という変数があれば大きさ [m] に使う)、海面反射 (海況が高いほど近くがざらつく)。
 ## 描くのは線と点だけなので、古い Intel の内蔵 GPU でも軽い。
 
-## CHART = GPS (線だけ)、ECDIS = 海図 (地図タイル + 航路標識 + 航路)、OVERLAY = 海図にレーダー映像と GPS を重ねる (船首上)
-enum Mode { RADAR, CHART, ECDIS, OVERLAY }
+## WEATHER = 気象レーダー (雨雲、船首上)、CHART = GPS (線だけ)、ECDIS = 海図 (地図タイル + 航路標識 + 航路)、OVERLAY = 海図にレーダー映像と GPS を重ねる (船首上)
+enum Mode { RADAR, CHART, ECDIS, OVERLAY, WEATHER }
 
 const MASK_SHADER := """
 shader_type canvas_item;
 uniform vec2 u_c;
 uniform float u_r = 1e6;
+// 気象レーダー: 方位 × 距離の表 (WeatherRadar.texture) を丸く広げて、反射強度を色分けする
+uniform bool u_wx = false;
+uniform float u_wx_rot = 0.0;
 varying vec2 v_p;
 void vertex() { v_p = VERTEX; }
-void fragment() { if (distance(v_p, u_c) > u_r) discard; }
+void fragment() {
+	vec2 d = v_p - u_c;
+	if (length(d) > u_r) discard;
+	if (u_wx && textureSize(TEXTURE, 0) == ivec2(100, 180)) {
+		float turn = fract((atan(d.x, -d.y) + u_wx_rot) / 6.2831853);
+		float db = texture(TEXTURE, vec2(length(d) / (u_r - 4.5), turn)).r * 70.0;
+		vec3 c = db >= 50.0 ? vec3(0.95, 0.2, 0.95) : db >= 40.0 ? vec3(0.95, 0.12, 0.1)
+			: db >= 30.0 ? vec3(0.95, 0.85, 0.1) : vec3(0.05, 0.65, 0.15);
+		COLOR = vec4(c, step(20.0, db) * step(length(d), u_r - 4.5));
+	}
+}
 """
 const MAP_INK := Color(0.08, 0.12, 0.25)
 const ECHO := Color(1.0, 0.5, 0.0)
@@ -35,6 +48,14 @@ var waterway: Waterway
 var chart: ChartPanel
 var seamarks: Seamarks
 var sea_level := 2
+var weather: Weather:
+	set(v):
+		weather = v
+		wx.field = v.field
+var wx := WeatherRadar.new()
+var _rain_msg := ""
+var _rain_msg_t := 0.0
+var _corner: Control
 var range_idx := 2
 
 var _sweep := 0.0
@@ -58,6 +79,11 @@ func _ready() -> void:
 	sh.code = MASK_SHADER
 	material = ShaderMaterial.new()
 	material.shader = sh
+	_corner = Control.new()
+	_corner.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_corner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_corner.draw.connect(_draw_corners)
+	add_child(_corner)
 
 
 func set_ship(s: Ship) -> void:
@@ -65,14 +91,20 @@ func set_ship(s: Ship) -> void:
 
 
 func cycle_range(d: int) -> void:
-	range_idx = clampi(range_idx + d, 0, RANGES_NM.size() - 1)
+	if mode == Mode.WEATHER:
+		wx.set_range(wx.range_idx + d)
+	else:
+		range_idx = clampi(range_idx + d, 0, RANGES_NM.size() - 1)
 	queue_redraw()
 
 
 func _gui_input(event: InputEvent) -> void:
 	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT) \
 			or (event is InputEventScreenTouch and event.pressed):
-		range_idx = (range_idx + 1) % RANGES_NM.size()
+		if mode == Mode.WEATHER:
+			wx.set_range((wx.range_idx + 1) % WeatherRadar.RANGES_NM.size())
+		else:
+			range_idx = (range_idx + 1) % RANGES_NM.size()
 		queue_redraw()
 		accept_event()
 
@@ -85,6 +117,15 @@ func _make_clutter() -> void:
 	for i in n:
 		var d := reach * pow(_rng.randf(), 1.8)
 		_clutter.append(Vector2(_rng.randf() * TAU, maxf(d, 15.0)))
+	# 船舶レーダーにも、雨雲がざらざらの影として映る (強い雨ほど濃い)
+	if weather and ship and (mode == Mode.RADAR or mode == Mode.OVERLAY):
+		var range_m := RANGES_NM[range_idx] * NM
+		for i in 200:
+			var a := _rng.randf() * TAU
+			var d := range_m * sqrt(_rng.randf())
+			var p := Vector2(ship.global_position.x + sin(a) * d, ship.global_position.z - cos(a) * d)
+			if _rng.randf() < clampf((RainField.dbz(weather.field.rate_at(p)) - 25.0) / 25.0, 0.0, 0.9):
+				_clutter.append(Vector2(a - _heading(), d))
 
 
 func _process(delta: float) -> void:
@@ -95,6 +136,12 @@ func _process(delta: float) -> void:
 	if _sweep < prev:
 		_make_clutter()
 		_sweeps += 1
+	if mode == Mode.WEATHER and weather:
+		wx.advance(delta, ship.global_position, _heading())
+		_rain_msg_t -= delta
+		if _rain_msg_t <= 0.0:
+			_rain_msg_t = 2.0
+			_rain_msg = _rain_text()
 	_track_t += delta
 	if _track_t >= 2.0:
 		_track_t = 0.0
@@ -133,21 +180,27 @@ func _draw() -> void:
 	# 枠と画面
 	draw_circle(c, r + 4.0, Color(0.12, 0.12, 0.13, 0.92))
 	var map := mode == Mode.ECDIS or mode == Mode.OVERLAY
-	var bg := Color(0.0, 0.07, 0.03, 0.92) if mode == Mode.RADAR else Color(0.80, 0.88, 0.95, 0.95) if map else Color(0.05, 0.08, 0.14, 0.92)
+	var bg := Color(0.0, 0.07, 0.03, 0.92) if mode == Mode.RADAR else Color(0.01, 0.02, 0.03, 0.95) if mode == Mode.WEATHER else Color(0.80, 0.88, 0.95, 0.95) if map else Color(0.05, 0.08, 0.14, 0.92)
 	draw_circle(c, r, bg)
 	(material as ShaderMaterial).set_shader_parameter("u_c", c)
 	(material as ShaderMaterial).set_shader_parameter("u_r", r + 4.5)
 	if ship == null:
 		return
-	var range_m := RANGES_NM[range_idx] * NM
+	var range_nm := WeatherRadar.RANGES_NM[wx.range_idx] if mode == Mode.WEATHER else RANGES_NM[range_idx]
+	var range_m := range_nm * NM
 	var col := GREEN if mode == Mode.RADAR else MAP_INK if map else Color(0.6, 0.85, 1.0)
 	var hdg := _heading()
-	var rot := hdg if mode == Mode.RADAR or mode == Mode.OVERLAY else 0.0
+	var rot := hdg if mode in [Mode.RADAR, Mode.OVERLAY, Mode.WEATHER] else 0.0
 	var fs := maxi(9, int(r * 0.085))
 	if map:
 		_draw_tiles(c, r, range_m, rot)
 		draw_arc(c, r + 2.0, 0.0, TAU, 96, Color(0.12, 0.12, 0.13, 1.0), 4.5)
 		_draw_seamarks(c, r, range_m, rot, fs)
+
+	(material as ShaderMaterial).set_shader_parameter("u_wx", mode == Mode.WEATHER)
+	if mode == Mode.WEATHER:
+		(material as ShaderMaterial).set_shader_parameter("u_wx_rot", rot)
+		draw_texture_rect(wx.texture, Rect2(c - Vector2(r, r), Vector2(r, r) * 2.0), false)
 
 	# 距離の輪 (4 本)
 	for k in range(1, 5):
@@ -164,6 +217,8 @@ func _draw() -> void:
 
 	if mode == Mode.RADAR:
 		_draw_radar(c, r, range_m, rot, hdg)
+	elif mode == Mode.WEATHER:
+		_draw_weather(font, c, r, rot, fs)
 	elif mode == Mode.OVERLAY:
 		_draw_radar(c, r, range_m, rot, hdg, true)
 		_draw_chart(font, c, r, range_m, fs, rot, false)
@@ -173,12 +228,30 @@ func _draw() -> void:
 	# 船首線 (レーダーは真上、チャートは針路の向き)
 	var ha := hdg - rot
 	draw_line(c, c + Vector2(sin(ha), -cos(ha)) * r, col * Color(1, 1, 1, 0.8), 1.5)
-	# 文字: 左上にレンジ、右上に針路・速力
+	_corner.queue_redraw()
+
+
+## 四隅の文字: 左上にレンジ、右上に針路、左下に種類、右下に速力。
+## 丸の外なので、丸く切る shader の付いていない子に描く
+func _draw_corners() -> void:
+	if ship == null:
+		return
+	var font := get_theme_default_font()
+	var r := minf(size.x, size.y) * 0.5 - 4.0
+	var c := size * 0.5
+	var fs := maxi(9, int(r * 0.085))
+	var nm := WeatherRadar.RANGES_NM[wx.range_idx] if mode == Mode.WEATHER else RANGES_NM[range_idx]
 	var info := ship.info()
-	draw_string(font, Vector2(c.x - r, c.y - r + fs), "%s NM" % _fmt_nm(RANGES_NM[range_idx]), HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
-	draw_string(font, Vector2(c.x + r - fs * 6, c.y - r + fs), "HDG %03d" % int(info.heading_deg), HORIZONTAL_ALIGNMENT_RIGHT, fs * 6, fs, col)
-	draw_string(font, Vector2(c.x - r, c.y + r - 2), ["RADAR", "GPS", "CHART", "RADAR+CHART"][mode], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col * Color(1, 1, 1, 0.7))
-	draw_string(font, Vector2(c.x + r - fs * 6, c.y + r - 2), "%.1f kn" % info.speed_kn, HORIZONTAL_ALIGNMENT_RIGHT, fs * 6, fs, col)
+	var w := r * 0.7
+	_corner_text(font, Vector2(c.x - r, c.y - r + fs), "%s NM" % _fmt_nm(nm), HORIZONTAL_ALIGNMENT_LEFT, w, fs)
+	_corner_text(font, Vector2(c.x + r - w, c.y - r + fs), "HDG %03d" % int(info.heading_deg), HORIZONTAL_ALIGNMENT_RIGHT, w, fs)
+	_corner_text(font, Vector2(c.x - r, c.y + r - 2), ["RADAR", "GPS", "CHART", "R+CHART", "WX"][mode], HORIZONTAL_ALIGNMENT_LEFT, w, fs)
+	_corner_text(font, Vector2(c.x + r - w, c.y + r - 2), "%.1f kn" % info.speed_kn, HORIZONTAL_ALIGNMENT_RIGHT, w, fs)
+
+
+func _corner_text(font: Font, p: Vector2, t: String, al: HorizontalAlignment, w: float, fs: int) -> void:
+	_corner.draw_string_outline(font, p, t, al, w, fs, 4, Color(0, 0, 0, 0.8))
+	_corner.draw_string(font, p, t, al, w, fs, Color(0.85, 1.0, 0.9))
 
 
 static func _fmt_nm(v: float) -> String:
@@ -252,6 +325,30 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float, 
 		draw_line(c, c + Vector2(sin(a), -cos(a)) * r, Color(ec.r, ec.g, ec.b, 0.18 * (1.0 - i / 8.0)), 2.0)
 	draw_line(c, c + su * r, Color(ec.r, ec.g, ec.b, 0.9), 1.5)
 	draw_circle(c, 2.0, ec)
+
+
+## 気象レーダーの掃引線・自分の印・雨の見込み・色の凡例 (雨雲そのものは shader が塗る)
+func _draw_weather(font: Font, c: Vector2, r: float, rot: float, fs: int) -> void:
+	var a := wx.sweep - rot
+	draw_line(c, c + Vector2(sin(a), -cos(a)) * r, Color(0.7, 0.9, 1.0, 0.5), 1.5)
+	draw_colored_polygon(PackedVector2Array([c + Vector2(0, -7), c + Vector2(4, 5), c + Vector2(-4, 5)]), Color.WHITE)
+	var y := c.y + r * 0.5
+	draw_rect(Rect2(c.x - fs * 5.5, y - fs * 1.2, fs * 11.0, fs * 3.2), Color(0, 0, 0, 0.75))
+	draw_string(font, Vector2(c.x - r, y), _rain_msg, HORIZONTAL_ALIGNMENT_CENTER, r * 2.0, fs + 1, Color.WHITE)
+	var words := ["弱", "並", "強", "激"]
+	var cols := [Color(0.2, 0.85, 0.3), Color(0.95, 0.85, 0.1), Color(1.0, 0.3, 0.25), Color(1.0, 0.4, 1.0)]
+	for i in 4:
+		var p := Vector2(c.x + (i - 2) * fs * 1.5, y + fs * 1.6)
+		draw_string(font, p, words[i], HORIZONTAL_ALIGNMENT_CENTER, fs * 1.5, fs, cols[i])
+
+
+func _rain_text() -> String:
+	var p := ship.global_position
+	var v := ship.linear_velocity
+	if weather.rate >= 0.5:
+		return "雨の中 %.0f mm/h" % maxf(weather.rate, 1.0)
+	var m := weather.field.minutes_to_rain(Vector2(p.x, p.z), Vector2(v.x, v.z), maxf(p.y, 0.0))
+	return "1 時間は雨なし" if m < 0 else "まもなく雨" if m <= 2 else "雨まで約 %d 分" % m
 
 
 func _draw_chart(font: Font, c: Vector2, r: float, range_m: float, fs: int, rot := 0.0, grid := true) -> void:

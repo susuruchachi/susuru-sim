@@ -36,6 +36,13 @@ var _sel = null
 ## これより拡大すると全部の標識の名前を出す
 const NAME_ZOOM := 15.0
 var show_depth := true
+## 雨雲 (Weather の RainField) の重ね描き
+var rain: RainField:
+	set(v):
+		rain = v
+		_rain_map.field = v
+var show_rain := false
+var _rain_map := RainMap.new()
 var _dtex := {}                  # "x/y" → ImageTexture (false = 描く物なし)
 var _dqueue: Array[Vector2i] = []
 var _hover = null
@@ -112,6 +119,12 @@ func _ready() -> void:
 		show_depth = on
 		queue_redraw())
 	bar.add_child(db)
+	var rb := _button("雨雲")
+	rb.toggle_mode = true
+	rb.toggled.connect(func(on: bool):
+		show_rain = on
+		queue_redraw())
+	bar.add_child(rb)
 	for d in [1.0, -1.0]:
 		var zb := _button("＋" if d > 0 else "－")
 		zb.custom_minimum_size = Vector2(44, 0)
@@ -216,6 +229,8 @@ func _process(delta: float) -> void:
 	if not _dqueue.is_empty():
 		var k: Vector2i = _dqueue.pop_front()
 		_build_depth(k.x, k.y)
+		queue_redraw()
+	if show_rain and rain != null and s and _rain_map.advance(delta, Vector2(s.global_position.x, s.global_position.z)):
 		queue_redraw()
 	if _pick != null:
 		_pick_depth.text = _depth_str(_pick)
@@ -363,6 +378,8 @@ func _draw() -> void:
 				_draw_tile(layer, z, posmod(tx, n), ty, r)
 		if layer == "b" and show_depth and bathy != null and zoom >= DEPTH_MIN_ZOOM:
 			_draw_depth(c, ppt, z)
+	if show_rain:
+		_draw_rain()
 	_draw_routes()
 	_draw_msil_marks()
 	_draw_mark_names()
@@ -377,6 +394,8 @@ func _draw() -> void:
 		draw_line(pp - Vector2(18, 0), pp + Vector2(18, 0), pc, 1.5)
 		draw_line(pp - Vector2(0, 18), pp + Vector2(0, 18), pc, 1.5)
 	_draw_scale()
+	if show_rain:
+		_draw_rain_legend()
 	var ll := Geo.to_latlon(center)
 	_info.text = "%s  %s   縮尺 1:%s" % [_fmt_lat(ll.x), _fmt_lon(ll.y), _fmt_scale()]
 	var jp := ll.y > 122.0 and ll.y < 154.0 and ll.x > 20.0 and ll.x < 46.5
@@ -737,6 +756,41 @@ static func _tile_in_japan(z: int, x: int, y: int) -> bool:
 	return lon > 122.0 and lon < 154.0 and lat > 20.0 and lat < 46.5
 
 
+func _draw_rain() -> void:
+	if _rain_map.texture == null:
+		return
+	var h := Vector2(RainMap.HALF, RainMap.HALF)
+	var a := _rain_map.center - h
+	var b := _rain_map.center + h
+	var p := _to_screen(Vector3(a.x, 0.0, a.y))
+	var q := _to_screen(Vector3(b.x, 0.0, b.y))
+	draw_texture_rect(_rain_map.texture, Rect2(p, q - p), false)
+	# データのある範囲
+	draw_rect(Rect2(p, q - p), Color(0.2, 0.3, 0.5, 0.5), false, 1.5)
+
+
+## 雨の強さの色 [mm/h] と、雨雲の動き
+func _draw_rain_legend() -> void:
+	var font := get_theme_default_font()
+	var o := Vector2(size.x - 72.0, 70.0 + UiScale.top)
+	var n := RainMap.STEPS.size()
+	draw_rect(Rect2(o - Vector2(14, 22), Vector2(80, n * 20 + 74)), Color(1, 1, 1, 0.8))
+	draw_string(font, o - Vector2(8, 6), "雨 mm/h", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.1, 0.15, 0.25))
+	for i in n:
+		var s: Array = RainMap.STEPS[n - 1 - i]
+		var p := o + Vector2(0, i * 20)
+		var col: Color = s[1]
+		draw_rect(Rect2(p, Vector2(20, 18)), Color(col.r, col.g, col.b))
+		draw_string(font, p + Vector2(26, 14), String.num(s[0], 1).trim_suffix(".0"), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.1, 0.15, 0.25))
+	var y := o + Vector2(26, n * 20 + 26)
+	var u := rain.motion.normalized() * 14.0
+	var ink := Color(0.1, 0.15, 0.4)
+	draw_line(y - u, y + u, ink, 2.5, true)
+	for k in [2.5, -2.5]:
+		draw_line(y + u, y + u + u.rotated(k) * 0.6, ink, 2.5, true)
+	draw_string(font, o + Vector2(-8, n * 20 + 48), "%.0f km/h" % (rain.motion.length() * 3.6), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, ink)
+
+
 func _draw_track() -> void:
 	if _track.size() < 2:
 		return
@@ -847,6 +901,7 @@ static func _fmt_lon(d: float) -> String:
 ## 原点が移った
 func geo_rebase(sh: Geo.Shift) -> void:
 	center = sh.v3(center)
+	_rain_map.geo_rebase(sh)
 	_track = sh.arr(_track)
 	if _pick != null:
 		_pick = sh.v3(_pick)

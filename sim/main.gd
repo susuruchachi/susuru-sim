@@ -236,6 +236,8 @@ func _ready() -> void:
 		hud.toast("自動航行を始めます: " + autopilot.status))
 	hud.nav.chart = chart
 	hud.nav.seamarks = seamarks
+	hud.nav.weather = weather
+	chart.rain = weather.field
 	chart.seamarks = seamarks
 	_moor_btn = hud.add_menu_button("船", "係留", Color(0.85, 0.75, 0.5), true)
 	_moor_btn.pressed.connect(toggle_mooring)

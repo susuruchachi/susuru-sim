@@ -313,16 +313,16 @@ func panel_open() -> bool:
 	return _panels.any(func(p): return p.visible)
 
 
-## レーダー → GPS → 海図 → レーダー+海図 → 隠す → レーダー
+## レーダー → GPS → 海図 → レーダー+海図 → 気象 → 隠す → レーダー
 func cycle_nav() -> void:
 	if not nav.visible:
 		nav.visible = true
 		nav.mode = NavDisplay.Mode.RADAR
-	elif nav.mode == NavDisplay.Mode.OVERLAY:
+	elif nav.mode == NavDisplay.Mode.WEATHER:
 		nav.visible = false
 	else:
 		nav.mode = (nav.mode + 1) as NavDisplay.Mode
-	_nav_button.text = "計器: " + ("なし" if not nav.visible else ["レーダー", "GPS", "海図", "重ね"][nav.mode])
+	_nav_button.text = "計器: " + ("なし" if not nav.visible else ["レーダー", "GPS", "海図", "重ね", "気象"][nav.mode])
 	nav.queue_redraw()
 
 
