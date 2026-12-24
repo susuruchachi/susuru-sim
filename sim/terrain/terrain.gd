@@ -315,11 +315,12 @@ func _fill_reclaimed(rk: String) -> void:
 	_res[rk].masked = true
 	var img: Image = _res[rk].img
 	# 「値なし」(海) も低い所 (川になりうる、LandMask.RIVER_MAX_H 未満) も無ければ変える所は無い
-	# (R >= 128 は値なしか負の高さ、R = 0 で G < 4 は 10.24 m 未満)
+	# (R >= 128 は値なしか負の高さ、R = 0 で G < gl は gl × 2.56 m 未満)
 	var data := img.get_data()
 	var low := false
+	var gl := ceili(LandMask.RIVER_MAX_H * 100.0 / 256.0)
 	for i in range(0, data.size(), 3):
-		if data[i] >= 128 or (data[i] == 0 and data[i + 1] < 4):
+		if data[i] >= 128 or (data[i] == 0 and data[i + 1] < gl):
 			low = true
 			break
 	if not low:
@@ -529,6 +530,31 @@ func _land_height_at(p: Vector3, abs_h := false) -> float:
 	return h if not g or h > 0.0 else 0.0
 
 
+## 点 p の水面の海抜 [m]: 海・低い川は 0、高い川・湖はその水面の高さ (LandMask が 2^23 + cm にした画素)。陸・分からなければ NAN
+func water_level_at(p: Vector3) -> float:
+	var t := Geo.tile_at(HEIGHT_MAX_Z, p)
+	var k := Vector2i(floori(t.x), int(t.y))
+	var frame := Engine.get_process_frames()
+	if frame != _hit_frame or Geo.epoch != _hit_epoch:
+		_hit_frame = frame
+		_hit_epoch = Geo.epoch
+		_hit.clear()
+	var e = _hit.get(k)
+	if e == null:
+		e = _height_tile(k)
+		_hit[k] = e
+	if e.is_empty() or not e[2]:
+		return NAN
+	var img: Image = e[1]
+	if e[0] != HEIGHT_MAX_Z:
+		t = Geo.tile_at(e[0], p)
+	var c := img.get_pixelv(Vector2i(((t - t.floor()) * 256.0).floor()).clamp(Vector2i.ZERO, Vector2i(255, 255)))
+	var x := (c.r8 << 16) | (c.g8 << 8) | c.b8
+	if x >= LandMask.NA and x < LandMask.LAKE_END:
+		return (x - LandMask.NA) * 0.01
+	return NAN
+
+
 ## 点 p の「陸らしさ」s (0..1, 0.5 が海岸線) とその傾き (世界の x, z 方向、1/m): Vector3(s, ∂s/∂x, ∂s/∂z)。
 ## 描画 (terrain.gdshader の land_s) と同じく、画素ごとの陸/水を 3 次の B スプラインでならす。高さの補間で海岸線を
 ## 決めると画素の階段で波打ち、船が岸に引っかかるので、当たり判定 (ShipGrounding) はこちらで岸の壁を作る。
@@ -593,7 +619,7 @@ static func _landpix(img: Image, p: Vector2i, gsi: bool) -> float:
 	var b := roundf(c.b * 255.0)
 	if gsi:
 		var x := r * 65536.0 + gg * 256.0 + b
-		return 0.0 if x >= 8388608.0 and x < 8398608.0 else 1.0
+		return 0.0 if x >= 8388608.0 and x < 12582912.0 else 1.0
 	return 1.0 if r * 256.0 + gg + b / 256.0 - 32768.0 > 0.0 else 0.0
 
 
@@ -605,7 +631,7 @@ static func _hpix(img: Image, p: Vector2i, gsi: bool, dat := 0.0, abs_h := false
 		var x := (c.r8 << 16) | (c.g8 << 8) | c.b8
 		# 値なし = 海。値があれば陸: 海抜 0 m 以下の陸 (江東・江戸川の低地) や、0 m と入っている堤防
 		# (荒川と中川の間の中堤など) も陸として扱う (描画 terrain.gdshader の hdec と同じ)
-		if x >= 8388608 and x < 8398608:
+		if x >= 8388608 and x < 12582912:
 			return (x - 8388608) * 0.01 if abs_h and x > 8388608 else -0.5
 		return maxf((x if x < 8388608 else x - 16777216) * 0.01 - dat, 0.05)
 	var h := c.r8 * 256.0 + c.g8 + c.b8 / 256.0 - 32768.0

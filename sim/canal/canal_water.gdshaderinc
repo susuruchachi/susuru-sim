@@ -66,3 +66,21 @@ bool canal_own(vec2 p) {
 	}
 	return canal_pool(p) == int(canal_k.y);
 }
+
+// 川の水面 (RiverLevel): 自船が海より高い川にいるとき、世界は river_k.w (その水面の海抜) だけ下がっている。
+// 波のある海面は river_mask (自船と同じ高さの水の所) の中だけ描く。xy: 地図の北西の角 (世界の x, z)、z: 1 / 地図の幅 [m]
+global uniform sampler2D river_mask : filter_linear, repeat_disable;
+global uniform vec4 river_k;
+
+bool river_on() {
+	return river_k.w > 0.5 && river_k.z > 0.0;
+}
+
+// 自船と同じ高さの水か (river_on のときだけ意味がある)
+bool river_own(vec2 p) {
+	vec2 uv = (p - river_k.xy) * river_k.z;
+	if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+		return false;
+	}
+	return textureLod(river_mask, uv, 0.0).r > 0.5;
+}

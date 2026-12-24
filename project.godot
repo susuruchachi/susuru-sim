@@ -79,6 +79,14 @@ canal_uv={
 "type": "vec4",
 "value": Vector4(0, 0, 0, 0)
 }
+river_k={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+river_mask={
+"type": "sampler2D",
+"value": ""
+}
 dry_a0={
 "type": "vec4",
 "value": Vector4(0, 0, 0, 0)

@@ -442,7 +442,7 @@ bool in_dry(vec2 p) {
 
 void fragment() {
 	vec2 x0 = v_x0;
-	if (in_dry(x0) || !canal_own(v_pxz)) {
+	if (in_dry(x0) || !canal_own(v_pxz) || (river_on() && !river_own(v_pxz))) {
 		discard;
 	}
 	// 広い海面は、船のまわりの細かい海面がある四角の中を描かない

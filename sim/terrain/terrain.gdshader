@@ -35,7 +35,7 @@ float hdec(ivec2 p) {
 	if (gsi) {
 		float x = c.r * 65536.0 + c.g * 256.0 + c.b;
 		// 運河の湖: 2^23 + 水面の高さ [cm] (LandMask)。高さは水面のすぐ下
-		if (x > 8388608.0 && x < 8398608.0) {
+		if (x > 8388608.0 && x < 12582912.0) {
 			return (x - 8388608.0) * 0.01 - 0.5;
 		}
 		// 海抜 0 m より低い陸 (東京の下町など) も陸として描く
@@ -57,9 +57,22 @@ float landi(ivec2 p) {
 	if (gsi) {
 		vec3 c = round(texelFetch(height_tex, clamp(p, ivec2(0), ivec2(255)), 0).rgb * 255.0);
 		float x = c.r * 65536.0 + c.g * 256.0 + c.b;
-		return x >= 8388608.0 && x < 8398608.0 ? 0.0 : 1.0;
+		return x >= 8388608.0 && x < 12582912.0 ? 0.0 : 1.0;
 	}
 	return hdec(p) > 0.0 ? 1.0 : 0.0;
+}
+
+// 水の画素の水面の海抜 [m] (海・低い川 = 0、高い川・湖 = その高さ)。陸なら -1e9
+float wlevel(ivec2 p) {
+	if (!gsi) {
+		return hdec(p) > 0.0 ? -1e9 : 0.0;
+	}
+	vec3 c = round(texelFetch(height_tex, clamp(p, ivec2(0), ivec2(255)), 0).rgb * 255.0);
+	float x = c.r * 65536.0 + c.g * 256.0 + c.b;
+	if (x == 8388608.0) {
+		return 0.0;
+	}
+	return x > 8388608.0 && x < 12582912.0 ? (x - 8388608.0) * 0.01 : -1e9;
 }
 
 vec4 bspline(float f) {
@@ -164,8 +177,16 @@ void fragment() {
 		discard;   // 乾ドックの穴 (ドックの網が見える)
 	}
 	vec2 tp = h_rect.xy + UV * h_rect.z;
+	// 水の画素: 自船と同じ高さの水 (海、または自船のいる川) は捨てて波のある海面を見せる。
+	// ほかの高さの川・湖は、その水面の高さの平らな水として描く
+	bool still = false;
 	if (v_h > -SHELF - 20.0 && land_s(tp) < 0.5) {
-		discard;   // 海 (海面が見える)
+		ivec2 i0 = ivec2(floor(tp - 0.5));
+		float wl = max(max(wlevel(i0), wlevel(i0 + ivec2(1, 0))), max(wlevel(i0 + ivec2(0, 1)), wlevel(i0 + ivec2(1, 1))));
+		if (wl < -1e8 || (abs(wl - river_k.w) < 1.5 && (!river_on() || river_own(v_wxz)))) {
+			discard;   // 海 (海面が見える)
+		}
+		still = true;
 	}
 	float hx = (hbil(tp + vec2(1.0, 0.0)) - hbil(tp - vec2(1.0, 0.0))) / (2.0 * texel_m);
 	float hz = (hbil(tp + vec2(0.0, 1.0)) - hbil(tp - vec2(0.0, 1.0))) / (2.0 * texel_m);
@@ -196,4 +217,10 @@ void fragment() {
 	ALBEDO = col;
 	ROUGHNESS = 0.92;
 	SPECULAR = 0.25;
+	if (still) {
+		ALBEDO = vec3(0.025, 0.06, 0.075);
+		ROUGHNESS = 0.12;
+		SPECULAR = 0.5;
+		NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+	}
 }

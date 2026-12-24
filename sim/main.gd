@@ -196,6 +196,14 @@ func _ready() -> void:
 	canal.message.connect(func(t): hud.toast(t))
 	add_child(canal)
 
+	# 川の水面の高さ (上流ほど高い)
+	var rl := RiverLevel.new()
+	rl.name = "RiverLevel"
+	rl.terrain = terrain
+	rl.canal = canal
+	rl.get_ship = func(): return ship
+	add_child(rl)
+
 	apply_graphics()
 	_make_model_panel()
 	_make_env_panel()

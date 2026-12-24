@@ -12,8 +12,14 @@ const FILL_H := 4.01
 const NA := 8388608
 ## これより小さい桟橋は足さない [m²] (ヨットハーバーの浮き桟橋などは陸にしない)
 const PIER_MIN_AREA := 3000.0
-## これより低い川・湖を海面の高さの水にする [m] (潮の入る下流。上流の高い川は海面とつながらないので陸のまま)
-const RIVER_MAX_H := 10.0
+## これより低い川・湖を水にする [m] (どの高さの川・湖も水。上流ほど水面が高い)
+const RIVER_MAX_H := 6000.0
+## 水面がこれより低い川・湖 (潮の入る下流) は海 (値なし) にする。高い所は 2^23 + 水面の高さ [cm] (LAKE)
+const SEA_H := 2.0
+## 水面の高さは、まわり LEVEL_R 画素の水の画素の高さの平均 (標高タイルの川の中は中洲・橋などででこぼこ)
+const LEVEL_R := 6
+## 2^23 + 水面の高さ [cm] の画素 (湖・川)。これ未満
+const LAKE_END := 12582912
 ## 海にする水域の種類 (OpenMapTiles の water 層の class)
 const RIVER_CLASSES := ["river", "lake", "dock", "canal"]
 
@@ -35,6 +41,7 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 		var v := src[i * 3] * 65536 + src[i * 3 + 1] * 256 + src[i * 3 + 2]
 		hs[i] = -1.0 if v >= NA else v * 0.01
 	var low: PackedByteArray = rivers(wl, hs, Mvt.read_lines(pbf, "waterway"))[1]
+	var lv := _levels(low, hs)
 	var na := Color8(128, 0, 0)
 	var fill := Color8(0, (int(round(FILL_H * 100.0)) >> 8) & 255, int(round(FILL_H * 100.0)) & 255)
 	var changed := false
@@ -45,7 +52,12 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 			if v != NA:
 				# 低い川・湖は海にする (負の高さ = 2^24 から引いた値も低い所)
 				if low[y * 256 + x] and pier[y * 256 + x] == 0 and v != int(round(FILL_H * 100.0)):
-					img.set_pixel(x, y, na)
+					var l := lv[y * 256 + x]
+					if l < SEA_H:
+						img.set_pixel(x, y, na)
+					else:
+						var e := NA + mini(roundi(l * 100.0), LAKE_END - NA - 1)
+						img.set_pixel(x, y, Color8((e >> 16) & 255, (e >> 8) & 255, e & 255))
 					changed = true
 				continue
 			if pier[y * 256 + x] == 0 and (water[y * 256 + x] or (x > 0 and water[y * 256 + x - 1]) or (x < 255 and water[y * 256 + x + 1]) \
@@ -68,6 +80,7 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 	var sea := PackedByteArray()
 	var river := PackedByteArray()
 	var low := PackedByteArray()
+	var lvt := PackedFloat32Array()   # 川・湖の水面の高さ (海は 0)
 	if wl.features.is_empty():
 		sea.resize(65536)
 		sea.fill(0)
@@ -83,6 +96,11 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 		var rl := rivers(wl, hs, Mvt.read_lines(pbf, "waterway"))
 		river = rl[0]
 		low = rl[1]
+		var inland := low.duplicate()
+		for i in 65536:
+			if sea[i]:
+				inland[i] = 0
+		lvt = _levels(inland, hs)
 	var pier := PackedByteArray()
 	var tl := Mvt.read_polygons(pbf, "transportation")
 	if tl.features.is_empty():
@@ -113,7 +131,8 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 		elif pool == 255:
 			v = int(round(maxf(h, 1.0) * 100.0))
 		elif pier[i] == 0 and (sea[i] or low[i]):
-			v = NA
+			# 高い川・湖は NA + 水面の高さ [cm]
+			v = NA if sea[i] or lvt.is_empty() or lvt[i] < SEA_H else NA + mini(roundi(lvt[i] * 100.0), LAKE_END - NA - 1)
 		elif h <= 0.0:
 			v = fill
 		else:
@@ -174,6 +193,40 @@ static func apply_breakwaters(img: Image, pbf: PackedByteArray) -> bool:
 	if changed:
 		img.set_data(256, 256, false, Image.FORMAT_RGB8, data)
 	return changed
+
+
+## 水にする画素 (low) の水面の高さ: まわり LEVEL_R 画素の水の画素の高さの平均 (積分画像で)
+static func _levels(low: PackedByteArray, hs: PackedFloat32Array) -> PackedFloat32Array:
+	var sm := PackedFloat64Array()
+	var cn := PackedInt32Array()
+	sm.resize(257 * 257)
+	cn.resize(257 * 257)
+	for y in 256:
+		var rs := 0.0
+		var rc := 0
+		for x in 256:
+			var i := y * 256 + x
+			if low[i] and hs[i] >= 0.0:
+				rs += hs[i]
+				rc += 1
+			var j := (y + 1) * 257 + x + 1
+			sm[j] = sm[j - 257] + rs
+			cn[j] = cn[j - 257] + rc
+	var out := PackedFloat32Array()
+	out.resize(65536)
+	for y in 256:
+		var y0 := maxi(y - LEVEL_R, 0)
+		var y1 := mini(y + LEVEL_R + 1, 256)
+		for x in 256:
+			var i := y * 256 + x
+			if not low[i]:
+				continue
+			var x0 := maxi(x - LEVEL_R, 0)
+			var x1 := mini(x + LEVEL_R + 1, 256)
+			var c := cn[y1 * 257 + x1] - cn[y0 * 257 + x1] - cn[y1 * 257 + x0] + cn[y0 * 257 + x0]
+			if c > 0:
+				out[i] = (sm[y1 * 257 + x1] - sm[y0 * 257 + x1] - sm[y1 * 257 + x0] + sm[y0 * 257 + x0]) / c
+	return out
 
 
 ## 川・湖・運河 (RIVER_CLASSES) を 256x256 に塗り、[川の画素, 海面の高さの水にする画素] を返す。hs: 画素の高さ [m] (海は負)。
