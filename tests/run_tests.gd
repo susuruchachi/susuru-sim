@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_city_style", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_bridge_gear",
-		"test_horn_signals", "test_power_setting", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_horn_signals", "test_power_setting", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_restricted_water", "test_mooring", "test_wind"],
@@ -174,6 +174,47 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 保存データ: 地図は上限を超えたら古い順に消し、乗り物と記録が指す写しは残す
+func test_storage_care() -> void:
+	var u := "user://test_storage"
+	ModelLoader._remove_dir(u)
+	var put := func(p: String, n: int) -> void:
+		var path := u.path_join(p)
+		DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+		var b := PackedByteArray()
+		b.resize(n)
+		TileFetcher._write(path, b)
+	put.call("tiles/fonts1/a.woff2", 1000)
+	put.call("tiles/h/1/old.png", 1000)
+	put.call("tiles/sm3/1/old.json", 1000)
+	await create_timer(2.1, true, false, true).timeout
+	for i in 5:
+		put.call("tiles/h/2/%d.png" % i, 1000)
+	var tiles := u + "/tiles"
+	check("地図の量を数えるだけなら消さない", StorageCare.prune(tiles, 0) == 8000 and StorageCare.prune(tiles, 8000) == 8000)
+	check("上限を超えたら減らす", StorageCare.prune(tiles, 7500) == 6000)
+	check("古い地図から消える", not FileAccess.file_exists(tiles + "/h/1/old.png"))
+	check("フォントと Overpass の控えは後回し", FileAccess.file_exists(tiles + "/fonts1/a.woff2") and FileAccess.file_exists(tiles + "/sm3/1/old.json"))
+	check("全部消してもフォントは残る", StorageCare.prune(tiles, 1) == 1000)
+	put.call("vehicles/models/x.glb", 500)
+	put.call("imported/used/a.obj", 10)
+	put.call("imported/unused/tex/a.png", 10)
+	put.call("converted_1.glb", 10)
+	put.call("my_model.glb", 10)
+	put.call("tmp/picked-1/a.obj", 10)
+	put.call("tmp/picked-2/a.glb", 10)
+	put.call("tmp/other/a", 10)
+	var f := FileAccess.open(u + "/vehicles/a.json", FileAccess.WRITE)
+	f.store_string(JSON.stringify({model = {path = "/x/tmp/picked-1/a.obj"}, b = "user://imported/used/a.obj"}))
+	f.close()
+	StorageCare.clean_leftovers(u, u + "/tmp")
+	var left := func(p: String) -> bool: return FileAccess.file_exists(u.path_join(p))
+	check("使い終わった写しを片付ける", not left.call("imported/unused/tex/a.png") and not left.call("converted_1.glb") and not left.call("tmp/picked-2/a.glb"))
+	check("乗り物・記録が指す写し・ほかのファイルは残す", left.call("vehicles/models/x.glb") and left.call("vehicles/a.json")
+		and left.call("imported/used/a.obj") and left.call("tmp/picked-1/a.obj") and left.call("my_model.glb") and left.call("tmp/other/a"))
+	ModelLoader._remove_dir(u)
 
 
 ## 電池の設定: iPad (短い辺 1640) で、標準は画面そのままより粗く、長持ちは下限に固定。PC は変わらない

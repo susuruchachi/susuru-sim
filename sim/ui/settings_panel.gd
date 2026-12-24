@@ -10,7 +10,11 @@ const W := 625.0
 const ON := Color(0.0, 1.0, 0.8)
 const DIM := Color(0.72, 0.8, 0.86)
 
+## 保存データの量を出し、地図を消す
+var storage: StorageCare
 var _box: VBoxContainer
+var _store_label: Label
+var _store_btn: Button
 var _status: Label
 var _scroll: ScrollContainer
 ## 表示を直す関数の一覧 (行ごと)
@@ -72,6 +76,8 @@ func _ready() -> void:
 				func(i):
 					GameSettings.set_index(key, i)
 					settings_changed.emit())
+	if storage:
+		_storage_row()
 	visibility_changed.connect(_fit)
 	get_viewport().size_changed.connect(_fit)
 	refresh()
@@ -123,6 +129,27 @@ func _row(title: String, hint: String, names: Array, get_i: Callable, set_i: Cal
 			_paint(bs[i], i == cur))
 
 
+## 今の保存データの量と「地図を消す」
+func _storage_row() -> void:
+	var hb := HBoxContainer.new()
+	_box.add_child(hb)
+	_store_label = _label("", 14, DIM)
+	_store_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_store_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hb.add_child(_store_label)
+	_store_btn = Button.new()
+	_store_btn.text = "地図を消す"
+	_store_btn.focus_mode = Control.FOCUS_NONE
+	_store_btn.mouse_filter = Control.MOUSE_FILTER_PASS
+	_store_btn.custom_minimum_size = Vector2(140, 42)
+	_store_btn.add_theme_font_size_override("font_size", 15)
+	_paint(_store_btn, false)
+	_store_btn.pressed.connect(func():
+		storage.clear_maps()
+		_show_status())
+	hb.add_child(_store_btn)
+
+
 func _paint(b: Button, on: bool) -> void:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.0, 0.42, 0.38, 0.95) if on else Color(0.12, 0.19, 0.26, 0.9)
@@ -154,6 +181,17 @@ func _fit() -> void:
 func _show_status() -> void:
 	var r := GraphicsQuality.render_size(get_viewport())
 	_status.text = "今: %d コマ/秒   3D %d×%d   画質 %s" % [Engine.get_frames_per_second(), r.x, r.y, GraphicsQuality.preset_name()]
+	if _store_label:
+		_store_btn.disabled = storage.busy()
+		if storage.busy() or storage.map_bytes < 0:
+			_store_label.text = "保存データ: 数えています…"
+		else:
+			_store_label.text = "保存データ: 地図 %s  乗り物 %s\n「地図を消す」で乗り物と設定は消えません" % [
+				_size_text(storage.total()), _size_text(storage.vehicle_bytes)]
+
+
+static func _size_text(b: int) -> String:
+	return "%.1f GB" % (b / 1e9) if b >= 1e9 else "%.0f MB" % (b / 1e6)
 
 
 func _process(delta: float) -> void:

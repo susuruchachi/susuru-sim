@@ -179,7 +179,10 @@ static func _zip(path: String, name := "") -> Node3D:
 	if best == "":
 		last_error = ".zip の中に 3D モデル (glb / gltf / fbx / dae / obj / stl / ply) がありません"
 		return null
-	return load_model(best)
+	var m := load_model(best)
+	# 中身はもう読み終えたので、展開した写しは残さない (元の .zip は別に保存してある)
+	_remove_dir(dest)
+	return m
 
 
 static func _remove_dir(p: String) -> void:
