@@ -99,6 +99,11 @@ func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	return await avoid_land(from, _simplify(out))
 
 
+## avoid_land で陸よけするのは出発点からこの距離 [m] までの区間だけ (遠洋の長い道は出港の所だけ先に直し、
+## 先の区間は自動航行が近づいてから直す (_step_detour)。目的地の港の中は近づいてから引き直す)
+var fix_within := INF
+
+
 ## 道の各区間が陸・浅瀬にかかっていたら、そこを海の上だけを通る道 (格子の A*) に置き換える
 func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
 	if (terrain == null and water == null) or path.is_empty():
@@ -110,6 +115,9 @@ func avoid_land(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
 	var a_n := 0          # a まで来たときの out の長さ
 	for k in path.size():
 		var b := path[k]
+		if a.distance_to(from) > fix_within:
+			out.append_array(path.slice(k))
+			break
 		if k < path.size() - 1 and _blocked(b):
 			continue   # 陸の上の点 (航路の線が陸にかかっている所) は飛ばす
 		if not _clear(a, b):
