@@ -23,6 +23,7 @@ signal turn_changed(diameter: float)
 
 ## サイドスラスターの設定を変えた (SideThrusters.setup の cfg)
 signal thrusters_changed(cfg: Dictionary)
+signal bulkheads_changed(cfg: Dictionary)
 
 const ACCENT := Color(0.55, 0.85, 1.0)
 
@@ -73,6 +74,8 @@ var _turn: SpinBox
 var _turn_note: Label
 ## サイドスラスターの設定 (空 = 自動。モデルに部品があれば付く)
 var thruster_cfg := {}
+## 水密隔壁の設定 (ShipFlooding.cfg)。「損傷・浸水」の画面で変える
+var bulkhead_cfg := {}
 var _thr_on := {}
 var _thr_kw := {}
 var _thr_note: Label
@@ -176,6 +179,7 @@ func _ready() -> void:
 		_set_class("power")
 		_turn.set_value_no_signal(0.0)
 		thruster_cfg = {}
+		bulkhead_cfg = {}
 		ship_requested.emit(null, null))
 	row.add_child(back)
 	var newb := _button("新しく作る")
@@ -677,6 +681,15 @@ func _put_thrusters(c: Dictionary) -> void:
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
 
+func set_bulkheads(c: Dictionary) -> void:
+	bulkhead_cfg = c
+	bulkheads_changed.emit(c)
+	if int(_record.get("rev", 0)) > 0 and spec and _record.get("bulkheads", {}) != c:
+		_record["bulkheads"] = c.duplicate()
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+
+
 ## 船に付いたスラスターを画面に出す
 func show_thrusters(s: Ship) -> void:
 	var r := s.thrusters.resolved(thruster_cfg)
@@ -899,7 +912,7 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
-		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "parts": _record.get("parts", []), "lights": light_settings(),
+		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "bulkheads": bulkhead_cfg, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
@@ -1022,6 +1035,7 @@ func _store_record() -> void:
 	_record["lights"] = light_settings()
 	_record["turn_diameter"] = _turn.value
 	_record["thrusters"] = thruster_cfg.duplicate()
+	_record["bulkheads"] = bulkhead_cfg.duplicate()
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
 	_record["bridge"] = _bridge_record()
@@ -1474,6 +1488,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["gear"] = v.get("gear", {})
 		_record["turn_diameter"] = v.get("turn_diameter", 0.0)
 		_record["thrusters"] = v.get("thrusters", {})
+		_record["bulkheads"] = v.get("bulkheads", {})
 		_name.text = _record["name"]
 		Glyphs.can_show(_name.text)
 		_cfg_pending = _record
@@ -1485,6 +1500,7 @@ func _model_loaded(m: Node3D) -> void:
 		_set_light_inputs(_cfg_pending)
 		_turn.set_value_no_signal(float(_cfg_pending.get("turn_diameter", 0.0)))
 		thruster_cfg = (_cfg_pending.get("thrusters", {}) as Dictionary).duplicate()
+		bulkhead_cfg = (_cfg_pending.get("bulkheads", {}) as Dictionary).duplicate()
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
 		_set_bridge_from(_cfg_pending)
@@ -1504,6 +1520,7 @@ func _model_loaded(m: Node3D) -> void:
 		_set_light_inputs({})
 		_turn.set_value_no_signal(0.0)
 		thruster_cfg = {}
+		bulkhead_cfg = {}
 		funnel_tab.set_funnels([], funnel_tab.mt)
 		bridge_model = null
 		views = []

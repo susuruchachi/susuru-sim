@@ -469,6 +469,8 @@ func _collide(pl: Ship, dt: float) -> void:
 		var a := ships[i]
 		for j in range(i + 1, n):
 			var b := ships[j]
+			if _under(a) or _under(b):
+				continue
 			if a.pos.distance_to(b.pos) > 0.5 * (a.length + b.length):
 				continue
 			var ca := a.capsule()
@@ -486,6 +488,7 @@ func _collide(pl: Ship, dt: float) -> void:
 				a.drift -= nrm * j_imp / ma
 				b.drift += nrm * j_imp / mb
 				_report(a, b, -vn)
+				_crush(a, b, hit[2], vn, ma, mb)
 			a.pos -= nrm * pen * mb / (ma + mb)
 			b.pos += nrm * pen * ma / (ma + mb)
 	# 自船
@@ -495,7 +498,11 @@ func _collide(pl: Ship, dt: float) -> void:
 	var pl_len := pl.spec.length_overall if pl.spec else pl.hull_length
 	var hh := pf * maxf(0.5 * pl_len - 0.5 * pl.hull_beam, 0.0)
 	var cp := [pp + hh, pp - hh, 0.5 * pl.hull_beam]
+	if pl.flooding.sunk:
+		return
 	for s in ships:
+		if _under(s):
+			continue
 		if s.pos.distance_to(pp) > 0.5 * (s.length + pl_len) + 5.0:
 			continue
 		var hit := _capsule_hit(cp, s.capsule())
@@ -517,10 +524,23 @@ func _collide(pl: Ship, dt: float) -> void:
 			s.drift += nrm * j_imp / ms
 			s.stopped = 90.0
 			_report(null, s, -vn)
+			_crush(pl, s, contact, vn, mp, ms)
 		# 重なりを解く: 相手の船はずらし、自船は離れる向きへ押す (急に位置を変えると物理が乱れるので)
 		s.pos += nrm * pen * mp / (mp + ms)
 		j_imp += mp * ms / (mp + ms) * minf(pen * 0.2 / maxf(dt, 0.01), 0.5)
 		pl.apply_impulse(Vector3(-nrm.x, 0.0, -nrm.y) * j_imp, rel3)
+
+
+static func _under(s: TrafficShip) -> bool:
+	return s.damage != null and s.damage.sinkage > s.freeboard + s.draft
+
+
+## 衝突で船体がつぶれる: 失われる運動エネルギーを半分ずつ
+func _crush(a: Node3D, b: Node3D, at: Vector2, vn: float, ma: float, mb: float) -> void:
+	var e := 0.25 * vn * vn * ma * mb / (ma + mb)
+	var p := Vector3(at.x, 0.0, at.y)
+	a.apply_collision(p, e)
+	b.apply_collision(p, e)
 
 
 func _report(a: TrafficShip, b: TrafficShip, speed: float) -> void:
