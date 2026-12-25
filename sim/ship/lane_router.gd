@@ -11,7 +11,11 @@ const STEP := 400.0
 const LINK := 15000.0
 const JOIN := 2500.0
 ## 出発点・目的地から航路へつなぐ線の数の上限 (近い順に、海の上だけを通るもの)
-const MAX_LINKS := 16
+const MAX_LINKS := 48
+const LINKS_PER_LINE := 2
+## 航路の端からほかの線へつなぐ数
+const END_LINKS := 6
+const END_FAR := 60000.0
 ## 航路の上・外の距離の重み
 const ON_LANE := 0.75
 ## 航路の外は 1.5 倍に数える (航路があれば少し遠回りでも航路を通る。本物の船も航路に乗る)
@@ -675,9 +679,15 @@ func _link_end(e: int, p: Vector2, out: bool) -> void:
 	var n := _pts.size() - 2
 	for r in [LINK, 100000.0, 400000.0]:
 		var cnt := 0
-		for i in _near(p, r, r > LINK).slice(0, MAX_LINKS * 2):
+		# 同じ線へは LINKS_PER_LINE 本まで (近くの 1 本の線の点ばかりにつながり、その先の航路 (浦賀水道の北航) へ
+		# つながらず、航路を使わない直線が選ばれていた)
+		var per := {}
+		for i in _near(p, r, r > LINK).slice(0, 2000):
 			if i >= n or cnt >= MAX_LINKS:
 				continue
+			if per.get(_line[i], 0) >= LINKS_PER_LINE:
+				continue
+			per[_line[i]] = per.get(_line[i], 0) + 1
 			var clear := _clear(p, _pts[i])
 			if r > LINK or clear:
 				# 遠くの航路へ陸越しにつなぐ線は高く数える (川の奥から湾の航路の端へ陸越しに寄り道しない)
@@ -700,6 +710,8 @@ func _build(routes: Array) -> void:
 	_nojoin = PackedByteArray()
 	_corr = {}
 	var joints := {}
+	var ends := PackedInt32Array()   # 航路・ブイの門の線の端の点
+	var lane_ends := PackedInt32Array()   # そのうち航路 (ブイの門でない) の端
 	var li := 0
 	var yt := Time.get_ticks_usec()
 	for r in routes:
@@ -744,6 +756,12 @@ func _build(routes: Array) -> void:
 					_link(prev, id, one_way, GUESS_LANE if guess else lw)
 				prev = id
 		_link(prev, _joint(pts[-1], li, joints, net) if builtin else _add(pts[-1], li), one_way, GUESS_LANE if guess else lw)
+		if r.type != "river" and not net and _pts.size() > first:
+			ends.append(first)
+			ends.append(_pts.size() - 1)
+			if r.type != "buoy_channel":
+				lane_ends.append(first)
+				lane_ends.append(_pts.size() - 1)
 		if r.type == "river":
 			for k in range(first, _pts.size()):
 				_nojoin[k] = 2
@@ -769,6 +787,48 @@ func _build(routes: Array) -> void:
 				break
 			if _clear(_pts[i], _pts[j], 60.0):
 				_adj[i].append([j, _pts[i].distance_to(_pts[j]) * OFF_LANE * 1.02])
+				cnt += 1
+
+	# 航路の端から、ほかの航路・ブイの門へ、海の上を LINK まで (浦賀水道の北の端 → 横浜の港の航路のように、
+	# 乗り換え (JOIN) より離れた線どうしがつながらず、航路を使わない直線が選ばれていた)
+	for i in ends:
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
+		var per := {}
+		var cnt := 0
+		for j in _near(_pts[i], LINK).slice(0, 96):
+			if cnt >= END_LINKS:
+				break
+			if _nojoin[j] == 2 or _line[j] == _line[i] or per.has(_line[j]) or _has_edge(i, j):
+				continue
+			per[_line[j]] = true
+			if _clear(_pts[i], _pts[j]):
+				var d := _pts[i].distance_to(_pts[j]) * OFF_LANE * 1.02
+				_adj[i].append([j, d])
+				_adj[j].append([i, d])
+				cnt += 1
+
+	# 航路の端どうしは遠くても (END_FAR まで) 海の上でつなぐ (湾の真ん中のように航路の無い所をはさむ航路どうし)
+	for i in lane_ends:
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
+		var cand := []
+		for j in lane_ends:
+			var dj := _pts[i].distance_to(_pts[j])
+			if _line[j] != _line[i] and dj > LINK and dj < END_FAR:
+				cand.append([dj, j])
+		cand.sort_custom(func(x, y): return x[0] < y[0])
+		var cnt := 0
+		for c in cand:
+			if cnt >= 4:
+				break
+			var j: int = c[1]
+			if not _has_edge(i, j) and _clear(_pts[i], _pts[j]):
+				var d: float = c[0] * OFF_LANE * 1.02
+				_adj[i].append([j, d])
+				_adj[j].append([i, d])
 				cnt += 1
 
 

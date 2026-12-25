@@ -312,7 +312,7 @@ def main():
     land = load_land()
     cost = near_cost(land[0])
     for name, pts in CONNECTORS:
-        one = "→" in name
+        one = "→" in name or "へ)" in name   # 「(北から浦賀水道へ)」も一方通行
         lanes.append({"n": name, "t": "recommended_track", "o": one, "p": flat(connector(cost, land, pts))})
         print(name, len(lanes[-1]["p"]) // 2, "点")
     net = marnet(sys.argv[1])
