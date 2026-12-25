@@ -156,7 +156,7 @@ func _ready() -> void:
 	hud.waterway = waterway
 	hud.view_requested.connect(_toggle_view)
 	hud.binoc_requested.connect(func(): cam.set_binoc(cam.bridge and not cam.binoc))
-	cam.binoc_changed.connect(func(): hud.set_binoc(cam.binoc, cam.binoc_zoom))
+	cam.binoc_changed.connect(func(): hud.set_binoc(cam.binoc, cam.binoc_zoom, cam.scope))
 	hud.sea_state_requested.connect(_set_sea_state)
 	hud.time_requested.connect(_next_time)
 	hud.quality_requested.connect(_next_quality)
@@ -173,6 +173,8 @@ func _ready() -> void:
 	weather.message.connect(func(t): hud.toast(t))
 	seamarks.weather = weather
 	add_child(weather)
+	weather.echo.height = terrain.height_at
+	weather.echo.structures = [[buildings, 25.0], [buildings.plateau, 60.0], [buildings.real_bridges, 25.0]]
 
 	traffic = Traffic.new()
 	traffic.name = "Traffic"
@@ -217,6 +219,7 @@ func _ready() -> void:
 	rl.get_ship = func(): return ship
 	add_child(rl)
 
+	_make_submarine()
 	apply_graphics()
 	_make_model_panel()
 	_make_env_panel()
@@ -318,6 +321,10 @@ func _make_model_panel() -> void:
 		ship.screw_cfg = c
 		model_panel.show_screws(ship))
 	model_panel.show_screws(ship)
+	model_panel.sub_changed.connect(func(c):
+		ship.sub_cfg = c
+		_fit_submarine())
+	_fit_submarine()
 	ship.turn_tuned.connect(func(): model_panel.show_turn(ship))
 	if ship.turn_result.y > 0.0:
 		model_panel.show_turn(ship)
@@ -513,6 +520,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.turn_diameter = model_panel.turn_diameter()
 	s.thruster_cfg = model_panel.thruster_cfg
 	s.screw_cfg = model_panel.screw_cfg
+	s.sub_cfg = model_panel.sub_cfg
 	s.turn_tuned.connect(func(): model_panel.show_turn(s))
 	s.waterway = waterway
 	s.terrain = terrain
@@ -532,7 +540,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		funnel_smoke.setup(model_panel.funnel_tab.funnels, spec.model_transform, GraphicsQuality.value("particles"))
 		funnel_smoke.get_wind = func() -> Vector3: return ocean.wind_velocity()
 		funnel_smoke.get_velocity = func() -> Vector3: return s.linear_velocity
-		funnel_smoke.get_power = func() -> float: return s.screws.power()
+		funnel_smoke.get_power = func() -> float: return 0.0 if s.sub.under() else s.screws.power()
 		s.set_visual(vis)
 	var yaw := old.global_rotation.y
 	s.position = Vector3(old.global_position.x, 0.2, old.global_position.z)
@@ -553,6 +561,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	ship = s
 	model_panel.show_thrusters(s)
 	model_panel.show_screws(s)
+	_fit_submarine()
 	shelter.target = s
 	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
@@ -570,12 +579,157 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		s.show_hull_debug(true)
 
 
+# ---- 潜水艦 ----
+
+func _make_submarine() -> void:
+	sonar = Sonar.new()
+	sonar.name = "Sonar"
+	sonar.get_ship = func(): return ship
+	sonar.traffic = traffic
+	sonar.terrain = terrain
+	add_child(sonar)
+	torpedoes = Torpedoes.new()
+	torpedoes.name = "Torpedoes"
+	torpedoes.get_ship = func(): return ship
+	torpedoes.traffic = traffic
+	torpedoes.terrain = terrain
+	torpedoes.ocean = ocean
+	torpedoes.sonar = sonar
+	torpedoes.message.connect(func(t): hud.toast(t))
+	add_child(torpedoes)
+	periscope = Periscope.new()
+	periscope.name = "Periscope"
+	periscope.get_ship = func(): return ship
+	add_child(periscope)
+	sub_panel = SubPanel.new()
+	sub_panel.get_ship = func(): return ship
+	sub_panel.sonar = sonar
+	sub_panel.torpedoes = torpedoes
+	sub_panel.scope = periscope
+	sub_panel.toggle_scope = toggle_periscope
+	sub_panel.get_look = _scope_bearing
+	hud.add_panel(sub_panel)
+	_sub_btn = hud.add_top_button("潜水艦", SubPanel.COL)
+	_sub_btn.pressed.connect(func(): hud.toggle_panel(sub_panel))
+	hud.add_scope_button("目標を捉える", Color(1.0, 0.85, 0.6)).pressed.connect(_scope_lock)
+	hud.add_scope_button("魚雷 発射", Color(1.0, 0.5, 0.4)).pressed.connect(func(): torpedoes.fire(-1, _scope_bearing()))
+	hud.add_scope_button("下ろす", SubPanel.COL).pressed.connect(toggle_periscope)
+
+
+## 船が替わった・潜水艦の設定が変わった
+func _fit_submarine() -> void:
+	if cam.scope:
+		set_view(-1)
+	var c: Dictionary = model_panel.sub_cfg
+	torpedoes.fit(ship, int(c.get("tubes", 0)))
+	periscope.fit(ship, float(c.get("scope_len", 0.0)))
+	if not ship.sub.message.is_connected(_sub_message):
+		ship.sub.message.connect(_sub_message)
+	_sub_btn.text = "潜水艦" if ship.sub.on else "魚雷"
+	_sub_btn.visible = ship.sub.on or not torpedoes.tubes.is_empty()
+	if not _sub_btn.visible and sub_panel.visible:
+		hud.close_panels()
+	sub_panel.fit()
+	model_panel.show_sub(ship)
+
+
+func _sub_message(t: String) -> void:
+	hud.toast(t)
+	if t.contains("ベント") or t.contains("ブロー"):
+		SubSounds.play(self, "air", -8.0)
+
+
+func _sub_key(k: int, echo: bool) -> bool:
+	if ship.sub.on:
+		match k:
+			KEY_PAGEUP:
+				sub_panel.nudge(-5.0)
+				return true
+			KEY_PAGEDOWN:
+				sub_panel.nudge(5.0)
+				return true
+			KEY_N:
+				if not echo:
+					toggle_periscope()
+				return true
+	if k == KEY_SPACE and not torpedoes.tubes.is_empty():
+		if not echo:
+			torpedoes.fire(-1, _scope_bearing())
+		return true
+	return false
+
+
+## 潜望鏡を上げて覗く ⇔ 下ろして外の視点へ
+func toggle_periscope() -> void:
+	if periscope.raised:
+		set_view(-1)
+		return
+	if not ship.sub.on:
+		return
+	var limit := periscope.head.y - ship.design_waterline + periscope.length
+	if ship.sub.depth > limit:
+		hud.toast("深すぎて潜望鏡が水面に出ません。「潜望鏡深度」(%.0f m) まで上がってください" % periscope.periscope_depth())
+		return
+	set_view(-1)
+	hud.close_panels()
+	periscope.raised = true
+	cam.bridge_eye = periscope.eye()
+	cam.set_scope()
+	hud.set_view_name("潜望鏡", false)
+
+
+## 覗いている真方位 [rad] (覗いていなければ NAN)
+func _scope_bearing() -> float:
+	if not cam.scope:
+		return NAN
+	var f := -cam.global_basis.z
+	return fposmod(atan2(f.x, -f.z), TAU)
+
+
+func _update_scope() -> void:
+	cam.bridge_eye = periscope.eye()
+	var p := cam.global_position
+	var wet := p.y < ocean.height_at(p.x, p.z)
+	var t := "方位 %03d°  %.1f×  深さ %.1f m" % [int(rad_to_deg(_scope_bearing())) % 360, cam.binoc_zoom, maxf(ship.sub.depth, 0.0)]
+	if periscope.height < periscope.length - 0.01:
+		t += "  上げています…"
+	elif wet:
+		t += "  (頭が水の中)"
+	if sonar.target != 0:
+		t += "\n" + sub_panel.target_text().replace("\n", "  ")
+	hud.set_scope_text(t)
+
+
+## 潜望鏡の十字にいちばん近い船を捉えて、距離・針路・速力を測る
+func _scope_lock() -> void:
+	var b := _scope_bearing()
+	var me := Vector2(cam.global_position.x, cam.global_position.z)
+	var best := deg_to_rad(5.0)
+	var hit: TrafficShip = null
+	for t in traffic.ships:
+		var off := absf(wrapf(Sonar.bearing(me, t.pos) - b, -PI, PI))
+		if off < best and t.pos.distance_to(me) < 12000.0:
+			best = off
+			hit = t
+	if hit == null:
+		hud.toast("十字の近くに船がいません")
+		return
+	sonar.sight(hit)
+	hud.toast("%s を捉えました（%s）" % [sonar.contacts[sonar.target].name, hit.type_name])
+
+
 const BRIDGE_CFG := "user://bridge_view.cfg"
 
 
 ## 今の視点 (-1 = 外から、0 = 船橋、1〜 = 乗り物に足した視点 ModelPanel.views)
 var view_index := -1
 var view_panel: ViewPanel
+## 潜水艦: ソナー・魚雷・潜望鏡と、その画面
+var sonar: Sonar
+var torpedoes: Torpedoes
+var periscope: Periscope
+var sub_panel: SubPanel
+var _sub_btn: Button
 
 
 ## 外から → 船橋 → 足した視点 … → 外から
@@ -584,6 +738,8 @@ func _toggle_view() -> void:
 
 
 func set_view(i: int) -> void:
+	if periscope.raised:
+		periscope.raised = false
 	view_index = clampi(i, -1, model_panel.views.size())
 	cam.bridge = view_index >= 0
 	cam.set_binoc(false)
@@ -770,6 +926,9 @@ var _last_t := 5.0
 
 ## 係留 ⇔ 離岸 (K キー / 係留ボタン)
 func toggle_mooring() -> void:
+	if ship.sub.under():
+		hud.toast("潜航中は係留できません")
+		return
 	if ship.mooring.moored:
 		ship.mooring.release()
 		hud.toast("索を放しました (離岸)。機関と舵で岸壁から離れてください")
@@ -791,6 +950,7 @@ func start_at(p: Vector3) -> void:
 		return
 	ship.mooring.release()
 	_moor_btn.text = "係留"
+	ship.sub.reset()
 	var xf := ship.global_transform
 	xf.origin = Vector3(p.x, 0.2, p.z)
 	xf.basis = Basis(Vector3.UP, ship.global_rotation.y)
@@ -862,6 +1022,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		toggle_mooring()
 		get_viewport().set_input_as_handled()
 		return
+	if event is InputEventKey and event.pressed and _sub_key(event.keycode, event.echo):
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo and autopilot:
 		match event.keycode:
 			KEY_P:
@@ -925,6 +1088,8 @@ func _notification(what: int) -> void:
 
 func _process(delta: float) -> void:
 	_check_start(delta)
+	if cam and cam.scope:
+		_update_scope()
 	_last_t -= delta
 	if _last_t <= 0.0:
 		_last_t = 5.0

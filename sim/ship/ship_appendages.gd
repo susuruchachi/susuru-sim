@@ -14,6 +14,7 @@ const _PADDLE_NOT := ["box", "cover", "housing", "steamer", "カバー", "ボッ
 ## これを含む名前は、回らない部品 (軸・支え・覆い) や別の物 (舵輪・操舵室)
 const _NOT_WORDS := ["shaft", "bracket", "strut", "guard", "tunnel", "thruster", "nozzle", "duct", "bossing",
 	"wheel", "horn", "post", "trunk", "indicator", "gear", "room", "house", "stock", "pedal",
+	"plane", "潜舵", "横舵", "tiefenruder",
 	"シャフト", "軸", "ブラケット", "舵輪", "操舵", "舵柄", "スラスタ", "ダクト"]
 ## 名前が短い "prop" だけ (prop_l, Prop.001 など) も拾う。property などは除く
 static var _prop_re: RegEx

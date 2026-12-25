@@ -37,9 +37,16 @@ const PRESETS := [
 	["霧", 0.75, 0.45, 300.0, 0.6],
 	["大雨", 1.0, 0.2, 5000.0, 2.0],
 	["にわか雨", 0.4, 0.8, 25000.0, 1.3],
+	["雷雨", 1.0, 0.18, 12000.0, 1.9],
 ]
 ## 自動で変わるときの次の天気の候補 (急に晴れ→大雨にはならない)
-const NEXT := [[1, 4, 6], [0, 2, 6], [1, 3, 4], [2, 5], [0, 1, 2], [3], [0, 1, 2]]
+const NEXT := [[1, 4, 6], [0, 2, 6], [1, 3, 4], [2, 5, 7], [0, 1, 2], [3, 7], [0, 1, 2, 7], [3, 5, 6]]
+
+## 雷
+var lightning: Lightning
+## 汽笛のこだま (「汽笛信号」の画面で切れる)
+var echo := HornEcho.new()
+var echo_on := true
 
 var preset := 0
 var auto_change := false
@@ -98,6 +105,11 @@ func _ready() -> void:
 	field.set_kind(preset)
 	_build_rain()
 	_build_sounds()
+	echo.weather = self
+	add_child(echo)
+	lightning = Lightning.new()
+	lightning.weather = self
+	add_child(lightning)
 	_next_change = randf_range(240.0, 480.0)
 	_apply_sky()
 
@@ -268,7 +280,7 @@ func _update_rain() -> void:
 	_rain_mat.set_shader_parameter("u_wind", ocean.wind_velocity())
 	# 雨粒の明るさ = まわりの空の明るさ (露出に合わせて少し明るめに)
 	var h := sky.horizon_color
-	_rain_mat.set_shader_parameter("u_color", Color(h.r, h.g, h.b) * 1.3 + Color(0.05, 0.05, 0.06))
+	_rain_mat.set_shader_parameter("u_color", Color(h.r, h.g, h.b) * 1.3 + Color(0.05, 0.05, 0.06) + Color(0.5, 0.55, 0.65) * lightning.flash)
 
 
 # --- 音 -------------------------------------------------------------------
@@ -449,6 +461,10 @@ func _update_horn(ship: Ship, want: float, delta: float) -> void:
 				var p := _player(loop, _horn_bus())
 				p.set_meta("f", ShipSounds.midi_hz(m) / ShipSounds.HORN_BASE)
 				_horns.append(p)
+			var fs := PackedFloat32Array()
+			for p in _horns:
+				fs.append(p.get_meta("f"))
+			echo.set_voice(loop, fs)
 	if _horn_strike:
 		# 号鐘・ゴング: 押している間くり返し打つ
 		_horn_strike_t -= delta
@@ -473,6 +489,7 @@ func _update_horn(ship: Ship, want: float, delta: float) -> void:
 		var f: float = p.get_meta("f")
 		# 蒸気・空気の圧のむら (5 Hz・0.2%)。ゆっくり大きく揺らすと、残響と干渉して音量がうねる
 		_set_loop(p, vol, f * _horn_pitch * (1.0 + 0.002 * sin(_time * TAU * (5.0 + 0.3 * i))))
+	echo.feed(_horn_vol, _horn_pitch, delta, ship.global_position)
 
 
 func _update_hiss(want: float, delta: float, steam: bool) -> void:

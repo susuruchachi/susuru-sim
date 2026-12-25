@@ -58,6 +58,8 @@ var length_overall := 0.0
 var extra_rotation := Basis.IDENTITY
 ## 画面の「前後反転」: 自動で決めた船首の向きを逆にする (向きを回しても船首は形から決め直すので、回転では反転できない)
 var flip_bow := false
+## 潜水艦: 丸い船体の上の細い甲板まで全部を船体とみなし、喫水は予備浮力 12 % ほどになる深さにする
+var submarine := false
 ## 喫水 [m] (0 = 自動)
 var draft := 0.0
 ## 質量 [t] (0 = 喫水から決める)。draft より優先
@@ -364,7 +366,7 @@ func analyze(threaded := true) -> HullSpec:
 				area_max = s
 			if s >= 0.5 * area_max and area_max > 0.0:
 				started = true
-			if started and s < 0.6 * area_max and lv > 2:
+			if started and s < (0.2 if submarine else 0.6) * area_max and lv > 2:
 				return lv - 1
 		return NL - 1
 
@@ -526,6 +528,19 @@ func analyze(threaded := true) -> HullSpec:
 			spec.notes.append("重さが大きすぎて甲板まで沈みます")
 	elif draft > 0.0:
 		wl_y = y_keel + draft
+	elif submarine:
+		var whole := _triangulate(make_sections.call(y_keel + 0.75 * D))
+		var want := 0.88 * HullHydrodynamics.displaced_volume(whole, y_deck)
+		var a := y_keel
+		var b := y_deck
+		for it in 40:
+			var mid := 0.5 * (a + b)
+			if HullHydrodynamics.displaced_volume(whole, mid) < want:
+				a = mid
+			else:
+				b = mid
+		wl_y = a
+		auto_note = "喫水: 潜水艦の水上での予備浮力 (12%) になる深さとしました"
 	elif origin_y > y_keel + 0.2 * D and origin_y < y_keel + 0.8 * D:
 		wl_y = origin_y
 		auto_note = "喫水: モデルの原点の高さを喫水線とみなしました"

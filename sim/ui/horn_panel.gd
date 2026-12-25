@@ -16,7 +16,7 @@ const SIGNALS := [
 	["LSLS", "長短長短", "追越しに同意"],
 ]
 const AUTO := {"turn": "変針 (他船の近く)", "astern": "後進 (他船の近く)", "warn": "警告 (よけない相手)", "fog": "霧中信号 (2分ごと)",
-	"traffic": "他船の汽笛・返事"}
+	"traffic": "他船の汽笛・返事", "echo": "汽笛のこだま"}
 const COL := Color(1.0, 0.75, 0.6)
 
 var signals: HornSignals
