@@ -105,7 +105,7 @@ func _ready() -> void:
 	fit_top()
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  PgUp/PgDn 潜航の深さ  N 潜望鏡  Space 魚雷  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  PgUp/PgDn 潜航の深さ  N 照準・潜望鏡  I 捉える  Space 撃て・魚雷  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -142,7 +142,7 @@ func _apply_ui_scale() -> void:
 		tug_at.y = maxf(tug_at.y - (ScrewPad.HEIGHT if levers else ThrusterPad.SIZE.y) * c - 8, 62 + UiScale.top - _root.size.y)
 	_place(tug_pad, Vector2(1, 1), tug_at, TugPad.SIZE)
 	if _side:
-		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -136), Vector2(74, 96))
+		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -184), Vector2(74, 144))
 	_place_nav.call_deferred()
 	UiScale.update_top.call_deferred(win)
 
@@ -442,6 +442,8 @@ func add_side_button(text: String, col: Color) -> Button:
 	if _side == null:
 		_side = VBoxContainer.new()
 		_side.add_theme_constant_override("separation", 8)
+		_side.alignment = BoxContainer.ALIGNMENT_END   # 数が少なければ下に詰める
+		_side.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_root.add_child(_side)
 		_apply_ui_scale()
 	var b := _top_button(text, col)
