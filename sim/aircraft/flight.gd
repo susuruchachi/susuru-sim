@@ -222,6 +222,7 @@ func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) 
 	if is_instance_valid(_model):
 		_model.free()
 	_model = m
+	GlowMaterials.register(m)
 	_ana = AircraftAnalyzer.from_model(m)
 	_file = {"name": fname, "path": path, "bytes": bytes}
 	if rec.is_empty():
@@ -427,6 +428,7 @@ func _build() -> Array:
 	var vis := Node3D.new()
 	var m: Node3D = _model.duplicate()
 	m.transform = _spec.model_transform
+	GlowMaterials.register(m, true)
 	vis.add_child(m)
 	return [vis, _spec]
 
