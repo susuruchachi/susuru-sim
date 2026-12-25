@@ -25,6 +25,8 @@ var pending: Array[Dictionary] = []
 var _rng := RandomNumberGenerator.new()
 var _scan_t := 0.0
 var _storms: Array = []
+## 「雷雨」を手で選んだときは、待たせずに最初の 1 回を光らせる [s]
+var _soon := 0.0
 var _t := INF
 var _pulses: Array = []     # [時刻, 強さ, 消える速さ (時定数)]
 var _light := 0.0
@@ -55,6 +57,9 @@ func _ready() -> void:
 	s.height = 2.0
 	s.radial_segments = 24
 	s.rings = 12
+	weather.preset_chosen.connect(func():
+		_soon = 5.0 if weather.preset == RainField.THUNDERSTORM else 0.0
+		_scan_t = 0.0)
 	_dome = _instance(s, _dome_mat)
 	_bolt = _instance(null, _bolt_mat)
 
@@ -105,17 +110,26 @@ func _process(delta: float) -> void:
 	if _scan_t <= 0.0:
 		_scan_t = 2.0
 		_storms = weather.field.storms(here, SEE)
+		# 遠くの雷は見えにくいので、近い雲を優先して光らせる
+		for s in _storms:
+			s.append(per_minute(s[2]) / (1.0 + pow(here.distance_to(s[0]) / 15000.0, 2.0)))
 	if _storms.is_empty():
 		return
 	var total := 0.0
 	for s in _storms:
-		total += per_minute(s[2])
+		total += s[3]
 	# 前の光が消えてから次へ
-	if _t < INF or _rng.randf() >= minf(total, 12.0) * delta / 60.0:
+	if _t < INF:
+		return
+	if _soon > 0.0 and total > 0.0:
+		_soon -= delta
+		if _soon > 0.0:
+			return
+	elif _rng.randf() >= minf(total, 12.0) * delta / 60.0:
 		return
 	var pick := _rng.randf() * total
 	for s in _storms:
-		pick -= per_minute(s[2])
+		pick -= s[3]
 		if pick <= 0.0:
 			var a := _rng.randf() * TAU
 			var p: Vector2 = s[0] + Vector2.from_angle(a) * s[1] * sqrt(_rng.randf())
@@ -134,7 +148,9 @@ func strike(p: Vector2, ground: bool) -> void:
 		return
 	var o := cam.global_position
 	var d := p.distance_to(Vector2(o.x, o.z))
-	var clear := exp(-1.2 * d / maxf(weather.visibility, 100.0))
+	# 雨や霧の中では、光は何度も散らばりながら届く (拡散透過 1/(1 + 0.75(1-g)τ)、τ = 3.9 d/視程、g = 0.85)。
+	# 稲妻の線そのものは見えなくても、まわり全体が明るくなる
+	var clear := 1.0 / (1.0 + 0.44 * d / maxf(weather.visibility, 100.0))
 	_light = clear / (1.0 + pow(d / 3000.0, 2.0)) * (1.0 if ground else 0.6)
 	_glow = clear / (1.0 + pow(d / 12000.0, 1.5))
 	_dir = Vector3(p.x - o.x, 1500.0 if ground else 4000.0, p.y - o.z).normalized()
