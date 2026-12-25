@@ -3,6 +3,7 @@
 {"n": "Hamburg", "c": "ham", "u": "https://www.daten-hamburg.de/gdi3d/datasource-data/LoD2/tileset.json", "hi": "https://www.daten-hamburg.de/gdi3d/datasource-data/LoD3_untexturiert/tileset.json", "hi_r": 600, "r": [9.734, 53.393, 10.322, 53.729], "geoid": 0, "facade": true},
 {"n": "New York", "c": "nyc", "u": "https://tiles.arcgis.com/tiles/yG5s3afENB5iO9fj/arcgis/rest/services/3D_Buildings_Citywide/SceneServer/layers/0", "r": [-74.257, 40.498, -73.699, 40.916], "i3s": true, "geoid": 0, "facade": true},
 {"n": "Seattle", "c": "sea", "u": "https://services.arcgis.com/ZOyb2t4B0UYuYNYH/arcgis/rest/services/Seattle_BuildingShells/SceneServer/layers/0", "r": [-122.439, 47.493, -122.235, 47.736], "i3s": true, "geoid": 0, "facade": true},
-{"n": "Liverpool", "c": "liv", "u": "https://raw.githubusercontent.com/susuruchachi/susuru-sim/main/data/uk/liv/tileset.json", "r": [-3.055, 53.4028, -2.965, 53.446], "geoid": 0, "facade": true},
-{"n": "Southampton", "c": "sou", "u": "https://raw.githubusercontent.com/susuruchachi/susuru-sim/main/data/uk/sou/tileset.json", "r": [-1.4305, 50.845, -1.3625, 50.932], "geoid": 0, "facade": true}
+{"n": "Liverpool", "c": "liv", "u": "https://raw.githubusercontent.com/susuruchachi/susuru-sim/main/data/uk/liv2/tileset.json", "r": [-3.055, 53.365, -2.965, 53.446], "geoid": 0, "facade": true},
+{"n": "Southampton", "c": "sou", "u": "https://raw.githubusercontent.com/susuruchachi/susuru-sim/main/data/uk/sou/tileset.json", "r": [-1.4305, 50.845, -1.3625, 50.932], "geoid": 0, "facade": true},
+{"n": "London", "c": "lon", "u": "https://raw.githubusercontent.com/susuruchachi/susuru-sim/main/data/uk/lon/tileset.json", "r": [-0.122, 51.477, 0.012, 51.525], "geoid": 0, "facade": true}
 ]

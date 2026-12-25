@@ -4,6 +4,8 @@
   pip install numpy scipy pillow shapely pyproj mapbox-vector-tile
   python3 tools/make_uk_roofs.py liv 南,西,北,東 SJ39sw_LZ_DSM_1m.tif [...]
 
+作り直したら <街> の名前を変える (liv → liv2)。アプリは一度読んだタイルを取っておくので、同じ名前だと古いまま。
+
 高さ: Environment Agency の LIDAR Composite Last Return DSM 1 m (Open Government Licence v3.0)。
 https://environment.data.gov.uk/survey で範囲を囲んで 5 km のタイルを落とす。
 輪郭: アプリの箱の建物と同じ OpenFreeMap (OpenStreetMap)。
@@ -189,7 +191,8 @@ def mesh_roof(poly, height, step, cand, cand_h, tol, cap):
                 for i in range(n):
                     q.append(r[i])
                     a, b = o + i, o + (i + 1) % n
-                    if (min(a, b), max(a, b)) not in es:
+                    # 穴と外周が触れる所などは割っても辺にならないので、短くなったら諦める
+                    if (min(a, b), max(a, b)) not in es and np.hypot(*(r[i] - r[(i + 1) % n])) > 0.6:
                         q.append((r[i] + r[(i + 1) % n]) / 2)
                         bad += 1
                 new.append(np.array(q))
@@ -248,6 +251,12 @@ def building(job):
     if core.sum() < 6:
         core = inside
     med = float(np.median(a[core])) if core.sum() >= 4 else -99.0
+    if med - ground > 20.0:
+        # 高い建物は、縁の画素に壁の途中の高さが混ざりやすい
+        deep = shapely.contains_xy(poly.buffer(-2.5), gx, gy) & inside
+        if deep.sum() >= 30:
+            core = deep
+            med = float(np.median(a[core]))
     flat = None
     if med - ground < 2.0:
         flat = ground + osm_top
