@@ -490,23 +490,30 @@ float prop_jets(vec2 p) {
 	return min(f, 1.0);
 }
 
-// 濁りの濃さ: 点をつないだ帯。縁は模様で煙のように崩す
+// 濁りの濃さ: 点ごとの丸い広がりと、点の間をつなぐ帯の重なり。
+// 帯の濃さを点の間で補間すると、濁り始め・終わりが進む向きに直角な、まっすぐな切り口に見えるので、
+// 帯は両端の薄いほうの濃さにし、濃さの変わり目はいつも点を中心とした丸い縁にする
 float mud_at(vec2 p, vec2 pt) {
+	float sz = max(u_ship_size.x, 3.0);
+	// 大きなむらで縁をくずし、煙のように入り組ませる
+	float n0 = texture(foam_tex, pt / (sz * 11.0) + 0.13).r;
+	float n1 = texture(foam_tex, pt / (sz * 4.0)).r;
+	float ragged = 0.6 * (0.3 - n0) + 0.25 * (0.3 - n1);
 	float m = 0.0;
-	for (int i = 0; i < MUD_MAX - 1; i++) {
-		if (i >= u_mud_n - 1) break;
+	for (int i = 0; i < MUD_MAX; i++) {
+		if (i >= u_mud_n) break;
 		vec4 a = u_mud[i];
+		float d = distance(p, a.xy) / max(a.z, 0.1) + ragged;
+		m = max(m, a.w * (1.0 - smoothstep(0.0, 1.35, d)));
+		if (i + 1 >= u_mud_n || i + 1 >= MUD_MAX) break;
 		vec4 b = u_mud[i + 1];
 		vec2 ab = b.xy - a.xy;
 		float s = clamp(dot(p - a.xy, ab) / max(dot(ab, ab), 1e-3), 0.0, 1.0);
-		vec2 rs = mix(a.zw, b.zw, s);
-		float d = distance(p, a.xy + ab * s) / max(rs.x, 0.1);
-		m = max(m, rs.y * (1.0 - smoothstep(0.25, 1.25, d)));
+		d = distance(p, a.xy + ab * s) / max(mix(a.z, b.z, s), 0.1) + ragged;
+		m = max(m, min(a.w, b.w) * (1.0 - smoothstep(0.0, 1.35, d)));
 	}
-	if (m <= 0.0) return 0.0;
-	float sz = max(u_ship_size.x, 3.0);
-	float n = texture(foam_tex, pt / (sz * 4.0)).r * 0.6 + texture(foam_tex, pt / (sz * 1.3) + vec2(u_time * 0.004, 0.2)).r * 0.4;
-	return clamp(m * (0.8 + 0.9 * n), 0.0, 1.0);
+	float n2 = texture(foam_tex, pt / (sz * 1.3) + vec2(u_time * 0.004, 0.2)).r;
+	return clamp(m * (0.75 + 0.6 * n1 + 0.25 * n2), 0.0, 1.0);
 }
 
 
@@ -669,7 +676,7 @@ void fragment() {
 	float rough = sqrt(sqrt(rough_var));
 
 	vec3 water = scatter_color + vec3(0.02, 0.10, 0.09) * bubble;
-	water = mix(water, vec3(0.22, 0.18, 0.10), 0.9 * mud);
+	water = mix(water, vec3(0.22, 0.18, 0.10), 0.36 * mud);
 	ALBEDO = mix(water, vec3(0.82, 0.86, 0.88), foam);
 	EMISSION = sss * (1.0 - foam) * (1.0 - mud);
 	ROUGHNESS = mix(clamp(rough, 0.05, 0.75), 0.85, foam);
@@ -678,7 +685,7 @@ void fragment() {
 	METALLIC = 0.0;
 	if (u_under && !FRONT_FACING) {
 		ALBEDO = vec3(0.0);
-		EMISSION = out_color(from_below(-v, n, foam, bubble) * mix(vec3(1.0), vec3(0.42, 0.33, 0.2), mud));
+		EMISSION = out_color(from_below(-v, n, foam, bubble) * mix(vec3(1.0), vec3(0.42, 0.33, 0.2), 0.7 * mud));
 		ROUGHNESS = 1.0;
 		SPECULAR = 0.0;
 	}

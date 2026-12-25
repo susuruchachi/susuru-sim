@@ -53,7 +53,7 @@ void fragment() {
 	vec3 c;
 	if (v_mud > 0.5) {
 		float pat = texture(foam_tex, UV * 0.22 + v_ofs).r;
-		a = body * (0.6 + 0.8 * pat) * 0.75;
+		a = body * (0.6 + 0.8 * pat) * 0.5;
 		// 泥は青い光を吸うので、水中の青い光の下でも茶色く暗い
 		c = vec3(0.42, 0.27, 0.11) * dot(light, vec3(0.2, 0.4, 0.4)) * shade;
 	} else {
