@@ -5,6 +5,7 @@ extends VBoxContainer
 var panel: ModelPanel
 var _note: Label
 var _members: VBoxContainer
+var _box: VBoxContainer
 var _checks := {}
 var _pick_label: Label
 var _pick: OptionButton
@@ -21,10 +22,11 @@ var _loading := false
 func _init(p: ModelPanel) -> void:
 	panel = p
 	add_theme_constant_override("separation", 6)
-	_note = panel._note(self, "")
+	var card := panel._card(self, "姉妹船と設定を共有")
+	_note = panel._note(card, "")
 	_members = VBoxContainer.new()
-	add_child(_members)
-	panel._note(self, "共有する設定")
+	card.add_child(_members)
+	card = panel._card(self, "共有する設定")
 	for k: String in SisterShips.PARTS:
 		var c := CheckBox.new()
 		c.text = SisterShips.PARTS[k][0]
@@ -32,19 +34,22 @@ func _init(p: ModelPanel) -> void:
 		c.mouse_filter = Control.MOUSE_FILTER_PASS
 		c.button_pressed = SisterShips.PARTS[k][2]
 		c.toggled.connect(func(_on): _parts_edited())
-		add_child(c)
+		card.add_child(c)
 		_checks[k] = c
-	_pick_label = panel._note(self, "")
+	card = panel._card(self, "相手の船")
+	_box = card
+	_pick_label = panel._note(card, "")
 	_pick = OptionButton.new()
 	_pick.focus_mode = Control.FOCUS_NONE
 	_pick.custom_minimum_size = Vector2(0, 40)
 	_pick.clip_text = true
 	_pick.item_selected.connect(func(_i): _picked())
-	add_child(_pick)
+	card.add_child(_pick)
 	_pull = _confirm_button("選んだ船の設定を、この船に写して共有", _do_pull)
 	_push = _confirm_button("この船の設定を、選んだ船に写して共有", _do_push)
 	_leave = _confirm_button("この船を共有から外す", _do_leave)
 	_status = panel._note(self, "")
+	move_child(_checks.values()[0].get_parent().get_parent(), -1)  # 相手を選ぶ欄を先に見せる
 	# ページを出したとき・別の船を開き終えたとき
 	for sig: Signal in [visibility_changed, panel.history_changed]:
 		sig.connect(func():
@@ -69,7 +74,7 @@ func _confirm_button(text: String, run: Callable) -> Button:
 		_busy = true
 		await run.call()
 		_busy = false)
-	add_child(b)
+	_box.add_child(b)
 	return b
 
 
@@ -103,6 +108,7 @@ func refresh() -> void:
 	var saved := panel.model != null and panel.spec != null and int(me.get("rev", 0)) > 0
 	var mates := SisterShips.others(me) if saved else []
 	var grouped := not mates.is_empty()
+	_box.get_parent().visible = saved
 	for c: Control in [_pick_label, _pick, _push]:
 		c.visible = saved
 	for k: String in _checks:

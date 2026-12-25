@@ -2,7 +2,7 @@ class_name VehicleEditor
 extends CanvasLayer
 ## 「乗り物」の設定画面 (シミュレーターとは別の画面)。
 ## 開いているあいだはシミュレーター (物理・海・空) を止めて描くのもやめ、Blender のような
-## 灰色の背景・方眼・明るさの一様な照明でモデルだけを見せる。左に設定 (ModelPanel)。
+## 方眼・明るさの一様な照明でモデルだけを見せる。左に設定 (ModelPanel)、3D の上に寸法と視点、下に軸の道具。
 ## 表示: 水線面 (喫水の位置)、重心、物理の船体 (切り替え)。視点ボタン: 斜め / 横 / 前 / 上。
 
 signal closed
@@ -37,6 +37,10 @@ var _gizmo: FunnelGizmo
 var _bridge_gizmo: Gizmo3D
 var _bridge_mark: MeshInstance3D
 var _bar: HBoxContainer
+var _views: HFlowContainer
+var _stats: HFlowContainer
+var _tools: PanelContainer
+var _tools_at := Vector2.ZERO
 var _rooms: Node3D
 
 
@@ -49,11 +53,24 @@ func _init(p: ModelPanel) -> void:
 
 func _ready() -> void:
 	var root := Control.new()
+	root.theme = EditorSkin.theme()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
-	var bg := ColorRect.new()
-	bg.color = Color(0.2, 0.2, 0.2)
+	# 3D の背景: 真ん中がほのかに明るい濃紺
+	var grad := Gradient.new()
+	grad.set_color(0, Color(0.17, 0.235, 0.3))
+	grad.set_color(1, Color(0.045, 0.065, 0.095))
+	var gt := GradientTexture2D.new()
+	gt.gradient = grad
+	gt.width = 256
+	gt.height = 256
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.62, 0.5)
+	gt.fill_to = Vector2(1.3, 0.5)
+	var bg := TextureRect.new()
+	bg.texture = gt
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_child(bg)
 	var svc := SubViewportContainer.new()
@@ -63,69 +80,89 @@ func _ready() -> void:
 	_svc = svc
 	_vp = SubViewport.new()
 	_vp.own_world_3d = true
+	_vp.transparent_bg = true
 	_vp.msaa_3d = Viewport.MSAA_2X
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	svc.add_child(_vp)
 	_build_world()
 
-	# 上の帯: 戻る・視点・表示
-	var bar := HBoxContainer.new()
-	bar.position = Vector2(10, 10)
-	_bar = bar
-	root.add_child(bar)
-	var back := _btn("◀ シミュレーターへ戻る")
+	# 上の帯: 戻る・元に戻す・やり直し
+	_bar = HBoxContainer.new()
+	root.add_child(_bar)
+	var back := _btn("シミュレーターへ戻る", "back")
 	back.pressed.connect(close)
-	bar.add_child(back)
-	for v in [["斜め", Vector2(0.6, -0.35)], ["横", Vector2(PI * 0.5, 0.0)], ["前", Vector2(PI, 0.0)], ["上", Vector2(PI * 0.5, -PI * 0.5)]]:
-		var b := _btn(v[0])
-		var yp: Vector2 = v[1]
-		var orth: bool = v[0] != "斜め"  # 横・前・上は遠近なし (平行投影)
-		b.pressed.connect(func(): _cam.yaw = yp.x; _cam.pitch = yp.y; _cam.ortho = orth)
-		bar.add_child(b)
+	_bar.add_child(back)
 	# 元に戻す・やり直し (Ctrl+Z / Ctrl+Y・Ctrl+Shift+Z も)
-	var undo := _btn("← 元に戻す")
+	var undo := _btn("戻す", "undo")
 	undo.tooltip_text = "元に戻す (Ctrl+Z)"
 	undo.pressed.connect(func(): panel.undo())
-	bar.add_child(undo)
-	var redo := _btn("→ やり直し")
+	_bar.add_child(undo)
+	var redo := _btn("やり直し", "redo")
 	redo.tooltip_text = "やり直し (Ctrl+Y / Ctrl+Shift+Z)"
 	redo.pressed.connect(func(): panel.redo())
-	bar.add_child(redo)
+	_bar.add_child(redo)
 	var upd := func(): undo.disabled = not panel.can_undo(); redo.disabled = not panel.can_redo()
 	panel.history_changed.connect(upd)
 	upd.call()
+
+	# 3D の右上: 見る向き・物理の船体
+	_views = HFlowContainer.new()
+	_views.alignment = FlowContainer.ALIGNMENT_END
+	_views.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_views)
+	var seg := _strip(_views)
+	for v in [["斜め", Vector2(0.6, -0.35)], ["横", Vector2(PI * 0.5, 0.0)], ["前", Vector2(PI, 0.0)], ["上", Vector2(PI * 0.5, -PI * 0.5)]]:
+		var b := _btn(v[0])
+		b.theme_type_variation = "FlatButton"
+		b.custom_minimum_size.x = 44
+		var yp: Vector2 = v[1]
+		var orth: bool = v[0] != "斜め"  # 横・前・上は遠近なし (平行投影)
+		b.pressed.connect(func(): _cam.yaw = yp.x; _cam.pitch = yp.y; _cam.ortho = orth)
+		seg.add_child(b)
 	var hull := CheckBox.new()
 	hull.text = "物理の船体"
 	hull.focus_mode = Control.FOCUS_NONE
 	hull.toggled.connect(func(on): _show_hull = on; _refresh())
-	bar.add_child(hull)
-	# 舵・スクリューの回す軸
+	seg.add_child(hull)
+	# 寸法の読み (モデルを開いているときだけ)
+	_stats = HFlowContainer.new()
+	_stats.alignment = FlowContainer.ALIGNMENT_END
+	_stats.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_stats)
+
+	# 3D の下: 舵・スクリューの回す軸
+	_tools = PanelContainer.new()
+	_tools.theme_type_variation = "BarPanel"
+	root.add_child(_tools)
+	_tools.resized.connect(_place_tools)
+	var tb := HFlowContainer.new()
+	_tools.add_child(tb)
 	_axis_pick = OptionButton.new()
 	_axis_pick.focus_mode = Control.FOCUS_NONE
 	_axis_pick.custom_minimum_size = Vector2(0, 40)
 	_axis_pick.tooltip_text = "舵・スクリュー・外輪の回す軸を、ギズモ (矢印で移動・輪で回転) で直します"
 	_axis_pick.item_selected.connect(func(i): _select_axis(i - 1))
-	bar.add_child(_axis_pick)
-	_axis_reset = _btn("自動に戻す")
-	_axis_reset.pressed.connect(_reset_axis)
-	bar.add_child(_axis_reset)
+	tb.add_child(_axis_pick)
 	# 移動と回転の取っ手は切り替え式 (同時に出すと押しにくい)。煙突のギズモも同じ
 	var grp := ButtonGroup.new()
 	for mv in [["移動", "move"], ["回転", "rotate"]]:
 		var mb := _btn(mv[0])
+		mb.theme_type_variation = "FlatButton"
 		mb.toggle_mode = true
 		mb.button_group = grp
 		mb.button_pressed = Gizmo3D.edit_mode == mv[1]
 		var mode: String = mv[1]
 		mb.pressed.connect(func(): Gizmo3D.edit_mode = mode)
-		bar.add_child(mb)
+		tb.add_child(mb)
+	_axis_reset = _btn("自動に戻す")
+	_axis_reset.pressed.connect(_reset_axis)
+	tb.add_child(_axis_reset)
 	_axis_play = CheckBox.new()
 	_axis_play.text = "動かす"
 	_axis_play.focus_mode = Control.FOCUS_NONE
 	_axis_play.toggled.connect(func(on): if not on: _stop_preview())
-	bar.add_child(_axis_play)
+	tb.add_child(_axis_play)
 
-	panel.position = Vector2(10, 62)
 	root.add_child(panel)
 	panel.ship_requested.connect(func(s, m): _spec = s; _model = m; _refresh())
 	panel.funnels_changed.connect(_refresh_funnels)
@@ -150,9 +187,21 @@ func _unhandled_input(event: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 
 
-func _btn(t: String) -> Button:
+## 3D の上に浮かぶ帯。ボタンを入れる箱を返す
+func _strip(parent: Control) -> HBoxContainer:
+	var pc := PanelContainer.new()
+	pc.theme_type_variation = "BarPanel"
+	parent.add_child(pc)
+	var h := HBoxContainer.new()
+	pc.add_child(h)
+	return h
+
+
+func _btn(t: String, icon := "") -> Button:
 	var b := Button.new()
 	b.text = t
+	if icon != "":
+		b.icon = EditorSkin.icon(icon)
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(0, 40)
 	return b
@@ -163,15 +212,57 @@ func fit_top() -> void:
 
 
 func _fit() -> void:
-	_bar.position.y = 10 + UiScale.top
 	var r := get_viewport().get_visible_rect().size
-	var w := clampf(r.x * 0.4, 320.0, 440.0) if r.x > 700.0 else r.x - 20.0
-	panel.custom_minimum_size = Vector2(w, 0)
-	panel.size = Vector2(w, r.y - 72.0 - UiScale.top if r.x > 700.0 else r.y * 0.5)
-	panel.position = Vector2(10, 62 + UiScale.top) if r.x > 700.0 else Vector2(10, r.y * 0.5 - 10.0)
-	# モデルが設定の陰に隠れないよう、3D は設定の横 (縦長の画面では上半分) に描く
-	_svc.offset_left = w + 20.0 if r.x > 700.0 else 0.0
-	_svc.offset_bottom = 0.0 if r.x > 700.0 else -r.y * 0.5
+	var y := 10.0 + UiScale.top
+	_bar.position = Vector2(10, y)
+	# 横長: 左に設定、右に 3D。縦長: 上半分に 3D、下半分に設定。3D は設定の陰に隠れない場所に描く
+	var tall := r.y > r.x
+	var view := Rect2(0, 0, r.x, floorf(r.y * 0.46))
+	var pr := Rect2(10, view.end.y, r.x - 20.0, r.y - view.end.y - 10.0)
+	if not tall:
+		var w := clampf(r.x * 0.44, 440.0, 560.0)
+		pr = Rect2(10, y + 48.0, w, r.y - y - 58.0)
+		view = Rect2(w + 20.0, 0, r.x - w - 20.0, r.y)
+	panel.custom_minimum_size = Vector2(pr.size.x, 0)
+	panel.position = pr.position
+	panel.size = pr.size
+	_svc.offset_left = view.position.x
+	_svc.offset_right = view.end.x - r.x
+	_svc.offset_bottom = view.end.y - r.y
+	var x := view.position.x + 10.0
+	var vw := view.size.x - 20.0
+	_views.position = Vector2(x, y + (48.0 if tall else 0.0))
+	_views.size = Vector2(vw, 48)
+	_stats.position = _views.position + Vector2(0, 54)
+	_stats.size = Vector2(vw, 0)
+	_tools_at = Vector2(x, view.end.y - 10.0)
+	_tools.size = Vector2(vw, 0)
+	_place_tools()
+
+
+## 軸の道具は幅が足りないと折り返して高くなるので、高さが変わるたびに下端をそろえる
+func _place_tools() -> void:
+	_tools.position = _tools_at - Vector2(0, _tools.size.y)
+
+
+## 寸法の読みを作り直す
+func _refresh_stats() -> void:
+	for c in _stats.get_children():
+		c.queue_free()
+	if _spec == null or _model == null:
+		return
+	for it in [["全長", "%.1f" % _spec.length_overall, "m"], ["幅", "%.1f" % _spec.beam, "m"], ["喫水", "%.2f" % _spec.draft, "m"],
+			["排水量", "%.0f" % (_spec.mass / 1000.0) if _spec.mass >= 1.0e5 else "%.2f" % (_spec.mass / 1000.0), "t"],
+			["最高速力", "%.1f" % (_spec.design_speed * 1.943844), "kn"]]:
+		var h := _strip(_stats)
+		h.get_parent().mouse_filter = Control.MOUSE_FILTER_IGNORE
+		h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		for part in [[it[0], 12, EditorSkin.SUB], [it[1], 17, Color.WHITE], [it[2], 12, EditorSkin.ACCENT]]:
+			var l := Label.new()
+			l.text = part[0]
+			l.add_theme_font_size_override("font_size", part[1])
+			l.add_theme_color_override("font_color", part[2])
+			h.add_child(l)
 
 
 func _build_world() -> void:
@@ -179,7 +270,7 @@ func _build_world() -> void:
 	_vp.add_child(_world)
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.235, 0.235, 0.235)  # Blender の 3D ビューの灰色
+	env.background_color = Color(0, 0, 0, 0)  # 透かして後ろの背景を見せる
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.75, 0.75, 0.78)
 	env.ambient_light_energy = 0.55
@@ -327,6 +418,7 @@ func _refresh() -> void:
 		lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		lb.no_depth_test = true
 		_shown.add_child(lb)
+	_refresh_stats()
 	_refresh_funnels()
 	_refresh_bridge()
 	_pivot.position = Vector3(0.0, 0.0, 0.0)
@@ -421,7 +513,8 @@ func _grid(L: float, y: float) -> MeshInstance3D:
 		var a := 0.5 if i % 5 == 0 else 0.3
 		if i == 0:
 			a = 0.0
-		var c := Color(a, a, a)
+		var c := Color(0.45, 0.72, 0.9) * a
+		c.a = 1.0
 		for k in 2:
 			im.surface_set_color(c)
 			im.surface_add_vertex(Vector3(i * step, y, -n * step) if k == 0 else Vector3(i * step, y, n * step))

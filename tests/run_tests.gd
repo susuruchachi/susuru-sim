@@ -11,13 +11,13 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -233,6 +233,25 @@ func test_night_sky() -> void:
 	sky.set_hour(0.0)
 	check("満月は太陽の反対側", sky.moon_dir.dot(-sky.sun_dir) > 0.9999)
 	sky.queue_free()
+
+
+## 乗り物の画面: 見出しは 1 つだけ選ばれ、種類に合うページだけが出る
+func test_editor_pages() -> void:
+	var p := ModelPanel.new()
+	root.add_child(p)
+	p.add_page("飛行機の試験", "plane", Control.new(), ["plane"])
+	var shown := func(): return p._rail_buttons.filter(func(b): return b.visible).map(func(b): return b.text)
+	var lit := func(): return p._rail_buttons.filter(func(b): return b.button_pressed).map(func(b): return b.text)
+	check("乗り物の画面: 船では飛行機のページを出さない", "煙突" in shown.call() and not "飛行機の試験" in shown.call())
+	for b: Button in p._rail_buttons:
+		if b.text == "煙突":
+			b.pressed.emit()
+	check("乗り物の画面: 押した見出しだけが選ばれる", lit.call() == ["煙突"] and p.tabs.get_current_tab_control().name == "煙突")
+	p._kind.select(VehicleLibrary.KINDS.keys().find("plane"))
+	p._kind_changed()
+	check("乗り物の画面: 飛行機では飛行機のページと共通のページだけ", shown.call() == ["モデル", "保存・一覧", "飛行機の試験"])
+	check("乗り物の画面: 消えたページから先頭へ移る", lit.call() == ["モデル"])
+	p.queue_free()
 
 
 ## 足した視点: 位置と向きがそのまま戻る、名前が重ならない、消せる
@@ -4614,6 +4633,47 @@ func test_aircraft_analyzer() -> void:
 			check("機体の形 %s: まっすぐ飛ぶ" % t, absf(a.info().bank_deg) < 3.0 and absf(a.global_position.y - 1000.0) < 100.0, "高さ %.0f m" % a.global_position.y)
 			a.queue_free()
 		m.free()
+	await process_frame
+
+
+## 窓や電球の光る材質: 昼は消え、夜に点く。消えている間に船を作り直しても、もとの強さを失わない
+func test_day_lights() -> void:
+	var model := Node3D.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = BoxMesh.new()
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color.BLACK
+	m.emission_enabled = true
+	m.emission = Color(1.0, 0.8, 0.5)
+	m.emission_energy_multiplier = 5.0
+	mi.mesh.material = m
+	model.add_child(mi)
+	var lamp := OmniLight3D.new()
+	lamp.light_energy = 2.0
+	model.add_child(lamp)
+	var b := VehicleLights.brightness()
+	VehicleLights._brightness = 1.0
+	GlowMaterials.set_sun_elevation(40.0)
+	for i in 2:
+		var vis := Node3D.new()
+		root.add_child(vis)
+		if model.get_parent():
+			model.get_parent().remove_child(model)
+		vis.add_child(model)
+		var vl := VehicleLights.attach(model, vis, 0)
+		vl.set_sun_elevation(40.0)
+		check("明かり: 昼は消える (%d 回目)" % (i + 1), m.emission_energy_multiplier == 0.0 and not lamp.visible and m.albedo_color.r > 0.2)
+		GlowMaterials.set_sun_elevation(-10.0)
+		vl.set_sun_elevation(-10.0)
+		check("明かり: 夜は点く (%d 回目)" % (i + 1), is_equal_approx(m.emission_energy_multiplier, 5.0) and is_equal_approx(lamp.light_energy, 2.0) and lamp.visible and m.albedo_color == Color.BLACK)
+		GlowMaterials.set_sun_elevation(40.0)
+		vl.set_sun_elevation(40.0)
+	var seen: Array[float] = []
+	GlowMaterials.with_original(func(): seen.append(m.emission_energy_multiplier))
+	check("明かり: 書き出しはもとの強さ", seen == [5.0] and m.emission_energy_multiplier == 0.0)
+	VehicleLights._brightness = b
+	GlowMaterials.set_sun_elevation(-10.0)
+	model.get_parent().queue_free()
 	await process_frame
 
 

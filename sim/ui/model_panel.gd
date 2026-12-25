@@ -1,7 +1,8 @@
 class_name ModelPanel
 extends PanelContainer
 ## 「乗り物の設定」ページ: 3D モデルのファイルを選び、全長・向き・喫水・重さ・重心を決めて浮かべる。
-## 決めたものは名前をつけて保存できる (VehicleLibrary)。タブ: モデル / 重さ・寸法 / 推進・舵 / 保存した乗り物。
+## 決めたものは名前をつけて保存できる (VehicleLibrary)。左に縦に並んだ見出しで
+## ページ (モデル / 寸法 / 推進・舵 / … / 保存) を切り替える。名前と保存のボタンはどのページでも見える。
 ## いまは船だけ。飛行機などは種類を選んで同じページで設定する (種類ごとの設定は記録の kind ごとに持つ)。
 ## 形から計算した値 (排水量、方形係数、GM、横揺れの周期、機関の大きさ) をここに出す。
 ## PC はファイル選択の窓、Android は OS のファイル選択、iPad/iPhone はファイル App の選択画面、Web はブラウザのファイル選択。
@@ -37,7 +38,7 @@ signal screws_changed(cfg: Dictionary)
 signal bulkheads_changed(cfg: Dictionary)
 signal sub_changed(cfg: Dictionary)
 
-const ACCENT := Color(0.55, 0.85, 1.0)
+const ACCENT := EditorSkin.ACCENT
 
 var model: Node3D
 var analyzer: HullAnalyzer
@@ -138,37 +139,26 @@ var _view_name: LineEdit
 var _view_del: Button
 var _view_auto: Button
 var tabs: TabContainer
+const RAIL_GAP := 3
+var _rail: VBoxContainer
+var _rail_buttons: Array[Button] = []
+var _head: HBoxContainer
+var _foot: HBoxContainer
 var bridge_tab: Control
 var _bridge_fields := {}
 var _bridge_loading := false
 
 
 func _ready() -> void:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.02, 0.06, 0.1, 0.88)
-	sb.border_color = ACCENT * Color(1, 1, 1, 0.6)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(10)
-	add_theme_stylebox_override("panel", sb)
-	tabs = TabContainer.new()
-	tabs.custom_minimum_size = Vector2(320, 0)
-	add_child(tabs)
-	var vb := _tab(tabs, "モデル")
-
-	var title := Label.new()
-	title.text = "乗り物の設定"
-	title.add_theme_color_override("font_color", ACCENT)
-	title.add_theme_font_size_override("font_size", 18)
-	vb.add_child(title)
-	var nrow := HBoxContainer.new()
-	vb.add_child(nrow)
+	_make_frame()
+	var vb := _page("モデル", "model", [])
+	_make_plane_box(vb)
 	_name = LineEdit.new()
 	_name.placeholder_text = "名前"
 	_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name.custom_minimum_size = Vector2(0, 36)
 	_name.text_changed.connect(func(t): _record["name"] = t)
-	nrow.add_child(_name)
+	_head.add_child(_name)
 	if OS.has_feature("web"):
 		_web_number_input(_name, "名前")
 	_kind = OptionButton.new()
@@ -178,12 +168,12 @@ func _ready() -> void:
 		_kind.add_item(VehicleLibrary.KINDS[k] + ("" if ready else "（準備中）"))
 		_kind.set_item_disabled(_kind.item_count - 1, not ready)
 	_kind.item_selected.connect(func(_i): _kind_changed())
-	nrow.add_child(_kind)
-	_make_plane_box(vb)
+	_head.add_child(_kind)
 	var crow := HBoxContainer.new()
 	vb.add_child(crow)
 	var cl := Label.new()
 	cl.text = "船の種類"
+	cl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	crow.add_child(cl)
 	_class = OptionButton.new()
 	_class.focus_mode = Control.FOCUS_NONE
@@ -197,14 +187,16 @@ func _ready() -> void:
 			_store_record())
 	crow.add_child(_class)
 
-	var row := HBoxContainer.new()
-	vb.add_child(row)
+	var card := _card(vb, "3Dモデルを開く")
 	var open := _button("ファイルを開く…")
+	open.theme_type_variation = "PrimaryButton"
 	open.pressed.connect(_open_file)
 	if OS.has_feature("web"):
 		_setup_web_picker()
 		open.button_down.connect(_open_file_web_armed)
-	row.add_child(open)
+	card.add_child(open)
+	var row := HBoxContainer.new()
+	card.add_child(row)
 	var back := _button("内蔵の船")
 	back.pressed.connect(func():
 		model = null
@@ -230,16 +222,11 @@ func _ready() -> void:
 		_set_class("power")
 		_save_status.text = "新しい乗り物です。モデルを開いて設定し、保存してください。")
 	row.add_child(newb)
-	_ship_rows = [crow, row]
 
-	_status = Label.new()
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.custom_minimum_size = Vector2(290, 0)
-	_status.add_theme_font_size_override("font_size", 13)
+	_status = _note(card, "")
 	_status.text = "glb / gltf / fbx / dae (SketchUp の書き出し) / obj / stl / ply と、それを画像ごとまとめた .zip を読めます。" + (
 		"" if OS.has_feature("mobile") or OS.has_feature("web") else
 		"blend / 3ds / usd / abc / x3d などは Blender が入っていれば自動で変換します。")
-	vb.add_child(_status)
 
 	var skpb := _button("SketchUp の .skp で大きさを直す")
 	skpb.tooltip_text = "古い SketchUp で書き出した .dae は、縮小した部品 (錨チェーンなど) が大きすぎることがあります。元の .skp を選ぶと直します"
@@ -248,14 +235,15 @@ func _ready() -> void:
 		_open_file())
 	if OS.has_feature("web"):
 		skpb.button_down.connect(_open_file_web_armed)
-	vb.add_child(skpb)
+	card.add_child(skpb)
 
+	var rcard := _card(vb, "モデルの向き")
 	var rot := HBoxContainer.new()
-	vb.add_child(rot)
-	vb = _tab(tabs, "重さ・寸法")
-	var grid := GridContainer.new()
-	grid.columns = 2
-	vb.add_child(grid)
+	rcard.add_child(rot)
+	var xcard := _card(vb, "書き出し")
+	_ship_rows = [crow, card.get_parent(), rcard.get_parent(), xcard.get_parent()]
+	vb = _page("寸法・重さ", "size")
+	var grid := _grid(_card(vb, "大きさと重さ"))
 	_len = _spin(grid, "全長 [m]", 0.5, 500.0, 0.1)
 	_len.value_changed.connect(func(_v): _set_dirty())
 	_draft = _spin(grid, "喫水 [m]", 0.05, 30.0, 0.01)
@@ -295,11 +283,12 @@ func _ready() -> void:
 	rot.add_child(flipb)
 	var exp := _button("モデルと設定を書き出す")
 	exp.pressed.connect(_export)
-	vb.add_child(exp)
+	xcard.add_child(exp)
 
 	_apply = _button("この設定で浮かべる")
+	_apply.theme_type_variation = "PrimaryButton"
+	_apply.size_flags_stretch_ratio = 1.9
 	_apply.pressed.connect(_apply_settings)
-	vb.add_child(_apply)
 
 	_debug = CheckBox.new()
 	_debug.text = "喫水線と物理の船体を表示"
@@ -307,62 +296,55 @@ func _ready() -> void:
 	_debug.toggled.connect(func(on): debug_toggled.emit(on))
 	vb.add_child(_debug)
 
-	_result = Label.new()
-	_result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_result.custom_minimum_size = Vector2(290, 0)
-	_result.add_theme_font_size_override("font_size", 13)
-	_result.add_theme_color_override("font_color", Color(0.85, 0.93, 1.0))
-	vb.add_child(_result)
+	_result = _note(_card(vb, "形から計算した値"), "モデルを開くと、排水量や安定性がここに出ます。")
 
-	vb = _tab(tabs, "推進・舵")
-	var tg := GridContainer.new()
-	tg.columns = 2
-	vb.add_child(tg)
+	vb = _page("推進・舵", "prop")
+	card = _card(vb, "旋回")
+	var tg := _grid(card)
 	_turn = _spin(tg, "回る円の直径 [全長の何倍]\n(0 = 自動)", 0.0, 10.0, 0.1)
 	_turn.value_changed.connect(func(_v): _turn_edited())
-	_turn_note = _note(vb, "")
-	_make_screw_ui(vb)
-	_make_thruster_ui(vb)
-	_parts = _note(vb, "モデルを開くと、形から決めたスクリューと舵がここに出ます。\n"
+	_turn_note = _note(card, "")
+	_make_screw_ui(_card(vb, "スクリュー"))
+	_make_thruster_ui(_card(vb, "サイドスラスター"))
+	_parts = _note(_card(vb, "付いている部品"), "モデルを開くと、形から決めたスクリューと舵がここに出ます。\n"
 		+ "（位置・大きさをここで変えられるようにする予定です）")
 
-	_make_sub_ui(_tab(tabs, "潜水艦・魚雷"))
+	_make_sub_ui(_card(_page("潜水艦", "sub"), "潜水艦・魚雷"))
 
-	vb = _tab(tabs, "水密区画")
+	vb = _page("水密区画", "rooms")
 	room_page = vb.get_parent()
 	room_tab = RoomTab.new(self)
 	vb.add_child(room_tab)
 	room_tab.changed.connect(set_bulkheads)
 
-	vb = _tab(tabs, "明かり")
-	var lg := GridContainer.new()
-	lg.columns = 2
-	vb.add_child(lg)
+	vb = _page("明かり", "light")
+	card = _card(vb, "モデルの明かり")
+	var lg := _grid(card)
 	_light_w = _spin(lg, "エリアライト 1 つの強さ [W]\n(0 = 自動)", 0.0, 100000.0, 1.0)
 	_light_emit = _spin(lg, "光る面の照明の強さ [倍]\n(1 = 自動の明るさ)", 0.0, 100.0, 0.05)
 	_light_emit.value = 1.0
 	_light_w.value_changed.connect(func(_v): _lights_edited())
 	_light_emit.value_changed.connect(func(_v): _lights_edited())
-	light_note = _note(vb, "名前に「エリア」「Area」「Light」「ライト」「Lamp」を含む Empty がエリアライトになります "
+	light_note = _note(card, "名前に「エリア」「Area」「Light」「ライト」「Lamp」を含む Empty がエリアライトになります "
 		+ "(Blender と同じワット数。Empty にカスタムプロパティ power を付けるとその値)。光る材質の面も照明になります。"
 		+ "ここは 100% のときの強さで、乗り物と一緒に保存されます。")
 
-	vb = _tab(tabs, "煙突")
+	vb = _page("煙突", "funnel")
 	funnel_tab = FunnelTab.new(self)
 	vb.add_child(funnel_tab)
 	funnel_tab.changed.connect(_funnels_edited)
 
-	vb = _tab(tabs, "砲・艦載機")
+	vb = _page("砲・艦載機", "gun")
 	weapon_tab = WeaponTab.new(self)
 	vb.add_child(weapon_tab)
 	weapon_tab.changed.connect(_weapons_edited)
 
-	vb = _tab(tabs, "汽笛・機関音・テレグラフ")
+	vb = _page("音・操船", "horn")
 	gear_tab = BridgeTab.new()
 	gear_tab.get_length = func(): return float(get_ship_length.call()) if get_ship_length.is_valid() else 50.0
 	vb.add_child(gear_tab)
 
-	vb = _tab(tabs, "視点")
+	vb = _page("視点", "view")
 	bridge_tab = vb.get_parent()
 	var vrow := HBoxContainer.new()
 	vb.add_child(vrow)
@@ -396,9 +378,7 @@ func _ready() -> void:
 	vb.add_child(_view_name)
 	if OS.has_feature("web"):
 		_web_number_input(_view_name, "視点の名前")
-	var bg := GridContainer.new()
-	bg.columns = 2
-	vb.add_child(bg)
+	var bg := _grid(vb)
 	for d in [["fwd", "前後 [m]\n(+ = 船首側)"], ["side", "左右 [m]\n(+ = 右舷)"], ["y", "目の高さ [m]\n(喫水線から)"],
 			["yaw", "向き [度]\n(0 = 船首、+ = 右)"]]:
 		var sp := _spin(bg, d[1], -3000.0, 3000.0, 0.1)
@@ -419,18 +399,18 @@ func _ready() -> void:
 	_load_default_views()
 
 	sister_tab = SisterTab.new(self)
-	_tab(tabs, "姉妹船").add_child(sister_tab)
+	_page("姉妹船", "sister").add_child(sister_tab)
 
-	vb = _tab(tabs, "保存")
-	var srow := HBoxContainer.new()
-	vb.add_child(srow)
+	vb = _page("保存・一覧", "save", [])
 	var save := _button("保存")
 	save.pressed.connect(func(): _save(false))
-	srow.add_child(save)
-	var save_as := _button("別の名前で保存")
+	_foot.add_child(save)
+	_foot.add_child(_apply)
+	card = _card(vb, "保存した乗り物")
+	var save_as := _button("今の乗り物を別の名前で保存")
 	save_as.pressed.connect(func(): _save(true))
-	srow.add_child(save_as)
-	_save_status = _note(vb, "保存した乗り物は、開くたびに設定がそのまま戻ります。保存したあとの変更は自動で上書きします。")
+	card.add_child(save_as)
+	_ship_rows.append(save_as)
 	_autoload = CheckBox.new()
 	_autoload.text = "起動したときに前回の乗り物を開く"
 	_autoload.focus_mode = Control.FOCUS_NONE
@@ -438,15 +418,17 @@ func _ready() -> void:
 	cf.load(SETTINGS)
 	_autoload.button_pressed = cf.get_value("vehicle", "autoload", false)
 	_autoload.toggled.connect(func(on): _set_setting("autoload", on))
-	vb.add_child(_autoload)
+	card.add_child(_autoload)
 	_list = VBoxContainer.new()
-	vb.add_child(_list)
+	card.add_child(_list)
+	_note(card, "保存した乗り物は、開くたびに設定がそのまま戻ります。保存したあとの変更は自動で上書きします。")
 	# 飛行機は別の画面 (Flight) で保存するので、一覧を出すたびに読み直す
 	_list.visibility_changed.connect(func():
 		if _list.is_visible_in_tree():
 			_refresh_list())
+	card = _card(vb, "まとめて控えを取る")
 	var zrow := HBoxContainer.new()
-	vb.add_child(zrow)
+	card.add_child(zrow)
 	var zout := _button("ZIP に書き出す")
 	zout.pressed.connect(_export_all)
 	zrow.add_child(zout)
@@ -455,10 +437,11 @@ func _ready() -> void:
 	if OS.has_feature("web"):
 		zin.button_down.connect(_open_file_web_armed)
 	zrow.add_child(zin)
-	_note(vb, "保存した乗り物を全部、モデルごと 1 つの .zip にまとめます。控えや別のデバイスへの引っ越しに使えます。読み込むときは、このデバイスの方が新しい乗り物は上書きしません。")
-	_make_sync_ui(vb)
+	_note(card, "保存した乗り物を全部、モデルごと 1 つの .zip にまとめます。控えや別のデバイスへの引っ越しに使えます。読み込むときは、このデバイスの方が新しい乗り物は上書きしません。")
+	_make_sync_ui(_card(vb, "デバイス間の同期"))
 	_refresh_list()
 	_set_inputs_enabled(false)
+	_show_pages()
 
 
 ## 自動の船橋の目の位置 (船の座標、前 = -Z): 前から全長の 1/4 (客船・昔の大型船の船橋の辺り。
@@ -714,9 +697,7 @@ func _turn_edited() -> void:
 
 ## サイドスラスター: 船首・船尾それぞれ、付けるかどうかと出力
 func _make_thruster_ui(vb: VBoxContainer) -> void:
-	var g := GridContainer.new()
-	g.columns = 2
-	vb.add_child(g)
+	var g := _grid(vb)
 	for k: String in SideThrusters.KEYS:
 		var on := CheckBox.new()
 		on.text = "付ける"
@@ -780,9 +761,7 @@ func show_thrusters(s: Ship) -> void:
 
 ## スクリュー: 数、1 軸ずつの操作、軸ごとに後進できるか
 func _make_screw_ui(vb: VBoxContainer) -> void:
-	var g := GridContainer.new()
-	g.columns = 2
-	vb.add_child(g)
+	var g := _grid(vb)
 	_scr_n = _spin(g, "スクリューの軸の数 (0 = 自動)", 0.0, ShipScrews.MAX_N, 1.0)
 	_scr_n.value_changed.connect(func(v): _screw_edit({"n": v}))
 	_scr_split = _screw_check(vb, "1 軸ずつ操作する (テレグラフの右にレバーを出す)")
@@ -862,9 +841,7 @@ func _make_sub_ui(vb: VBoxContainer) -> void:
 	_sub_on.focus_mode = Control.FOCUS_NONE
 	_sub_on.toggled.connect(func(v): _sub_edit({"on": v}))
 	vb.add_child(_sub_on)
-	var g := GridContainer.new()
-	g.columns = 2
-	vb.add_child(g)
+	var g := _grid(vb)
 	_sub_num["max_depth"] = _spin(g, "安全潜航深度 [m] (0 = 300)", 0.0, 1000.0, 10.0)
 	_sub_num["scope_len"] = _spin(g, "潜望鏡の伸びる長さ [m]\n(0 = 自動)", 0.0, 20.0, 0.5)
 	_sub_num["tubes"] = _spin(g, "発射管の数 (0 = 自動)\n(部品があれば部品のとおり)", 0.0, 12.0, 1.0)
@@ -967,25 +944,146 @@ func model_box() -> AABB:
 	return box if not first else AABB(Vector3(-2, -1, -6), Vector3(4, 4, 12))
 
 
-func _tab(tabs: TabContainer, title: String) -> VBoxContainer:
+## 画面の枠: 左に見出し、右に上から 名前と種類 / ページ / お知らせと保存のボタン
+func _make_frame() -> void:
+	theme = EditorSkin.theme()
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 8)
+	add_child(cols)
+	var rs := ScrollContainer.new()
+	rs.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	rs.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	rs.scroll_deadzone = 8
+	cols.add_child(rs)
+	_rail = VBoxContainer.new()
+	_rail.custom_minimum_size.x = 104
+	_rail.add_theme_constant_override("separation", RAIL_GAP)
+	rs.add_child(_rail)
+	rs.resized.connect(_fit_rail)
+	cols.add_child(VSeparator.new())
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 7)
+	cols.add_child(body)
+	_head = HBoxContainer.new()
+	body.add_child(_head)
+	tabs = TabContainer.new()
+	tabs.tabs_visible = false
+	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tabs.tab_changed.connect(_mark_rail)
+	body.add_child(tabs)
+	_save_status = _note(body, "まだ保存していません。")
+	_save_status.max_lines_visible = 3
+	_save_status.add_theme_color_override("font_color", ACCENT)
+	_foot = HBoxContainer.new()
+	body.add_child(_foot)
+
+
+## 見出しとページを 1 つ足す。kinds: このページを出す乗り物の種類 (VehicleLibrary.KINDS のキー。空 = どの種類でも)。
+## content はページいっぱいに広がるので、長いものは自分でスクロールさせる
+func add_page(title: String, icon: String, content: Control, kinds: Array = ["ship"]) -> void:
+	content.set_meta("kinds", kinds)
+	var b := Button.new()
+	b.text = title
+	b.icon = EditorSkin.icon(icon)
+	b.theme_type_variation = "NavButton"
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.toggle_mode = true
+	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_filter = Control.MOUSE_FILTER_PASS
+	b.pressed.connect(func():
+		tabs.current_tab = content.get_index()
+		_mark_rail(tabs.current_tab))  # 開いているページの見出しをもう一度押しても、選ばれたままにする
+	_rail.add_child(b)
+	_rail_buttons.append(b)
+	# 最初のページを足すと tab_changed がすぐ出るので、ボタンを先に用意しておく
+	tabs.add_child(content)
+	_mark_rail(tabs.current_tab)
+	_show_pages()
+
+
+func _mark_rail(cur: int) -> void:
+	for i in _rail_buttons.size():
+		_rail_buttons[i].set_pressed_no_signal(i == cur)
+
+
+## 今選んでいる乗り物の種類 ("ship", "plane"…)
+func current_kind() -> String:
+	return VehicleLibrary.KINDS.keys()[maxi(_kind.selected, 0)] if _kind else "ship"
+
+
+## 種類に合うページの見出しだけを出す。開いていたページが消えたら先頭へ移る
+func _show_pages() -> void:
+	var k := current_kind()
+	var first := -1
+	for i in _rail_buttons.size():
+		var ks: Array = tabs.get_tab_control(i).get_meta("kinds", [])
+		_rail_buttons[i].visible = ks.is_empty() or k in ks
+		if first < 0 and _rail_buttons[i].visible:
+			first = i
+	if first >= 0 and not _rail_buttons[tabs.current_tab].visible:
+		tabs.current_tab = first
+	_fit_rail()
+
+
+## 見出しの高さ: 全部が一度に見えるように縮める (指で押せる大きさまで。それでも入らなければスクロール)
+func _fit_rail() -> void:
+	var n := _rail_buttons.filter(func(b): return b.visible).size()
+	if n == 0:
+		return
+	var h := (_rail.get_parent() as Control).size.y
+	var bh := clampf(floorf((h + RAIL_GAP) / n) - RAIL_GAP, 34.0, 46.0)
+	for b in _rail_buttons:
+		b.custom_minimum_size.y = bh
+
+
+## スクロールするページを足し、中身を入れる箱を返す
+func _page(title: String, icon: String, kinds: Array = ["ship"]) -> VBoxContainer:
 	var scroll := ScrollContainer.new()
 	scroll.name = title
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.scroll_deadzone = 8
-	scroll.get_v_scroll_bar().custom_minimum_size.x = 22  # 指でつかめる太さ
-	tabs.add_child(scroll)
+	scroll.get_v_scroll_bar().custom_minimum_size.x = 16  # 指でつかめる太さ
 	var vb := VBoxContainer.new()
 	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vb.add_theme_constant_override("separation", 6)
+	vb.add_theme_constant_override("separation", 8)
 	scroll.add_child(vb)
+	add_page(title, icon, scroll, kinds)
 	return vb
+
+
+## 見出し付きの囲み。中身を入れる箱を返す (囲みごと隠すときは get_parent())
+func _card(vb: Control, title: String) -> VBoxContainer:
+	var pc := PanelContainer.new()
+	pc.theme_type_variation = "CardPanel"
+	pc.mouse_filter = Control.MOUSE_FILTER_PASS
+	vb.add_child(pc)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	pc.add_child(v)
+	var l := Label.new()
+	l.text = title
+	l.add_theme_font_size_override("font_size", 14)
+	l.add_theme_color_override("font_color", ACCENT)
+	v.add_child(l)
+	return v
+
+
+func _grid(vb: Control) -> GridContainer:
+	var g := GridContainer.new()
+	g.columns = 2
+	g.add_theme_constant_override("h_separation", 8)
+	g.add_theme_constant_override("v_separation", 6)
+	vb.add_child(g)
+	return g
 
 
 func _note(vb: VBoxContainer, text: String) -> Label:
 	var l := Label.new()
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.custom_minimum_size = Vector2(290, 0)
+	l.custom_minimum_size = Vector2(180, 0)
 	l.add_theme_font_size_override("font_size", 13)
+	l.add_theme_color_override("font_color", Color(0.74, 0.83, 0.9))
 	l.text = text
 	vb.add_child(l)
 	return l
@@ -995,10 +1093,6 @@ func _note(vb: VBoxContainer, text: String) -> Label:
 func _make_sync_ui(vb: VBoxContainer) -> void:
 	sync = VehicleSync.new()
 	add_child(sync)
-	var t := Label.new()
-	t.text = "デバイス間の同期"
-	t.add_theme_color_override("font_color", ACCENT)
-	vb.add_child(t)
 	_sync_status = _note(vb, "")
 	sync.status_changed.connect(func(x): if x != "": _sync_status.text = x)
 	sync.library_changed.connect(_refresh_list)
@@ -1123,8 +1217,14 @@ func _export() -> void:
 	var doc := GLTFDocument.new()
 	var st := GLTFState.new()
 	var glb := PackedByteArray()
-	if doc.append_from_scene(dup, st) == OK:
-		glb = doc.generate_buffer(st)
+	# 昼に書き出しても、窓や電球の光る強さが消えないように
+	GlowMaterials.restore_lights(dup)
+	var made: Array[PackedByteArray] = []
+	GlowMaterials.with_original(func():
+		if doc.append_from_scene(dup, st) == OK:
+			made.append(doc.generate_buffer(st)))
+	if not made.is_empty():
+		glb = made[0]
 	dup.free()
 	if glb.is_empty():
 		_status.text = "書き出せませんでした (glb を作れません)"
@@ -1412,7 +1512,8 @@ func _refresh_list() -> void:
 		var open: bool = _open_kinds.get(k, mine.size() <= 8)
 		var head := _button("")
 		head.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		head.add_theme_color_override("font_color", Color(0.55, 0.85, 1.0))
+		head.theme_type_variation = "FlatButton"
+		head.add_theme_color_override("font_color", ACCENT)
 		_list.add_child(head)
 		var box := VBoxContainer.new()
 		_list.add_child(box)
@@ -1511,12 +1612,16 @@ func _spin(grid: GridContainer, label: String, lo: float, hi: float, step: float
 	var l := Label.new()
 	l.text = label
 	l.add_theme_font_size_override("font_size", 14)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	l.custom_minimum_size = Vector2(90, 0)
 	grid.add_child(l)
 	var s := SpinBox.new()
 	s.min_value = lo
 	s.max_value = hi
 	s.step = step
-	s.custom_minimum_size = Vector2(120, 36)
+	s.custom_minimum_size = Vector2(136, 38)
 	s.select_all_on_focus = true
 	grid.add_child(s)
 	if OS.has_feature("web"):
@@ -1619,11 +1724,13 @@ func _make_plane_box(vb: VBoxContainer) -> void:
 
 
 func _kind_changed() -> void:
-	var on: bool = VehicleLibrary.KINDS.keys()[_kind.selected] == "plane"
+	var on := current_kind() == "plane"
 	_plane_box.visible = on
 	_plane_use.visible = model != null and (_src_path != "" or not _src_bytes.is_empty())
 	for c in _ship_rows:
 		c.visible = not on
+	_foot.visible = not on
+	_show_pages()
 
 
 ## 種類の選択を船に戻す (この画面で直すのは船)
