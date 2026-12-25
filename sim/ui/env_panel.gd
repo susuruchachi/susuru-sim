@@ -34,6 +34,8 @@ var _depth_b: Button
 var _quay_b: Button
 var _light_b: Button
 var _moon_b: Button
+var _date_b: Button
+var _aurora_b: Button
 var _note: Label
 var _weather_b: Button
 var _auto_b: Button
@@ -79,6 +81,12 @@ func _ready() -> void:
 	_moon_b = _button(vb, func():
 		sky.next_moon_phase()
 		_refresh())
+	_date_b = _button(vb, func():
+		sky.next_date()
+		_refresh())
+	_aurora_b = _button(vb, func():
+		sky.next_aurora()
+		_refresh())
 	_traffic_b = _button(vb, func():
 		var i := Traffic.COUNTS.find(traffic.count)
 		traffic.set_count(Traffic.COUNTS[(i + 1) % Traffic.COUNTS.size()])
@@ -95,7 +103,7 @@ func _ready() -> void:
 	_note.add_theme_color_override("font_color", Color(0.75, 0.85, 0.9))
 	_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_note.custom_minimum_size = Vector2(300, 0)
-	_note.text = "霧で視程が 2 km より悪いと、霧中信号として 2 分ごとに汽笛を自動で鳴らします。浅いと舵が効きにくく、旋回が大きくなり、速く走ると船体が沈み込みます。岸壁の近くでは船尾が岸壁へ吸い寄せられ、船首は離れます。ほかの船は海上衝突予防法に沿って右へ避けます（夜は航海灯が点きます）。"
+	_note.text = "霧で視程が 2 km より悪いと、霧中信号として 2 分ごとに汽笛を自動で鳴らします。浅いと舵が効きにくく、旋回が大きくなり、速く走ると船体が沈み込みます。岸壁の近くでは船尾が岸壁へ吸い寄せられ、船首は離れます。ほかの船は海上衝突予防法に沿って右へ避けます（夜は航海灯が点きます）。\n星: Yale Bright Star Catalogue、天の川: NASA/Goddard SVS (ESA/Gaia/DPAC)、街明かり: NASA Earth Observatory"
 	outer.add_child(_note)
 	ocean.wind_dir_deg = _dir_deg(wind_from)
 	_refresh()
@@ -189,6 +197,8 @@ func _refresh() -> void:
 		_depth_b.text = "水深: %.1f m (喫水の %.1f 倍)" % [waterway.depth, r]
 	_light_b.text = "船のライトの明るさ: %d%%" % roundi(VehicleLights.brightness() * 100.0)
 	_moon_b.text = "月齢: %s" % SkyTime.MOON_PHASE_NAMES[sky.moon_phase]
+	_date_b.text = "日付 (星座・日の長さ): %s" % SkyTime.DATES[sky.date_mode][0]
+	_aurora_b.text = "オーロラ: %s" % SkyTime.AURORA_NAMES[sky.aurora_mode]
 	if traffic:
 		_traffic_b.text = "ほかの船: なし" if traffic.count == 0 else "ほかの船: %d 隻 (AI が航法どおり避ける)" % traffic.count
 	_quay_b.text = ["岸壁: なし", "岸壁: 右舷側に置く", "岸壁: 左舷側に置く"][quay_i]

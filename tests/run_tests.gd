@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_weather_radar", "test_history_weather", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_side_thrusters", "test_restricted_water", "test_mooring", "test_wind"],
@@ -174,6 +174,59 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 星空: 太陽・月・惑星の位置を、日付の分かっている天文現象と比べる
+func test_night_sky() -> void:
+	var jd := func(y: int, m: int, d: int, h: float) -> float:
+		return Time.get_unix_time_from_datetime_dict({year = y, month = m, day = d}) / 86400.0 + 2440587.5 + h / 24.0
+	var planet := func(j: float, n: String) -> Vector3:
+		for p in Astro.planets(j):
+			if p.name == n:
+				return Astro.precession(j) * p.dir
+		return Vector3.ZERO
+	var j: float = jd.call(2020, 12, 21, 18.0)
+	var sep := rad_to_deg(planet.call(j, "木星").angle_to(planet.call(j, "土星")))
+	check("2020年12月21日の木星と土星の大接近 (0.1度)", sep < 0.4, "%.2f 度" % sep)
+	j = jd.call(2012, 6, 6, 1.5)
+	sep = rad_to_deg(planet.call(j, "金星").angle_to(Astro.ecliptic(Astro.sun_longitude(j), 0.0)))
+	check("2012年6月6日の金星の太陽面通過", sep < 0.35, "%.2f 度" % sep)
+	j = jd.call(2009, 7, 22, 2.6)
+	var m := Astro.moon_ecliptic(j)
+	sep = rad_to_deg(Astro.ecliptic(m.x, m.y).angle_to(Astro.ecliptic(Astro.sun_longitude(j), 0.0)))
+	check("2009年7月22日の皆既日食で月と太陽が重なる", sep < 0.7, "%.2f 度" % sep)
+	# 北極星 (赤経 2h31m49s、赤緯 +89.264) の高さは緯度とほぼ同じで、真北にある
+	var star := func(ra_h: float, dec: float) -> Vector3:
+		var a := deg_to_rad(ra_h * 15.0)
+		var d := deg_to_rad(dec)
+		return Vector3(cos(d) * cos(a), cos(d) * sin(a), sin(d))
+	j = Astro.julian_day(2026, 1, 0.0, 139.76)
+	var b := Astro.sky_basis(j, 35.0, 0.0) * Astro.precession(j)
+	var p: Vector3 = b * star.call(2.5303, 89.264)
+	check("北極星は北の空、高さ = 緯度", absf(rad_to_deg(asin(p.y)) - 35.0) < 1.0 and p.z < -0.8 and absf(p.x) < 0.02, str(p))
+	# シリウスは元日の 0 時ごろに南中する。高さ 90 - 35 - 16.7 = 38.3 度
+	p = b * star.call(6.7525, -16.716)
+	check("元日の真夜中、シリウスは真南の近く", absf(rad_to_deg(asin(p.y)) - 38.3) < 0.7 and p.z > 0.7 and absf(p.x) < 0.1, str(p))
+	check("回転で左右が裏返らない", absf(b.determinant() - 1.0) < 1e-4)
+	check("星表が読める", NightSky.star_count() > 9000, "%d 個" % NightSky.star_count())
+	var tokyo := NightSky.city_glow(35.68, 139.75)[0]
+	var izu := NightSky.city_glow(34.0, 139.0)
+	var ocean_ := NightSky.city_glow(20.0, -160.0)[0]
+	check("都心は自然の夜空の 20〜80 倍、大洋は 0", tokyo > 20.0 and tokyo < 80.0 and ocean_ == 0.0 and izu[0] < 1.5, "%.1f / %.2f / %.2f" % [tokyo, izu[0], ocean_])
+	check("伊豆諸島の沖では、街の光は北から", izu[1] > 3.0 * izu[5], str(izu))
+	check("地磁気の緯度: 日本は低く、トロムソは高い", absf(Astro.magnetic_latitude(35.4, 139.76) - 27.0) < 3.0 and absf(Astro.magnetic_latitude(69.65, 18.95) - 67.0) < 3.0)
+	var sky := SkyTime.new()
+	root.add_child(sky)
+	sky.date_mode = 0
+	sky.apply_date()
+	sky.moon_phase = 4
+	sky.set_place(35.4, 139.76)
+	check("5月の夕日・夜の時刻は今までと同じくらい", absf(sky.preset_hour(4) - 18.25) < 0.1 and absf(sky.preset_hour(6) - 20.5) < 0.1 and absf(sky.preset_hour(0) - 5.4) < 0.1)
+	sky.set_hour(12.0)
+	check("5月の昼の太陽は南に高い", absf(sky.sun_elevation_deg() - 69.4) < 1.0 and sky.sun_dir.z > 0.0, "%.1f" % sky.sun_elevation_deg())
+	sky.set_hour(0.0)
+	check("満月は太陽の反対側", sky.moon_dir.dot(-sky.sun_dir) > 0.9999)
+	sky.queue_free()
 
 
 ## 足した視点: 位置と向きがそのまま戻る、名前が重ならない、消せる
@@ -3253,7 +3306,8 @@ func test_history_weather() -> void:
 	var t := float(Time.get_unix_time_from_datetime_dict({year = 1912, month = 4, day = 15, hour = 3}))
 	var d := Time.get_datetime_dict_from_unix_time(int(t))
 	check("1970 年より前の日付", d.year == 1912 and d.month == 4 and d.day == 15 and d.hour == 3 and WxArchive.year_of(-4197000000.0) == 1837)
-	check("タイタニック号の夜は新月に近い", HistoryWeather.moon_phase(t) <= 1)
+	var tj := t / 86400.0 + 2440587.5
+	check("タイタニック号の夜は新月に近い", absf(wrapf(Astro.moon_ecliptic(tj).x - Astro.sun_longitude(tj), -180.0, 180.0)) < 40.0)
 	var a := WxArchive.new()
 	a.begin(t)
 	check("1912 年は 20 世紀再解析、3 時間ごと", a.kind == WxArchive.Kind.CR20 and a.step() == 10800.0)
