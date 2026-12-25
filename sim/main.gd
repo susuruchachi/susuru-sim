@@ -1246,6 +1246,9 @@ func _make_flight() -> void:
 		show.call()
 		flight.choose_record(r))
 	model_panel.plane_wanted.connect(show)
+	model_panel.plane_deleted.connect(func(id):
+		if flight.record.get("id") == id:
+			flight.record["rev"] = 0)  # 消した飛行機を、次の自動保存で戻さない
 
 
 ## 自分の機体の部品の設定画面
