@@ -382,6 +382,17 @@ func _ready() -> void:
 	vb.add_child(_autoload)
 	_list = VBoxContainer.new()
 	vb.add_child(_list)
+	var zrow := HBoxContainer.new()
+	vb.add_child(zrow)
+	var zout := _button("ZIP に書き出す")
+	zout.pressed.connect(_export_all)
+	zrow.add_child(zout)
+	var zin := _button("ZIP から読み込む")
+	zin.pressed.connect(_open_file)
+	if OS.has_feature("web"):
+		zin.button_down.connect(_open_file_web_armed)
+	zrow.add_child(zin)
+	_note(vb, "保存した乗り物を全部、モデルごと 1 つの .zip にまとめます。控えや別のデバイスへの引っ越しに使えます。読み込むときは、このデバイスの方が新しい乗り物は上書きしません。")
 	_make_sync_ui(vb)
 	_refresh_list()
 	_set_inputs_enabled(false)
@@ -931,19 +942,95 @@ func _export() -> void:
 	zp.close()
 	var mb := FileAccess.get_size(out) / 1048576.0
 	var note := "（海面の板 %d 枚を除きました）" % removed if removed > 0 else ""
+	_deliver(out, "(%.1f MB)%s" % [mb, note], func(t): _status.text = t)
+
+
+## 書き出した user://export のファイルを、端末ごとの方法で渡す
+func _deliver(out: String, note: String, say: Callable) -> void:
+	var fname := out.get_file()
 	if OS.has_feature("web"):
 		JavaScriptBridge.download_buffer(FileAccess.get_file_as_bytes(out), fname, "application/zip")
-		_status.text = "%s を書き出しました (%.1f MB)%s" % [fname, mb, note]
+		DirAccess.remove_absolute(out)
+		say.call("%s を書き出しました %s" % [fname, note])
 	elif OS.get_name() == "iOS":
-		_status.text = "ファイル App の「このiPad内 › SusuruSim › export」に %s を書き出しました (%.1f MB)%s" % [fname, mb, note]
+		say.call("ファイル App の「このiPad内 › SusuruSim › export」に %s を書き出しました %s" % [fname, note])
 	elif DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
 		DisplayServer.file_dialog_show("書き出す場所", "", fname, false, DisplayServer.FILE_DIALOG_MODE_SAVE_FILE,
 			PackedStringArray(["*.zip;乗り物 (.zip)"]), func(ok: bool, paths: PackedStringArray, _f: int):
 				if ok and paths.size() > 0:
 					var err := DirAccess.copy_absolute(out, paths[0])
-					_status.text = ("%s に書き出しました (%.1f MB)%s" % [paths[0], mb, note]) if err == OK else "書き出せませんでした (%s)" % error_string(err))
+					say.call(("%s に書き出しました %s" % [paths[0], note]) if err == OK else "書き出せませんでした (%s)" % error_string(err))
+				else:
+					say.call("書き出しをやめました。")
+				DirAccess.remove_absolute(out))
 	else:
-		_status.text = "%s に書き出しました (%.1f MB)%s" % [ProjectSettings.globalize_path(out), mb, note]
+		say.call("%s に書き出しました %s" % [ProjectSettings.globalize_path(out), note])
+
+
+# ======================================================================
+# 保存した乗り物を全部まとめた .zip (VehicleBundle)
+# ======================================================================
+
+var _bundling := false
+
+
+func _export_all() -> void:
+	if _bundling:
+		return
+	var recs := VehicleLibrary.list()
+	if recs.is_empty():
+		_save_status.text = "保存した乗り物がまだありません。"
+		return
+	_bundling = true
+	DirAccess.make_dir_recursive_absolute("user://export")
+	var out := "user://export/susuru-vehicles-%s.zip" % Time.get_date_string_from_system()
+	var b := VehicleBundle.new()
+	var ok := b.begin_write(out, sync.client.user_id, recs.size())
+	for i in recs.size():
+		if not ok:
+			break
+		var r: Dictionary = recs[i]
+		_save_status.text = "ZIP にまとめています… %d / %d「%s」" % [i + 1, recs.size(), r.get("name", "")]
+		if VehicleLibrary.model_path(r.get("model", {})) == "":
+			# 同期で設定だけ届いていて、まだ開いていない乗り物: モデルを受け取ってから入れる
+			var p := await sync.download_model(r.get("model", {}))
+			if p != "":
+				r["model"]["copy"] = p
+		ok = await sync.threaded(func(): return b.write_vehicle(r))
+	ok = b.end_write() and ok
+	_bundling = false
+	if not ok:
+		DirAccess.remove_absolute(out)
+		_save_status.text = "書き出せませんでした。空き容量を確かめてください。"
+		return
+	_deliver(out, "(%d 台、%.1f MB)%s" % [recs.size(), FileAccess.get_size(out) / 1048576.0, b.missing_note()],
+		func(t): _save_status.text = t)
+
+
+func _import_all(path: String) -> void:
+	if _bundling:
+		return
+	_bundling = true
+	var say := func(t: String):
+		_status.text = t
+		_save_status.text = t
+	var b := VehicleBundle.new()
+	var entries := b.begin_read(path, sync.client.user_id)
+	for i in entries.size():
+		say.call("ZIP から読み込んでいます… %d / %d" % [i + 1, entries.size()])
+		await sync.threaded(func(): b.read_vehicle(entries[i]))
+	b.end_read()
+	_bundling = false
+	if entries.is_empty():
+		say.call("この .zip は読めませんでした。乗り物が入っていないか、新しい版のアプリで書き出したものです。")
+		return
+	say.call(b.summary())
+	_refresh_list()
+	sync.sync()
+	# 開いている (開こうとしていた) 乗り物が新しくなったら開き直す。そのままだと次の自動保存が古い画面の内容で上書きする
+	var cur := String((_cfg_pending if not _cfg_pending.is_empty() else _record).get("id", ""))
+	if b.ids.has(cur):
+		open_record(VehicleLibrary.load_record(cur))
 
 
 ## 船全体を覆う大きな平らな板 (海面) を取り除く。取り除いた数
@@ -1363,6 +1450,9 @@ func _load_path(path: String, display := "") -> void:
 	if path.get_extension().to_lower() == "skp" and display == "":
 		_apply_skp(FileAccess.get_file_as_bytes(path))
 		return
+	if display == "" and VehicleBundle.is_bundle(path):
+		_import_all(path)
+		return
 	ColladaLoader.scale_fix = _cfg_pending.get("dae_scale_fix", []) if not _cfg_pending.is_empty() else []
 	var prev := [_file_name, _src_path, _src_bytes]
 	_file_name = display if display != "" else path.get_file()
@@ -1393,6 +1483,20 @@ func _load_bytes(bytes: PackedByteArray, name: String) -> void:
 	if name.get_extension().to_lower() == "skp":
 		_apply_skp(bytes)
 		return
+	if name.get_extension().to_lower() == "zip":
+		# ZIPReader はファイルからしか読めないので、一度書いてから確かめる
+		var tmp := "user://import_bundle.zip"
+		var f := FileAccess.open(tmp, FileAccess.WRITE)
+		if f:
+			f.store_buffer(bytes)
+			f.close()
+			var bundle := VehicleBundle.is_bundle(tmp)
+			if bundle:
+				bytes = PackedByteArray()
+				await _import_all(tmp)
+			DirAccess.remove_absolute(tmp)
+			if bundle:
+				return
 	ColladaLoader.scale_fix = _cfg_pending.get("dae_scale_fix", []) if not _cfg_pending.is_empty() else []
 	_file_name = name
 	_src_path = ""
