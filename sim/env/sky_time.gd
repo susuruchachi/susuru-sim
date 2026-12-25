@@ -49,7 +49,18 @@ var sun: DirectionalLight3D
 var environment: Environment
 ## 霧の濃さ (目の高さが海面のとき) と、目の高さでの薄まり方 (霞は下ほど濃い)
 var _fog_base := 0.00011
-var _alt_factor := 1.0
+## 目の高さ [m] (空の色の計算に使っている値) と、前に空を作り直した時刻
+var altitude := 0.0
+var _alt_ms := -1000
+## 地球の半径 [m]
+const EARTH_R := 6371000.0
+## 空気の濃さが 1/e になる高さ [m]。本物は 8 km。OpenGL は暗い空がずっと沈んで見え、旅客機の高さで
+## もう真っ黒になるので、その分ゆっくり暗くする
+static var air_height := 13000.0 if GraphicsQuality.is_compat() else 8000.0
+## 層になった雲の高さ [m]。この上に出ると晴れた空と雲の海が見える
+const CLOUD_BASE := 1500.0
+const CLOUD_TOP := 2500.0
+var _floor_color := Color.WHITE
 var sky_material: ShaderMaterial
 ## 太陽へ向かう単位ベクトル、地表に届く太陽光の色 (強さ込み)、空の地平線あたりの明るさ
 var sun_dir := Vector3.UP
@@ -82,6 +93,7 @@ func _ready() -> void:
 	sky_material.shader = preload("res://sim/env/sky.gdshader")
 	sky_material.set_shader_parameter("tau_rayleigh", TAU_R)
 	sky_material.set_shader_parameter("tau_aerosol", TAU_A)
+	sky_material.set_shader_parameter("air_height_km", air_height / 1000.0)
 	var sky := Sky.new()
 	sky.sky_material = sky_material
 	sky.radiance_size = Sky.RADIANCE_SIZE_64
@@ -264,15 +276,18 @@ func set_hour(h: float) -> void:
 	var sun_lon := Astro.sun_longitude(jd)
 	sun_dir = (frame * Astro.ecliptic(sun_lon, 0.0)).normalized()
 	var m := airmass(sun_dir.y)
-	var t := Vector3(exp(-(TAU_R.x + TAU_A.x) * m), exp(-(TAU_R.y + TAU_A.y) * m), exp(-(TAU_R.z + TAU_A.z) * m))
+	var up := cloud * (1.0 - _above_clouds(altitude))   # 目より上にある雲の量
+	var dip := horizon_dip(altitude)
+	var ta := _tau(minf(altitude, maxf(_lowest(sun_dir.y, altitude), 0.0)))
+	var t := Vector3(exp(-ta.x * m), exp(-ta.y * m), exp(-ta.z * m))
 	# 日没後は直射光が無い (太陽の円盤が地平線の下に入るにつれて消える)
-	var vis := smoothstep(-0.9, 0.5, sun_elevation_deg())
+	var vis := smoothstep(-0.9, 0.5, sun_elevation_deg() + rad_to_deg(dip))
 	var e := sun_e0 * maxf(t.x, maxf(t.y, t.z)) * vis
 	var col := Color(t.x, t.y, t.z) / maxf(t.x, maxf(t.y, t.z))
 	# 晴れのときの水平面の明るさ (直射 + 天頂の空)。曇り空の明るさの元
 	var ghi := e * maxf(sun_dir.y, 0.0) + _sky_radiance(Vector3.UP).g
 	# 雲が太陽を隠す割合 (雲量が多いほど急に増える)。雲が厚いほど直射は弱い
-	var hide := clampf(pow(cloud, 1.5), 0.0, 1.0)
+	var hide := clampf(pow(up, 1.5), 0.0, 1.0)
 	e *= lerpf(1.0, cloud_trans * 0.25, hide)
 	sun_color = col * e
 	# 月の向き: 太陽から離角ぶん東の黄道の上 (満月は太陽の反対側)。「日付どおり」は本当の月の位置
@@ -290,12 +305,14 @@ func set_hour(h: float) -> void:
 	# 太陽が地平線の 12° 下 (航海薄明の終わり) で星空、3° 下までに消える
 	night = 1.0 - smoothstep(-12.0, -3.0, el)
 	var moon_vis := smoothstep(-1.0, 4.0, rad_to_deg(asin(clampf(moon_dir.y, -1.0, 1.0))))
-	var use_moon := el < -2.0
+	# 高い所では太陽が水平線より下がるまで日が当たる
+	var el_h := el + rad_to_deg(dip)
+	var use_moon := el_h < -2.0
 	light_dir = sun_dir
 	light_color = sun_color
 	if use_moon:
 		col = Color(0.62, 0.74, 1.0)
-		e = MOON_E * mb * moon_vis * smoothstep(-2.0, -6.0, el)
+		e = MOON_E * mb * moon_vis * smoothstep(-2.0, -6.0, el_h)
 		light_dir = moon_dir
 		light_color = col * e
 	if sun:
@@ -316,7 +333,9 @@ func set_hour(h: float) -> void:
 		sky_material.set_shader_parameter("night", night)
 		sky_material.set_shader_parameter("moon_e", MOON_E * 0.5 * mb)
 		sky_material.set_shader_parameter("moon_lit", mb > 0.0)
-		sky_material.set_shader_parameter("overcast", cloud)
+		sky_material.set_shader_parameter("overcast", up)
+		sky_material.set_shader_parameter("altitude_km", altitude / 1000.0)
+		sky_material.set_shader_parameter("space", space_dark(altitude))
 		sky_material.set_shader_parameter("overcast_e", ghi * cloud_trans)
 		_update_night_view(jd, frame, el, mb * moon_vis)
 	# 地平線の空の色 (霧と海の照り返しの目安): 空のシェーダーと同じ式を CPU で
@@ -324,14 +343,14 @@ func set_hour(h: float) -> void:
 	# 曇り空: 明るさが一様に近い灰色の空 (CIE 曇天空、地平線は天頂の 1/3)
 	var oc := Color(0.92, 0.95, 1.0) * (ghi * cloud_trans / 3.0 * 9.0 / 7.0) + (NIGHT_SKY * 0.6 + _city_light() * 1.8) * night
 	horizon_color = horizon_color.lerp(oc, cloud)
-	zenith_color = (_sky_radiance(Vector3.UP) + NIGHT_SKY * night).lerp(oc * 3.0, cloud)
+	zenith_color = (_sky_radiance(Vector3.UP, altitude) + NIGHT_SKY * night).lerp(oc * 3.0, up)
+	# 雲の海: 日差しと空の光を受けた白い雲 (反射率 0.7 ほど)
+	_floor_color = Color(sun_color.r, sun_color.g, sun_color.b) * (0.7 * maxf(sun_dir.y, 0.0)) + _sky_radiance(Vector3.UP) * 0.7 \
+		+ (light_color * maxf(light_dir.y, 0.0) * 0.7 if use_moon else Color.BLACK) + (NIGHT_SKY + _city_light()) * night
 	if environment:
-		environment.fog_light_color = horizon_color.clamp(Color(0, 0, 0), Color(1, 1, 1))
 		# 霧: 視程 V で見え方が 2% になる濃さ (Koschmieder: σ = 3.912 / V)。濃い霧では空も霞む
 		_fog_base = 3.912 / maxf(visibility, 50.0)
-		environment.fog_density = _fog_base * _alt_factor
-		environment.fog_sky_affect = 1.0 - smoothstep(600.0, 8000.0, visibility)
-		environment.fog_aerial_perspective = smoothstep(1500.0, 10000.0, visibility)
+		_update_fog()
 		# 明るさの自動調整の代わり: 薄暗いときは露出を上げる (人の目が慣れるのと同じ)
 		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
 		lum += light_color.g * maxf(light_dir.y, 0.0) * float(use_moon)
@@ -368,17 +387,21 @@ static func moon_brightness(elong: float) -> float:
 func _update_night_view(jd: float, frame: Basis, el: float, moon: float) -> void:
 	var j2000 := frame * Astro.precession(jd)
 	var clear := pow(1.0 - cloud, 1.5) * smoothstep(600.0, 8000.0, visibility)
-	night_view.show_stars(el < -2.0 and clear > 0.01)
+	var space := space_dark(altitude)
+	clear = lerpf(clear, 1.0, _above_clouds(altitude))
+	night_view.show_stars((el < -2.0 or space > 0.0) and clear > 0.01)
 	night_view.update_planets(jd)
 	var sm := night_view.star_material
 	sm.set_shader_parameter("sky_basis", j2000)
 	sm.set_shader_parameter("moon_dir", moon_dir)
-	sm.set_shader_parameter("moon_wash", 25.0 * moon)
+	sm.set_shader_parameter("moon_wash", 25.0 * moon * air_above(altitude))
+	sm.set_shader_parameter("air", air_above(altitude))
+	sm.set_shader_parameter("dip", sin(horizon_dip(altitude)))
 	# 薄明: 太陽が 4° 下で金星・木星、6° 下で 1 等星、12° 下で 4 等星、18° 下で全部
-	sm.set_shader_parameter("twilight_limit", 7.0 - 9.5 * pow(clampf((el + 18.0) / 14.0, 0.0, 1.2), 1.7))
+	sm.set_shader_parameter("twilight_limit", lerpf(7.0 - 9.5 * pow(clampf((el + 18.0) / 14.0, 0.0, 1.2), 1.7), 7.0, space))
 	sm.set_shader_parameter("clarity", clear)
 	sky_material.set_shader_parameter("sky_basis", j2000)
-	_milky = 0.1 * (smoothstep(-11.0, -17.0, el) * clear / (1.0 + 12.0 * moon))
+	_milky = 0.1 * (maxf(smoothstep(-11.0, -17.0, el), space) * clear / (1.0 + 12.0 * moon * air_above(altitude)))
 	# オーロラ: 幕のいちばん赤道側の地磁気緯度は、荒れるほど下がる (Kp 0 で 67 度、9 で 49 度)
 	var dark := smoothstep(-6.0, -12.0, el) * clear
 	var mlat := absf(Astro.magnetic_latitude(latitude, longitude))
@@ -406,7 +429,7 @@ func _update_night_view(jd: float, frame: Basis, el: float, moon: float) -> void
 
 
 ## 空の明るさ (sky.gdshader の単散乱の式と同じ)
-func _sky_radiance(dir: Vector3) -> Color:
+func _sky_radiance(dir: Vector3, h := 0.0) -> Color:
 	var mv := airmass(maxf(dir.y, 0.0))
 	var ms := airmass(sun_dir.y)
 	var c := dir.dot(sun_dir)
@@ -415,8 +438,8 @@ func _sky_radiance(dir: Vector3) -> Color:
 	var pm := 0.0795775 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5)
 	var out := Vector3.ZERO
 	for i in 3:
-		var tr: float = TAU_R[i]
-		var ta: float = TAU_A[i]
+		var tr: float = TAU_R[i] * exp(-h / air_height)
+		var ta: float = TAU_A[i] * exp(-h / 1500.0)
 		var tau := tr + ta
 		var p := (tr * pr + ta * pm) / tau
 		var a := exp(-tau * ms)
@@ -435,12 +458,70 @@ static func airmass(sin_elev: float) -> float:
 	return 1.0 / (sin(deg_to_rad(maxf(e, 0.0))) + 0.50572 * pow(e + 6.07995, -1.6364))
 
 
-## 目 (カメラ) の高さ [m]。霞 (エアロゾル) は高さ約 1.5 km で薄くなるので、高い所からは遠くまで見える。
-## 視線に沿った平均の濃さを、海面の濃さ × H / (H + 高さ) で近似する
+## 高さ h [m] より上に残る空気の鉛直の光学的厚さ (空気の分子は 8 km、霞は 1.5 km 昇るごとに 1/e)
+static func _tau(h: float) -> Vector3:
+	return TAU_R * exp(-h / air_height) + TAU_A * exp(-h / 1500.0)
+
+
+## 高さ h [m] より上に残る空気の割合 (青い光で測ったもの)
+static func air_above(h: float) -> float:
+	return _tau(h).z / (TAU_R.z + TAU_A.z)
+
+
+## 高さ h から向き y (= sin 仰角) へ伸ばした線の、いちばん低い所の高さ [m]
+static func _lowest(y: float, h: float) -> float:
+	return h if y >= 0.0 else (EARTH_R + h) * sqrt(maxf(1.0 - y * y, 0.0)) - EARTH_R
+
+
+## 地球の丸みで水平線が目の高さより下がる角度 [rad]
+static func horizon_dip(h: float) -> float:
+	return acos(EARTH_R / (EARTH_R + maxf(h, 0.0)))
+
+
+## 昼でも空が黒く、星が見える度合い (成層圏の上のほうから宇宙にかけて)
+static func space_dark(h: float) -> float:
+	return smoothstep(22000.0, 55000.0, h)
+
+
+static func _above_clouds(h: float) -> float:
+	return smoothstep(CLOUD_BASE, CLOUD_TOP, h)
+
+
+## 目 (カメラ) の高さ [m]。毎コマ呼ばれるので、空の色が目に見えて変わる分だけ動いたときに作り直す
+## (空を変えると映り込みの地図も作り直しになる)。船の上 (40 m 以下) では変わらない
 func set_viewer_altitude(y: float) -> void:
-	var f := 1500.0 / (1500.0 + maxf(y, 0.0))
-	if absf(f - _alt_factor) < 0.01 * _alt_factor:
+	var h := maxf(y, 0.0)
+	if h < 40.0:
+		h = 0.0
+	var ms := Time.get_ticks_msec()
+	if h == altitude or absf(h - altitude) < 40.0 + 0.01 * altitude and h > 0.0 or ms - _alt_ms < 200:
 		return
-	_alt_factor = f
-	if environment:
-		environment.fog_density = _fog_base * _alt_factor
+	_alt_ms = ms
+	altitude = h
+	set_hour(hour)
+
+
+## 目の高さに合わせた霧
+func _update_fog() -> void:
+	# 霞 (エアロゾル) は高さ約 1.5 km で薄くなるので、高い所からは遠くまで見える。
+	# 視線に沿った平均の濃さを、海面の濃さ × H / (H + 高さ) で近似する
+	var above := _above_clouds(altitude)
+	var density := _fog_base * 1500.0 / (1500.0 + altitude)
+	# 厚い雲の層: 中では真っ白、上に出ると下が雲で隠れる
+	var deck := smoothstep(0.6, 0.95, cloud)
+	var inside := deck * smoothstep(CLOUD_BASE - 100.0, CLOUD_BASE + 200.0, altitude) * (1.0 - smoothstep(CLOUD_TOP - 200.0, CLOUD_TOP + 100.0, altitude))
+	var floor_a := deck * above
+	density = maxf(density, maxf(inside * 3.912 / 300.0, floor_a * 3.912 / maxf(altitude - CLOUD_TOP + 1000.0, 1000.0)))
+	environment.fog_density = density
+	environment.fog_sky_affect = maxf((1.0 - smoothstep(600.0, 8000.0, visibility)) * (1.0 - above), inside)
+	environment.fog_aerial_perspective = lerpf(smoothstep(1500.0, 10000.0, visibility), 1.0, above) * (1.0 - maxf(inside, floor_a))
+	var fc := horizon_color.clamp(Color(0, 0, 0), Color(1, 1, 1))
+	var white := maxf(inside, floor_a)
+	environment.fog_light_energy = 1.0
+	if white > 0.0:
+		var top := maxf(maxf(_floor_color.r, maxf(_floor_color.g, _floor_color.b)), 1e-4)
+		fc = fc.lerp((_floor_color / top).linear_to_srgb(), white)
+		environment.fog_light_energy = lerpf(1.0, top, white)
+	fc.a = 1.0
+	environment.fog_light_color = fc
+	sky_material.set_shader_parameter("cloud_floor", Vector4(_floor_color.r, _floor_color.g, _floor_color.b, floor_a))
