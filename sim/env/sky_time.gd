@@ -125,6 +125,40 @@ func set_shadows(on: bool) -> void:
 	sun.shadow_enabled = _sun_up and on
 
 
+const FLASH_COLOR := Color(0.8, 0.86, 1.0)
+var _sun_col := Color.WHITE
+var _sun_e := 0.0
+## 主な光を稲光に使っている
+var flash_lit := false
+
+
+## 稲光 (Lightning が光っている間だけ毎コマ呼ぶ)。dir の方から強さ f で照らす。
+## 日差しや月明かりより明るい間は、主な光をその向きの稲光に替える (光源を増やすと描く回数が増えるため)
+func flash(dir: Vector3, f: float) -> void:
+	environment.ambient_light_energy = 1.0 + 0.11 * f / maxf(horizon_color.g, 0.004)
+	var e := 1.2 * f
+	if e > _sun_e:
+		flash_lit = true
+		sun.look_at_from_position(Vector3.ZERO, -dir, Vector3.UP if absf(dir.y) < 0.99 else Vector3.FORWARD)
+		sun.light_color = FLASH_COLOR
+		sun.light_energy = e
+	elif flash_lit:
+		_restore_sun()
+
+
+func end_flash() -> void:
+	environment.ambient_light_energy = 1.0
+	if flash_lit:
+		_restore_sun()
+
+
+func _restore_sun() -> void:
+	flash_lit = false
+	sun.look_at_from_position(Vector3.ZERO, -light_dir, Vector3.UP if absf(sun_dir.y) < 0.99 else Vector3.FORWARD)
+	sun.light_color = _sun_col
+	sun.light_energy = _sun_e
+
+
 ## 天気を変える。変わったときだけ明るさを計算し直す (霧・雲は少しずつ変わるので小さな差は無視)
 func set_weather(c: float, tr: float, vis: float) -> void:
 	if absf(c - cloud) < 0.004 and absf(tr - cloud_trans) < 0.004 and absf(log(vis / visibility)) < 0.01:
@@ -269,6 +303,9 @@ func set_hour(h: float) -> void:
 		sun.look_at_from_position(Vector3.ZERO, -light_dir, Vector3.UP if absf(sun_dir.y) < 0.99 else Vector3.FORWARD)
 		sun.light_color = col
 		sun.light_energy = e
+		_sun_col = col
+		_sun_e = e
+		flash_lit = false
 		sun.visible = true
 		_sun_up = e > 0.05
 		sun.shadow_enabled = _sun_up and _shadows

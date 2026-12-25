@@ -174,6 +174,8 @@ func _ready() -> void:
 	weather.message.connect(func(t): hud.toast(t))
 	seamarks.weather = weather
 	add_child(weather)
+	weather.echo.height = terrain.height_at
+	weather.echo.structures = [[buildings, 25.0], [buildings.plateau, 60.0], [buildings.real_bridges, 25.0]]
 
 	traffic = Traffic.new()
 	traffic.name = "Traffic"
