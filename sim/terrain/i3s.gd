@@ -56,6 +56,7 @@ static func parse(data: PackedByteArray, mbs: Array) -> Dictionary:
 	var foot := PackedVector4Array()
 	foot.resize(nf)
 	var idx := PackedInt32Array()
+	var o := Geo.to_world(mbs[1], mbs[0])
 	var ro := 8 + nv * 36 + nf * 8
 	for f in nf:
 		var a := data.decode_u32(ro + f * 8) * 3
@@ -63,6 +64,7 @@ static func parse(data: PackedByteArray, mbs: Array) -> Dictionary:
 		var sum := Vector3.ZERO
 		var lo := Vector3(INF, INF, INF)
 		var hi := -lo
+		var i0 := idx.size()
 		for v in range(a, b):
 			batch[v] = f
 			sum += verts[v]
@@ -76,6 +78,9 @@ static func parse(data: PackedByteArray, mbs: Array) -> Dictionary:
 		var n := maxi(b - a, 1)
 		centers[f] = Vector3(sum.x / n, lo.y, sum.z / n)
 		foot[f] = Vector4(lo.x, lo.z, hi.x, hi.z)
+		# 作り込んだ名所の足元の建物は出さない
+		if Landmarks.covers(Vector2(o.x + centers[f].x, o.z + centers[f].z)):
+			idx.resize(i0)
 	if idx.is_empty():
 		return {}
 	return {lat = mbs[1], lon = mbs[0], images = {}, centers = centers, foot = foot,

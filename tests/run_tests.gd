@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1824,6 +1824,19 @@ func test_i3s() -> void:
 		# 原点 (東京湾) から遠い to_world は float32 で約 1 m に丸まる
 		check("I3S: 位置", r.prims[0].verts[2].distance_to(want) < 1.0, "%s %s" % [r.prims[0].verts[2], want])
 		check("I3S: 法線", r.prims[0].norms[0].distance_to(Vector3.UP) < 0.001)
+
+
+## 作り込んだ名所: 形が読めて実物の高さがあり、足元の地図の建物が除かれる
+func test_landmarks() -> void:
+	var want := {liberty = 93.0, royal_liver = 103.7, cunard = 43.0, port_of_liverpool = 72.4, titanic_belfast = 38.5}
+	for d in Landmarks.LIST:
+		var bb := Landmarks._mesh(d.id).get_aabb()
+		check("名所 %s: 高さ" % d.name, absf(bb.end.y - want[d.id]) < 1.0, "%.1f m" % bb.end.y)
+	var l: Dictionary = Landmarks.LIST[1]
+	var p := Geo.to_world(l.lat, l.lon)
+	check("名所: 足元の建物を除く", Landmarks.covers(Vector2(p.x + 20.0, p.z)) and not Landmarks.covers(Vector2(p.x + 200.0, p.z)))
+	var c := Landmarks.clears_in(Rect2(p.x - 1000.0, p.z - 1000.0, 990.0, 2000.0))
+	check("名所: タイルの境をまたぐ時も除く", Landmarks.cleared(Vector2(985.0, 1000.0), c), str(c))
 
 
 func _zeros(n: int) -> PackedByteArray:
