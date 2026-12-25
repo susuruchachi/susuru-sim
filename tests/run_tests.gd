@@ -232,6 +232,22 @@ func test_night_sky() -> void:
 	check("5月の昼の太陽は南に高い", absf(sky.sun_elevation_deg() - 69.4) < 1.0 and sky.sun_dir.z > 0.0, "%.1f" % sky.sun_elevation_deg())
 	sky.set_hour(0.0)
 	check("満月は太陽の反対側", sky.moon_dir.dot(-sky.sun_dir) > 0.9999)
+	# 高度: 高いほど空が暗く青くなり、宇宙では黒い。水平線は下がり、雲の上では日が差す
+	sky.set_hour(12.0)
+	var ground := sky.zenith_color
+	sky.set_viewer_altitude(20.0)
+	check("船の上の高さでは空を作り直さない", sky.altitude == 0.0)
+	sky.set_viewer_altitude(11000.0)
+	var high := sky.zenith_color
+	check("高度 11 km の空は暗く濃い青", high.b < 0.6 * ground.b and high.b / high.r > ground.b / ground.r, "%s / %s" % [high, ground])
+	check("水平線の下がり: 11 km で約 3.4°", absf(rad_to_deg(SkyTime.horizon_dip(11000.0)) - 3.37) < 0.05)
+	check("星が昼に見えるのは宇宙の近くだけ", SkyTime.space_dark(12000.0) == 0.0 and SkyTime.space_dark(100000.0) == 1.0)
+	var clear_sun := sky.sun_color.g
+	sky.set_weather(1.0, 0.3, 10000.0)
+	check("雲の上では日が差す", sky.sun_color.g > 0.95 * clear_sun)
+	sky._alt_ms = -1000
+	sky.set_viewer_altitude(0.0)
+	check("雲の下では日が弱い", sky.altitude == 0.0 and sky.sun_color.g < 0.2 * clear_sun)
 	sky.queue_free()
 
 
@@ -4639,9 +4655,17 @@ func test_plane_config() -> void:
 	a.extras.update(0.01, a)
 	var lit: int = a.extras._flames.filter(func(f): return f[1][0].visible).size()
 	check("rocket flames at full power", lit == s.engines.size())
+	var lamps: Array = a.extras._light._lamps
+	var sum := func(): return lamps.reduce(func(v, l): return v + (l[0].light_energy if l[0].visible else 0.0), 0.0)
+	var full: float = sum.call()
+	check("rocket flames light the airframe", full > 0.0 and lamps.size() <= FlameLight.MAX_LIGHTS[2], "%.1f / %d" % [full, lamps.size()])
+	var pts := [{"pos": Vector3.ZERO, "color": Color.WHITE, "w": 1.0, "by": {0: 1.0}}, {"pos": Vector3(1, 0, 0), "color": Color.WHITE, "w": 3.0, "by": {1: 3.0}}, {"pos": Vector3(9, 0, 0), "color": Color.WHITE, "w": 2.0, "by": {0: 2.0}}]
+	var mg := FlameLight.merge(pts, 2)
+	check("flame lights merge by strength", mg.size() == 2 and mg[0].pos.is_equal_approx(Vector3(0.75, 0, 0)) and mg[0].w == 4.0)
 	a.spool = 0.0
 	a.extras.update(0.01, a)
 	check("no flame when idle", not a.extras._flames[0][1][0].visible)
+	check("no flame light when idle", sum.call() == 0.0)
 	a.free()
 	built[0].free()
 

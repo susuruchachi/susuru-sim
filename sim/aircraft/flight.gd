@@ -43,6 +43,9 @@ var touch_brake := false
 var touch_reverse := false
 ## 計算の中 (自分のモデル)
 var busy := false
+## 「乗り物」の画面から飛び始める所
+enum From { AIRPORT, AIR, DECK }
+var from: int = From.AIRPORT
 ## 部品の設定画面を開いている間は、直すたびに機体を入れ替えない
 var hold := false
 
@@ -73,6 +76,7 @@ func _ready() -> void:
 		control = clampi(int(cf.get_value("flight", "control", control)), 0, 2)
 		hold_attitude = bool(cf.get_value("flight", "hold_attitude", true))
 		touch_ui = bool(cf.get_value("flight", "touch_ui", true))
+		from = clampi(int(cf.get_value("flight", "from", 0)), 0, 2)
 		attitude = bool(cf.get_value("flight", "attitude", true))
 		if type != "" and not AircraftBuilder.TYPES.has(type):
 			type = "light"
@@ -92,7 +96,7 @@ func _exit_tree() -> void:
 func _remember() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("flight", "type", type)
-	for k in ["control", "hold_attitude", "touch_ui", "attitude"]:
+	for k in ["control", "hold_attitude", "touch_ui", "attitude", "from"]:
 		cf.set_value("flight", k, get(k))
 	cf.set_value("flight", "record", String(record.get("id", "")))
 	cf.save(SETTINGS)
@@ -484,6 +488,39 @@ func _make() -> bool:
 
 
 # ---------------------------------------------------------------- 出発
+
+func set_from(w: int) -> void:
+	from = w
+	_remember()
+
+
+## 選んである機体で、すぐ飛び始める (「乗り物」の画面から)。計算や読み込みの途中なら、終わるのを待つ
+func start_from(w: int) -> void:
+	while busy or hold:
+		await get_tree().process_frame
+	if type == "" and _spec == null:
+		message.emit("この機体はまだ飛べません。「部品」のページで主翼を確かめてください")
+		return
+	var v: Node3D = main.vehicle()
+	if w == From.DECK and not deck_info().is_empty():
+		start_deck()
+		return
+	if w == From.AIRPORT:
+		# いちばん近い空港。ただし、この機体が走りきれる長さの滑走路がある所
+		var sp := AircraftBuilder.build(type) if type != "" else []
+		var vr: float = (sp[1] if type != "" else _spec).v_rotate
+		if not sp.is_empty():
+			sp[0].free()
+		var need := clampf(vr * vr * 0.4, 500.0, 2500.0)
+		var l := Airports.nearest_airports(v.global_position, 300000.0, 60)
+		for a in l:
+			if a["runways"].any(func(r): return r.length() >= need):
+				start_airport(int(a["id"]))
+				return
+		message.emit("近くに空港がないので、空中から始めます")
+	var f := -v.global_basis.z
+	start_air(v.global_position, 1000.0, Vector3(f.x, 0.0, f.z).normalized() if Vector2(f.x, f.z).length() > 0.1 else Vector3.FORWARD)
+
 
 ## 空港 (Airports の番号) の、向かい風になる滑走路の端から。長さが足りるいちばん長い滑走路
 func start_airport(ap: int) -> void:

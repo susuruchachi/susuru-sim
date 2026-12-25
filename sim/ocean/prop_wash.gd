@@ -354,7 +354,7 @@ func _update_mud(xf: Transform3D, ub_prop: float, dt: float) -> void:
 	var want := stir * exp(-maxf(depth - 2.0 * draft, 0.0) / maxf(draft, 0.5)) if stir > 0.0 else 0.0
 	_mud_top = lerpf(_mud_top, want, 1.0 - exp(-dt / (5.0 if want > _mud_top else 12.0)))
 	# 止まったまま回し続けると、その場で広がっていく
-	_mud_spread = clampf(_mud_spread + dt * (0.03 * want if spd < 0.7 else -0.2), 0.0, 2.0)
+	_mud_spread = clampf(_mud_spread + dt * (0.03 * want if spd < 0.7 else -0.2), 0.0, 0.8)
 	var r0 := 0.85 * maxf(ship.hull_beam, x1 - x0) + 0.6 * clear
 	var head := c + dir3 * (1.0 + _mud_spread) * r0
 	_track_mud(Vector2(head.x, head.z), r0 * (1.0 + _mud_spread), spd)
@@ -376,6 +376,9 @@ func _track_mud(p: Vector2, r: float, spd: float) -> void:
 	_mud[0] = now
 	_mud_r[0] = r
 	var gap := maxf(0.7 * r, spd * MUD_LIFE / (_mud_cap() - 4))
+	# 濃さが変わっている間は細かく残す (海面では点ごとの濃さで描く)
+	if absf(_mud_top - _mud[1].w) > 0.12:
+		gap = minf(gap, 0.3 * r)
 	if Vector2(_mud[1].x, _mud[1].y).distance_to(p) > gap and (_mud_top > 0.005 or _mud[1].w > 0.005):
 		_mud.insert(1, now)
 		_mud_r.insert(1, r)
@@ -401,7 +404,7 @@ func _push_mud() -> void:
 	for i in mini(n, arr.size()):
 		var m := _mud[i]
 		var age := maxf(_time - m.z, 0.0)   # Vector4 は単精度なので、丸めでわずかに負になる
-		var r := _mud_r[i] * (1.0 + 0.2 * sqrt(age))
+		var r := _mud_r[i] * (1.0 + 0.12 * sqrt(age))
 		# 泥は沈み、まわりの水と混ざって薄くなる
 		var s := m.w * exp(-age / 60.0) * (1.0 - smoothstep(0.7 * MUD_LIFE, MUD_LIFE, age))
 		arr[i] = Vector4(m.x, m.y, r, s)

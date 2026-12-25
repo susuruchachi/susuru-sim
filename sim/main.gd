@@ -1252,11 +1252,11 @@ func _make_flight() -> void:
 	plane_editor = PlaneEditor.new(flight, model_panel)
 	vehicle_editor.add_plane(plane_editor)
 	hud.add_menu_button("船", "飛行機", Color(0.6, 1.0, 0.75)).pressed.connect(func(): hud.toggle_panel(p))
-	# 「乗り物」の画面で開いた飛行機は、その画面のまま直す。「飛ぶ」で「飛行機」の画面 (出発する所) へ
-	plane_editor.fly_wanted.connect(func():
+	# 「乗り物」の画面で開いた飛行機は、その画面のまま直す。「この飛行機で飛ぶ」でそのまま飛び始める
+	plane_editor.fly_wanted.connect(func(w):
 		vehicle_editor.close()
-		if not p.visible:
-			hud.toggle_panel(p))
+		hud.close_panels()
+		flight.start_from(w))
 	model_panel.plane_picked.connect(func(path, bytes, fname):
 		if vehicle_editor.visible:
 			model_panel.reset_kind("plane")
@@ -1452,8 +1452,8 @@ func _process(delta: float) -> void:
 		var alt := cam.global_position.y
 		sky.set_viewer_altitude(alt)
 		# 見える所の遠さ: 海面近くは 60 km (遠くの山が見える)、高い所からは水平線 (√(2Rh)) の先まで
-		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 250000.0)
-		terrain.view_range = cam.far
+		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 1500000.0)
+		terrain.view_range = minf(cam.far, 250000.0)
 	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
 	if ship and cam:
 		_fit_sun_shadow()
