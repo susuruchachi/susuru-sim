@@ -7,3 +7,5 @@ build/
 native/ios_file_picker/godot-cpp/
 native/ios_file_picker/bin/
 addons/ios_file_picker/
+native/clip_encoder/build/
+addons/clip_encoder/

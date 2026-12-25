@@ -10,6 +10,7 @@ var cam: OrbitCamera
 var model_panel: ModelPanel
 var vehicle_editor: VehicleEditor
 var sky: SkyTime
+var clip: ClipRecorder
 var settings_panel: SettingsPanel
 var storage: StorageCare
 var water_fx: HullWaterFx
@@ -218,11 +219,14 @@ func _ready() -> void:
 	chart.bathy = terrain.bathy
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
+	clip = ClipRecorder.new()
+	add_child(clip)
+	clip.seconds = GameSettings.value("clip")
 	var shot := Screenshot.new()
+	shot.recorder = clip
 	add_child(shot)
-	shot.finished.connect(func(t):
-		hud.flash()
-		hud.toast(t))
+	shot.taken.connect(hud.flash)
+	shot.finished.connect(func(t): hud.toast(t))
 	hud.shot_requested.connect(shot.shoot)
 	hud.add_top_button("撮影", Color(1.0, 0.75, 0.8)).pressed.connect(shot.shoot)
 	# 海図は画面全体を隠すので、開いている間は後ろの 3D を描かない (電池と熱の節約)
@@ -417,6 +421,8 @@ func _make_settings_panel() -> void:
 func _apply_settings() -> void:
 	GameSettings.apply()
 	storage.set_limit(GameSettings.cache_limit())
+	if clip:
+		clip.seconds = GameSettings.value("clip")
 	cam.set_base_fov(GameSettings.fov())
 	hud._apply_ui_scale()
 	GraphicsQuality.apply_resolution(get_viewport())
