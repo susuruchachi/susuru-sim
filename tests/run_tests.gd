@@ -1378,6 +1378,12 @@ func test_model_import() -> void:
 	var kb := bs.center_of_buoyancy.y + bs.draft
 	check("箱船: 排水容積・浮心・BM が式どおり", absf(bs.volume - 180.0) < 2.0 and absf(kb - 0.75) < 0.02 and absf(bs.bm - 2.0) < 0.06,
 		"V %.1f m³ KB %.3f m BM %.3f m" % [bs.volume, kb, bs.bm])
+	# 画面の「横に90°」で回した船でも、決めた全長になる (回す前の前後の長さで縮尺を決めると何倍にもなる)
+	an.extra_rotation = Basis(Vector3.UP, PI * 0.5)
+	an.length_overall = 12.0
+	an.draft = 1.0
+	var turned := an.analyze()
+	check("90°回した船も、決めた全長になる", turned != null and absf(turned.length_overall - 12.0) < 0.01, "%.2f m" % (turned.length_overall if turned else 0.0))
 
 	# 穴あき (甲板と船尾板が無い) + 船内の箱 + 船室 + マスト でも同じ船体になる
 	var messy := PackedVector3Array()

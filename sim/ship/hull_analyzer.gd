@@ -136,7 +136,11 @@ func analyze(threaded := true) -> HullSpec:
 	l[lon] = 1.0
 	var r := u.cross(l)
 	_auto_basis = Basis(r, u, l).transposed()
-	var raw_len := ext[lon]
+	# 長さは、画面のボタンで回したあとの前後で測る。回す前の前後で測ると、自動の向きが 90°違っていて
+	# 回して直した船では、幅や高さを全長に合わせてしまい、何倍も大きくなる (信濃: 267 m が 1,226 m)
+	var turned := AABB(Vector3.ZERO, ext)
+	turned = Transform3D(extra_rotation * _auto_basis, Vector3.ZERO) * turned
+	var raw_len := maxf(turned.size.z, 1.0e-6)
 	if length_overall > 0.0:
 		_scale = length_overall / raw_len
 	else:
