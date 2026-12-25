@@ -1281,8 +1281,14 @@ func _export() -> void:
 	var doc := GLTFDocument.new()
 	var st := GLTFState.new()
 	var glb := PackedByteArray()
-	if doc.append_from_scene(dup, st) == OK:
-		glb = doc.generate_buffer(st)
+	# 昼に書き出しても、窓や電球の光る強さが消えないように
+	GlowMaterials.restore_lights(dup)
+	var made: Array[PackedByteArray] = []
+	GlowMaterials.with_original(func():
+		if doc.append_from_scene(dup, st) == OK:
+			made.append(doc.generate_buffer(st)))
+	if not made.is_empty():
+		glb = made[0]
 	dup.free()
 	if glb.is_empty():
 		_status.text = "書き出せませんでした (glb を作れません)"

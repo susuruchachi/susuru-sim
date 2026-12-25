@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4606,6 +4606,47 @@ func test_aircraft_analyzer() -> void:
 			check("機体の形 %s: まっすぐ飛ぶ" % t, absf(a.info().bank_deg) < 3.0 and absf(a.global_position.y - 1000.0) < 100.0, "高さ %.0f m" % a.global_position.y)
 			a.queue_free()
 		m.free()
+	await process_frame
+
+
+## 窓や電球の光る材質: 昼は消え、夜に点く。消えている間に船を作り直しても、もとの強さを失わない
+func test_day_lights() -> void:
+	var model := Node3D.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = BoxMesh.new()
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color.BLACK
+	m.emission_enabled = true
+	m.emission = Color(1.0, 0.8, 0.5)
+	m.emission_energy_multiplier = 5.0
+	mi.mesh.material = m
+	model.add_child(mi)
+	var lamp := OmniLight3D.new()
+	lamp.light_energy = 2.0
+	model.add_child(lamp)
+	var b := VehicleLights.brightness()
+	VehicleLights._brightness = 1.0
+	GlowMaterials.set_sun_elevation(40.0)
+	for i in 2:
+		var vis := Node3D.new()
+		root.add_child(vis)
+		if model.get_parent():
+			model.get_parent().remove_child(model)
+		vis.add_child(model)
+		var vl := VehicleLights.attach(model, vis, 0)
+		vl.set_sun_elevation(40.0)
+		check("明かり: 昼は消える (%d 回目)" % (i + 1), m.emission_energy_multiplier == 0.0 and not lamp.visible and m.albedo_color.r > 0.2)
+		GlowMaterials.set_sun_elevation(-10.0)
+		vl.set_sun_elevation(-10.0)
+		check("明かり: 夜は点く (%d 回目)" % (i + 1), is_equal_approx(m.emission_energy_multiplier, 5.0) and is_equal_approx(lamp.light_energy, 2.0) and lamp.visible and m.albedo_color == Color.BLACK)
+		GlowMaterials.set_sun_elevation(40.0)
+		vl.set_sun_elevation(40.0)
+	var seen: Array[float] = []
+	GlowMaterials.with_original(func(): seen.append(m.emission_energy_multiplier))
+	check("明かり: 書き出しはもとの強さ", seen == [5.0] and m.emission_energy_multiplier == 0.0)
+	VehicleLights._brightness = b
+	GlowMaterials.set_sun_elevation(-10.0)
+	model.get_parent().queue_free()
 	await process_frame
 
 

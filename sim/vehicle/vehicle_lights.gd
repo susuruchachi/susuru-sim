@@ -17,7 +17,7 @@ extends Node3D
 ## モデルにもともと入っている光 (KHR_lights_punctual) と、光る材質 (emission) の明るさもまとめて変える。
 ##
 ## 古い PC (Intel HD 520, OpenGL) やスマホでは光 1 つごとに物体をもう一度描くので、
-## 本物の光の数は画質ごとに上限を決め、大きい光から順に使う。影は付けない。昼は消す。
+## 本物の光の数は画質ごとに上限を決め、大きい光から順に使う。影は付けない。昼は消す (光る材質そのものも)。
 
 const LEVELS: Array[float] = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0]
 const NAME_KEYS: Array[String] = ["エリア", "area", "light", "ライト", "lamp", "ランプ"]
@@ -34,7 +34,7 @@ static var _brightness := -1.0
 
 var _lights: Array[Light3D] = []
 var _base_energy: Array[float] = []
-var _emissive: Array = []  # [material, 元の emission_energy_multiplier]
+var _has_glow := false  # 光る材質がある (明るさは GlowMaterials が変える)
 var _night := 0.0
 var _limit := 4
 var _shadows := 0
@@ -139,6 +139,7 @@ static func attach(model: Node3D, parent: Node3D, quality: int, own: Array = [])
 	var vl := VehicleLights.new()
 	vl.name = "VehicleLights"
 	var found: Array = []  # [Transform3D (parent 基準), Light3D or null, パワー W (0 = 不明)]
+	GlowMaterials.register(model)
 	vl._scan(model, model.transform, found, true)
 	# 同じ場所に重なった Empty (エリアライトと、その代わりの Empty の両方がある場合など) は 1 つにまとめる
 	var cands: Array = []
@@ -165,9 +166,9 @@ static func attach(model: Node3D, parent: Node3D, quality: int, own: Array = [])
 			var l: Light3D = f[1]
 			l.shadow_enabled = false
 			vl._lights.append(l)
-			vl._base_energy.append(l.light_energy)
+			vl._base_energy.append(GlowMaterials.light_energy_of(l))
 	vl._merge_emit_points()
-	if vl._lights.is_empty() and vl._panels.is_empty() and vl._emissive.is_empty() and own.is_empty():
+	if vl._lights.is_empty() and vl._panels.is_empty() and not vl._has_glow and own.is_empty():
 		vl.free()
 		return null
 	for o: Dictionary in own:
@@ -215,11 +216,14 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 					_casters.append([mi.mesh, xf, skip])
 			for i in mi.mesh.get_surface_count():
 				var m := mi.get_active_material(i) as BaseMaterial3D
+				# 同じモデルで船を作り直したとき、前の足し描きが残っていれば外す
+				var np := m.next_pass as ShaderMaterial if m else null
+				if np and np.shader == EMIT_SHADER:
+					m.next_pass = null
 				if m and not _mats.has(m) and m.next_pass == null:
 					_mats.append(m)
 				if m and m.emission_enabled:
-					if not _emissive.any(func(e): return e[0] == m):
-						_emissive.append([m, m.emission_energy_multiplier])
+					_has_glow = true
 					_collect_emit(mi.mesh, i, xf, m)
 	elif n is Light3D:
 		out.append([xf, n, 0.0])
@@ -235,7 +239,7 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 
 
 func _collect_emit(mesh: Mesh, surf: int, xf: Transform3D, m: BaseMaterial3D) -> void:
-	var c := m.emission * m.emission_energy_multiplier
+	var c := m.emission * GlowMaterials.energy_of(m)
 	if m.emission_texture:
 		c *= 0.5  # テクスチャの平均の明るさは分からないので半分とみなす
 	var lum := 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
@@ -461,7 +465,7 @@ func _build_emit() -> void:
 		for m in _mats:
 			var o := ShaderMaterial.new()
 			o.shader = EMIT_SHADER
-			o.set_shader_parameter("albedo_col", m.albedo_color)
+			o.set_shader_parameter("albedo_col", GlowMaterials.albedo_of(m))
 			o.set_shader_parameter("has_tex", m.albedo_texture != null)
 			if m.albedo_texture:
 				o.set_shader_parameter("albedo_tex", m.albedo_texture)
@@ -778,7 +782,7 @@ func _ready() -> void:
 
 ## 夜の度合い: 太陽の高さ [度] から。日の入り前後で点く
 func set_sun_elevation(deg: float) -> void:
-	_night = 1.0 - smoothstep(-4.0, 3.0, deg)
+	_night = GlowMaterials.night_of(deg)
 	_apply()
 
 
@@ -803,8 +807,6 @@ func _apply() -> void:
 		var e := _base_energy[i] * b * _night
 		l.light_energy = e
 		l.visible = e > 0.01 and i < _limit
-	for e in _emissive:
-		(e[0] as BaseMaterial3D).emission_energy_multiplier = e[1] * b
 	# 光る面の照明: 夜だけ足し描きする (昼は材質から外して、描く手間を無くす)
 	var st := b * _night
 	var on := st > 0.005 and not _overlays.is_empty()
