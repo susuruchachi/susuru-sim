@@ -32,7 +32,7 @@ var telegraph: Telegraph
 var get_ship: Callable
 
 ## 自動の信号の入・切
-var auto := {"fog": true, "turn": true, "astern": true, "warn": true, "traffic": true}
+var auto := {"fog": true, "turn": true, "astern": true, "warn": true, "traffic": true, "echo": true}
 var depart := "L"
 
 var _clock := 0.0
@@ -66,6 +66,7 @@ func _ready() -> void:
 		if DEPART.has(d):
 			depart = d
 	weather.fog_signal = auto["fog"]
+	weather.echo_on = auto["echo"]
 	weather.horn_pressed.connect(_on_pressed)
 	if _loop == null and _loop_task < 0:
 		_loop_task = WorkerThreadPool.add_task(func(): _loop = ShipSounds.horn_loop(TRAFFIC_HORN))
@@ -79,6 +80,7 @@ func _exit_tree() -> void:
 
 func save() -> void:
 	weather.fog_signal = auto["fog"]
+	weather.echo_on = auto["echo"]
 	var cf := ConfigFile.new()
 	cf.load(CFG)
 	for k in auto:

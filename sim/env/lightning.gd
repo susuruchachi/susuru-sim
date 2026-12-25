@@ -1,0 +1,391 @@
+class_name Lightning
+extends Node3D
+## 雷: 発達した積乱雲 (RainField のセル) の所で光り、距離に応じて遅れて雷鳴が届く。
+## 重くしないため: 光っている 1 秒ほどの間だけ描き、空の映り込みの地図は作り直さない (空の光は加算の半球 1 枚)。
+## 雷鳴は、曲がりくねった稲妻の各部分から届く衝撃波を足し合わせて別スレッドで作り、距離の段階ごとに使い回す。
+
+const MODES: Array[String] = ["入", "光を弱く (点滅なし)", "切"]
+## 音の速さ [m/s] と、雷鳴の聞こえる距離 [m]
+const SOUND := 340.0
+const HEAR := 20000.0
+## 稲光の見える距離、稲妻の線を描く距離 [m]
+const SEE := 60000.0
+const BOLT_SEE := 25000.0
+## 雷鳴を作り分ける距離 [m]
+const CLASSES: Array[float] = [600.0, 1800.0, 4500.0, 10000.0]
+const RATE := 11025
+
+var weather: Weather
+var mode := 0
+## 今の光の強さ (雨粒を照らすのにも使う)
+var flash := 0.0
+## 鳴るのを待っている雷鳴: {t: あと何秒, dist, dir, key}
+var pending: Array[Dictionary] = []
+
+var _rng := RandomNumberGenerator.new()
+var _scan_t := 0.0
+var _storms: Array = []
+var _t := INF
+var _pulses: Array = []     # [時刻, 強さ, 消える速さ (時定数)]
+var _light := 0.0
+var _glow := 0.0
+var _dir := Vector3.UP
+var _bolt_gain := 0.0
+var _dome: MeshInstance3D
+var _bolt: MeshInstance3D
+var _dome_mat: ShaderMaterial
+var _bolt_mat: ShaderMaterial
+
+static var _bank := {}      # "段/番号" → AudioStreamWAV
+static var _tasks := {}     # "段/番号" → 作っている処理の番号
+
+
+func _ready() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(GraphicsQuality.SETTINGS_PATH)
+	mode = clampi(int(cfg.get_value("weather", "lightning", 0)), 0, MODES.size() - 1)
+	_dome_mat = ShaderMaterial.new()
+	_dome_mat.shader = preload("res://sim/env/lightning_sky.gdshader")
+	_dome_mat.render_priority = -98
+	_bolt_mat = ShaderMaterial.new()
+	_bolt_mat.shader = preload("res://sim/env/lightning_bolt.gdshader")
+	_bolt_mat.render_priority = -97
+	var s := SphereMesh.new()
+	s.radius = 1.0
+	s.height = 2.0
+	s.radial_segments = 24
+	s.rings = 12
+	_dome = _instance(s, _dome_mat)
+	_bolt = _instance(null, _bolt_mat)
+
+
+func _instance(m: Mesh, mat: Material) -> MeshInstance3D:
+	var i := MeshInstance3D.new()
+	i.mesh = m
+	i.material_override = mat
+	i.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	i.custom_aabb = AABB(Vector3.ONE * -1.0e6, Vector3.ONE * 2.0e6)
+	i.top_level = true
+	i.visible = false
+	add_child(i)
+	return i
+
+
+func _exit_tree() -> void:
+	for k in _tasks:
+		WorkerThreadPool.wait_for_task_completion(_tasks[k])
+	_tasks.clear()
+
+
+func next_mode() -> void:
+	mode = (mode + 1) % MODES.size()
+	var cfg := ConfigFile.new()
+	cfg.load(GraphicsQuality.SETTINGS_PATH)
+	cfg.set_value("weather", "lightning", mode)
+	cfg.save(GraphicsQuality.SETTINGS_PATH)
+	if mode == 2:
+		pending.clear()
+
+
+## 雨の強さ [mm/h] → 1 分あたりの落雷・雲放電の数
+static func per_minute(mmh: float) -> float:
+	return clampf((mmh - 20.0) / 10.0, 0.0, 8.0)
+
+
+func _process(delta: float) -> void:
+	_update_flash(delta)
+	_update_thunder(delta)
+	if mode == 2:
+		return
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var here := Vector2(cam.global_position.x, cam.global_position.z)
+	_scan_t -= delta
+	if _scan_t <= 0.0:
+		_scan_t = 2.0
+		_storms = weather.field.storms(here, SEE)
+	if _storms.is_empty():
+		return
+	var total := 0.0
+	for s in _storms:
+		total += per_minute(s[2])
+	# 前の光が消えてから次へ
+	if _t < INF or _rng.randf() >= minf(total, 12.0) * delta / 60.0:
+		return
+	var pick := _rng.randf() * total
+	for s in _storms:
+		pick -= per_minute(s[2])
+		if pick <= 0.0:
+			var a := _rng.randf() * TAU
+			var p: Vector2 = s[0] + Vector2.from_angle(a) * s[1] * sqrt(_rng.randf())
+			# 船のすぐそばには落とさない
+			var d := p - here
+			if d.length() < 350.0:
+				p = here + (d.normalized() if d.length() > 1.0 else Vector2.RIGHT) * 350.0
+			strike(p, _rng.randf() < 0.45)
+			return
+
+
+## 点 p (x, z) で光らせる。ground = 地面・海へ落ちる (false なら雲の中だけが光る)
+func strike(p: Vector2, ground: bool) -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var o := cam.global_position
+	var d := p.distance_to(Vector2(o.x, o.z))
+	var clear := exp(-1.2 * d / maxf(weather.visibility, 100.0))
+	_light = clear / (1.0 + pow(d / 3000.0, 2.0)) * (1.0 if ground else 0.6)
+	_glow = clear / (1.0 + pow(d / 12000.0, 1.5))
+	_dir = Vector3(p.x - o.x, 1500.0 if ground else 4000.0, p.y - o.z).normalized()
+	_t = 0.0
+	_pulses = pulses(ground, _rng) if mode == 0 else []
+	var show_bolt := ground and d < BOLT_SEE
+	_bolt_gain = exp(-2.0 * d / maxf(weather.visibility, 100.0)) if show_bolt else 0.0
+	if show_bolt:
+		_bolt.mesh = bolt_mesh(_rng)
+		_bolt.global_position = Vector3(p.x, 0.0, p.y)
+	_dome_mat.set_shader_parameter("u_dir", _dir)
+	# 遠い雷ほど、光る雲は小さく見える
+	_dome_mat.set_shader_parameter("u_size", clampf(5000.0 / maxf(d, 1.0), 0.12, 1.2))
+	_dome_mat.set_shader_parameter("u_seed", _rng.randf() * 100.0)
+	_dome_mat.set_shader_parameter("u_cloud", weather.cloud)
+	# 雷鳴
+	var r := sqrt(d * d + 4000.0 * 4000.0) if not ground else d
+	if r < HEAR and weather.sound_on:
+		var c := distance_class(r)
+		var key := "%d/%d" % [c, _rng.randi() % (1 if OS.has_feature("web") else 3)]
+		_prepare(key, c)
+		pending.append({"t": r / SOUND, "dist": r, "dir": _dir, "key": key})
+
+
+## 落雷は 1〜4 回つづけて流れてちらつき、雲の中の放電はぼんやり何度か光る。[時刻, 強さ, 時定数]
+static func pulses(ground: bool, rng: RandomNumberGenerator) -> Array:
+	var out := []
+	var t := 0.0
+	for i in rng.randi_range(1, 4) if ground else rng.randi_range(2, 5):
+		out.append([t, (1.0 if i == 0 else rng.randf_range(0.4, 0.9)) if ground else rng.randf_range(0.4, 1.0), 0.05 if ground else 0.09])
+		t += rng.randf_range(0.05, 0.12) if ground else rng.randf_range(0.08, 0.2)
+	out.append([0.0, 0.25, 0.25])   # 流れつづける弱い電流
+	return out
+
+
+static func pulse_at(list: Array, t: float) -> float:
+	var f := 0.0
+	for p in list:
+		if t >= p[0]:
+			f = maxf(f, p[1] * exp(-(t - p[0]) / p[2]))
+	return f
+
+
+func _update_flash(delta: float) -> void:
+	if _t == INF:
+		return
+	var f := pulse_at(_pulses, _t)
+	if _pulses.is_empty():
+		# 弱い光: ちらつかせず、ゆっくり 1 回だけ
+		f = 0.25 * smoothstep(0.0, 0.25, _t) * exp(-maxf(_t - 0.25, 0.0) / 0.3)
+	_t += delta
+	if _t > 0.3 and f < 0.01 or _t > 2.5 or mode == 2:
+		_t = INF
+		flash = 0.0
+		_dome.visible = false
+		_bolt.visible = false
+		weather.sky.end_flash()
+		weather.ocean.set_lighting(weather.sky.light_dir, weather.sky.light_color)
+		return
+	var cam := get_viewport().get_camera_3d()
+	var under := cam != null and cam.global_position.y < -0.5
+	flash = f * _light
+	_dome.visible = not under
+	_bolt.visible = _bolt_gain > 0.01 and not under
+	_dome_mat.set_shader_parameter("u_glow", f * _glow)
+	_dome_mat.set_shader_parameter("u_wide", flash)
+	_bolt_mat.set_shader_parameter("u_gain", f * _bolt_gain)
+	weather.sky.flash(_dir, flash)
+	if weather.sky.flash_lit:
+		var c := SkyTime.FLASH_COLOR * weather.sky.sun.light_energy
+		weather.ocean.set_lighting(_dir, c)
+
+
+## 稲妻の形: 雲の底から地面まで、折れ曲がりを細かく足していく (中点をずらす方法)。枝分かれは下向き
+static func bolt_mesh(rng: RandomNumberGenerator) -> ArrayMesh:
+	var top := rng.randf_range(900.0, 1500.0)
+	var lean := Vector3(rng.randf_range(-500.0, 500.0), top, rng.randf_range(-500.0, 500.0))
+	var main := _zigzag(lean, Vector3.ZERO, 0.13, 6, rng)
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	var v := PackedVector3Array()
+	var n := PackedVector3Array()
+	var uv := PackedVector2Array()
+	var col := PackedColorArray()
+	var idx := PackedInt32Array()
+	var add := func(pts: PackedVector3Array, w: float, taper: bool) -> void:
+		for i in pts.size():
+			var tan := (pts[mini(i + 1, pts.size() - 1)] - pts[maxi(i - 1, 0)]).normalized()
+			var b := w * ((1.0 - float(i) / pts.size()) if taper else 1.0)
+			# 雲の底へ入る所はぼかす
+			b *= 1.0 - smoothstep(top * 0.7, top, pts[i].y)
+			for sd in [-1.0, 1.0]:
+				v.append(pts[i])
+				n.append(tan)
+				uv.append(Vector2(sd, 0.0))
+				col.append(Color(b, 0, 0))
+			if i > 0:
+				var k := v.size()
+				idx.append_array(PackedInt32Array([k - 4, k - 3, k - 2, k - 3, k - 1, k - 2]))
+	add.call(main, 1.0, false)
+	for i in rng.randi_range(4, 9):
+		var at := rng.randi_range(4, main.size() * 3 / 4)
+		var p := main[at]
+		var len := p.y * rng.randf_range(0.2, 0.6)
+		var a := rng.randf() * TAU
+		var q := p + Vector3(cos(a) * 0.7, -rng.randf_range(0.5, 1.0), sin(a) * 0.7) * len
+		q.y = maxf(q.y, 20.0)
+		add.call(_zigzag(p, q, 0.13, 4, rng), rng.randf_range(0.2, 0.45), true)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = n
+	arr[Mesh.ARRAY_TEX_UV] = uv
+	arr[Mesh.ARRAY_COLOR] = col
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
+
+
+static func _zigzag(a: Vector3, b: Vector3, amp: float, levels: int, rng: RandomNumberGenerator) -> PackedVector3Array:
+	var pts := PackedVector3Array([a, b])
+	for l in levels:
+		var out := PackedVector3Array()
+		for i in pts.size() - 1:
+			var d := pts[i].distance_to(pts[i + 1]) * amp
+			out.append(pts[i])
+			out.append((pts[i] + pts[i + 1]) * 0.5 + Vector3(rng.randfn(), rng.randfn() * 0.4, rng.randfn()) * d)
+		out.append(pts[pts.size() - 1])
+		pts = out
+	return pts
+
+
+# --- 雷鳴 -----------------------------------------------------------------
+
+static func distance_class(r: float) -> int:
+	var best := 0
+	for i in CLASSES.size():
+		if absf(log(r / CLASSES[i])) < absf(log(r / CLASSES[best])):
+			best = i
+	return best
+
+
+## 距離による大きさ (900 m より近ければ最大。20 km で聞こえなくなる)
+static func loudness(r: float) -> float:
+	return 0.85 * minf(1.0, pow(900.0 / maxf(r, 1.0), 0.75)) * (1.0 - smoothstep(0.7 * HEAR, HEAR, r))
+
+
+func _prepare(key: String, c: int) -> void:
+	if _bank.has(key) or _tasks.has(key):
+		return
+	var sd := hash(key)
+	_tasks[key] = WorkerThreadPool.add_task(func():
+		var w := thunder(CLASSES[c], sd)
+		(func(): _bank[key] = w).call_deferred(), false, "thunder")
+
+
+func _update_thunder(delta: float) -> void:
+	for k in _tasks.keys():
+		if WorkerThreadPool.is_task_completed(_tasks[k]):
+			WorkerThreadPool.wait_for_task_completion(_tasks[k])
+			_tasks.erase(k)
+	for i in range(pending.size() - 1, -1, -1):
+		var p := pending[i]
+		p["t"] -= delta
+		if p["t"] > 0.0 or not _bank.has(p["key"]):
+			continue
+		pending.remove_at(i)
+		if not weather.sound_on:
+			continue
+		var cam := get_viewport().get_camera_3d()
+		var s := AudioStreamPlayer3D.new()
+		s.stream = _bank[p["key"]]
+		s.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
+		s.attenuation_filter_cutoff_hz = 20500.0
+		# 遠い雷鳴は四方の空から響くので、向きは弱く
+		s.panning_strength = lerpf(0.8, 0.3, clampf(p["dist"] / 8000.0, 0.0, 1.0))
+		s.volume_db = linear_to_db(loudness(p["dist"]))
+		s.pitch_scale = _rng.randf_range(0.9, 1.08)
+		s.finished.connect(s.queue_free)
+		if cam:
+			cam.add_child(s)
+			s.position = cam.global_basis.inverse() * (p["dir"] as Vector3) * 50.0
+		else:
+			add_child(s)
+		s.play()
+
+
+## 距離 r [m] で聞く雷鳴。長さ数 km の放電路を約 600 の短い部分に分け、それぞれの衝撃波 (N 字形の波) が
+## 距離 ÷ 音速 だけ遅れて届くのを足し合わせる。近いと「バリバリ、ドーン」、遠いと高い音が空気に吸われて「ゴロゴロ」になる
+static func thunder(r: float, sd: int) -> AudioStreamWAV:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = sd
+	# 地面から雲の中 (約 4 km) へ昇り、そこから雲の中を横へ数 km 伸びる
+	var path := PackedVector3Array()
+	path.append_array(_zigzag(Vector3(r, 0, 0), Vector3(r + rng.randf_range(-0.3, 0.6) * 1500.0, 3800.0, rng.randf_range(-900.0, 900.0)), 0.17, 8, rng))
+	var e := path[path.size() - 1]
+	var a := rng.randf_range(-1.2, 1.2)
+	path.append_array(_zigzag(e, e + Vector3(cos(a), 0.1, sin(a)) * rng.randf_range(2000.0, 3500.0), 0.17, 8, rng))
+	var near := INF
+	var far := 0.0
+	for p in path:
+		near = minf(near, p.length())
+		far = maxf(far, p.length())
+	var n := int(RATE * ((far - near) / SOUND + 2.5))
+	var d := PackedFloat32Array()
+	d.resize(n)
+	for i in path.size() - 1:
+		var m := (path[i] + path[i + 1]) * 0.5
+		var seg := path[i + 1] - path[i]
+		var l := m.length()
+		# 衝撃波は放電路に直角な向きへ強く出る
+		var side := 1.0 - absf(seg.normalized().dot(m / l))
+		var amp := seg.length() * (0.15 + side) * near / l * rng.randf_range(0.3, 1.0)
+		var w := int(RATE * rng.randf_range(0.004, 0.016))
+		var at := int((l - near) / SOUND * RATE) + 40
+		for j in w:
+			d[at + j] += amp * (1.0 - 2.0 * j / w)
+	# 空気に吸われる高い音 (2 段の低域通過)
+	var al := 1.0 - exp(-TAU * clampf(2.2e6 / r, 160.0, 4000.0) / RATE)
+	var y1 := 0.0
+	var y2 := 0.0
+	var peak := 0.0001
+	# 雲や海面で散らばって遅れて届く分
+	var d1 := int(0.19 * RATE)
+	var d2 := int(0.43 * RATE)
+	for i in n:
+		y1 += al * (d[i] - y1)
+		y2 += al * (y1 - y2)
+		var s := y2
+		if i >= d1:
+			s += 0.42 * d[i - d1]
+		if i >= d2:
+			s += 0.3 * d[i - d2]
+		d[i] = s
+		peak = maxf(peak, absf(s))
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var tail := int(1.2 * RATE)
+	# 少しひずませて倍音を足す (小さなスピーカーでは低い音だけだと聞こえない)
+	var g := 2.6 / peak
+	for i in n:
+		var s := tanh(d[i] * g) * minf(1.0, float(n - i) / tail)
+		bytes.encode_s16(i * 2, int(s * 31000.0))
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = RATE
+	w.data = bytes
+	return w
+
+
+func geo_rebase(sh: Geo.Shift) -> void:
+	_storms.clear()
+	_scan_t = 0.0
+	if _bolt.visible:
+		_bolt.global_position = sh.v3(_bolt.global_position)

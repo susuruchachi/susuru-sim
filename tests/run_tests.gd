@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind"],
@@ -2712,6 +2712,80 @@ func test_engine_sound() -> void:
 	BridgeConfig.from_dict(saved)
 	ea.queue_free()
 	w[0].queue_free()
+
+
+## 汽笛のこだま: 崖の向きと道のりどおりに遅れて返り、陸がなければ返らない
+func test_horn_echo() -> void:
+	var wt := Weather.new()
+	var ec := wt.echo
+	ec.weather = wt
+	root.add_child(ec)
+	ec.set_voice(ShipSounds.horn_loop(HornSignals.TRAFFIC_HORN), PackedFloat32Array([1.0]))
+	# 東 1 km より先が高さ 100 m の崖、西 4 km より先は 5 m の低い陸
+	ec.height = func(p: Vector3) -> float: return 100.0 if p.x > 1000.0 else (5.0 if p.x < -4000.0 else 0.0)
+	var dt := 1.0 / 30.0
+	var first := -1.0
+	var last := -1.0
+	for i in 600:
+		ec.feed(1.0 if i < 60 else 0.0, 1.0, dt, Vector3.ZERO)
+		if ec.taps.size() > 0 and ec.taps[0].vol > 0.001:
+			if first < 0.0:
+				first = i * dt
+			last = i * dt
+	var ok: bool = ec.taps.size() > 0 and ec.taps[0].on
+	var x: float = ec.taps[0].point.x if ok else 0.0
+	check("こだま: いちばん強いのは近い崖から返る", ok and x > 1000.0 and x < 1200.0, "%.0f m" % x)
+	check("こだま: 往復の道のり ÷ 音速だけ遅れ、鳴らした長さだけ続く",
+		absf(first - 2.0 * x / 340.0) < 0.4 and absf(last - first - 2.0) < 0.2, "%.2f〜%.2f 秒" % [first, last])
+	check("こだま: 遠いほど、低いほど小さい", HornEcho.gain(1000.0, 0.5) > HornEcho.gain(4000.0, 0.5)
+		and HornEcho.reflectivity(100.0) > HornEcho.reflectivity(5.0))
+	for t in ec.taps:
+		t.on = false
+		t.vol = 0.0
+	ec.height = func(_p: Vector3) -> float: return 0.0
+	ec._clock += 100.0
+	for i in 60:
+		ec.feed(1.0, 1.0, dt, Vector3.ZERO)
+	check("こだま: 沖では返らない", ec.taps.all(func(t): return not t.on))
+	root.remove_child(ec)
+	wt.free()
+	ec.free()
+
+
+## 雷: 強い積乱雲だけで起き、「雷雨」ではいつも近くにあり、雷鳴は遠いほど長く小さく低い
+func test_lightning() -> void:
+	var f := RainField.new(5)
+	f.set_kind(3)
+	f.update(1.0, Vector2.ZERO, Vector3(8, 0, 0))
+	f.set_kind(RainField.THUNDERSTORM, true)
+	var near := func() -> bool: return f.storms(Vector2.ZERO, 16000.0).any(func(s): return Lightning.per_minute(s[2]) > 0.5)
+	var soon: bool = near.call()
+	var held := 0
+	for i in 360:
+		f.update(20.0, Vector2.ZERO, Vector3(12, 0, 0))
+		held += int(near.call())
+	check("雷: 「雷雨」を選ぶとすぐ、その後 2 時間もほぼずっと近くに雷雲がある", soon and held > 300, "%d/360" % held)
+	var calm := RainField.new(5)
+	calm.set_kind(3)
+	calm.update(1.0, Vector2.ZERO, Vector3(8, 0, 0))
+	check("雷: 弱い雨では起きない", Lightning.per_minute(15.0) == 0.0 and calm.storms(Vector2.ZERO, 6e4).all(func(s): return Lightning.per_minute(s[2]) <= 2.0))
+	var a := Lightning.thunder(600.0, 1)
+	var b := Lightning.thunder(10000.0, 1)
+	# 高い音の割合: 隣の値との差 ÷ 大きさ
+	var rough := func(w: AudioStreamWAV) -> float:
+		var hi := 0.0
+		var al := 0.0
+		var d := w.data   # 毎回 w.data と書くと、そのたびに全部を写す
+		for i in range(2, d.size(), 2):
+			hi += absf(d.decode_s16(i) - d.decode_s16(i - 2))
+			al += absf(d.decode_s16(i))
+		return hi / al
+	check("雷鳴: 遠いほど低い音になる", rough.call(a) > 1.5 * rough.call(b), "%.3f / %.3f, %.1f 秒 / %.1f 秒" % [rough.call(a), rough.call(b), a.get_length(), b.get_length()])
+	check("雷鳴: 遠いほど小さく、20 km で聞こえない", Lightning.loudness(500.0) > Lightning.loudness(5000.0) and Lightning.loudness(20000.0) == 0.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3
+	var bb := Lightning.bolt_mesh(rng).get_aabb()
+	check("稲妻: 雲の底から地面まで届く", absf(bb.position.y) < 60.0 and bb.end.y > 850.0, str(bb))
 
 
 ## 汽笛信号: 並びの長さ、変針・後進・警告を自動で鳴らす、他船が挨拶・追越しに答える
