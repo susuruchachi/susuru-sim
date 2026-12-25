@@ -1220,8 +1220,9 @@ func start_at(p: Vector3) -> void:
 func _physics_process(_delta: float) -> void:
 	if ship == null:
 		return
-	var p: Vector3 = vehicle().global_position
-	if p.is_finite() and Vector2(p.x, p.z).length() > Geo.REBASE_DIST:
+	var v := vehicle()
+	var p: Vector3 = v.global_position
+	if p.is_finite() and Vector2(p.x, p.z).length() > Geo.rebase_dist(v.linear_velocity.length() if flight.active else 0.0):
 		rebase_world(p)
 
 

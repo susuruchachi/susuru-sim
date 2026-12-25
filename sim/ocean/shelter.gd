@@ -50,7 +50,7 @@ func _process(delta: float) -> void:
 	_age += delta
 	match _phase:
 		0:
-			if _needs_rebuild():
+			if not Flight.rush and _needs_rebuild():
 				_start()
 		1:
 			_read_land()

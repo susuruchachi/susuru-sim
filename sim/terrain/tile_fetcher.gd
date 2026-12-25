@@ -25,9 +25,13 @@ var _use_os := false
 var _procs := {}
 ## ネットに出ない (テストなど)
 var offline := false
+## 保存したファイルを読む・届いたものを順に渡す (1 コマに重ならないように)
+var jobs: BgJobs
 
 
 func _ready() -> void:
+	jobs = BgJobs.new()
+	add_child(jobs)
 	for i in max_parallel:
 		var h := HTTPRequest.new()
 		h.timeout = 20.0
@@ -42,6 +46,11 @@ func busy() -> int:
 	return _running + _queue.size()
 
 
+## 保存したファイルを読んでいる・渡す順番を待っている数
+func reading() -> int:
+	return jobs.pending()
+
+
 ## urls を順に試して、done(取れた中身 (取れなければ空), 何番目の url か) を呼ぶ。
 ## caches[i] は urls[i] の保存先 (CACHE_DIR からの相対)
 ## url の終わりに「#bytes=始め-終わり」を付けると、その範囲だけ取る
@@ -51,12 +60,24 @@ func fetch(urls: Array, caches: Array, done: Callable, timeout := 20.0, keep := 
 	for i in caches.size():
 		var path := CACHE_DIR.path_join(caches[i])
 		if FileAccess.file_exists(path):
-			var kept := FileAccess.get_file_as_bytes(path)
-			if kept.size() > 0:
-				if Time.get_unix_time_from_system() - FileAccess.get_modified_time(path) > TOUCH_AGE:
-					WorkerThreadPool.add_task(_write.bind(path, kept), false, "tile touch")
-				done.call(kept, i)
-				return
+			jobs.run(_read.bind(path), func(kept: PackedByteArray):
+				if kept.size() > 0:
+					done.call(kept, i)
+				else:
+					_enqueue(urls, caches, done, timeout, keep, dropped))
+			return
+	_enqueue(urls, caches, done, timeout, keep, dropped)
+
+
+## 保存したファイルを読む (別スレッド)
+static func _read(path: String) -> PackedByteArray:
+	var kept := FileAccess.get_file_as_bytes(path)
+	if kept.size() > 0 and Time.get_unix_time_from_system() - FileAccess.get_modified_time(path) > TOUCH_AGE:
+		_write(path, kept)
+	return kept
+
+
+func _enqueue(urls: Array, caches: Array, done: Callable, timeout: float, keep: Callable, dropped: Callable) -> void:
 	if offline:
 		done.call(PackedByteArray(), -1)
 		return
@@ -174,5 +195,5 @@ static func _write(path: String, body: PackedByteArray) -> bool:
 
 func _finish(job: Dictionary, body: PackedByteArray) -> void:
 	_running -= 1
-	job.done.call(body, job.i if body.size() > 0 else -1)
+	jobs.later((job.done as Callable).bind(body, job.i if body.size() > 0 else -1))
 	_pump()

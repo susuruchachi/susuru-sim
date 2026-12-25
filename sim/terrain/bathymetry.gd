@@ -120,34 +120,39 @@ func _request(x: int, y: int) -> void:
 		caches.append("bathy/e/%d/%d/%d.tif" % [Z, x, y])
 	urls.append(GMRT_URL % [lon0, lon1, lat0, lat1])
 	caches.append("bathy/g/%d/%d/%d.tif" % [Z, x, y])
+	# 開いて直すのは 1 枚に 0.1 秒ほどかかるので別スレッドで
 	fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
-		var g := TiffFloat.read(body) if body.size() > 0 else {}
-		if g.is_empty():
-			_tiles[key] = {state = 3}
-			return
-		var d: PackedFloat32Array = g.data
-		var w: int = g.w
-		var h: int = g.h
-		# GMRT は最後の行 (と列) が範囲外の値なし (NaN) で来ることがある。0 m にすると
-		# タイルの境目に浅い筋ができる (海図の等深線に横線が出た) ので切り落とす
-		while h > 2 and _row_nan(d, w, h - 1):
-			h -= 1
-		d.resize(w * h)
-		if w > 2 and _col_nan(d, w, h, w - 1):
-			var nd := PackedFloat32Array()
-			for j in h:
-				nd.append_array(d.slice(j * w, j * w + w - 1))
-			d = nd
-			w -= 1
-		g.w = w
-		g.h = h
-		# 値なし (陸や範囲外) を浅い 0 m に (NaN のまま補間しない)
-		for k in d.size():
-			if is_nan(d[k]) or d[k] < -12000.0 or d[k] > 9000.0:
-				d[k] = 0.0
-		_remove_bridges(d, w, h)
-		_deepen_ports(d, w, h, lat0, lat1, lon0, lon1)
-		_tiles[key] = {state = 2, w = g.w, h = g.h, data = d, lat0 = lat0, lat1 = lat1, lon0 = lon0, lon1 = lon1})
+		fetcher.jobs.run(_decode.bind(body, lat0, lat1, lon0, lon1), func(r: Dictionary): _tiles[key] = r))
+
+
+## 届いた GeoTIFF → タイルの記録
+static func _decode(body: PackedByteArray, lat0: float, lat1: float, lon0: float, lon1: float) -> Dictionary:
+	var g := TiffFloat.read(body) if body.size() > 0 else {}
+	if g.is_empty():
+		return {state = 3}
+	var d: PackedFloat32Array = g.data
+	var w: int = g.w
+	var h: int = g.h
+	# GMRT は最後の行 (と列) が範囲外の値なし (NaN) で来ることがある。0 m にすると
+	# タイルの境目に浅い筋ができる (海図の等深線に横線が出た) ので切り落とす
+	while h > 2 and _row_nan(d, w, h - 1):
+		h -= 1
+	d.resize(w * h)
+	if w > 2 and _col_nan(d, w, h, w - 1):
+		var nd := PackedFloat32Array()
+		for j in h:
+			nd.append_array(d.slice(j * w, j * w + w - 1))
+		d = nd
+		w -= 1
+	g.w = w
+	g.h = h
+	# 値なし (陸や範囲外) を浅い 0 m に (NaN のまま補間しない)
+	for k in d.size():
+		if is_nan(d[k]) or d[k] < -12000.0 or d[k] > 9000.0:
+			d[k] = 0.0
+	_remove_bridges(d, w, h)
+	_deepen_ports(d, w, h, lat0, lat1, lon0, lon1)
+	return {state = 2, w = g.w, h = g.h, data = d, lat0 = lat0, lat1 = lat1, lon0 = lon0, lon1 = lon1}
 
 
 ## 橋の跡を消す。GMRT の陸は衛星の地表の高さなので、海の上の橋 (レインボーブリッジなど) が

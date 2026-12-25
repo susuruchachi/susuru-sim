@@ -115,15 +115,19 @@ func _fetch(tx: int, ty: int, key: String) -> void:
 		urls.append(MIRRORS[i] + q)
 		caches.append("sm3/%d/%d/%d.json" % [Z, tx, ty])
 	terrain.fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
-		_inflight = false
-		var data = JSON.parse_string(body.get_string_from_utf8()) if not body.is_empty() else null
-		if not (data is Dictionary) or not data.has("elements"):
-			# 混んでいると 200 で HTML のエラーが返ることがある: 保存したものを消して後でやり直す
-			DirAccess.remove_absolute(ProjectSettings.globalize_path("user://tiles/sm3/%d/%d/%d.json" % [Z, tx, ty]))
-			_tiles.erase(key)
-			_retry[key] = Time.get_ticks_msec() + 20000
-			return
-		_build_tile(key, data.elements))
+		terrain.jobs.run(func(): return JSON.parse_string(body.get_string_from_utf8()) if not body.is_empty() else null, func(data):
+			_got_tile(key, tx, ty, data)))
+
+
+func _got_tile(key: String, tx: int, ty: int, data) -> void:
+	_inflight = false
+	if not (data is Dictionary) or not data.has("elements"):
+		# 混んでいると 200 で HTML のエラーが返ることがある: 保存したものを消して後でやり直す
+		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://tiles/sm3/%d/%d/%d.json" % [Z, tx, ty]))
+		_tiles.erase(key)
+		_retry[key] = Time.get_ticks_msec() + 20000
+		return
+	_build_tile(key, data.elements)
 
 
 func _build_tile(key: String, elements: Array) -> void:

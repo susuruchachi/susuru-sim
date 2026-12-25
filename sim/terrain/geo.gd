@@ -56,6 +56,17 @@ static func merc_y(lat: float) -> float:
 
 ## 原点を移すまでの距離 [m] (この距離での座標の刻みは 0.5 mm 以下)
 const REBASE_DIST := 4000.0
+## 速い飛行機では、もっと離れてから移す (音速の何倍もで飛ぶと 4 km ごとでは 1 秒に何度も移すことになり、そのたびに画面が
+## つかえる)。30 km 離れても 32 bit の細かさは 2 mm なので見え方は変わらない
+const REBASE_MAX := 30000.0
+const REBASE_SECONDS := 15.0
+
+
+## 速さ v [m/s] のときの、原点を移す距離
+static func rebase_dist(v: float) -> float:
+	return clampf(v * REBASE_SECONDS, REBASE_DIST, REBASE_MAX)
+
+
 ## 原点を移した回数 (別スレッドの計算の途中で原点が移ったかを調べるのに使う)
 static var epoch := 0
 
@@ -65,6 +76,19 @@ class Shift:
 	var cx := 0.0
 	var cz := 0.0
 	var s := 1.0
+
+	func copy() -> Shift:
+		var o := Shift.new()
+		o.cx = cx
+		o.cz = cz
+		o.s = s
+		return o
+
+	## このあとに b の移動もしたのと同じにする: ((p - c)·s - c')·s' = (p - (c + c'/s))·s·s'
+	func then(b: Shift) -> void:
+		cx += b.cx / s
+		cz += b.cz / s
+		s *= b.s
 
 	func v3(p: Vector3) -> Vector3:
 		return Vector3((p.x - cx) * s, p.y, (p.z - cz) * s)
