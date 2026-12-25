@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4395,6 +4395,80 @@ func test_flight_sim_pack() -> void:
 	await process_frame
 
 
+## 前のフライトシムと同じ操縦のしかた: 直接 (離すと姿勢を保つ)・旋回半径・高度維持
+func test_airplane_controls() -> void:
+	for t: String in AircraftBuilder.TYPES:
+		var a := _plane_on(t)
+		var v := a.spec.vmax * 0.8
+		a.assist = false
+		a.set_control(Airplane.Ctl.DIRECT)
+		a.place_in_air(Vector3(0, 1500, 0), Vector3.FORWARD, v)
+		a.stick = Vector2(0.4, 0.25)
+		for i in 60:
+			a.step(1.0 / 60.0)
+		var bent := Vector2(a.info().bank_deg, a.info().pitch_deg)
+		a.stick = Vector2.ZERO
+		for i in 60:
+			a.step(1.0 / 60.0)
+		var held := Vector2(a.info().bank_deg, a.info().pitch_deg)
+		for i in 60 * 4:
+			a.step(1.0 / 60.0)
+		var last := Vector2(a.info().bank_deg, a.info().pitch_deg)
+		check("操縦 %s: 直接。離すとその姿勢を保つ" % t, bent.x > 5.0 and bent.y > 1.0 and absf(last.x - bent.x) < 5.0 and absf(last.y - bent.y) < 4.0, "%s → %s → %s" % [bent, held, last])
+		a.set_control(Airplane.Ctl.RADIUS)
+		a.place_in_air(Vector3(0, 1500, 0), Vector3.FORWARD, v)
+		a.throttle = 1.0
+		a.stick = Vector2(0.5, 0.0)
+		var low := 1500.0
+		for i in 60 * 12:
+			a.step(1.0 / 60.0)
+			low = minf(low, a.global_position.y)
+		check("操縦 %s: 旋回半径。高さを変えずに曲がる" % t, a.info().bank_deg > 20.0 and absf(a.global_position.y - 1500.0) < 60.0 and low > 1440.0, "傾き %.0f°、高さ %.0f m (最低 %.0f)" % [a.info().bank_deg, a.global_position.y, low])
+		a.stick = Vector2.ZERO
+		for i in 60 * 10:
+			a.step(1.0 / 60.0)
+		check("操縦 %s: 旋回半径。離すとまっすぐ飛ぶ" % t, absf(a.info().bank_deg) < 2.0 and absf(a.info().vs_fpm) < 400.0, "傾き %.1f°、%.0f ft/分" % [a.info().bank_deg, a.info().vs_fpm])
+		a.set_control(Airplane.Ctl.DIRECT)
+		a.place_in_air(Vector3(0, 1500, 0), Vector3.FORWARD, v)
+		a.alt_target = 1700.0
+		a.alt_hold = true
+		a.throttle = 1.0
+		for i in 60 * 70:
+			a.step(1.0 / 60.0)
+		check("操縦 %s: 高度維持" % t, absf(a.global_position.y - 1700.0) < 15.0, "%.0f m" % a.global_position.y)
+		a.queue_free()
+	await process_frame
+
+
+## 最高速に上限が無い: 決めた速さまで、高さを保ったまま加速できる
+func test_airplane_no_speed_cap() -> void:
+	for kn: float in [2500.0, 8000.0, 40000.0]:
+		var r := AircraftBuilder.build("zero")
+		var an := AircraftAnalyzer.from_model(r[0])
+		an.cfg = AircraftAnalyzer.default_cfg()
+		an.cfg.power = "rocket"
+		an.cfg.vmax_kn = kn
+		var s: AircraftSpec = an.analyze()
+		r[0].free()
+		var a := Airplane.new(s)
+		a.terrain = FlatLand.new()
+		root.add_child(a)
+		a.set_physics_process(false)
+		a.place_in_air(Vector3(0, 3000, 0), Vector3.FORWARD, 250.0 if kn < 3000.0 else s.vmax * 0.96)
+		a.alt_target = 3000.0
+		a.alt_hold = true
+		a.throttle = 1.0
+		var top := 0.0
+		var off := 0.0
+		for i in 60 * 100:
+			a.step(1.0 / 60.0)
+			top = maxf(top, a.linear_velocity.length() * 1.943844)
+			off = maxf(off, absf(a.global_position.y - 3000.0))
+		check("飛行機: 最高速 %d kt まで出る" % kn, top > kn * (0.93 if kn < 3000.0 else 0.975) and off < 300.0 and absf(a.info().bank_deg) < 5.0, "%.0f kt、高さのずれ %.0f m、傾き %.0f°" % [top, off, a.info().bank_deg])
+		a.queue_free()
+	await process_frame
+
+
 ## 離陸・上昇・最高速・失速の速さが、実機に近いか
 func test_airplane() -> void:
 	# 種類: 離陸の滑走 [m]、水平最高速 (指示速度) [kt]、上昇 [ft/分] の範囲
@@ -4474,7 +4548,7 @@ func test_airplane_landing() -> void:
 			if down > 0.0 and a.linear_velocity.length() < 0.5:
 				break
 		check("飛行機 %s: 着陸して止まれる" % t, not fpm.is_empty() and not a.wrecked and a.linear_velocity.length() < 0.6 and fpm[0] < 600.0,
-			"接地 %s ft/分、止まるまで %.0f 秒、横 %.1f m" % [fpm, down, a.global_position.x])
+			"接地 %s ft/分、止まるまで %.0f 秒、横 %.1f m%s" % [fpm, down, a.global_position.x, "、壊れた" if a.wrecked else ""])
 		a.queue_free()
 	await process_frame
 

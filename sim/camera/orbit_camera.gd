@@ -12,6 +12,8 @@ var pitch := -0.35
 var _touches := {}   # 指の番号 -> 位置
 ## true: 平行投影 (遠近なし。横・前・上の図面のような見え方)。ドラッグで回すと遠近ありに戻る (Blender と同じ)
 var ortho := false
+## true: 対象に貼り付いて、傾きにも一緒に付いていく (飛行機の「機体固定」)。yaw・pitch は対象から見た向き
+var rigid := false
 ## 2 本指のドラッグ (PC は中ボタンのドラッグ) で見る所をずらす (設定画面用)。ずらした量
 @export var allow_pan := false
 var pan := Vector3.ZERO
@@ -21,6 +23,8 @@ var bridge := false
 var bridge_eye := Vector3.ZERO
 var look_yaw := 0.0
 var look_pitch := -0.05
+## 見上げられる角度 [rad]
+var look_top := 0.9
 signal bridge_eye_changed
 ## 目の高さの範囲 [m]
 var eye_min := 0.5
@@ -78,6 +82,10 @@ func _zoom_binoc(k: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if Gizmo3D.dragging_any and (event is InputEventScreenDrag or event is InputEventMouseMotion):
 		return  # ギズモを動かしている間は回らない
+	if bridge and target is Airplane and ((event is InputEventScreenTouch and event.double_tap)
+			or (event is InputEventMouseButton and event.double_click and event.button_index == MOUSE_BUTTON_LEFT)):
+		look_yaw = 0.0      # 操縦席: 2 回たたくと正面へ
+		look_pitch = -0.04
 	if event is InputEventScreenTouch:
 		if event.pressed:
 			_touches[event.index] = event.position
@@ -170,7 +178,7 @@ func _rotate_by(rel: Vector2) -> void:
 		if binoc:
 			rel /= binoc_zoom  # 拡大しているほどゆっくり (指の下の物が指に付いてくる)
 		look_yaw -= rel.x * 0.004
-		look_pitch = clampf(look_pitch - rel.y * 0.004, -1.5, 0.9)
+		look_pitch = clampf(look_pitch - rel.y * 0.004, -1.5, look_top)
 		return
 	ortho = false
 	yaw -= rel.x * 0.005
@@ -205,6 +213,12 @@ func _process(_delta: float) -> void:
 	near = clampf(distance * 0.02, 0.1, 4.0)
 	var c := target.get_global_transform_interpolated().origin + pan
 	var offset := Vector3(sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch)) * distance
+	if rigid:
+		var b := target.get_global_transform_interpolated().basis.orthonormalized()
+		projection = PROJECTION_PERSPECTIVE
+		global_position = c + b * offset
+		look_at(c, b.y)
+		return
 	global_position = c + offset
 	if ortho:
 		# 遠近ありで対象の所に見えていた広さのまま

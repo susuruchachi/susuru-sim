@@ -18,7 +18,12 @@ var _spin := {}
 var _power: OptionButton
 var _deck: Button
 var _back: Button
-var _assist: CheckBox
+var _ctl: OptionButton
+var _hold: CheckBox
+var _alt: CheckBox
+var _alt_m: SpinBox
+var _touch: CheckBox
+var _radius: Label
 var _loading := false
 var _auto_only: Array[Control] = []
 
@@ -75,11 +80,7 @@ func _ready() -> void:
 	if OS.has_feature("web"):
 		panel._web_number_input(_find, "空港の名前か記号")
 	_found = _flow(_vb)
-	_assist = CheckBox.new()
-	_assist.text = "操縦の補助（手を離すと姿勢を保つ・失速を防ぐ）"
-	_assist.focus_mode = Control.FOCUS_NONE
-	_assist.toggled.connect(func(on): flight.set_assist(on))
-	_vb.add_child(_assist)
+	_make_control()
 	_back = _btn("船に戻る", Color(1.0, 0.8, 0.45))
 	_back.pressed.connect(func():
 		flight.main.hud.close_panels()
@@ -91,6 +92,49 @@ func _ready() -> void:
 	visibility_changed.connect(func():
 		if visible:
 			refresh())
+
+
+## 操縦のしかた
+func _make_control() -> void:
+	_head("操縦")
+	_ctl = OptionButton.new()
+	_ctl.focus_mode = Control.FOCUS_NONE
+	_ctl.custom_minimum_size.y = 40
+	_ctl.add_item("直接（レバーは舵の角度そのもの）", Airplane.Ctl.DIRECT)
+	_ctl.add_item("旋回半径（100% で最小の半径、水平に曲がる）", Airplane.Ctl.RADIUS)
+	_ctl.add_item("補助つき（失速を防ぐ）", Airplane.Ctl.COACH)
+	_ctl.item_selected.connect(func(i):
+		flight.set_control(_ctl.get_item_id(i))
+		refresh())
+	_vb.add_child(_ctl)
+	_hold = _check("レバーを離したら、その瞬間の姿勢を保つ", func(on): flight.set_hold(on))
+	_radius = Label.new()
+	_radius.add_theme_font_size_override("font_size", 13)
+	_vb.add_child(_radius)
+	var row := _flow(_vb)
+	_alt = _check("高度を保つ", func(_on): flight.toggle_alt_hold())
+	_alt.reparent(row, false)
+	_alt_m = SpinBox.new()
+	_alt_m.min_value = 0.0
+	_alt_m.max_value = 30000.0
+	_alt_m.step = 50.0
+	_alt_m.allow_greater = true
+	_alt_m.suffix = "m"
+	_alt_m.custom_minimum_size = Vector2(130, 40)
+	_alt_m.value_changed.connect(func(v):
+		if flight.active and flight.plane and not flight.plane.on_ground:
+			flight.toggle_alt_hold(v))
+	row.add_child(_alt_m)
+	_touch = _check("画面にレバーとボタンを出す", func(on): flight.set_touch_ui(on))
+
+
+func _check(t: String, f: Callable) -> CheckBox:
+	var c := CheckBox.new()
+	c.text = t
+	c.focus_mode = Control.FOCUS_NONE
+	c.toggled.connect(f)
+	_vb.add_child(c)
+	return c
 
 
 ## 自分のモデルのときだけ出す設定
@@ -112,12 +156,13 @@ func _make_own() -> void:
 	_auto_only.append(grid)
 	grid.add_theme_constant_override("h_separation", 8)
 	_own.add_child(grid)
-	for d in [["span_m", "翼幅 m", 0.5, 150.0, 0.1], ["mass_t", "重さ t", 0.05, 700.0, 0.01], ["vmax_kn", "最高速 kt", 20.0, 1500.0, 1.0]]:
+	for d in [["span_m", "翼幅 m", 0.5, 150.0, 0.1], ["mass_t", "重さ t", 0.05, 700.0, 0.01], ["vmax_kn", "最高速 kt", 20.0, 100000.0, 1.0]]:
 		var s: SpinBox = panel._spin(grid, d[1], d[2], d[3], d[4])
 		_spin[d[0]] = s
 		s.value_changed.connect(func(v):
 			if not _loading:
 				flight.edit({d[0]: v}))
+		s.allow_greater = d[0] == "vmax_kn"
 	var l := Label.new()
 	l.text = "動力"
 	grid.add_child(l)
@@ -187,7 +232,16 @@ func refresh() -> void:
 		_loading = false
 	_deck.visible = not flight.deck_info().is_empty()
 	_back.visible = flight.active
-	_assist.set_pressed_no_signal(flight.assist)
+	_ctl.select(_ctl.get_item_index(flight.control))
+	_hold.set_pressed_no_signal(flight.hold_attitude)
+	_hold.visible = flight.control == Airplane.Ctl.DIRECT
+	_touch.set_pressed_no_signal(flight.touch_ui)
+	var p := flight.plane if flight.active else null
+	_alt.disabled = p == null or p.on_ground
+	_alt.set_pressed_no_signal(p != null and p.alt_hold)
+	_alt_m.set_value_no_signal(p.alt_target if p and p.alt_hold else p.global_position.y if p else 1500.0)
+	_radius.text = "今の速さでの最小の旋回半径 %.2f km" % (p.min_radius() / 1000.0) if p and not p.on_ground else ""
+	_radius.visible = _radius.text != ""
 	_airports(_near, Airports.nearest_airports(flight.main.vehicle().global_position, 120000.0, 10))
 	_search()
 
