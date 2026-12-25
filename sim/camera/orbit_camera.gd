@@ -31,6 +31,8 @@ var eye_level := false
 ## 双眼鏡 (船橋の視点だけ)。倍率はホイール・ピンチで変える
 var binoc := false
 var binoc_zoom := 7.0
+## true: 双眼鏡と同じ見え方で、潜望鏡を覗いている (目の位置は bridge_eye)
+var scope := false
 const BINOC_MIN := 2.0
 const BINOC_MAX := 20.0
 var _base_fov := 75.0
@@ -52,11 +54,24 @@ func set_base_fov(deg: float) -> void:
 
 func set_binoc(on: bool) -> void:
 	binoc = on and bridge
+	scope = false
+	binoc_changed.emit()
+
+
+## 潜望鏡を覗く (倍率 1.5 倍から)
+func set_scope() -> void:
+	bridge = true
+	eye_level = false
+	set_binoc(true)
+	scope = true
+	binoc_zoom = 1.5
+	look_yaw = 0.0
+	look_pitch = 0.0
 	binoc_changed.emit()
 
 
 func _zoom_binoc(k: float) -> void:
-	binoc_zoom = clampf(binoc_zoom * k, BINOC_MIN, BINOC_MAX)
+	binoc_zoom = clampf(binoc_zoom * k, 1.0 if scope else BINOC_MIN, BINOC_MAX)
 	binoc_changed.emit()
 
 

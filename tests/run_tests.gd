@@ -14,9 +14,10 @@ const GROUPS := [
 		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind"],
+	["test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
+	["test_sub_parts", "test_submarine"],
 ]
 
 var failures := 0
@@ -3421,3 +3422,141 @@ func test_history_weather() -> void:
 	for x in r.sample_line(Vector2.ZERO, Vector2.LEFT, 1500.0, 100):
 		west += x
 	check("記録の雨が東にあれば東で降る", east > 100.0 and west == 0.0, "東の合計 %.0f" % east)
+
+
+func _sub_world() -> Array:
+	var w := make_world(1)
+	var ship: Ship = w[2]
+	(w[0] as Node3D).remove_child(ship)
+	ship.free()
+	ship = Ship.new()
+	ship.ocean = w[1]
+	w[2] = ship
+	var model := SubBuilder.build()
+	ship.spec = SubBuilder.analyze(model)
+	model.transform = ship.spec.model_transform
+	var vis := Node3D.new()
+	vis.add_child(model)
+	ship.set_visual(vis)
+	ship.position = Vector3(0, 0.2, 0)
+	(w[0] as Node3D).add_child(ship)
+	return w
+
+
+## 部品の名前で発射管・潜望鏡・潜舵を見分ける。エンプティとボーンは +Y が前、番号などの飾りは無視
+func test_sub_parts() -> void:
+	check("潜水艦: 名前で種類が分かる", SubParts.kind_of("1番魚雷発射管") == "tube" and SubParts.kind_of("Torpedo_Tube.003") == "tube"
+		and SubParts.kind_of("潜望鏡_2") == "scope" and SubParts.kind_of("潜舵") == "plane" and SubParts.kind_of("主砲") == "")
+	check("潜水艦: 管の番号と、複製で付いた番号の扱い", SubParts.number_of("3番発射管") == 3 and SubParts.label("発射管.002") == "発射管")
+	var root3 := Node3D.new()
+	root.add_child(root3)
+	var vis := Node3D.new()
+	root3.add_child(vis)
+	var e := Node3D.new()
+	e.name = "1番魚雷発射管"
+	e.transform = Transform3D(Basis(Vector3.RIGHT, -PI / 2.0), Vector3(1, -2, -30))   # +Y が船首 (−Z) を向く
+	vis.add_child(e)
+	var sk := Skeleton3D.new()
+	vis.add_child(sk)
+	var b := sk.add_bone("2番魚雷発射管")
+	sk.set_bone_rest(b, Transform3D(Basis(Vector3.RIGHT, PI / 2.0), Vector3(0, -2, 30)))   # 船尾向き
+	sk.reset_bone_poses()
+	var gun := Node3D.new()
+	gun.name = "主砲"
+	vis.add_child(gun)
+	var sp := SubParts.new()
+	sp.detect(root3, vis)
+	var ok := sp.tubes.size() == 2
+	if ok:
+		ok = (sp.tubes[0].dir as Vector3).distance_to(Vector3.FORWARD) < 0.01 and (sp.tubes[0].pos as Vector3).distance_to(Vector3(1, -2, -30)) < 0.01 \
+			and (sp.tubes[1].dir as Vector3).distance_to(Vector3.BACK) < 0.01
+	check("潜水艦: エンプティとボーンの +Y を発射の向きにする", ok, str(sp.tubes))
+	check("潜水艦: 発射管だけの船 (駆逐艦など) は潜水艦にしない", not sp.is_submarine())
+	root3.queue_free()
+	await process_frame
+
+
+## 潜って深さを保ち、浮き上がる。ふつうの船は潜れない
+func test_submarine() -> void:
+	var plain := make_world(0)
+	await steps(2)
+	check("潜水艦: ふつうの船は潜れない", not (plain[2] as Ship).sub.on)
+	(plain[0] as Node).queue_free()
+	var w := _sub_world()
+	var s: Ship = w[2]
+	var hz := Engine.physics_ticks_per_second
+	await steps(5 * hz)
+	check("潜水艦: 部品を見つけ、浮いて静止する", s.sub.on and s.sub_parts.tubes.size() == 5 and absf(s.sub.depth) < 0.5,
+		"発射管 %d, 深さ %.2f" % [s.sub_parts.tubes.size(), s.sub.depth])
+	s.throttle_cmd = 0.5
+	s.sub.set_order(30.0)
+	await steps(110 * hz)
+	var lo := INF
+	var hi := -INF
+	for i in 10:
+		await steps(hz)
+		lo = minf(lo, s.sub.depth)
+		hi = maxf(hi, s.sub.depth)
+	check("潜水艦: 30 m へ潜り、深さを保つ", lo > 27.5 and hi < 32.5, "%.1f〜%.1f m" % [lo, hi])
+	check("潜水艦: 潜航中は船体が水平に近い", absf(rad_to_deg(s.sub.pitch)) < 6.0, "%.1f°" % rad_to_deg(s.sub.pitch))
+	s.sub.emergency_blow()
+	await steps(45 * hz)
+	check("潜水艦: 緊急浮上で水面へ戻る", s.sub.depth < 2.0 and not s.sub.under(), "%.1f m" % s.sub.depth)
+	(w[0] as Node).queue_free()
+	await process_frame
+
+
+## 魚雷の未来位置の計算、命中、ピンの反響
+func test_torpedo() -> void:
+	var sol := Torpedoes.solution(Vector2.ZERO, Vector2(0, -1000), Vector2(5, 0), 20.0)
+	var hit_p := Vector2(0, -1000) + Vector2(5, 0) * float(sol[1])
+	check("魚雷: 動く相手の未来位置へ向ける", absf(hit_p.length() - 20.0 * float(sol[1])) < 0.5
+		and absf(wrapf(float(sol[0]) - atan2(hit_p.x, -hit_p.y), -PI, PI)) < 0.001, str(sol))
+	check("魚雷: 追いつけない相手は狙えない", Torpedoes.solution(Vector2.ZERO, Vector2(0, -1000), Vector2(0, -30), 20.0).is_empty())
+	var w := _sub_world()
+	var world: Node3D = w[0]
+	var s: Ship = w[2]
+	var tr := Traffic.new()
+	tr.count = 0
+	tr.get_ship = func(): return s
+	world.add_child(tr)
+	var so := Sonar.new()
+	so.get_ship = tr.get_ship
+	so.traffic = tr
+	world.add_child(so)
+	var tp := Torpedoes.new()
+	tp.get_ship = tr.get_ship
+	tp.traffic = tr
+	tp.ocean = w[1]
+	tp.sonar = so
+	world.add_child(tp)
+	await steps(5)
+	tp.fit(s, 0)
+	# 右前を横切る船
+	var t := TrafficShip.new()
+	tr._rng.seed = 5
+	t.setup("bulk", tr._rng)
+	t.pos = Vector2(300, -900)
+	t.psi = deg_to_rad(80.0)
+	t.psi_cmd = t.psi
+	t.route = PackedVector2Array([t.pos + Vector2(sin(t.psi), -cos(t.psi)) * 9000.0])
+	t.u_cmd = t.service_speed
+	t.u = t.u_cmd
+	tr.add_child(t)
+	t.place(w[1], 1.0, true)
+	tr.ships.append(t)
+	so.ping()
+	await steps(2 * Engine.physics_ticks_per_second)
+	check("ソナー: ピンが返って相手の位置が分かる", so.contacts.size() == 1 and not so.echoes.is_empty()
+		and not so.estimate(t.get_instance_id()).is_empty(), "%d 隻, 反響 %d" % [so.contacts.size(), so.echoes.size()])
+	so.target = t.get_instance_id()
+	var hits: Array = []
+	tp.exploded.connect(func(_p, _k, h): hits.append(h))
+	check("魚雷: 撃てる", tp.fire())
+	for i in 75 * Engine.physics_ticks_per_second:
+		await physics_frame
+		if not hits.is_empty():
+			break
+	check("魚雷: 狙った船に当たる", hits.size() == 1 and hits[0] == t, str(hits))
+	world.queue_free()
+	await process_frame
