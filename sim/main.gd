@@ -25,6 +25,12 @@ var tug_crew: TugCrew
 var bridge_panel: BridgePanel
 var horn_signals: HornSignals
 var horn_panel: HornPanel
+## 砲・艦載機
+var guns: NavalGuns
+var air: AirGroup
+var blast_fx: BlastFx
+var weapon_panel: WeaponPanel
+var _weapon_btn: Button
 ## ほかの船 (AI 船)
 var traffic: Traffic
 ## 実在の地形 (地図タイル)
@@ -220,6 +226,7 @@ func _ready() -> void:
 	_make_model_panel()
 	_make_env_panel()
 	_make_bridge_panel()
+	_make_weapons()
 	_make_settings_panel()
 	var chart_layer := CanvasLayer.new()
 	chart_layer.layer = 20
@@ -427,6 +434,129 @@ func _make_horn_signals() -> void:
 	hud.add_side_button("信号", col).pressed.connect(func(): hud.toggle_panel(horn_panel))
 
 
+## 砲と艦載機: 舵輪の左の「兵装」ボタン (砲か飛行甲板のある船だけ) と、照準の画面
+func _make_weapons() -> void:
+	blast_fx = BlastFx.new()
+	blast_fx.name = "BlastFx"
+	blast_fx.ocean = ocean
+	blast_fx.camera = cam
+	add_child(blast_fx)
+	guns = NavalGuns.new()
+	guns.name = "NavalGuns"
+	guns.ocean = ocean
+	guns.terrain = terrain
+	guns.traffic = traffic
+	guns.fx = blast_fx
+	guns.cam = cam
+	add_child(guns)
+	air = AirGroup.new()
+	air.name = "AirGroup"
+	air.ocean = ocean
+	air.guns = guns
+	air.fx = blast_fx
+	add_child(air)
+	for n in [guns, air]:
+		n.message.connect(func(t): hud.toast(t, 4.0))
+	weapon_panel = WeaponPanel.new()
+	weapon_panel.guns = guns
+	weapon_panel.air = air
+	weapon_panel.aim_toggled.connect(toggle_aim)
+	weapon_panel.follow_pressed.connect(follow_plane)
+	hud.add_panel(weapon_panel)
+	_weapon_btn = hud.add_side_button("兵装", WeaponPanel.COL)
+	_weapon_btn.pressed.connect(func(): hud.toggle_panel(weapon_panel))
+	var av := AimView.new()
+	av.guns = guns
+	av.cam = cam
+	hud._root.add_child(av)
+	hud._root.move_child(av, 0)
+	av.fire_pressed.connect(func(): guns.fire())
+	av.lock_pressed.connect(guns.lock_next)
+	av.unlock_pressed.connect(guns.unlock)
+	av.stop_pressed.connect(toggle_aim)
+	# 甲板の高さの図 (別スレッド) ができると飛行甲板が分かる
+	guns.changed.connect(_weapons_ready)
+	model_panel.weapons_changed.connect(func(c):
+		guns.configure(c, _model_xf()))
+	_weapons_for_ship()
+
+
+func _model_xf() -> Transform3D:
+	return ship.spec.model_transform if ship.spec else Transform3D.IDENTITY
+
+
+func _weapons_for_ship() -> void:
+	stop_follow()
+	air.set_ship(ship)
+	guns.set_ship(ship, model_panel.weapon_tab.cfg, _model_xf())
+
+
+var _air_key := ""
+
+
+func _weapons_ready() -> void:
+	var c: Dictionary = model_panel.weapon_tab.cfg.get("air", {})
+	var key := var_to_str([c, guns.deck.flight_deck, ship.get_instance_id()])
+	if key != _air_key:
+		_air_key = key
+		air.configure(c, guns.deck.flight_deck)
+	_weapon_btn.visible = guns.has_guns() or air.total > 0
+	model_panel.weapon_tab.show_ship(guns, air, _model_xf())
+	if not guns.aiming:
+		_aim_view = false
+
+
+var _aim_view := false
+
+
+## N キー・「照準」: 測距儀 (無ければ船橋) の目から狙う。もう一度でやめる
+func toggle_aim() -> void:
+	if guns.aiming:
+		guns.stop_aim()
+		_place_eye()
+		cam.set_binoc(false)
+		return
+	if not guns.has_guns():
+		hud.toast("この船には砲がありません。「乗り物」の「砲・艦載機」で足せます")
+		return
+	stop_follow()
+	hud.close_panels()
+	guns.start_aim()
+	_aim_view = true
+	if view_index < 0:
+		set_view(0)
+	_place_eye()
+	hud.toast("視点の真ん中の海面を狙います。「捉える」で船を狙い、「撃て」で撃ちます。「双眼鏡」で拡大", 5.0)
+
+
+var _followed: Node3D
+
+
+## 飛んでいる艦載機を順に追う。最後の機の次は船に戻る
+func follow_plane() -> void:
+	var i := air.planes.find(_followed) + 1
+	if i >= air.planes.size():
+		stop_follow()
+		return
+	if view_index >= 0:
+		set_view(-1)
+	if _followed == null:
+		_follow_dist = cam.distance
+	_followed = air.planes[i]
+	cam.target = _followed
+	cam.distance = 45.0
+
+
+var _follow_dist := 60.0
+
+
+func stop_follow() -> void:
+	if _followed != null or cam.target != ship:
+		cam.distance = _follow_dist
+	_followed = null
+	cam.target = ship
+
+
 ## 画質・画面・音・操作の設定
 func _make_settings_panel() -> void:
 	storage = StorageCare.new()
@@ -542,8 +672,10 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
 	water_fx.set_ship(s)
 	cam.target = s
+	_followed = null
 	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
 	hud.set_ship(s)
+	_weapons_for_ship()
 	tug_crew.set_ship(s)
 	if view_panel:
 		_sync_view()
@@ -569,6 +701,8 @@ func _toggle_view() -> void:
 
 func set_view(i: int) -> void:
 	view_index = clampi(i, -1, model_panel.views.size())
+	if view_index >= 0 and _followed != null:
+		stop_follow()
 	cam.bridge = view_index >= 0
 	cam.set_binoc(false)
 	if cam.bridge:
@@ -596,6 +730,8 @@ func _place_eye() -> void:
 	cam.eye_min = -30.0 if own else 0.5
 	cam.eye_max = 500.0 if own else 80.0
 	cam.bridge_eye = model_panel.view_eye(view_index) if own else _bridge_eye(ship)
+	if view_index == 0 and _aim_view and guns.director_eye() != Vector3.INF:
+		cam.bridge_eye = guns.director_eye()
 	cam.eye_level = own and _is_off_ship(cam.bridge_eye)
 
 
@@ -677,6 +813,8 @@ func _bridge_from_panel(s: Ship) -> bool:
 
 
 func _save_eye() -> void:
+	if _aim_view and view_index == 0:
+		return   # 測距儀の目は船橋の目として覚えない
 	if view_index > 0:
 		model_panel.set_view(view_index, cam.bridge_eye, model_panel.view_dir(view_index), true)
 		return
@@ -859,6 +997,13 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		if event.keycode in [KEY_P, KEY_COMMA, KEY_PERIOD]:
 			get_viewport().set_input_as_handled()
 			return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_N, KEY_I, KEY_SPACE]:
+		match event.keycode:
+			KEY_N: toggle_aim()
+			KEY_I: guns.lock_next()
+			_: guns.fire()
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.keycode == KEY_F and not event.echo:
 		weather.horn(event.pressed)
 		get_viewport().set_input_as_handled()
@@ -913,6 +1058,8 @@ func _process(delta: float) -> void:
 		_last_t = 5.0
 		_save_last()
 	_perf_log(delta)
+	if _followed != null and (not is_instance_valid(_followed) or not _followed in air.planes):
+		stop_follow()
 	if cam:
 		var alt := cam.global_position.y
 		sky.set_viewer_altitude(alt)

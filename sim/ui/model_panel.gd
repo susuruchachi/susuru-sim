@@ -14,6 +14,8 @@ signal debug_toggled(on: bool)
 signal lights_changed(area_w: float, emit_scale: float)
 ## 煙突の設定が変わった (funnel_tab.funnels, funnel_tab.mt)
 signal funnels_changed
+## 砲・艦載機の設定が変わった
+signal weapons_changed(cfg: Dictionary)
 ## 船橋 (ブリッジ) の目の位置が変わった (bridge_eye())
 signal bridge_changed
 ## 元に戻す・やり直しの段数が変わった (ボタンの押せる・押せないを直す)
@@ -80,6 +82,7 @@ var _light_w: SpinBox
 var _light_emit: SpinBox
 var light_note: Label
 var funnel_tab: FunnelTab
+var weapon_tab: WeaponTab
 ## 汽笛・テレグラフ・舵輪 (BridgeConfig を乗り物ごとに保存)
 var gear_tab: BridgeTab
 var get_ship_length := Callable()
@@ -176,6 +179,7 @@ func _ready() -> void:
 		_set_class("power")
 		_turn.set_value_no_signal(0.0)
 		thruster_cfg = {}
+		weapon_tab.set_cfg({})
 		ship_requested.emit(null, null))
 	row.add_child(back)
 	var newb := _button("新しく作る")
@@ -296,6 +300,11 @@ func _ready() -> void:
 	funnel_tab = FunnelTab.new(self)
 	vb.add_child(funnel_tab)
 	funnel_tab.changed.connect(_funnels_edited)
+
+	vb = _tab(tabs, "砲・艦載機")
+	weapon_tab = WeaponTab.new(self)
+	vb.add_child(weapon_tab)
+	weapon_tab.changed.connect(_weapons_edited)
 
 	vb = _tab(tabs, "汽笛・機関音・テレグラフ")
 	gear_tab = BridgeTab.new()
@@ -723,6 +732,15 @@ func _funnels_edited(save: bool) -> void:
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
 
+func _weapons_edited(c: Dictionary) -> void:
+	weapons_changed.emit(c)
+	_hist_push("weapons")
+	if not _settling and int(_record.get("rev", 0)) > 0 and spec and var_to_str(_record.get("weapons", {})) != var_to_str(c):
+		_record["weapons"] = c.duplicate(true)
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+
+
 ## モデルの範囲 (船の座標)
 ## 汽笛・テレグラフ・舵輪が変わった: 保存してある乗り物なら記録し直す
 func gear_changed() -> void:
@@ -912,7 +930,7 @@ func _export() -> void:
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
 		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
-		"funnels": funnel_tab.funnels, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
+		"funnels": funnel_tab.funnels, "weapons": weapon_tab.cfg, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
 	DirAccess.make_dir_recursive_absolute("user://export")
 	var out := "user://export/" + fname
@@ -1111,6 +1129,7 @@ func _store_record() -> void:
 	_record["thrusters"] = thruster_cfg.duplicate()
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
+	_record["weapons"] = weapon_tab.cfg.duplicate(true)
 	_record["bridge"] = _bridge_record()
 	_record["views"] = views.duplicate(true)
 	_record["gear"] = BridgeConfig.to_dict()
@@ -1572,6 +1591,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["lights"] = v.get("lights", {})
 		_record["axes"] = v.get("axes", {})
 		_record["funnels"] = v.get("funnels", [])
+		_record["weapons"] = v.get("weapons", {})
 		_record["bridge"] = v.get("bridge", [])
 		_record["views"] = v.get("views", [])
 		_record["ship_class"] = v.get("ship_class", "power")
@@ -1591,6 +1611,7 @@ func _model_loaded(m: Node3D) -> void:
 		thruster_cfg = (_cfg_pending.get("thrusters", {}) as Dictionary).duplicate()
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
+		weapon_tab.set_cfg(_cfg_pending.get("weapons", {}))
 		_set_bridge_from(_cfg_pending)
 		_set_class(String(_record.get("ship_class", "power")))
 		BridgeConfig.from_dict(_cfg_pending.get("gear", {}))
@@ -1609,6 +1630,7 @@ func _model_loaded(m: Node3D) -> void:
 		_turn.set_value_no_signal(0.0)
 		thruster_cfg = {}
 		funnel_tab.set_funnels([], funnel_tab.mt)
+		weapon_tab.set_cfg({})
 		bridge_model = null
 		views = []
 	_kg.set_meta("user", _want["kg"] > 0.0)
@@ -1717,7 +1739,7 @@ func _finished() -> void:
 
 func _snapshot() -> Dictionary:
 	return {"ship": _ship_settings(), "turn": _turn.value, "thrusters": thruster_cfg.duplicate(), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
-		"funnels": funnel_tab.funnels.duplicate(true), "bridge": _bridge_record(), "views": views.duplicate(true)}
+		"funnels": funnel_tab.funnels.duplicate(true), "weapons": weapon_tab.cfg.duplicate(true), "bridge": _bridge_record(), "views": views.duplicate(true)}
 
 
 ## いまの設定を積む。key が同じ変更が続けて来たら (スライダーを動かしている間など) 1 段にまとめる
@@ -1777,6 +1799,9 @@ func _hist_go(d: int) -> void:
 	if var_to_str(cur["funnels"]) != var_to_str(s["funnels"]):
 		funnel_tab.set_funnels(s["funnels"], funnel_tab.mt)
 		_funnels_edited(true)
+	if var_to_str(cur["weapons"]) != var_to_str(s["weapons"]):
+		weapon_tab.set_cfg(s["weapons"])
+		_weapons_edited(weapon_tab.cfg)
 	if var_to_str([cur["bridge"], cur["views"]]) != var_to_str([s["bridge"], s["views"]]):
 		_set_bridge_from(s)
 		_bridge_edited(true)

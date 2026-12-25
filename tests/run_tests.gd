@@ -1,7 +1,7 @@
 extends SceneTree
 ## ヘッドレスで物理を確認するテスト。
 ##   godot --headless --path . -s tests/run_tests.gd
-##   1 組だけ: 後ろに -- --group=2 (1〜4)
+##   1 組だけ: 後ろに -- --group=2 (1〜4)。試験を選ぶ: -- --test=test_guns,test_wind
 ## 失敗すると終了コード 1。
 
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind"],
+	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 ]
@@ -159,15 +159,20 @@ func _run() -> void:
 		if m.name.begins_with("test_") and listed.count(m.name) != 1:
 			check("試験 %s がちょうど 1 つの組に入っている" % m.name, false)
 	var only := 0
+	var names := PackedStringArray()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--group="):
 			only = int(a.trim_prefix("--group="))
 			if only < 1 or only > GROUPS.size():
 				check("組の番号が正しい", false, a)
+		if a.begins_with("--test="):
+			names = a.trim_prefix("--test=").split(",")
 	for i in GROUPS.size():
 		if only != 0 and only != i + 1:
 			continue
 		for t: String in GROUPS[i]:
+			if not names.is_empty() and not t in names:
+				continue
 			var t0 := Time.get_ticks_msec()
 			await call(t)
 			print("---- %s: %.1f 秒" % [t, (Time.get_ticks_msec() - t0) / 1000.0])
@@ -3421,3 +3426,306 @@ func test_history_weather() -> void:
 	for x in r.sample_line(Vector2.ZERO, Vector2.LEFT, 1500.0, 100):
 		west += x
 	check("記録の雨が東にあれば東で降る", east > 100.0 and west == 0.0, "東の合計 %.0f" % east)
+
+
+## 弾道: 実物の砲の射程に近いこと、射表どおりに撃つと狙った所に落ちること
+func test_ballistics() -> void:
+	for c in [[460.0, 780.0, 42.0], [356.0, 775.0, 36.0], [203.0, 835.0, 29.4], [155.0, 920.0, 27.4], [127.0, 725.0, 14.6]]:
+		var r := Ballistics.max_range(Ballistics.table(c[0], c[1], 45.0)) / 1000.0
+		check("%d mm 砲の射程" % int(c[0]), absf(r - c[2]) < 0.08 * c[2], "%.1f km (実物 約 %.1f km)" % [r, c[2]])
+	var tb := Ballistics.table(203.0, 835.0)
+	var k := Ballistics.drag_k(203.0)
+	var worst := 0.0
+	for r in [3000.0, 12000.0, 25000.0]:
+		var s := Ballistics.solve(tb, r, -15.0)
+		var p := Vector3(0, 15, 0)
+		var v := Vector3(cos(s.x), sin(s.x), 0) * 835.0
+		while p.y > 0.0:
+			var n := Ballistics.step(p, v, k, 0.05)
+			var q: Vector3 = n[0]
+			if q.y <= 0.0:
+				p = p.lerp(q, p.y / (p.y - q.y))
+				break
+			p = q
+			v = n[1]
+		worst = maxf(worst, absf(p.x - r) / r)
+	check("射表で狙った距離に落ちる", worst < 0.006, "ずれ %.2f%%" % (worst * 100.0))
+
+
+static func _box_node(nm: String, size: Vector3, at: Vector3) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = nm
+	var bm := BoxMesh.new()
+	bm.size = size
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, bm.get_mesh_arrays())
+	mi.mesh = am
+	mi.position = at
+	return mi
+
+
+## 砲塔の付いた船のモデル (船首 = -Z)。z に 1 番 (前向き)・2 番 (後ろ向き) の主砲
+func _gun_ship_model() -> Node3D:
+	var root3 := Node3D.new()
+	root3.add_child(_box_node("船体", Vector3(16, 10, 160), Vector3(0, 0, 0)))
+	root3.add_child(_box_node("艦橋", Vector3(8, 16, 14), Vector3(0, 13, 0)))
+	for d in [["1番主砲", -45.0, 0.0], ["2番主砲", 45.0, PI]]:
+		var g := Node3D.new()
+		g.name = d[0]
+		g.position = Vector3(0, 5, d[1])
+		g.rotation.y = d[2]
+		root3.add_child(g)
+		var t := Node3D.new()
+		t.name = "砲塔"
+		g.add_child(t)
+		t.add_child(_box_node("箱", Vector3(6, 3, 8), Vector3(0, 1.5, 0)))
+		for i in 2:
+			var b := Node3D.new()
+			b.name = "%d番砲" % (i + 1)
+			b.position = Vector3(-1.0 + 2.0 * i, 2.0, -4.0)
+			b.rotation.x = -PI * 0.5   # Y 軸が前を向く
+			t.add_child(b)
+			b.add_child(_box_node("筒", Vector3(0.5, 9, 0.5), Vector3(0, 4.5, 0)))
+	var tube := Node3D.new()
+	tube.name = "魚雷発射管砲塔"
+	root3.add_child(tube)
+	var rf := Node3D.new()
+	rf.name = "測距儀"
+	rf.position = Vector3(0, 22, 0)
+	root3.add_child(rf)
+	return root3
+
+
+func test_weapon_rig() -> void:
+	var s := Node3D.new()
+	root.add_child(s)
+	var m := _gun_ship_model()
+	s.add_child(m)
+	var rig := WeaponRig.new()
+	rig.setup(s, m)
+	check("名前から砲塔 2 基と測距儀を見つける (発射管は除く)", rig.mounts.size() == 2 and rig.directors.size() == 1,
+		str(rig.mounts.map(func(x): return x.key)))
+	if rig.mounts.size() != 2:
+		s.queue_free()
+		return
+	var a := rig.mounts[0]
+	check("砲塔の名前・砲身の数・まとまり", a.key == "1番主砲" and a.barrels.size() == 2 and a.group == "主砲" and absf(a.len - 9.0) < 0.05)
+	check("2 番は後ろ向き", (rig.mounts[1].fwd as Vector3).z > 0.99)
+	# 右 90°・仰角 30° に向ける: 砲口の向きが合うか、計算の砲口と本当の部品の位置が合うか
+	var want := Vector3(cos(deg_to_rad(30.0)), sin(deg_to_rad(30.0)), 0)
+	var ang := WeaponRig.angles_to(a, want)
+	rig.set_angles(a, ang.x, ang.y)
+	var barrel: Node3D = a.barrels[0].joint.node
+	var d := barrel.global_basis.y.normalized()
+	check("砲身が狙った向きを向く", d.distance_to(want) < 0.001, str(d))
+	check("砲口の位置が部品と合う", rig.muzzles(a)[0].distance_to(barrel.to_global(Vector3(0, 9, 0))) < 0.01)
+	var again := WeaponRig.new()
+	again.setup(s, m)
+	check("回したあとでも元の向きから見つけ直す", absf((again.mounts[0].fwd as Vector3).z + 1.0) < 0.001 and absf(again.mounts[0].barrels[0].elev0) < 0.001)
+	s.queue_free()
+	# ボーンの砲塔・砲身
+	s = Node3D.new()
+	root.add_child(s)
+	var sk := Skeleton3D.new()
+	s.add_child(sk)
+	for x in [["3番主砲", -1, Vector3(0, 5, 0), Basis.IDENTITY], ["砲塔_1", 0, Vector3.ZERO, Basis.IDENTITY], ["1番砲", 1, Vector3(0, 2, -4), Basis(Vector3.RIGHT, -PI * 0.5)]]:
+		var b := sk.add_bone(x[0])
+		if x[1] >= 0:
+			sk.set_bone_parent(b, x[1])
+		sk.set_bone_rest(b, Transform3D(x[3], x[2]))
+		sk.set_bone_pose(b, Transform3D(x[3], x[2]))
+	for x in [["箱", 1, Vector3(6, 3, 8), Vector3(0, 1.5, 0)], ["筒", 2, Vector3(0.5, 9, 0.5), Vector3(0, 4.5, 0)]]:
+		var at := BoneAttachment3D.new()
+		at.bone_name = sk.get_bone_name(x[1])
+		sk.add_child(at)
+		at.bone_idx = x[1]
+		at.add_child(_box_node(x[0], x[2], x[3]))
+	rig = WeaponRig.new()
+	rig.setup(s, s)
+	check("ボーンの砲塔も見つける", rig.mounts.size() == 1 and rig.mounts[0].label == "3番主砲" and rig.mounts[0].barrels.size() == 1)
+	if rig.mounts.size() == 1:
+		a = rig.mounts[0]
+		ang = WeaponRig.angles_to(a, want)
+		rig.set_angles(a, ang.x, ang.y)
+		d = sk.get_bone_global_pose(2).basis.y.normalized()
+		check("ボーンの砲身が狙った向きを向く", d.distance_to(want) < 0.001, str(d))
+	s.queue_free()
+	# World of Warships 形式: 1 つのメッシュから砲身を切り離す
+	s = Node3D.new()
+	root.add_child(s)
+	var t := Node3D.new()
+	t.name = "JGM050_203mm50_Type_E_0102"
+	t.position = Vector3(0, 6, -30)
+	s.add_child(t)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for x in [[Vector3(6, 3, 8), Vector3(0, 1.5, 0)], [Vector3(0.5, 0.5, 10), Vector3(-1, 2, -8)], [Vector3(0.5, 0.5, 10), Vector3(1, 2, -8)]]:
+		var bm := BoxMesh.new()
+		bm.size = x[0]
+		st.append_from(bm, 0, Transform3D(Basis.IDENTITY, x[1]))
+	var mi := MeshInstance3D.new()
+	mi.name = "TurretShape_0103"
+	mi.mesh = st.commit()
+	t.add_child(mi)
+	rig = WeaponRig.new()
+	rig.setup(s, s)
+	var ok := rig.mounts.size() == 1
+	check("英語の名前の砲塔: 口径と砲身 2 本", ok and rig.mounts[0].cal == 203.0 and rig.mounts[0].barrels.size() == 1 and rig.muzzles(rig.mounts[0]).size() == 2)
+	s.queue_free()
+
+
+func _guns_for(world: Node3D, ocean: Ocean, ship: Ship) -> NavalGuns:
+	var fx := BlastFx.new()
+	fx.ocean = ocean
+	world.add_child(fx)
+	var g := NavalGuns.new()
+	g.ocean = ocean
+	g.fx = fx
+	g.traffic = Traffic.new()
+	g.traffic.set_process(false)
+	g.add_child(g.traffic)
+	world.add_child(g)
+	g.ship = ship
+	return g
+
+
+## 狙う・旋回・撃つ・当たる
+func test_guns() -> void:
+	seed(1)
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	var g := _guns_for(w[0], w[1], ship)
+	g.traffic.set_count(0)
+	ship.freeze = true
+	var m := _gun_ship_model()
+	ship.add_child(m)
+	g.rig.setup(ship, m)
+	g.configure({}, Transform3D.IDENTITY)
+	g.deck.build(DeckMap.triangles(ship, m, g.rig.turret_nodes()), 160.0, 16.0)
+	for x in g.rig.mounts:
+		g._limits(x)
+	var t := TrafficShip.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1
+	t.setup("tanker", rng)
+	g.traffic.add_child(t)
+	g.traffic.ships.append(t)
+	# 右真横 6 km を 7 m/s で走る船。1・2 番とも向けられる
+	t.pos = Vector2(6000, 0)
+	t.psi = 0.0
+	t.u = 7.0
+	t.psi_cmd = 0.0
+	t.u_cmd = 7.0
+	t.position = Vector3(t.pos.x, 0, t.pos.y)
+	t.rotation.y = 0.0
+	g.aiming = true
+	g.lock = t
+	g._process(0.05)
+	check("初めは旋回中", g.count_state(NavalGuns.State.MOVING) == 2)
+	var time := 0.0
+	while g.count_state(NavalGuns.State.READY) < 2 and time < 60.0:
+		g._process(0.1)
+		time += 0.1
+	check("大きい砲は 90° 回るのに 10 秒以上かかる", time > 10.0 and time < 60.0, "%.0f 秒 (%d mm)" % [time, int(g.rig.mounts[0].cal)])
+	var hits := [0, 0]
+	g.message.connect(func(x: String): hits[0] += 1 if x.contains("命中") else 0)
+	for salvo in 6:
+		g.fire()
+		for i in 1200:
+			t.position.z -= 7.0 * 0.05
+			g._process(0.05)
+			hits[1] = maxi(hits[1], g.shells.size())
+			if i > 20 and g.shells.is_empty() and g.count_state(NavalGuns.State.READY) == 2:
+				break
+	check("連装 2 基で 4 発撃つ", hits[1] == 4, str(hits[1]))
+	check("走っている船の未来位置に撃って当たる (24 発)", hits[0] >= 4, "命中 %d 発" % hits[0])
+	# 真後ろの目標: 1 番は艦橋が邪魔で向けられない
+	t.position = Vector3(0, 0, 8000)
+	for i in 400:
+		g._process(0.1)
+	check("真後ろへは 1 番は撃てず 2 番だけ", g.rig.mounts[0].state != NavalGuns.State.READY and g.rig.mounts[1].state == NavalGuns.State.READY,
+		NavalGuns.STATE_NAMES[g.rig.mounts[0].state])
+	(w[0] as Node).queue_free()
+
+
+## 空母: 飛行甲板を見つけ、発艦・爆撃・着艦する
+func test_air_group() -> void:
+	seed(2)
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	var g := _guns_for(w[0], w[1], ship)
+	g.traffic.set_count(0)
+	ship.freeze = true
+	var hull := Node3D.new()
+	hull.add_child(_box_node("船体", Vector3(28, 20, 250), Vector3(0, 5, 0)))
+	hull.add_child(_box_node("艦橋", Vector3(5, 14, 24), Vector3(12, 22, -30)))
+	ship.add_child(hull)
+	g.deck.build(DeckMap.triangles(ship, hull, {}), 250.0, 28.0)
+	var fd := g.deck.flight_deck
+	check("平らな飛行甲板を見つける", not fd.is_empty() and absf(fd.y - 15.0) < 0.1 and fd.z1 - fd.z0 > 240.0, str(fd))
+	var no := DeckMap.new()
+	var m2 := _gun_ship_model()
+	ship.add_child(m2)
+	no.build(DeckMap.triangles(ship, m2, {}), 160.0, 16.0)
+	check("艦橋のある船は空母とみなさない", no.flight_deck.is_empty())
+	ship.remove_child(m2)
+	m2.free()
+	var air := AirGroup.new()
+	air.ocean = w[1]
+	air.guns = g
+	air.fx = g.fx
+	(w[0] as Node).add_child(air)
+	air.set_process(false)
+	g.set_process(false)
+	ship.position = Vector3(0, 0, 0)
+	ship.hull_length = 250.0
+	air.ship = ship
+	air.configure({"type": "val"}, fd)
+	check("機数は甲板の長さから", air.total > 10)
+	air.launch(1)
+	var t := 0.0
+	while t < 60.0 and (air.planes.is_empty() or air.planes[0].st == AirGroup.St.ROLL):
+		air._process(0.05)
+		t += 0.05
+	var ran: float = air.planes[0].get_meta("ran") if not air.planes.is_empty() else 0.0
+	check("無風で停止中でも甲板の中で飛び立つ", ran > 100.0 and ran < 215.0, "滑走 %.0f m" % ran)
+	while t < 120.0:
+		air._process(0.05)
+		t += 0.05
+	check("上空で待つ", air.planes.size() == 1 and air.planes[0].position.y > 200.0 and air.planes[0].position.length() < 3500.0)
+	var ts := TrafficShip.new()
+	var rng := RandomNumberGenerator.new()
+	ts.setup("tanker", rng)
+	g.traffic.add_child(ts)
+	g.traffic.ships.append(ts)
+	ts.position = Vector3(5000, 0, -2000)
+	var hit := [0, 0]
+	g.message.connect(func(x: String): hit[0] += 1 if x.contains("命中") else 0)
+	air.message.connect(func(x: String): hit[1] += 1 if x.contains("着艦しました") else 0)
+	var near := INF
+	for k in 3:
+		if air.planes.is_empty():
+			break
+		air.planes[0].bombs = 1
+		air.attack(ts)
+		t = 0.0
+		while t < 400.0 and air.planes[0].bombs > 0:
+			air._process(0.05)
+			t += 0.05
+		while not g.shells.is_empty():
+			near = minf(near, Vector2(g.shells[0].p.x - 5000.0, g.shells[0].p.z + 2000.0).length())
+			g._process(0.05)
+			air._process(0.05)
+	check("急降下爆撃: 3 回のうち 1 回は当たる", hit[0] >= 1, "命中 %d、最も近い所 %.0f m" % [hit[0], near])
+	air.recall()
+	t = 0.0
+	while t < 600.0 and hit[1] == 0 and not air.planes.is_empty():
+		air._process(0.05)
+		t += 0.05
+	var stop := 0.0
+	while t < 700.0 and not air.planes.is_empty():
+		stop = air.planes[0].deck.z
+		air._process(0.05)
+		t += 0.05
+	check("後ろから降りて甲板で止まる", hit[1] == 1 and stop > -100.0 and stop < 90.0 and air.on_deck() == air.total, "止まった所 z=%.0f m、%.0f 秒" % [stop, t])
+	(w[0] as Node).queue_free()
