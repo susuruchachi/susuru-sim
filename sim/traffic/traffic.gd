@@ -66,6 +66,14 @@ static func _p2(n: Node3D) -> Vector2:
 	return Vector2(n.global_position.x, n.global_position.z)
 
 
+## 見ている人 (飛行機に乗っていれば飛行機、ふだんは自船) の所。他船はこのまわりに出す
+var get_viewer: Callable
+
+
+func _center() -> Vector2:
+	return _p2(get_viewer.call() if get_viewer.is_valid() else _player())
+
+
 ## 出さない (パナマ運河の中)
 var paused := false
 
@@ -81,7 +89,7 @@ func _process(delta: float) -> void:
 		ships.clear()
 		return
 	delta = minf(delta, 0.1)
-	var center := _p2(pl)
+	var center := _center()
 	# 足りない分を出す (1 コマに 1 隻まで)。最初は見えるところにも散らばせる
 	_spawn_cool -= delta
 	if ships.size() < count:
@@ -163,7 +171,7 @@ func _spawn(center: Vector2, scatter: bool) -> void:
 
 ## 出してよい場所か: 自船・他の船から離れていて、地形が読めていて海 (十分深い)
 func _spot_ok(s: TrafficShip, p: Vector2) -> bool:
-	if p.distance_to(_p2(_player())) < 700.0:
+	if p.distance_to(_center()) < 700.0 or p.distance_to(_p2(_player())) < 700.0:
 		return false
 	for o in ships:
 		if p.distance_to(o.pos) < 3.0 * (s.length + o.length):

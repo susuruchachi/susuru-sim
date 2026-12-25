@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4082,7 +4082,8 @@ func test_underwater() -> void:
 	cam.pitch = -0.4
 	for i in 3:
 		await process_frame
-	check("水から出ると空と光が元に戻る", not u.active and is_equal_approx(env.fog_density, fog) and is_equal_approx(env.tonemap_exposure, expo)
+	check("水から出ると空と光が元に戻る", not u.active and env.ambient_light_source == Environment.AMBIENT_SOURCE_SKY
+		and env.reflected_light_source == Environment.REFLECTION_SOURCE_SKY and is_equal_approx(env.fog_density, fog) and is_equal_approx(env.tonemap_exposure, expo)
 		and is_equal_approx(sky.sun.light_energy, sun), "霧 %.6f 露出 %.2f" % [env.fog_density, env.tonemap_exposure])
 
 
@@ -4221,4 +4222,167 @@ func test_torpedo() -> void:
 			break
 	check("魚雷: 狙った船に当たる", hits.size() == 1 and hits[0] == t, str(hits))
 	world.queue_free()
+	await process_frame
+
+
+# ---------------------------------------------------------------- 飛行機
+
+class FlatLand:
+	func height_at(_p: Vector3) -> float:
+		return 10.0
+
+
+## 平らな地面 (高さ 10 m) の上の飛行機。step() を直接呼んで進める
+func _plane_on(type: String) -> Airplane:
+	var r := AircraftBuilder.build(type)
+	var a := Airplane.new(r[1])
+	a.terrain = FlatLand.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.set_visual(r[0])
+	return a
+
+
+## 離陸・上昇・最高速・失速の速さが、実機に近いか
+func test_airplane() -> void:
+	# 種類: 離陸の滑走 [m]、水平最高速 (指示速度) [kt]、上昇 [ft/分] の範囲
+	var want := {"light": [150.0, 400.0, 110.0, 135.0, 500.0], "zero": [100.0, 350.0, 220.0, 270.0, 1800.0], "airliner": [600.0, 1800.0, 480.0, 600.0, 1000.0]}
+	for t: String in want:
+		var w: Array = want[t]
+		var a := _plane_on(t)
+		a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO)
+		for i in 120:
+			a.step(1.0 / 60.0)
+		check("飛行機 %s: 地上で静かに止まっている" % t, a.linear_velocity.length() < 0.05 and a.on_ground and not a.wrecked)
+		a.throttle = 1.0
+		var run := 0.0
+		for i in 60 * 60:
+			a.stick.y = clampf((8.0 - a.info().pitch_deg) * 0.15, -0.5, 0.6) if a.ias > a.spec.v_rotate else 0.0
+			a.step(1.0 / 60.0)
+			if not a.on_ground and a.agl > 1.0:
+				run = -a.global_position.z
+				break
+		check("飛行機 %s: 離陸できる" % t, run > w[0] and run < w[1] and absf(a.global_position.x) < 5.0, "%.0f m" % run)
+		a.stick.y = 0.0
+		a.gear_down = false
+		a.flaps = 0.0
+		for i in 60 * 15:
+			a.step(1.0 / 60.0)
+		check("飛行機 %s: 上昇する" % t, a.info().vs_fpm > w[4], "%.0f ft/分" % a.info().vs_fpm)
+		a.place_in_air(Vector3(0, 300, 0), Vector3.FORWARD, a.spec.vmax * 0.9)
+		for i in 120:
+			a.step(1.0 / 60.0)
+		check("飛行機 %s: 空中に置くと高さを保つ" % t, absf(a.info().vs_fpm) < 150.0, "%.0f ft/分" % a.info().vs_fpm)
+		a.throttle = 1.0
+		for i in 60 * 50:
+			a.stick.y = clampf((300.0 - a.global_position.y) * 0.004 - a.linear_velocity.y * 0.03, -0.4, 0.4)
+			a.step(1.0 / 60.0)
+		check("飛行機 %s: 最高速" % t, a.info().ias_kn > w[2] and a.info().ias_kn < w[3], "%.0f kt" % a.info().ias_kn)
+		# 補助あり: 出力 0 で引き続けても、失速して転がらない
+		a.place_in_air(Vector3(0, 2000, 0), Vector3.FORWARD, a.spec.stall_clean * 1.5)
+		a.throttle = 0.0
+		var worst := 0.0
+		for i in 60 * 25:
+			a.stick.y = 1.0
+			a.step(1.0 / 60.0)
+			worst = maxf(worst, absf(a.info().bank_deg))
+		check("飛行機 %s: 補助が失速を防ぐ" % t, worst < 20.0 and a.stalled < 0.4 and a.info().vs_fpm > -4000.0, "傾き %.0f°、%.0f ft/分" % [worst, a.info().vs_fpm])
+		a.queue_free()
+	await process_frame
+
+
+## 3° の降下から引き起こして着陸し、止まるまで
+func test_airplane_landing() -> void:
+	for t: String in AircraftBuilder.TYPES:
+		var a := _plane_on(t)
+		var fpm: Array = []
+		a.touched_down.connect(func(f, _r): fpm.append(f))
+		var v := a.spec.v_approach
+		a.place_in_air(Vector3(0, 10.0 + 160.0, 3000.0), Vector3.FORWARD, v * 1.15)
+		a.gear_down = true
+		a.gear_pos = 1.0
+		a.flaps = 1.0
+		var down := 0.0
+		for i in 60 * 150:
+			if fpm.is_empty():
+				var path := 10.0 + maxf(a.global_position.z + 100.0, 0.0) * 0.0524
+				var sink := clampf((a.global_position.y - path) * 0.1, -2.0, 2.5) + v * 0.0524
+				var flare := maxf(0.02 * v * v * 0.35, 6.0)
+				if a.agl < flare:
+					sink = lerpf(0.5, sink, a.agl / flare)
+				a.stick.y = clampf((-sink - a.linear_velocity.y) * 0.12, -0.6, 0.8)
+				a.throttle = clampf(a.throttle + (v * 1.08 - a.ias) * 0.0015, 0.0, 1.0) if a.agl > flare else 0.0
+			else:
+				a.stick.y = 0.0
+				a.throttle = 0.0
+				a.brake = true
+				a.spoiler = true
+				down += 1.0 / 60.0
+			a.step(1.0 / 60.0)
+			if down > 0.0 and a.linear_velocity.length() < 0.5:
+				break
+		check("飛行機 %s: 着陸して止まれる" % t, not fpm.is_empty() and not a.wrecked and a.linear_velocity.length() < 0.6 and fpm[0] < 600.0,
+			"接地 %s ft/分、止まるまで %.0f 秒、横 %.1f m" % [fpm, down, a.global_position.x])
+		a.queue_free()
+	await process_frame
+
+
+## 内蔵の機体の見た目だけから、翼・尾翼・重心を読み取って、飛べる数字が出るか
+func test_aircraft_analyzer() -> void:
+	for t: String in AircraftBuilder.TYPES:
+		var r := AircraftBuilder.build(t)
+		var real: AircraftSpec = r[1]
+		var m := Node3D.new()
+		m.add_child(r[0])
+		# 後ろ向き・原点ずれのモデルとして渡す
+		r[0].transform = Transform3D(Basis(Vector3.UP, PI), Vector3(3, 2, 1))
+		var an := AircraftAnalyzer.from_model(m)
+		an.cfg = AircraftAnalyzer.default_cfg()
+		var s := an.analyze()
+		check("機体の形 %s: 翼と尾翼が見つかる" % t, s != null and s.wing() != null and s.tail() != null and s.surfaces.size() == real.surfaces.size())
+		if s:
+			check("機体の形 %s: 翼の面積・長さ" % t, absf(s.wing_area() / real.wing_area() - 1.0) < 0.15 and absf(s.length / real.length - 1.0) < 0.12,
+				"%.1f / %.1f m²" % [s.wing_area(), real.wing_area()])
+			var fins := s.surfaces.filter(func(f): return f.kind == "fin")
+			check("機体の形 %s: 垂直尾翼は 1 枚" % t, fins.size() == 1)
+			var a := Airplane.new(s)
+			a.terrain = FlatLand.new()
+			root.add_child(a)
+			a.set_physics_process(false)
+			a.place_in_air(Vector3(0, 1000, 0), Vector3.FORWARD, s.stall_clean * 1.7)
+			for i in 60 * 20:
+				a.step(1.0 / 60.0)
+			check("機体の形 %s: まっすぐ飛ぶ" % t, absf(a.info().bank_deg) < 3.0 and absf(a.global_position.y - 1000.0) < 100.0, "高さ %.0f m" % a.global_position.y)
+			a.queue_free()
+		m.free()
+	await process_frame
+
+
+func test_airports() -> void:
+	check("空港: 世界の滑走路が読める", Airports.count() > 10000, "%d 本" % Airports.count())
+	var l := Airports.search("RJTT")
+	check("空港: 記号で探せる", not l.is_empty() and l[0]["iata"] == "HND" and String(l[0]["name"]).contains("羽田"))
+	if l.is_empty():
+		return
+	var rws := Airports.runways_of(l[0]["id"])
+	check("空港: 羽田の滑走路 4 本", rws.size() == 4 and rws[0].length() > 2800.0, "%d 本、%.0f m" % [rws.size(), rws[0].length()])
+	# 末端から 5 km、3° の線の上 → ずれなし
+	var rw := rws[0]
+	var d := rw.dir(0)
+	var aim := rw.end(0) + d * (rw.d1 + 300.0)
+	var ap := Airports.approach(aim - d * 5000.0 + Vector3.UP * 5000.0 * tan(deg_to_rad(3.0)), d)
+	check("空港: 着陸の案内", not ap.is_empty() and absf(ap.loc) < 0.2 and absf(ap.gs - 3.0) < 0.1, str(ap.get("name", "")))
+	# 標高のタイルが滑走路の所で平らになる (地理院の形、z14)
+	var n := 16384.0
+	var lat := (rw.lat1 + rw.lat2) * 0.5
+	var lon := (rw.lon1 + rw.lon2) * 0.5
+	var tx := int((lon + 180.0) / 360.0 * n)
+	var ty := int((1.0 - asinh(tan(deg_to_rad(lat))) / PI) * 0.5 * n)
+	var img := Image.create(256, 256, false, Image.FORMAT_RGB8)
+	img.fill(Color8(0, 7, 208))   # 20 m
+	check("空港: 高さのタイルを直す", Airports.flatten(img, 14, tx, ty, true))
+	var q := Airports._pix(lat, lon, n, tx, ty)
+	var c := img.get_pixel(int(q.x), int(q.y))
+	var h := (c.r8 * 65536 + c.g8 * 256 + c.b8) * 0.01
+	check("空港: 滑走路の高さになる", absf(h - (rw.h1 + rw.h2) * 0.5) < 0.6, "%.2f m" % h)
 	await process_frame

@@ -170,6 +170,8 @@ func _set_active(on: bool) -> void:
 	else:
 		_set_overlay(null)
 		sky.sky_material.set_shader_parameter("uw_on", false)
+		sky.environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+		sky.environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 		sky.set_hour(sky.hour)
 		ocean.set_underwater({})
 	for n: MeshInstance3D in [_snow, _shafts, _bed]:
@@ -258,6 +260,14 @@ func _update(c: Camera3D, delta: float) -> void:
 	if m3 > 1e-5:
 		sky.sun.light_color = (Color(sun_c.x, sun_c.y, sun_c.z) / m3).linear_to_srgb()
 		sky.sun.look_at_from_position(Vector3.ZERO, -sun, Vector3.UP if absf(sun.y) < 0.99 else Vector3.FORWARD)
+	# まわりから船を照らす光は空の地図ではなく水の色にする (出入りした瞬間に切り替わる)
+	var amb := (pr["uw_up"] + side * 4.0 + pr["uw_down"]) / 6.0 as Vector3
+	var ma := maxf(amb.x, maxf(amb.y, amb.z))
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	env.ambient_light_energy = ma
+	if ma > 1e-6:
+		env.ambient_light_color = (Color(amb.x, amb.y, amb.z) / ma).linear_to_srgb()
 	# 見えない遠くは描かない
 	c.near = minf(c.near, 0.2)
 	c.far = maxf(visibility * 2.2, 60.0)
@@ -270,7 +280,7 @@ func _update(c: Camera3D, delta: float) -> void:
 	_update_bed(c.global_position, delta)
 
 
-## 空の地図の作り直しが毎コマ起きないよう、見て分かるほど変わったときだけ送る
+## 空の地図の作り直し (中身は同じでも GPU を使う) が毎コマ起きないよう、見て分かるほど変わったときだけ送る
 func _send_sky(pr: Dictionary) -> void:
 	var v := PackedFloat32Array()
 	for k: String in ["uw_up", "uw_side", "uw_down", "uw_sun"]:

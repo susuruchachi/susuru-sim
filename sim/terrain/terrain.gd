@@ -262,6 +262,7 @@ func _on_height(body: PackedByteArray, src: int, rk: String, gsi_only: bool) -> 
 
 func _set_height(rk: String, img: Image, src: int) -> void:
 	_res[rk].img = img
+	_flatten_runways(rk, img)
 	_res[rk].tex = ImageTexture.create_from_image(img)
 	_res[rk].state = 2
 	if src == 0:
@@ -281,7 +282,14 @@ func _add_breakwaters(rk: String) -> void:
 		if not _res.has(rk) or _res[rk].img != img:
 			return
 		if LandMask.apply_breakwaters(img, body):
+			_flatten_runways(rk, img)
 			_res[rk].tex.update(img))
+
+
+## 滑走路のまわりの地面を平らにする (Airports)
+func _flatten_runways(rk: String, img: Image) -> void:
+	var p := rk.split("/")
+	Airports.flatten(img, int(p[1]), int(p[2]), int(p[3]), _res[rk].get("enc", false))
 
 
 ## 海外 (Terrarium) の細かいタイルは、OpenStreetMap の水域で海岸線を決め直してから使う (LandMask.from_terrarium)。
@@ -330,6 +338,7 @@ func _fill_reclaimed(rk: String) -> void:
 		if body.is_empty() or not _res.has(rk) or _res[rk].img != img:
 			return
 		if LandMask.apply(img, body, z):
+			_flatten_runways(rk, img)
 			_res[rk].tex.update(img))
 
 

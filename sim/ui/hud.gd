@@ -18,6 +18,8 @@ signal binoc_requested
 signal shot_requested
 
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
+const SHIP_HELP := "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  PgUp/PgDn 潜航の深さ  N 照準・潜望鏡  I 捉える  Space 撃て・魚雷  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+const FLIGHT_HELP := "↓/S 機首上げ  ↑/W 機首下げ  ←→・A/D 傾き  Q/E 方向舵  Shift/Ctrl 出力  F/C フラップ  G 脚  B ブレーキ  K スポイラー  N 逆噴射  V 視点  M 海図  H 説明を隠す"
 const ACCENT := Color(0.0, 1.0, 0.8)
 
 var ship: Ship
@@ -30,6 +32,8 @@ var thruster_pad: ThrusterPad
 var screw_pad: ScrewPad
 var tug_pad: TugPad
 var autopilot: Autopilot
+## 飛行機で飛んでいる間 (flight.active) は、船の操作と計器を隠してキーも飛行機へ渡す
+var flight: Flight
 var waterway: Waterway
 ## UiScale.current() の結果 (表示用)
 var ui_scale := {}
@@ -105,7 +109,7 @@ func _ready() -> void:
 	fit_top()
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  PgUp/PgDn 潜航の深さ  N 照準・潜望鏡  I 捉える  Space 撃て・魚雷  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = SHIP_HELP
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -141,6 +145,10 @@ func _apply_ui_scale() -> void:
 	if _root.size.x + tug_at.x < (30 + 196 + 14) * c + (screw_pad.box().end.x if levers else ThrusterPad.SIZE.x * c):
 		tug_at.y = maxf(tug_at.y - (ScrewPad.HEIGHT if levers else ThrusterPad.SIZE.y) * c - 8, 62 + UiScale.top - _root.size.y)
 	_place(tug_pad, Vector2(1, 1), tug_at, TugPad.SIZE)
+	if flight and flight.hud:
+		flight.hud.size = _root.size
+		flight.hud.foot = 24.0 if _help and _help.visible else 0.0
+		flight.hud.fit(c)
 	if _side:
 		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -184), Vector2(74, 144))
 	_place_nav.call_deferred()
@@ -273,7 +281,7 @@ func _make_top_buttons() -> void:
 	if OS.has_feature("pc") or OS.has_feature("web"):
 		add_menu_button("画面", "全画面", Color(0.75, 0.8, 0.85), true).pressed.connect(toggle_fullscreen)
 	if not DisplayServer.is_touchscreen_available():
-		add_menu_button("画面", "キーの説明", Color(0.75, 0.8, 0.85)).pressed.connect(func(): _help.visible = not _help.visible)
+		add_menu_button("画面", "キーの説明", Color(0.75, 0.8, 0.85)).pressed.connect(_toggle_help)
 
 
 ## 「メニュー」で開く画面。たまにしか使わないボタンは、見出しごとにここへ入れる
@@ -571,6 +579,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		toggle_fullscreen()
 		get_viewport().set_input_as_handled()
 		return
+	if flight and flight.active and flight.key(event.keycode):
+		get_viewport().set_input_as_handled()
+		return
 	match event.keycode:
 		KEY_W, KEY_UP: telegraph.step(1)
 		KEY_S, KEY_DOWN: telegraph.step(-1)
@@ -586,7 +597,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_R: cycle_nav()
 		KEY_BRACKETLEFT: nav.cycle_range(-1)
 		KEY_BRACKETRIGHT: nav.cycle_range(1)
-		KEY_H: _help.visible = not _help.visible
+		KEY_H: _toggle_help()
 		KEY_ESCAPE:
 			if panel_open():
 				close_panels()
@@ -600,6 +611,37 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 
 
+func _toggle_help() -> void:
+	_help.visible = not _help.visible
+	_apply_ui_scale()
+
+
+## 飛行機に乗る・船に戻る: 船のテレグラフ・舵輪などを隠して、飛行機の計器を出す
+func set_flying(on: bool) -> void:
+	for c: Control in [telegraph, wheel, thruster_pad, screw_pad, tug_pad]:
+		if on:
+			if c.process_mode != Node.PROCESS_MODE_DISABLED:
+				c.set_meta("was", c.visible)
+			c.process_mode = Node.PROCESS_MODE_DISABLED
+			c.visible = false
+		else:
+			c.process_mode = Node.PROCESS_MODE_INHERIT
+			c.visible = c.get_meta("was", true)
+	if _side:
+		_side.visible = not on
+	_view_more.visible = not on
+	# 船の数字の行 (海況と、動きの重さは残す)
+	for n in _values.size():
+		if n < 11 and ROWS[n][0] != "Sea":
+			_values[n].visible = not on
+			_body.get_child(n * 2).visible = not on
+	_help.text = FLIGHT_HELP if on else SHIP_HELP
+	flight.hud.visible = on
+	if not on:
+		_binoc_button.visible = false
+	_apply_ui_scale()
+
+
 func _process(delta: float) -> void:
 	_since_top += delta
 	if _since_top > 0.5:
@@ -607,9 +649,12 @@ func _process(delta: float) -> void:
 		UiScale.update_top(get_tree().root)
 	if ship == null:
 		return
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+	var flying := flight != null and flight.active
+	if flying:
+		pass
+	elif Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
 		wheel.turn_by_key(-1.0, delta)
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+	if not flying and (Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)):
 		wheel.turn_by_key(1.0, delta)
 	if not _body.visible:
 		return
