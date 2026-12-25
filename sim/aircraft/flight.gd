@@ -58,6 +58,7 @@ var vertical := true
 var _keys := Vector2.ZERO
 var _key_pedal := 0.0
 var _voice := EngineVoice.new()
+var _air := PlaneSound.new()
 var _model: Node3D          # 読み込んだモデル (画面には写しを出す)
 var _ana: AircraftAnalyzer
 var _file := {}             # {"name", "path", "bytes"}
@@ -76,6 +77,7 @@ var _calc := -1
 
 func _ready() -> void:
 	add_child(_voice)
+	add_child(_air)
 	var cf := ConfigFile.new()
 	if cf.load(SETTINGS) == OK:
 		type = String(cf.get_value("flight", "type", type))
@@ -626,6 +628,7 @@ func _make() -> bool:
 	p.set_visual(r[0])
 	p.message.connect(func(t): message.emit(t))
 	p.crashed.connect(_on_crash)
+	p.fx.boom.connect(_air.boom)
 	p.touched_down.connect(_on_touch)
 	if p.lift:
 		p.lift.climb = 0.0
@@ -772,6 +775,7 @@ func leave() -> void:
 	stop_auto()
 	active = false
 	_voice.stop()
+	_air.stop()
 	if _asleep:
 		_go_near(Geo.to_world(_ship_ll.x, _ship_ll.y))   # 先に世界の原点を船の所へ
 	_wake()
@@ -865,6 +869,7 @@ func _deck_at(p: Vector3) -> Dictionary:
 func _physics_process(delta: float) -> void:
 	if not active or plane == null:
 		return
+	plane.rough = 0.1 + 0.1 * main.weather.cloud + 0.12 * main.weather.rain if main.weather else 0.0
 	_control(delta)
 	if pilot:
 		if plane.stick.length() > 0.35 or plane.pedal != 0.0 and not plane.on_ground and absf(plane.pedal) > 0.5:
@@ -957,6 +962,8 @@ func _process(delta: float) -> void:
 		plane.lights.update(delta, plane)
 	if plane.extras:
 		plane.extras.update(delta, plane)
+	if plane.fx:
+		plane.fx.update(delta, plane, clampf(maxf(main.weather.cloud, main.weather.rain * 1.5), 0.0, 1.0) if main.weather else 0.3)
 	_camera(delta)
 	_sound(delta)
 	if _crash_t > 0.0:
@@ -1022,10 +1029,12 @@ func set_view(i: int, reset := false) -> void:
 func _sound(delta: float) -> void:
 	if ShipSounds.muted:
 		_voice.stop()
+		_air.stop()
 		return
 	var sp := plane.spec
 	var prop := sp.power_kind == AircraftSpec.Power.PROP
 	_voice.global_position = plane.global_position
+	_air.update(plane, view == 1)
 	_voice.unit_size = 25.0 if prop else 60.0
 	var live := 0.0 if plane.wrecked else 1.0
 	_voice.play("diesel_high" if prop else "gas_turbine", maxf(plane.spool, plane.lift.spool if plane.lift else 0.0) * live, 2400.0, plane.throttle * live, live,
@@ -1043,6 +1052,8 @@ func _on_crash(pos: Vector3, speed: float) -> void:
 
 
 func _on_touch(fpm: float, on_runway: bool) -> void:
+	if not plane.spec.heli and plane.linear_velocity.length() > 12.0:
+		_air.touch(plane.linear_velocity.length())
 	var how := "とても静かな" if fpm < 120.0 else "良い" if fpm < 300.0 else "少し強い" if fpm < 600.0 else "激しい"
 	message.emit("%s着%s（毎分 %d フィート）" % [how, "陸" if on_runway else "艦", roundi(fpm)])
 
