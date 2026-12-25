@@ -116,13 +116,15 @@ func _process(delta: float) -> void:
 		_update(c, delta)
 
 
-## 船の中 (船倉などに置いた視点) は、水面より低くても水の中ではない
+## 船の中 (甲板より下の、船倉や発令所などに置いた視点) は、水面より低くても水の中ではない。
+## 船橋や甲板の上の視点は、船が潜ったり沈んだりして水面より下へ来れば水の中。沈んだ船は中も水浸し
 func _inside_ship(p: Vector3) -> bool:
 	var s: Ship = get_ship.call()
-	if s == null or not cam.bridge or cam.eye_level or cam.scope:
+	if s == null or not cam.bridge or cam.eye_level or cam.scope or s.flooding.sunk:
 		return false
 	var q := s.to_local(p)
-	return absf(q.x) < 0.5 * s.hull_beam and absf(q.z) < 0.5 * s.hull_length and q.y > -s.hull_depth
+	return absf(q.x) < 0.5 * s.hull_beam and absf(q.z) < 0.5 * s.hull_length \
+		and q.y > -s.hull_depth and q.y < s.hull_freeboard
 
 
 ## 外からの視点を、海底より下へ潜らせない
@@ -163,6 +165,7 @@ func _set_active(on: bool) -> void:
 		_sky_sent.clear()
 		_ensure_nodes()
 		_bed_at = Vector3.INF
+		_bed_i = -1  # 作りかけで水から出たとき、次に潜ってから続きを作らない
 		_clear = _clear_target()
 		if not _hinted:
 			_hinted = true
