@@ -343,6 +343,7 @@ func _make_model_panel() -> void:
 		ship.screw_cfg = c
 		model_panel.show_screws(ship))
 	model_panel.show_screws(ship)
+	model_panel.room_tab.get_ship = func(): return ship
 	model_panel.bulkheads_changed.connect(func(c): ship.bulkhead_cfg = c)
 	model_panel.sub_changed.connect(func(c):
 		ship.sub_cfg = c

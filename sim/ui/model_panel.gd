@@ -98,6 +98,8 @@ var _light_w: SpinBox
 var _light_emit: SpinBox
 var light_note: Label
 var funnel_tab: FunnelTab
+var room_tab: RoomTab
+var room_page: Control
 var weapon_tab: WeaponTab
 ## 汽笛・テレグラフ・舵輪 (BridgeConfig を乗り物ごとに保存)
 var gear_tab: BridgeTab
@@ -307,6 +309,12 @@ func _ready() -> void:
 		+ "（位置・大きさをここで変えられるようにする予定です）")
 
 	_make_sub_ui(_tab(tabs, "潜水艦・魚雷"))
+
+	vb = _tab(tabs, "水密区画")
+	room_page = vb.get_parent()
+	room_tab = RoomTab.new(self)
+	vb.add_child(room_tab)
+	room_tab.changed.connect(set_bulkheads)
 
 	vb = _tab(tabs, "明かり")
 	var lg := GridContainer.new()
@@ -725,8 +733,9 @@ func _put_thrusters(c: Dictionary) -> void:
 func set_bulkheads(c: Dictionary) -> void:
 	bulkhead_cfg = c
 	bulkheads_changed.emit(c)
-	if int(_record.get("rev", 0)) > 0 and spec and _record.get("bulkheads", {}) != c:
-		_record["bulkheads"] = c.duplicate()
+	_hist_push("bulkheads")
+	if not _settling and int(_record.get("rev", 0)) > 0 and spec and _record.get("bulkheads", {}) != c:
+		_record["bulkheads"] = c.duplicate(true)
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
@@ -1296,7 +1305,7 @@ func _store_record() -> void:
 	_record["turn_diameter"] = _turn.value
 	_record["thrusters"] = thruster_cfg.duplicate()
 	_record["screws"] = screw_cfg.duplicate(true)
-	_record["bulkheads"] = bulkhead_cfg.duplicate()
+	_record["bulkheads"] = bulkhead_cfg.duplicate(true)
 	_record["sub"] = sub_cfg.duplicate()
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
@@ -1784,7 +1793,7 @@ func _model_loaded(m: Node3D) -> void:
 		_turn.set_value_no_signal(float(_cfg_pending.get("turn_diameter", 0.0)))
 		thruster_cfg = (_cfg_pending.get("thrusters", {}) as Dictionary).duplicate()
 		screw_cfg = (_cfg_pending.get("screws", {}) as Dictionary).duplicate(true)
-		bulkhead_cfg = (_cfg_pending.get("bulkheads", {}) as Dictionary).duplicate()
+		bulkhead_cfg = (_cfg_pending.get("bulkheads", {}) as Dictionary).duplicate(true)
 		sub_cfg = (_cfg_pending.get("sub", {}) as Dictionary).duplicate()
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
@@ -1919,7 +1928,7 @@ func _finished() -> void:
 # ======================================================================
 
 func _snapshot() -> Dictionary:
-	return {"ship": _ship_settings(), "turn": _turn.value, "thrusters": thruster_cfg.duplicate(), "screws": screw_cfg.duplicate(true), "sub": sub_cfg.duplicate(), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
+	return {"ship": _ship_settings(), "turn": _turn.value, "thrusters": thruster_cfg.duplicate(), "screws": screw_cfg.duplicate(true), "sub": sub_cfg.duplicate(), "bulkheads": bulkhead_cfg.duplicate(true), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels.duplicate(true), "weapons": weapon_tab.cfg.duplicate(true), "bridge": _bridge_record(), "views": views.duplicate(true)}
 
 
@@ -1979,6 +1988,8 @@ func _hist_go(d: int) -> void:
 		_put_thrusters(s["thrusters"].duplicate())
 	if var_to_str(cur["screws"]) != var_to_str(s["screws"]):
 		_put_screws(s["screws"].duplicate(true))
+	if var_to_str(cur["bulkheads"]) != var_to_str(s["bulkheads"]):
+		set_bulkheads(s["bulkheads"].duplicate(true))
 	if cur["sub"] != s["sub"]:
 		_put_sub(s["sub"].duplicate())
 	if var_to_str(cur["funnels"]) != var_to_str(s["funnels"]):
