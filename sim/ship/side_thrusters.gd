@@ -77,7 +77,7 @@ func setup(ship: Ship, visual: Node3D, cfg: Dictionary) -> void:
 		if part is Vector3 and part.y < ship.design_waterline and absf(part.z) < 0.6 * ship.hull_length:
 			pos = Vector3(0.0, part.y, part.z)
 		var u := {"key": k, "kw": kw, "pos": pos, "dia": clampf(2.0 * sqrt(kw / 1000.0), 0.1, 0.5 * draft),
-			"half_beam": _half_beam(ship, pos.z), "cmd": 0.0, "key_cmd": NAN, "out": 0.0, "force": 0.0}
+			"half_beam": half_beam(ship, pos.z), "cmd": 0.0, "key_cmd": NAN, "out": 0.0, "force": 0.0}
 		for o in old:
 			if o.key == k:
 				u.cmd = o.cmd
@@ -86,7 +86,7 @@ func setup(ship: Ship, visual: Node3D, cfg: Dictionary) -> void:
 
 
 ## 前後の位置 z での、水面より下の船体の幅の半分
-static func _half_beam(ship: Ship, z: float) -> float:
+static func half_beam(ship: Ship, z: float) -> float:
 	var x := 0.0
 	var t := ship.hull_tris
 	for i in range(0, t.size() - 2, 3):

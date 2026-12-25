@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_weather_radar", "test_history_weather", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_turn_setting", "test_side_thrusters", "test_restricted_water", "test_mooring", "test_wind"],
+	["test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 ]
@@ -2692,6 +2692,81 @@ func test_tugs() -> void:
 	gap = ShipMooring.side_gap(ship, g, 1.0, 0.0, 200.0)
 	check("タグボート: 離岸で岸壁から引き離す (船幅の 2 倍以上)", res[0] == true and gap > 2.0 * ship.hull_beam,
 		"%.0f 秒, 隙間 %.1f m" % [t, gap])
+	world.queue_free()
+
+
+## 自分で呼ぶタグ: 押す・引く・船首を引く、岸のある側には入れない、速いと効かない、画面のタップ
+func test_tug_crew() -> void:
+	var world := Node3D.new()
+	root.add_child(world)
+	var ocean := Ocean.new()
+	ocean.set_sea_state(0)
+	ocean.wind_override = 0.0
+	world.add_child(ocean)
+	var ship := Ship.new()
+	ship.hull_length = 80.0
+	ship.hull_beam = 14.0
+	ship.hull_depth = 7.0
+	ship.hull_freeboard = 4.0
+	ship.design_waterline = -2.0
+	ship.center_of_mass_y = -2.5
+	ship.hull_tris = HullBuilder.build(80.0, 14.0, 7.0, 4.0)
+	ship.ocean = ocean
+	ship.position = Vector3(0, 1.0, 0)
+	world.add_child(ship)
+	var g := FakeGround.new()
+	g.f = func(_p: Vector3) -> float: return -20.0
+	var crew := TugCrew.new()
+	crew.ship = ship
+	crew.terrain = g
+	world.add_child(crew)
+	var pad := TugPad.new()
+	pad.crew = crew
+	root.add_child(pad)
+	await steps(120 * 3)
+	var e := InputEventMouseButton.new()
+	e.button_index = MOUSE_BUTTON_LEFT
+	e.pressed = true
+	e.position = pad.spot("pf")
+	pad._view_input(e)
+	pad.pick("pa")
+	pad._pair.button_pressed = true
+	pad._set_dir(1)
+	pad._set_power(1.0)
+	check("タグ: 画面で左舷の 2 隻を呼び、まとめて指示する", crew.count() == 2 and crew.get_tug("pf").power == 1.0 and crew.get_tug("pa").power == 1.0)
+	var t := 0
+	while t < 120 * 90 and not crew.tugs.all(func(x): return x.state == TugCrew.State.ON):
+		await physics_frame
+		t += 1
+	var p0 := ship.global_position
+	var h0: float = ship.info().heading_deg
+	var right := ship.global_transform.basis.x
+	await steps(120 * 40)
+	var moved := (ship.global_position - p0).dot(right)
+	var dh := wrapf(ship.info().heading_deg - h0, -180.0, 180.0)
+	check("タグ: 左舷から 2 隻で押すと、右へほぼ平行に動く", moved > 3.0 and absf(dh) < 15.0 and absf(ship.info().roll_deg) < 5.0,
+		"到着 %.0f 秒, 横 %.1f m, 向き %+.1f°, 傾き %.1f°" % [t / 120.0, moved, dh, ship.info().roll_deg])
+	pad._set_dir(-1)
+	var v0 := ship.linear_velocity.dot(right)
+	await steps(120 * 60)
+	check("タグ: 引くに変えると右への動きが止まって左へ", ship.linear_velocity.dot(right) < minf(v0 - 0.1, 0.0), "%.2f → %.2f m/s" % [v0, ship.linear_velocity.dot(right)])
+	pad._each(func(k): crew.release(k))
+	check("タグ: 放すと力が無くなる", crew.count() == 0 and pad.sel == "")
+	check("タグ: 船首に呼べる", crew.call_tug("bow") == "")
+	crew.order("bow", 1, 1.0)
+	h0 = ship.info().heading_deg
+	await steps(120 * 100)
+	dh = wrapf(ship.info().heading_deg - h0, -180.0, 180.0)
+	check("タグ: 船首を右へ引くと右へ回る", dh > 10.0, "%+.0f°, %s" % [dh, crew.status("bow")])
+	# 右舷のすぐ横が岸壁
+	var fwd := ship.global_transform
+	g.f = func(p: Vector3) -> float: return 3.0 if (fwd.affine_inverse() * p).x > 12.0 else -20.0
+	check("タグ: 岸壁のある側には入れない", crew.call_tug("sf") != "" and crew.call_tug("pf") == "")
+	check("タグ: 走ると効かなくなる", TugCrew.speed_factor(2.0) == 1.0 and TugCrew.speed_factor(10.0) == 0.0)
+	crew.busy = func(): return true
+	await steps(2)
+	check("タグ: 自動の離着岸が始まると放す", crew.count() == 0 and crew.call_tug("pa") != "")
+	pad.queue_free()
 	world.queue_free()
 
 

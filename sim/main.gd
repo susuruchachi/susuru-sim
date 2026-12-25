@@ -21,6 +21,7 @@ var vehicle_lights: VehicleLights
 var funnel_smoke: FunnelSmoke
 var weather: Weather
 var autopilot: Autopilot
+var tug_crew: TugCrew
 var bridge_panel: BridgePanel
 var horn_signals: HornSignals
 var horn_panel: HornPanel
@@ -367,7 +368,24 @@ func _make_bridge_panel() -> void:
 	hud.add_panel(bridge_panel)
 	hud.add_top_button("操船", Color(1.0, 0.8, 0.45)).pressed.connect(func(): hud.toggle_panel(bridge_panel))
 	hud.autopilot = autopilot
+	tug_crew = TugCrew.new()
+	tug_crew.name = "TugCrew"
+	tug_crew.ship = ship
+	tug_crew.terrain = terrain
+	tug_crew.spray = water_fx.spray
+	tug_crew.busy = func(): return autopilot.tugs != null and autopilot.tugs.job != ShipTugs.Job.NONE
+	tug_crew.note.connect(func(t): hud.toast(t))
+	add_child(tug_crew)
+	hud.tug_pad.crew = tug_crew
+	bridge_panel.tugs_requested.connect(_open_tug_pad)
+	hud.add_menu_button("船", "タグボート", Color(1.0, 0.8, 0.45)).pressed.connect(_open_tug_pad)
 	_make_horn_signals()
+
+
+## タグボートの画面を出す。操船の画面は閉じる (重なるので)
+func _open_tug_pad() -> void:
+	hud.close_panels()
+	hud.tug_pad.visible = true
 
 
 ## 汽笛信号: 自動で鳴らす信号・他船の汽笛と、舵輪の左の「汽笛」「信号」ボタン
@@ -515,6 +533,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	cam.target = s
 	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
 	hud.set_ship(s)
+	tug_crew.set_ship(s)
 	if view_panel:
 		_sync_view()
 	# 水深は喫水の何倍かで決めているので、新しい船の喫水に合わせ直す
