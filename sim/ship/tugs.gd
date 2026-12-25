@@ -38,6 +38,11 @@ static func wanted(s: Ship) -> bool:
 	return s != null and s.hull_length >= 60.0
 
 
+## 重さ m [kg] の船に付くタグ 1 隻の引く力 [N]
+static func bollard(m: float) -> float:
+	return clampf(m * 0.004, 30000.0, 700000.0)
+
+
 func _ready() -> void:
 	top_level = true
 	var rng := RandomNumberGenerator.new()
@@ -129,7 +134,7 @@ func _physics_process(delta: float) -> void:
 	_t += delta
 	var m := ship.mass
 	# 1 隻の力の上限: 大型船のタグは 50 t (約 500 kN) ほど。船の大きさに合わせて
-	var fmax := clampf(m * 0.004, 30000.0, 700000.0)
+	var fmax := bollard(m)
 	_gap_t -= delta
 	if _gap_t <= 0.0 and terrain:
 		_gap_t = 0.5

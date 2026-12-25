@@ -76,19 +76,15 @@ jobs:
           mv "build/web/$name.html" build/web/index.html
           sed -i 's#<head>#<head><meta http-equiv="Cache-Control" content="no-cache">#' build/web/index.html
           ls build/web
-      - name: Export Android
-        env:
-          # 個人で入れて使う用の固定キー (更新しても入れ直しが要らないように固定)
-          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ github.workspace }}/ci/android-debug.keystore
-          GODOT_ANDROID_KEYSTORE_RELEASE_USER: androiddebugkey
-          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: android
-        run: |
-          mkdir -p build/android
-          ./godot --headless --path . --export-release Android build/android/susuru-sim.apk
-          test -f build/android/susuru-sim.apk
-          ls -la build/android
       - name: iPad / iPhone の更新の案内ページ
         run: cp ci/ios.html build/web/ios.html
+      # 撮影の直前の動画を縮める部品 (native/clip_encoder)。作れなくてもアプリは作る (そのときは写真だけ残る)。
+      # .gdextension は書いてある機種でしか使えないので、書き出す機種の直前に作る
+      - name: Build clip encoder (Windows)
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nasm g++-mingw-w64-x86-64-posix
+          native/clip_encoder/build.sh windows
       - name: Export Windows
         run: |
           mkdir -p build/windows/SusuruSim
@@ -100,8 +96,26 @@ jobs:
             "新しい版が出ると起動時に知らせが出て、「更新する」で自動で入れ替わります。" \
             "このフォルダは書き込める場所（デスクトップ・ドキュメントなど）に置いてください。" \
             > build/windows/SusuruSim/README.txt
+          cp native/clip_encoder/OPENH264_LICENSE build/windows/SusuruSim/OPENH264_LICENSE.txt
           (cd build/windows && zip -qr9 ../susuru-sim-win64.zip SusuruSim)
           ls -la build build/windows/SusuruSim
+      - name: Build clip encoder (Android)
+        continue-on-error: true
+        run: native/clip_encoder/build.sh android
+      - name: Import clip encoder
+        run: timeout 300 ./godot --headless --path . --import
+      - name: Export Android
+        env:
+          # 個人で入れて使う用の固定キー (更新しても入れ直しが要らないように固定)
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ github.workspace }}/ci/android-debug.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: android
+        run: |
+          mkdir -p build/android
+          ./godot --headless --path . --export-release Android build/android/susuru-sim.apk
+          test -f build/android/susuru-sim.apk
+          ls -la build/android
+          unzip -l build/android/susuru-sim.apk | grep "lib/"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -174,6 +188,11 @@ jobs:
             -output "$out/libgodot-cpp.ios.template_release.xcframework"
           cp ios_file_picker.gdextension "$out/"
           find "$out" -maxdepth 3
+      - name: Build clip encoder (GDExtension)
+        # 撮影の直前の動画を縮める部品。失敗してもアプリは作る
+        continue-on-error: true
+        timeout-minutes: 10
+        run: native/clip_encoder/build.sh ios
       - name: Import project
         timeout-minutes: 5
         run: '"$GODOT" --headless --path . --import'
