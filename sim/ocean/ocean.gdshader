@@ -88,6 +88,29 @@ uniform float u_near_cell = 0.5;   // 細かい海面の格子の間隔 [m]
 uniform float u_spin = 0.0;        // 船の回頭の角速度 (上向き軸まわり) [rad/s]
 uniform vec2 u_spin_center = vec2(0.0);   // 回る中心 (重心) の x, z
 
+// 目が水中にあるとき: 水面の裏側に見える空の色 (真上と地平線)
+uniform bool u_under = false;
+uniform vec3 u_air_zenith = vec3(0.3);
+uniform vec3 u_air_horizon = vec3(0.5);
+#include "res://sim/env/underwater.gdshaderinc"
+
+// 水中から見た水面の裏側。真上から 48.6° までは屈折して空が見え (スネルの窓)、その外は全反射で水の色が映る
+vec3 from_below(vec3 d, vec3 n, float foam, float bubble) {
+	vec3 refl = water_radiance(reflect(d, n));
+	vec3 t = refract(d, n, 1.333);
+	vec3 col = refl;
+	if (dot(t, t) > 0.0) {
+		float ct = clamp(-dot(t, n), 0.0, 1.0);
+		float f = 0.02 + 0.98 * pow(1.0 - ct, 5.0);
+		vec3 air = mix(u_air_horizon, u_air_zenith, sqrt(clamp(t.y, 0.0, 1.0)));
+		float s = max(dot(t, normalize(u_sun_dir)), 0.0);
+		air += u_sun_color * (pow(s, 60.0) * 0.6 + pow(s, 900.0) * 12.0);
+		col = mix(air, refl, f);
+	}
+	// 泡は光を散らして通すので、裏からは白く濁って見える
+	return mix(col, uw_up * 1.6 + uw_sun_c * 0.1, clamp(foam * 0.8 + bubble * 0.5, 0.0, 0.9));
+}
+
 varying vec2 v_x0;
 varying float v_fade;
 varying vec2 v_pxz;   // 動いた後の水平位置
@@ -582,5 +605,11 @@ void fragment() {
 	// 水の垂直反射率は 2% (F0 = 0.08 × SPECULAR)
 	SPECULAR = mix(0.25, 0.4, foam);
 	METALLIC = 0.0;
+	if (u_under && !FRONT_FACING) {
+		ALBEDO = vec3(0.0);
+		EMISSION = out_color(from_below(-v, n, foam, bubble));
+		ROUGHNESS = 1.0;
+		SPECULAR = 0.0;
+	}
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 }
