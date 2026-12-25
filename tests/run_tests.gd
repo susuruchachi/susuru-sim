@@ -4655,9 +4655,17 @@ func test_plane_config() -> void:
 	a.extras.update(0.01, a)
 	var lit: int = a.extras._flames.filter(func(f): return f[1][0].visible).size()
 	check("rocket flames at full power", lit == s.engines.size())
+	var lamps: Array = a.extras._light._lamps
+	var sum := func(): return lamps.reduce(func(v, l): return v + (l[0].light_energy if l[0].visible else 0.0), 0.0)
+	var full: float = sum.call()
+	check("rocket flames light the airframe", full > 0.0 and lamps.size() <= FlameLight.MAX_LIGHTS[2], "%.1f / %d" % [full, lamps.size()])
+	var pts := [{"pos": Vector3.ZERO, "color": Color.WHITE, "w": 1.0, "by": {0: 1.0}}, {"pos": Vector3(1, 0, 0), "color": Color.WHITE, "w": 3.0, "by": {1: 3.0}}, {"pos": Vector3(9, 0, 0), "color": Color.WHITE, "w": 2.0, "by": {0: 2.0}}]
+	var mg := FlameLight.merge(pts, 2)
+	check("flame lights merge by strength", mg.size() == 2 and mg[0].pos.is_equal_approx(Vector3(0.75, 0, 0)) and mg[0].w == 4.0)
 	a.spool = 0.0
 	a.extras.update(0.01, a)
 	check("no flame when idle", not a.extras._flames[0][1][0].visible)
+	check("no flame light when idle", sum.call() == 0.0)
 	a.free()
 	built[0].free()
 

@@ -230,7 +230,7 @@ func analyze() -> AircraftSpec:
 	s.body_height = clampf(yt - yb, 0.3 * bw, 6.0 * bw)
 	cg.y = lerpf(ym, main.root.y, 0.3)
 	_gear(tris, s, bb, cg, yb)
-	_place_engines(s, to_body, cg, main)
+	_place_engines(s, to_body, cg, main, bb.end.z)
 	s.pilot = Vector3(0.0, yt - 0.18 * s.body_height, bb.position.z + (0.12 if s.span > 24.0 else 0.32) * s.length)
 	s.hull = PackedVector3Array([Vector3(0, ym, bb.position.z), Vector3(0, ym, bb.end.z), Vector3(0, yb, cg.z - 0.2 * s.length), Vector3(0, yb, cg.z + 0.12 * s.length),
 		Vector3(hx, main.root.y + tan(main.dihedral) * main.half, main.root.z + main.sweep), Vector3(-hx, main.root.y + tan(main.dihedral) * main.half, main.root.z + main.sweep),
@@ -498,7 +498,7 @@ func _gear(tris: PackedVector3Array, s: AircraftSpec, bb: AABB, cg: Vector3, bel
 		s.wheels.append(w)
 
 
-func _place_engines(s: AircraftSpec, to_body: Transform3D, cg: Vector3, w: AircraftSpec.Surface) -> void:
+func _place_engines(s: AircraftSpec, to_body: Transform3D, cg: Vector3, w: AircraftSpec.Surface, tail: float) -> void:
 	var src := _props if s.power_kind == AircraftSpec.Power.PROP else _engines
 	var pts := []
 	for t: PackedVector3Array in src:
@@ -525,6 +525,8 @@ func _place_engines(s: AircraftSpec, to_body: Transform3D, cg: Vector3, w: Aircr
 		pts.clear()
 		if s.power_kind == AircraftSpec.Power.PROP:
 			pts.append([Vector3(0.0, cg.y, cg.z - 0.4 * s.length), clampf(0.11 * s.span, 0.7, 1.9)])
+		elif s.power_kind == AircraftSpec.Power.ROCKET:   # ロケットの噴射口は胴体のいちばん後ろ
+			pts.append([Vector3(0.0, cg.y, tail), 0.5])
 		elif s.span > 16.0:
 			for x in [-1.0, 1.0]:
 				pts.append([Vector3(x * 0.3 * w.half, cg.y - 0.02 * s.length, w.root.z), 0.5])
