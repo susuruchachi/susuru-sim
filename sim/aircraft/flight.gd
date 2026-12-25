@@ -6,7 +6,7 @@ extends Node
 ##
 ## キー (前のフライトシムと同じ): ↓/S 機首上げ  ↑/W 機首下げ  ←→/A・D 傾き  Q/E (, .) 方向舵  Shift/Ctrl 出力
 ##       B・Space ブレーキ  N 逆噴射 (押している間)  G 脚  V/C フラップ下げ・上げ  K スポイラー  Y/H トリム  T 自動トリム
-##       M 操縦のしかた  O 高度維持  P 駐機ブレーキ  L 着陸灯  U 水平器  1〜4 エンジンのグループ  Tab 視点  R もう一度  F 船に戻る
+##       M 操縦のしかた  O 高度維持  I 自動操縦  P 駐機ブレーキ  L 着陸灯  U 水平器  1〜4 エンジンのグループ  Tab 視点  R もう一度  F 船に戻る
 
 signal changed
 signal message(text: String)
@@ -45,6 +45,12 @@ enum From { AIRPORT, AIR, DECK }
 var from: int = From.AIRPORT
 ## 部品の設定画面を開いている間は、直すたびに機体を入れ替えない
 var hold := false
+
+## 自動操縦 (離陸から着陸まで)。使っていなければ null
+var pilot: PlanePilot
+## 自動操縦の目的地 {name, ap (空港の番号)} か {name, lat, lon}。cruise = 巡航の高さ [m] (0 = 自動)
+var dest := {}
+var cruise := 0.0
 
 var _keys := Vector2.ZERO
 var _key_pedal := 0.0
@@ -139,6 +145,123 @@ func toggle_alt_hold(h := NAN) -> void:
 		plane.alt_target = plane.global_position.y if is_nan(h) else h
 	message.emit("高度維持 %d m" % roundi(plane.alt_target) if plane.alt_hold else "高度維持 切")
 	changed.emit()
+
+
+## 目的地を決める。空港の番号
+func set_dest_airport(ap: int) -> void:
+	dest = {"ap": ap, "name": String(Airports.airport(ap)["name"])}
+	changed.emit()
+
+
+## 世界の点 p を目的地にする。すぐそばに空港があれば、その空港
+func set_dest_point(p: Vector3) -> void:
+	var l := Airports.nearest_airports(p, 4000.0, 1)
+	if not l.is_empty():
+		set_dest_airport(int(l[0]["id"]))
+		return
+	var ll := Geo.to_latlon(p)
+	dest = {"lat": ll.x, "lon": ll.y, "name": "選んだ地点"}
+	changed.emit()
+
+
+func toggle_auto() -> void:
+	if pilot:
+		stop_auto("自動操縦をやめました。操縦はあなたに戻ります")
+	else:
+		start_auto()
+
+
+## 離陸から着陸までの自動操縦を始める。目的地が無ければ、いちばん近い (今いる所ではない) 空港へ
+func start_auto() -> void:
+	if not active or plane == null or plane.wrecked or plane.in_water:
+		message.emit("自動操縦は、飛行機に乗っている間に使えます")
+		return
+	var here := Airports.nearest_airports(plane.global_position, 6000.0, 1) if plane.on_ground else []
+	if dest.is_empty():
+		for a in Airports.nearest_airports(plane.global_position, 400000.0, 60):
+			if (here.is_empty() or a["id"] != here[0]["id"]) and a["dist"] > 15000.0 and a["runways"].any(func(r): return r.length() >= _need_run()):
+				dest = {"ap": int(a["id"]), "name": String(a["name"])}
+				break
+	if dest.is_empty():
+		message.emit("先に、自動操縦の目的地を選んでください")
+		return
+	var pl := PlanePilot.new()
+	pl.cruise = cruise
+	if dest.has("ap"):
+		pl.to_airport(int(dest["ap"]))
+		if pl.runways[0].length() < _need_run():
+			message.emit("%s の滑走路は %d m で、この機体には短いかもしれません" % [dest["name"], roundi(pl.runways[0].length())])
+	else:
+		pl.to_point(dest["lat"], dest["lon"])
+	if plane.on_ground and not plane.on_deck and not _on_line(pl):
+		# 滑走路の端にいない: いちばん近い空港の端に置き直す
+		if here.is_empty():
+			message.emit("離陸できる滑走路が近くにありません。「出発」で空港を選んでください")
+			return
+		start_airport(int(here[0]["id"]))
+		_on_line(pl)
+	if plane.on_deck:
+		pl.line_p = plane.global_position
+		pl.line_d = _flat(-plane.global_basis.z)
+	pl.message.connect(func(t): message.emit(t))
+	pl.finished.connect(_auto_done, CONNECT_DEFERRED)
+	pilot = pl
+	park = false
+	pl.begin(plane)
+	message.emit("自動操縦：%s へ。スティックを動かすと、手での操縦に戻ります" % pl.name)
+	changed.emit()
+
+
+func stop_auto(why := "") -> void:
+	if pilot == null:
+		return
+	if plane:
+		pilot.stop(plane)
+		plane.reverse = false
+		plane.spoiler = false
+	pilot = null
+	if why != "":
+		message.emit(why)
+	changed.emit()
+
+
+## 自動操縦のこれから通る道 (海図に描く)。世界の (x, z)
+func route() -> PackedVector2Array:
+	if pilot == null or plane == null:
+		return PackedVector2Array()
+	var a := plane.global_position
+	var b := Geo.to_world(pilot.lat, pilot.lon)
+	return [Vector2(a.x, a.z), Vector2(b.x, b.z)]
+
+
+func _auto_done(ok: bool) -> void:
+	pilot = null
+	park = ok
+	changed.emit()
+
+
+static func _flat(v: Vector3) -> Vector3:
+	return Vector3(v.x, 0.0, v.z).normalized()
+
+
+## 離陸と着陸に要る滑走路の長さ [m]
+func _need_run() -> float:
+	var v := plane.spec.v_rotate
+	return clampf(v * v * 0.4, 500.0, 2500.0)
+
+
+## 滑走路の上で、前に離陸できる長さが残っているか。残っていれば、その中心線を離陸の線にする
+func _on_line(pl: PlanePilot) -> bool:
+	var f := _flat(-plane.global_basis.z)
+	for rw in Airports.near(plane.global_position, 6000.0):
+		for e in 2:
+			var d := rw.dir(e)
+			var q := plane.global_position - rw.end(e)
+			if d.dot(f) > 0.97 and absf(q.x * -d.z + q.z * d.x) < rw.width * 0.4 and rw.length() - (q.x * d.x + q.z * d.z) > minf(_need_run(), rw.length() * 0.6):
+				pl.line_p = rw.end(e)
+				pl.line_d = d
+				return true
+	return false
 
 
 func auto_trim() -> void:
@@ -587,6 +710,7 @@ func _go_near(p: Vector3) -> void:
 
 
 func _begin() -> void:
+	pilot = null
 	var first := not active
 	active = true
 	_crash_t = -1.0
@@ -613,6 +737,7 @@ func restart() -> void:
 func leave() -> void:
 	if not active:
 		return
+	stop_auto()
 	active = false
 	_voice.stop()
 	if _asleep:
@@ -709,6 +834,11 @@ func _physics_process(delta: float) -> void:
 	if not active or plane == null:
 		return
 	_control(delta)
+	if pilot:
+		if plane.stick.length() > 0.35 or plane.pedal != 0.0 and not plane.on_ground and absf(plane.pedal) > 0.5:
+			stop_auto("手での操縦に戻しました")
+		else:
+			pilot.step(plane, delta)
 	_rw_t -= delta
 	if _rw_t <= 0.0:
 		_rw_t = 2.0
@@ -746,7 +876,8 @@ func _control(delta: float) -> void:
 		k.y = _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
 		ped = _axis([KEY_Q, KEY_COMMA], [KEY_E, KEY_PERIOD])
 		var t := _axis([KEY_CTRL, KEY_PAGEDOWN], [KEY_SHIFT, KEY_PAGEUP])
-		p.throttle = clampf(p.throttle + t * delta * 0.55, 0.0, 1.0)
+		if pilot == null:
+			p.throttle = clampf(p.throttle + t * delta * 0.55, 0.0, 1.0)
 		var tr := _axis([KEY_H], [KEY_Y])
 		if tr != 0.0:
 			p.nudge_trim(tr * delta * 0.35)
@@ -895,7 +1026,7 @@ func key(k: int) -> bool:
 		KEY_R: restart()
 		KEY_F: leave()
 		KEY_X, KEY_Z, KEY_J: message.emit("垂直用のエンジンとホバリングは、まだ動かせません")
-		KEY_I: message.emit("離陸から着陸までの自動操縦は、まだありません")
+		KEY_I: toggle_auto()
 		KEY_1, KEY_2, KEY_3, KEY_4: toggle_group(k - KEY_0)
 		KEY_TAB: next_view()
 		KEY_ENTER:
@@ -938,6 +1069,8 @@ func toggle_group(g: int) -> void:
 
 
 func geo_rebase(sh: Geo.Shift) -> void:
+	if pilot:
+		pilot.geo_rebase(sh)
 	# やり直しの場所 (世界の座標で覚えているもの)
 	if _again.is_valid() and _again.get_method() == &"start_air":
 		var a := _again.get_bound_arguments()
