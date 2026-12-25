@@ -42,6 +42,7 @@ var _auto_b: Button
 var _swell_b: Button
 var _swell_dir_b: Button
 var _sound_b: Button
+var _thunder_b: Button
 var _traffic_b: Button
 
 
@@ -93,6 +94,9 @@ func _ready() -> void:
 		_refresh())
 	_sound_b = _button(vb, func():
 		weather.set_sound(not weather.sound_on)
+		_refresh())
+	_thunder_b = _button(vb, func():
+		weather.lightning.next_mode()
 		_refresh())
 	var horn_b := _button(vb, func(): pass)
 	horn_b.text = "汽笛を鳴らす (押している間・F キー)"
@@ -182,6 +186,7 @@ func _refresh() -> void:
 	_swell_b.text = "うねり: なし" if sh <= 0.0 else "うねり: 高さ %.1f m (周期 %.0f 秒)" % [sh, 9.0 + 1.5 * sh]
 	_swell_dir_b.text = "うねりの来る方位: %s" % COMPASS[swell_from]
 	_sound_b.text = "音 (雨・風・汽笛・機関): %s" % ("入" if weather.sound_on else "切")
+	_thunder_b.text = "雷: %s" % Lightning.MODES[weather.lightning.mode]
 	_dir_b.text = "風向: %sの風" % COMPASS[wind_from]
 	var ws := WIND_SPEEDS[wind_speed_i]
 	if ws < 0.0:
