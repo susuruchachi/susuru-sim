@@ -11,6 +11,7 @@ const WORDS := {
 	"flap": ["flap", "フラップ"],
 	"spoiler": ["spoiler", "airbrake", "air brake", "speedbrake", "speed brake", "スポイラ", "エアブレーキ"],
 	"gear": ["gear", "wheel", "tire", "tyre", "undercarriage", "ギア", "車輪", "タイヤ", "降着"],
+	"rotor": ["rotor", "ローター", "回転翼"],
 	"prop": ["propeller", "プロペラ", "airscrew"],
 	"engine": ["engine", "nacelle", "turbine", "エンジン", "ナセル", "発動機", "ジェット"],
 }
@@ -88,10 +89,11 @@ func setup(plane: Airplane, visual: Node3D, spec: AircraftSpec) -> void:
 	parts.clear()
 	for it: Array in find_nodes(visual):
 		var n: Node3D = it[0]
-		if it[1] == "engine":
+		if it[1] == "engine" or it[1] == "rotor" and not spec.heli:
 			continue
 		var parent := ShipAppendages.rel_xf(n.get_parent(), plane)
 		var pts := parent * n.transform * ModelLoader.collect_triangles(n)
+		n.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF   # 毎コマ動かすので、間を補うと軸から外れて見える
 		_add(it[1], pts, {"node": n, "base": n.transform, "m": parent, "minv": parent.affine_inverse()}, spec)
 	_bones(visual, plane, spec)
 	for mi: MeshInstance3D in visual.find_children("*", "MeshInstance3D", true, false):
@@ -143,7 +145,7 @@ func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
 			while b >= 0 and kind == "":
 				kind = kind_of(sk.get_bone_name(b))
 				b = sk.get_bone_parent(b)
-			if kind == "" or kind == "engine" or clouds[bind].size() < 6:
+			if kind == "" or kind == "engine" or kind == "rotor" and not spec.heli or clouds[bind].size() < 6:
 				continue
 			var g := sk.get_bone_global_pose(bone)
 			var pts: PackedVector3Array = to_plane * g * mi.skin.get_bind_pose(bind) * clouds[bind]
@@ -160,7 +162,7 @@ static func _override(d: Dictionary, bone: String, xf: Transform3D, spec: Aircra
 	for k: String in src:
 		if k == bone or k.validate_node_name() == bone or k.replace(".", "").replace(" ", "_") == bone.replace(".", "").replace(" ", "_"):
 			set = src[k]
-	if set == null or d.kind == "prop":
+	if set == null or d.kind in ["prop", "rotor"]:
 		return
 	var ax := String(set.get("axis", "")) if set is Dictionary else String(set)
 	if ax == "off":
@@ -191,6 +193,13 @@ func _add(kind: String, pts: PackedVector3Array, d: Dictionary, spec: AircraftSp
 			d["pivot"] = h[0]
 			d["axis"] = h[1]
 			_disc(h[0], h[1], 0.5 * maxf(bb.size.x, bb.size.y))
+		"rotor":
+			# いちばん薄い向きが軸。上を向いていればメイン、横を向いていれば尾のローター
+			var s := bb.size
+			var main := s.y < maxf(s.x, s.z) * 0.6 and s.x > s.y
+			d["axis"] = Vector3.UP if main else Vector3.RIGHT
+			d["pivot"] = c
+			_disc(c, d["axis"], 0.5 * maxf(s.z, s.x if main else s.y))
 		"gear":
 			d["pivot"] = Vector3(c.x, bb.end.y, c.z)
 			# 主脚は内側へ、前脚・尾輪は前へ畳む
@@ -237,7 +246,7 @@ func _disc(p: Vector3, axis: Vector3, r: float) -> void:
 	mat.shader = preload("res://sim/aircraft/prop_disc.gdshader")
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.transform = Transform3D(Basis.looking_at(axis, Vector3.UP), p)
+	mi.transform = Transform3D(Basis.looking_at(axis, Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT), p)
 	_plane.add_child(mi)
 	_discs.append(mi)
 
@@ -261,6 +270,8 @@ func update() -> void:
 		match p.kind:
 			"prop":
 				ang = a.prop_angle
+			"rotor":
+				ang = a.prop_angle * (1.0 if p.axis == Vector3.UP else 3.0)
 			"aileron":
 				# 右へ傾ける: 右の後ろの縁が上、左が下
 				ang = -p.side * a.aileron * 0.38
@@ -274,7 +285,7 @@ func update() -> void:
 				ang = -a.spoiler_pos * 0.8
 			"gear":
 				ang = (1.0 - a.gear_pos) * (deg_to_rad(p.deg) if p.has("deg") else 1.5)
-		if same and p.kind != "prop":
+		if same and not p.kind in ["prop", "rotor"]:
 			continue
 		var piv: Vector3 = p.pivot
 		var r := Basis((p.axis as Vector3).normalized(), ang)

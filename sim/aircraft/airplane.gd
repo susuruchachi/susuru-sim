@@ -88,6 +88,9 @@ var prop_angle := 0.0
 var parts: PlaneParts
 var lights: PlaneLights
 var extras: PlaneExtras
+## 上へ押すエンジン・ホバリング (無ければ null)
+var lift: PlaneLift
+var aero_y := 0.0           # 上向きのエンジンのほかが、機体を持ち上げている力 [N]
 
 var _runways: Array[Airports.Runway] = []
 var _strips: Array = []
@@ -124,6 +127,8 @@ func _init(s: AircraftSpec = null) -> void:
 func _ready() -> void:
 	compress.resize(spec.wheels.size())
 	trim = spec.trim0
+	if not spec.lifts.is_empty():
+		lift = PlaneLift.new()
 
 
 ## 見た目を付ける (モデルは spec.model_transform を掛けた形で渡す)
@@ -264,6 +269,8 @@ func _reset() -> void:
 	_air_t = 0.0
 	_water_t = 0.0
 	trim = spec.trim0
+	if lift:
+		lift.reset()
 	compress.fill(0.0)
 	visible = true
 
@@ -288,6 +295,8 @@ func _step(dt: float) -> void:
 	var v0 := linear_velocity
 	var n := maxi(ceili(dt * HZ - 0.01), 1)
 	var h := dt / n
+	if lift:
+		lift.update(self, dt)
 	_actuators(dt)
 	_sense(dt)
 	# 気流の力は 2 刻みに 1 回 (120 回/秒)、脚のばねは毎回
@@ -374,7 +383,8 @@ func _actuators(dt: float) -> void:
 		want = 0.7 if on_ground and (jet or spec.prop_reverse) and -(global_transform.basis.inverse() * linear_velocity).z > 12.0 else 0.0
 	if wrecked:
 		want = 0.0
-	spool = lerpf(spool, want, 1.0 - exp(-dt / (1.8 if jet and spec.span > 14.0 else (0.9 if jet else 0.35))))
+	if not spec.heli:
+		spool = lerpf(spool, want, 1.0 - exp(-dt / (1.8 if jet and spec.span > 14.0 else (0.9 if jet else 0.35))))
 	flap_pos = move_toward(flap_pos, flaps, dt / 6.0)
 	if not on_ground:
 		gear_pos = move_toward(gear_pos, 1.0 if gear_down or not spec.retract else 0.0, dt / 5.0)
@@ -386,7 +396,7 @@ func _actuators(dt: float) -> void:
 		e = 0.0
 		a = 0.0
 		r = 0.0
-	elif assist or cmd_on or control != Ctl.COACH or alt_hold:
+	elif assist or cmd_on or lift or control != Ctl.COACH or alt_hold:
 		var o := _assist(dt)
 		e = o.x
 		a = o.y
@@ -423,6 +433,16 @@ func _assist(dt: float) -> Vector3:
 	var aa := maxf(q * pow_a / spec.inertia.z, 0.05)
 	var ar := maxf(q * pow_r / spec.inertia.y, 0.05)
 	var agile := clampf(14.0 / spec.span, 0.35, 1.6)
+	if spec.heli:
+		return Vector3(0.0, 0.0, pedal * 0.5 + w.y * 0.5)
+	if lift and lift.on() and not on_ground:
+		if ias < 0.6 * spec.stall_clean:
+			_int = trim
+			return Vector3(trim, 0.0, 0.0)
+		var aim := lift.aims()
+		cmd_pitch = aim.x
+		cmd_bank = aim.y
+		return _command(dt, ae, aa, ar, pitch, bank)
 	if on_ground and airspeed < spec.stall_flap * 1.35 or in_water:
 		_hold_on = false
 		_int = lerpf(_int, 0.0, minf(dt, 1.0))
@@ -742,7 +762,13 @@ func _air_forces(b: Basis) -> Array:
 	# 胴体が回るときの空気の抵抗
 	var L3 := pow(spec.length, 3.0)
 	M.y -= 0.5 * rho * speed * w.y * side * spec.length * 0.02 * spec.length + 0.004 * rho * L3 * spec.length * spec.body_height * w.y * absf(w.y)
-	return [b * F, b * M]
+	F = b * F
+	aero_y = F.y
+	if lift:
+		var up := lift.force(self)
+		F += b.y * up
+		M += lift.torque(self, b, w, up)
+	return [F, b * M]
 
 
 # ---------------------------------------------------------------- 地面・海・甲板
@@ -919,4 +945,6 @@ func info() -> Dictionary:
 func geo_rebase(sh: Geo.Shift) -> void:
 	global_position = sh.v3(global_position)
 	set_runways(_runways)
+	if lift:
+		lift.at = sh.v3(lift.at)
 	reset_physics_interpolation()

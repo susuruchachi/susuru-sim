@@ -1195,7 +1195,13 @@ func _show_fields() -> void:
 			_pick(g, "その単位", {"mach": "マッハ", "kt": "ノット"}, String(pr.get("groupMaxSpeedUnit", "mach")), func(k): pr["groupMaxSpeedUnit"] = k)
 			_check("逆噴射できる", pr.get("noReverse", false) != true, func(on): pr["noReverse"] = not on)
 			if pr.get("spinAxis", "z") == "y":
-				_note(_fields, "上向きのエンジンは設定を残すだけで、まだ飛ぶ力にはなりません")
+				_note(_fields, "上向きのエンジンは、推力の合計が重さより大きければ垂直に離着陸できます（X/Z で出力、J でホバリング）")
+				_btn(_fields, "推力を、浮き上がれる大きさにする（合計で重さの 1.4 倍）", func():
+					var ups := (c.parts as Array).filter(func(o): return o.type == "engine" and o.props.get("spinAxis", "z") == "y")
+					for o: Dictionary in ups:
+						o.props["thrustKgf"] = ceilf(PlaneConfig.num(c.get("modelWeightKg"), 1000.0) * 1.4 / ups.size())
+					_changed()
+					_show_fields())
 		"landing_gear":
 			_pick(g, "場所", PlaneConfig.GEARS, String(pr.get("gearPosition", "other")), func(k): pr["gearPosition"] = k)
 			_gear_fields(pr)

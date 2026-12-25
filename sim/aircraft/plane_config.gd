@@ -154,11 +154,14 @@ static func to_spec(c: Dictionary, ana: AircraftAnalyzer) -> AircraftSpec:
 		var ps := _panels(p, mb, cg, role)
 		by_role[role].append_array(ps)
 		by_id[String(p.get("id", ""))] = ps
-	if by_role.main.is_empty():
+	var lifts := _lifts(c, mb, cg)
+	var rotor := lifts.any(func(e): return e.prop_r > 0.0)
+	var wingless: bool = by_role.main.is_empty()
+	if wingless and lifts.is_empty():
 		return null
 	var place := Transform3D(mb, -cg) * Transform3D(Basis.IDENTITY, v3(c.get("modelMeshOffset")))
 	var s: AircraftSpec = null
-	if ana:
+	if ana and not wingless:
 		ana.cfg = AircraftAnalyzer.default_cfg()
 		ana.cfg["placed"] = place
 		s = ana.analyze()
@@ -169,6 +172,10 @@ static func to_spec(c: Dictionary, ana: AircraftAnalyzer) -> AircraftSpec:
 	s.name = String(c.get("name", ""))
 	s.notes = PackedStringArray()
 	s.mass = maxf(num(c.get("modelWeightKg"), 1000.0), 50.0)
+	s.lifts = lifts
+	s.heli = rotor or wingless
+	for e in lifts:
+		s.rotor_r = maxf(s.rotor_r, e.prop_r)
 	var controls := 0
 	var has := {}
 	for p: Dictionary in parts:
@@ -217,7 +224,7 @@ static func to_spec(c: Dictionary, ana: AircraftAnalyzer) -> AircraftSpec:
 				w.dev.append(["elevator", 0.0 if not by_role.htail.is_empty() else 0.3, 1.0, 0.24])
 	var old := s.wing()
 	s.surfaces.clear()
-	var main := _whole(by_role.main, "wing", controls > 0)
+	var main := _no_wing(s) if wingless else _whole(by_role.main, "wing", controls > 0)
 	s.span = 2.0 * main.half
 	# 先の点は、部品の翼に合わせる
 	for i in s.hull.size():
@@ -277,14 +284,65 @@ static func to_spec(c: Dictionary, ana: AircraftAnalyzer) -> AircraftSpec:
 	var want := s.vmax
 	s.inertia = Vector3.ZERO
 	s.finish()
+	_lift_note(s)
+	if s.heli:
+		return s
 	s.margin = s.neutral_z() / main.mac()
 	s.notes.append("設定の最高速 %.0f ノット、エンジン %d 発" % [want * 1.943844, s.engines.size()])
 	s.notes.append("重心は揚力の中心より平均の翼弦の %.0f%% %s" % [absf(s.margin) * 100.0, "前" if s.margin >= 0.0 else "後ろ"])
 	if s.margin < 0.03:
 		s.notes.append("重心が後ろ寄りで、機首がふらつきます。「重心を自動で」で直せます")
-	if s.has_meta("lift"):
-		s.notes.append("上向きのエンジン（垂直離陸・ローター）は、まだ働きません。滑走路から飛びます")
 	return s
+
+
+## 上へ押すエンジン
+static func _lifts(c: Dictionary, mb: Basis, cg: Vector3) -> Array[AircraftSpec.Motor]:
+	var out: Array[AircraftSpec.Motor] = []
+	for p: Dictionary in c.get("parts", []):
+		var pr := props(p)
+		var kgf := num(pr.get("thrustKgf"), 2000.0)
+		if p.get("type") != "engine" or pr.get("spinAxis", "z") != "y" or kgf <= 0.0:
+			continue
+		var e := AircraftSpec.Motor.new()
+		var k := String(pr.get("engineKind", "prop"))
+		e.pos = mb * v3(p.get("position")) - cg
+		e.thrust = kgf * KGF
+		e.dir = Vector3.UP
+		e.fixed = true
+		e.kind = AircraftSpec.Power.JET if k.begins_with("jet") else (AircraftSpec.Power.ROCKET if k == "rocket" else AircraftSpec.Power.PROP)
+		e.group = clampi(roundi(num(pr.get("engineGroup"), 1.0)), 1, 4)
+		e.prop_r = maxf(num(pr.get("rotorDiameter"), 0.0) * 0.5, 0.0) if k == "rotor" else 0.0
+		if k == "rotor" and e.prop_r <= 0.0:
+			e.prop_r = sqrt(e.thrust / (PI * 350.0))     # ふつうのヘリの円板荷重
+		var sc := v3(p.get("scale"), Vector3.ONE)
+		e.plume_scale = maxf((absf(sc.x) + absf(sc.y) + absf(sc.z)) / 3.0, 0.01)
+		e.plume_w = maxf(num(pr.get("plumeWidth")), 0.0) * e.plume_scale
+		e.plume_len = maxf(num(pr.get("plumeLength"), 1.0), 0.0)
+		out.append(e)
+	return out
+
+
+static func _lift_note(s: AircraftSpec) -> void:
+	if s.lifts.is_empty():
+		return
+	var at := Vector3.ZERO
+	for e in s.lifts:
+		at += e.pos * e.thrust / s.lift_thrust()
+	if Vector2(at.x, at.z).length() > 0.05 * s.length:
+		s.notes.append("上向きの力の中心が重心から %.1f m ずれています（姿勢の制御で打ち消して飛びます）" % Vector2(at.x, at.z).length())
+	if s.lift_thrust() < 1.05 * s.mass * AircraftSpec.G:
+		s.notes.append("上向きの推力が重さより小さいので、浮き上がれません")
+
+
+## 翼の無い機体の、計算の上だけの主翼 (力はほとんど出さない)
+static func _no_wing(s: AircraftSpec) -> AircraftSpec.Surface:
+	var w := AircraftSpec.Surface.new()
+	w.half = maxf(s.rotor_r, 0.25 * s.length)
+	w.c0 = 0.004
+	w.c1 = 0.004
+	w.cl_max = 0.1
+	s.hull = PackedVector3Array(Array(s.hull).filter(func(p): return absf(p.x) < 0.3 * maxf(s.span, 1.0)))
+	return w
 
 
 static func _add_dev(w: Dictionary, d: Array) -> void:
@@ -413,7 +471,6 @@ static func _engines(c: Dictionary, s: AircraftSpec, fix: Basis, mb: Basis, cg: 
 		if kgf <= 0.0 or spin == "x":
 			continue
 		if spin == "y":
-			s.set_meta("lift", true)
 			continue
 		var e := AircraftSpec.Motor.new()
 		e.pos = mb * v3(p.get("position")) - cg
@@ -451,6 +508,9 @@ static func _engines(c: Dictionary, s: AircraftSpec, fix: Basis, mb: Basis, cg: 
 	if absf(with) > absf(without) + 1.0:
 		for e in list:
 			e.dir = Vector3.FORWARD
+	if list.is_empty() and s.heli:
+		s.engines.clear()
+		return
 	if list.is_empty():
 		for e in found:
 			e.fixed = false
@@ -473,6 +533,16 @@ static func _wheels(parts: Array, s: AircraftSpec, mb: Basis, cg: Vector3) -> vo
 		pts.append(Transform3D(mb, -cg) * part_xf(p) * gear_tip(pr))
 		moves = moves or gear_tip(pr).distance_to(gear_tip(pr, false)) > 0.02
 	if pts.size() < 3:
+		return
+	if s.heli:
+		# そり・車輪: 置いた所のまま、重さを等しく分ける
+		s.retract = moves
+		s.wheels.clear()
+		for q in pts:
+			var w := AircraftSpec.Wheel.new()
+			w.pos = q - Vector3(0.0, s.gear_sink, 0.0)
+			w.share = 1.0 / pts.size()
+			s.wheels.append(w)
 		return
 	s.retract = moves
 	var spread := 0.0
@@ -731,6 +801,10 @@ static func from_spec(s: AircraftSpec, name := "") -> Dictionary:
 					dev.call("spoiler", w)
 			else:
 				dev.call("elevator", w)
+	for e in s.lifts:
+		var u := new_part(c, "engine", "上向きのエンジン")
+		u["position"] = d3(mi * e.pos)
+		u["props"] = {"thrustKgf": roundf(e.thrust / KGF), "spinAxis": "y", "engineKind": "rotor" if e.prop_r > 0.0 else "rocket", "rotorDiameter": e.prop_r * 2.0, "engineGroup": 1}
 	for i in s.engines.size():
 		var e := s.engines[i]
 		var p := new_part(c, "engine", "エンジン %d" % (i + 1))
