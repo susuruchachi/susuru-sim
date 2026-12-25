@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4302,6 +4302,78 @@ func _plane_on(type: String) -> Airplane:
 	a.set_physics_process(false)
 	a.set_visual(r[0])
 	return a
+
+
+## テストからは、ログインが残っていても本物の同期先に書き込めない
+func test_sync_guard() -> void:
+	var c := SupabaseClient.new()
+	root.add_child(c)
+	check("同期: スクリプトから動かすと読むだけ", SupabaseClient.read_only() and not c.logged_in())
+	c.url = "https://127.0.0.1:9"
+	c.key = "x"
+	c.access_token = "x"
+	c.refresh_token = "x"
+	c._expires = Time.get_unix_time_from_system() + 3600.0
+	for m in ["POST", "PATCH", "PUT", "DELETE"]:
+		var r := await c.request(m, "/rest/v1/vehicles", "[]".to_utf8_buffer())
+		check("同期: テストからの %s を断る" % m, r["code"] == 0 and c.last_error.contains("テスト中"))
+	c.save_settings()
+	var cf := ConfigFile.new()
+	cf.load(SupabaseClient.SETTINGS)
+	check("同期: テストのログインを覚えない", cf.get_value("sync", "refresh_token", "") != "x")
+	c.queue_free()
+
+
+## 前のフライトシムの ZIP を読んで保存し、部品の設定から飛べる機体を作る
+func test_flight_sim_pack() -> void:
+	VehicleLibrary.dir_override = "user://test_vehicles"
+	for t: String in AircraftBuilder.TYPES:
+		var r := AircraftBuilder.build(t)
+		var real: AircraftSpec = r[1]
+		var c := PlaneConfig.from_spec(real, t)
+		c["name"] = "引き継ぎ " + t
+		c["modelFile"] = "model.glb"
+		var doc := GLTFDocument.new()
+		var st := GLTFState.new()
+		for n: Node in r[0].find_children("*", "", true, false):
+			n.owner = r[0]
+		doc.append_from_scene(r[0], st)
+		var path := "user://test_pack.zip"
+		var z := ZIPPacker.new()
+		z.open(path)
+		for f in [["pack.json", "{}".to_utf8_buffer()], ["aircraft/a/config.json", JSON.stringify(c).to_utf8_buffer()], ["aircraft/a/model.glb", doc.generate_buffer(st)]]:
+			z.start_file(f[0])
+			z.write_file(f[1])
+			z.close_file()
+		z.close()
+		var got := FlightSimPack.import_zip(path) if FlightSimPack.is_pack(path) else {"records": [], "skipped": []}
+		check("フライトシムの ZIP %s: 読んで保存する" % t, got.records.size() == 1 and got.records[0].name == "引き継ぎ " + t)
+		if got.records.is_empty():
+			continue
+		var again := FlightSimPack.import_zip(path)
+		check("フライトシムの ZIP %s: 読み直すと置き換わる" % t, again.records[0].id == got.records[0].id)
+		var s := PlaneConfig.to_spec(got.records[0].plane.build, AircraftAnalyzer.from_model(r[0]))
+		check("フライトシムの ZIP %s: 重さ・翼・舵が同じ" % t, s != null and absf(s.mass / real.mass - 1.0) < 0.01 and absf(s.wing_area() / real.wing_area() - 1.0) < 0.03
+			and s.surfaces.size() == real.surfaces.size() and s.engines.size() == real.engines.size())
+		if s:
+			var a := Airplane.new(s)
+			a.terrain = FlatLand.new()
+			root.add_child(a)
+			a.set_physics_process(false)
+			a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO)
+			a.throttle = 1.0
+			for i in 60 * 50:
+				a.stick.y = clampf((8.0 - a.info().pitch_deg) * 0.15, -0.5, 0.6) if a.ias > a.spec.v_rotate else 0.0
+				a.step(1.0 / 60.0)
+				if a.agl > 30.0:
+					break
+			check("フライトシムの ZIP %s: 離陸できる" % t, a.agl > 30.0 and not a.wrecked and absf(a.info().bank_deg) < 5.0, "%.0f m 先で高さ %.0f m" % [-a.global_position.z, a.agl])
+			a.queue_free()
+		VehicleLibrary.delete_record(got.records[0].id)
+		DirAccess.remove_absolute(path)
+		r[0].free()
+	VehicleLibrary.dir_override = ""
+	await process_frame
 
 
 ## 離陸・上昇・最高速・失速の速さが、実機に近いか

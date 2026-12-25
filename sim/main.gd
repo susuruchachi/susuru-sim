@@ -9,6 +9,7 @@ var hud: Hud
 var cam: OrbitCamera
 var model_panel: ModelPanel
 var vehicle_editor: VehicleEditor
+var plane_editor: PlaneEditor
 var sky: SkyTime
 var clip: ClipRecorder
 var settings_panel: SettingsPanel
@@ -283,7 +284,7 @@ func _ready() -> void:
 	# 海図は画面全体を隠すので、開いている間は後ろの 3D を描かない (電池と熱の節約)
 	get_viewport().disable_3d = false
 	chart.visibility_changed.connect(func():
-		get_viewport().disable_3d = chart.visible or vehicle_editor.visible)
+		get_viewport().disable_3d = chart.visible or vehicle_editor.visible or (plane_editor and plane_editor.visible))
 	chart.get_route = func(): return autopilot.remaining_route()
 	chart.start_requested.connect(start_at)
 	chart.autopilot_requested.connect(func(p):
@@ -1227,6 +1228,9 @@ func _make_flight() -> void:
 	p.flight = flight
 	p.panel = model_panel
 	hud.add_panel(p)
+	plane_editor = PlaneEditor.new(flight, model_panel)
+	add_child(plane_editor)
+	plane_editor.closed.connect(func(): hud.visible = true)
 	hud.add_menu_button("船", "飛行機", Color(0.6, 1.0, 0.75)).pressed.connect(func(): hud.toggle_panel(p))
 	# 「乗り物」の画面で飛行機を選んだときは、その画面を閉じて「飛行機」の画面へ
 	var show := func():
@@ -1242,6 +1246,14 @@ func _make_flight() -> void:
 		show.call()
 		flight.choose_record(r))
 	model_panel.plane_wanted.connect(show)
+
+
+## 自分の機体の部品の設定画面
+func open_plane_editor() -> void:
+	await plane_editor.open()
+	if plane_editor.visible:
+		hud.close_panels()
+		hud.visible = false
 
 
 ## 飛行機に乗った (first: 船から乗り換えた)

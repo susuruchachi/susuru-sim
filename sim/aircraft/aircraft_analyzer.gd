@@ -92,11 +92,17 @@ func analyze() -> AircraftSpec:
 		l = -l   # いちばん高い所 (垂直尾翼) が後ろ (+Z)
 	var basis := Basis(u.cross(l), u, l).transposed()
 	basis = (cfg.get("rotation", Basis.IDENTITY) as Basis) * basis
+	# 部品の設定 (PlaneConfig) があれば、向きと大きさはそちらで決まっている
+	var given: bool = cfg.get("placed") is Transform3D
+	if given:
+		basis = (cfg["placed"] as Transform3D).basis
 	var tris: PackedVector3Array = Transform3D(basis, Vector3.ZERO) * _tris
 	bb = _bounds(tris)
 	# ---- 大きさ ----
 	var scale := 1.0
-	if float(cfg.get("span_m", 0.0)) > 0.0:
+	if given:
+		pass
+	elif float(cfg.get("span_m", 0.0)) > 0.0:
 		scale = float(cfg["span_m"]) / maxf(bb.size.x, 1.0e-6)
 	else:
 		var m := maxf(bb.size.x, bb.size.z)

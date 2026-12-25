@@ -20,6 +20,7 @@ var _deck: Button
 var _back: Button
 var _assist: CheckBox
 var _loading := false
+var _auto_only: Array[Control] = []
 
 
 func _ready() -> void:
@@ -45,6 +46,7 @@ func _ready() -> void:
 	if OS.has_feature("web"):
 		open.button_down.connect(panel._open_file_web_armed)
 	row.add_child(open)
+	_label("前のフライトシムの「設定をダウンロード」「まとめてZIP」のファイルも、ここから開けます")
 	_info = Label.new()
 	_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_info.add_theme_font_size_override("font_size", 13)
@@ -96,13 +98,18 @@ func _make_own() -> void:
 	_own = VBoxContainer.new()
 	_own.add_theme_constant_override("separation", 6)
 	_vb.add_child(_own)
+	var parts := _btn("部品を直す（翼・舵・エンジン・脚・灯り・重心）", Color(1.0, 0.85, 0.5))
+	parts.pressed.connect(func(): flight.main.open_plane_editor())
+	_own.add_child(parts)
 	var turn := _flow(_own)
+	_auto_only.append(turn)
 	for t in [["左へ90°", Basis(Vector3.UP, PI / 2)], ["前後を逆に", Basis(Vector3.UP, PI)], ["横へ90°", Basis(Vector3.BACK, PI / 2)], ["縦へ90°", Basis(Vector3.RIGHT, PI / 2)]]:
 		var b := _btn(t[0], Color(0.85, 0.9, 0.95))
 		b.pressed.connect(func(): flight.turn_model(t[1]))
 		turn.add_child(b)
 	var grid := GridContainer.new()
 	grid.columns = 4
+	_auto_only.append(grid)
 	grid.add_theme_constant_override("h_separation", 8)
 	_own.add_child(grid)
 	for d in [["span_m", "翼幅 m", 0.5, 150.0, 0.1], ["mass_t", "重さ t", 0.05, 700.0, 0.01], ["vmax_kn", "最高速 kt", 20.0, 1500.0, 1.0]]:
@@ -132,6 +139,7 @@ func _make_own() -> void:
 	var auto := _btn("数字を自動に", Color(0.85, 0.9, 0.95))
 	auto.pressed.connect(func(): flight.edit({"span_m": 0.0, "mass_t": 0.0, "vmax_kn": 0.0}))
 	sr.add_child(auto)
+	_auto_only.append(auto)
 	var sv := _btn("保存", Color(0.6, 1.0, 0.75))
 	sv.pressed.connect(func():
 		var ok: bool = await flight.save_model(_name.text)
@@ -160,6 +168,9 @@ func refresh() -> void:
 		_types.add_child(b)
 	var own := flight.type == "" and is_instance_valid(flight._model)
 	_own.visible = own
+	# 部品で決めた機体は、部品の画面で直す
+	for c in _auto_only:
+		c.visible = not flight.has_build()
 	var sp: AircraftSpec = flight._spec if flight.type == "" else (flight.plane.spec if flight.plane else null)
 	_info.text = "モデルの形から翼・重心・脚・性能を計算しています…" if flight.busy else (sp.describe() if sp else "")
 	_info.visible = _info.text != ""

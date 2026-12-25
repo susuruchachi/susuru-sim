@@ -69,6 +69,7 @@ var stalled := 0.0         # 失速している翼の割合
 var compress: PackedFloat32Array = []
 var prop_angle := 0.0
 var parts: PlaneParts
+var lights: PlaneLights
 
 var _runways: Array[Airports.Runway] = []
 var _strips: Array = []
@@ -110,6 +111,10 @@ func set_visual(n: Node3D) -> void:
 	add_child(n)
 	parts = PlaneParts.new()
 	parts.setup(self, n, spec)
+	if not spec.lights.is_empty():
+		lights = PlaneLights.new()
+		add_child(lights)
+		lights.setup(spec)
 
 
 # ---------------------------------------------------------------- 置く
@@ -330,7 +335,7 @@ func _actuators(dt: float) -> void:
 	var jet := spec.power_kind != AircraftSpec.Power.PROP
 	var want := throttle
 	if reverse:
-		want = 0.7 if on_ground and jet and -(global_transform.basis.inverse() * linear_velocity).z > 12.0 else 0.0
+		want = 0.7 if on_ground and (jet or spec.prop_reverse) and -(global_transform.basis.inverse() * linear_velocity).z > 12.0 else 0.0
 	if wrecked:
 		want = 0.0
 	spool = lerpf(spool, want, 1.0 - exp(-dt / (1.8 if jet and spec.span > 14.0 else (0.9 if jet else 0.35))))
@@ -438,23 +443,19 @@ func _assist(dt: float) -> Vector3:
 	return Vector3(e, a, clampf(r, -1.0, 1.0))
 
 
+## エンジンのグループ (1〜4) を使っているか。[0] は使わない
+var group_on := [true, true, true, true, true]
+
+
 func max_thrust(v: float, h: float) -> float:
 	var t := 0.0
 	for e in spec.engines:
-		t += _thrust(e, v, h)
+		t += _thrust(e, v, h) * maxf(-e.dir.z, 0.0) * (1.0 if group_on[clampi(e.group, 0, 4)] else 0.0)
 	return t
 
 
 func _thrust(e: AircraftSpec.Motor, v: float, h: float) -> float:
-	var s := density(h) / RHO0
-	if spec.power_kind == AircraftSpec.Power.PROP:
-		var t0 := e.thrust * pow(s, 0.67)
-		# 馬力 ÷ 速さと、静止推力をなめらかにつなぐ
-		var pv := e.power * s / maxf(v, 0.1)
-		return t0 * pv / pow(pow(t0, 4.0) + pow(pv, 4.0), 0.25)
-	if spec.power_kind == AircraftSpec.Power.ROCKET:
-		return e.thrust
-	return e.thrust * pow(s, 0.8) * spec.ram(v / sound(h))
+	return spec.motor_thrust(e, v, h, spool)
 
 
 ## 気流とエンジンの力とモーメント (世界の座標、重心まわり)
@@ -473,8 +474,10 @@ func _air_forces(b: Basis) -> Array:
 	for e in spec.engines:
 		var t := _thrust(e, fwdv, p.y) * spool
 		if reverse and on_ground:
-			t *= -0.45
-		var f := Vector3(0.0, 0.0, -t)
+			t *= -0.45 if e.reverse else 0.0
+		if not group_on[clampi(e.group, 0, 4)]:
+			continue
+		var f := e.dir * t
 		F += f
 		M += e.pos.cross(f)
 		if spec.power_kind == AircraftSpec.Power.PROP and absf(e.pos.x) < 0.2 * spec.span and t > 0.0:
@@ -502,7 +505,7 @@ func _air_forces(b: Basis) -> Array:
 		var al := atan2(-n, u) - s.wash * eps * ge
 		var de := s.ele * elevator * ELE_MAX + s.ail * aileron * AIL_MAX + s.rud * rudder * RUD_MAX + (signf(s.ele) * stab if s.tail else 0.0)
 			# 下げた角で上がる揚力は、最大揚力が増える分の一部 (残りは、失速するまでの迎角が増える分。スラットなど)
-		var dcl := s.flap * flap_pos * spec.flap_cl * FLAP_SHIFT - (0.55 * spoiler_pos if s.main else 0.0)
+		var dcl := s.flap * flap_pos * spec.flap_cl * FLAP_SHIFT - (0.55 * spoiler_pos * spec.spoiler_k if s.main else 0.0)
 		var a0 := al - s.alpha0
 		var lin := s.slope * (a0 + de) + dcl
 		var top := s.cl_max + maxf(s.flap * flap_pos * spec.flap_cl, 0.0)
@@ -512,7 +515,7 @@ func _air_forces(b: Basis) -> Array:
 		over = over * over * (3.0 - 2.0 * over)
 		var cl := lerpf(clampf(lin, -top * 1.04, top * 1.04), 1.05 * sin(2.0 * al), over)
 		var cd := s.cd0 + s.k * cl * cl * (ge if s.main else 1.0) + over * 1.7 * sin(al) * sin(al) + absf(de) * 0.05 \
-			+ s.flap * flap_pos * flap_pos * 0.09 + (0.09 * spoiler_pos + cd_wave if s.main else 0.0)
+			+ s.flap * flap_pos * flap_pos * 0.09 + (0.09 * spoiler_pos * spec.spoiler_k + cd_wave if s.main else 0.0)
 		var q := 0.5 * rho * v2 * s.area
 		var inv := 1.0 / sqrt(v2)
 		# 気流の向き (短冊の断面の中) と、それに垂直な揚力の向き

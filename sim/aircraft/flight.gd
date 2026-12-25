@@ -31,6 +31,8 @@ var touch_pedal := 0.0
 var touch_brake := false
 ## 計算の中 (自分のモデル)
 var busy := false
+## 部品の設定画面を開いている間は、直すたびに機体を入れ替えない
+var hold := false
 
 var _keys := Vector2.ZERO
 var _key_pedal := 0.0
@@ -48,6 +50,7 @@ var _rw_t := 0.0
 var _crash_t := -1.0
 var _launch := false
 var _job := 0
+var _calc := -1
 
 
 func _ready() -> void:
@@ -132,6 +135,8 @@ func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) 
 	await get_tree().process_frame
 	if job != _job:
 		return
+	if rec.is_empty() and _flight_sim_file(path, bytes, fname):
+		return
 	ColladaLoader.scale_fix = []
 	var m: Node3D
 	if bytes.is_empty():
@@ -173,13 +178,115 @@ static func cfg_from(d: Dictionary) -> Dictionary:
 
 ## 自分の機体の設定を変えて計算し直す (span_m, mass_t, vmax_kn, power, rotation)
 func edit(change: Dictionary) -> void:
-	if type != "" or _ana == null:
+	if type != "" or _ana == null or has_build():
 		return
 	var d: Dictionary = record.get("plane", {})
 	for k in change:
 		d[k] = change[k]
 	record["plane"] = d
 	await _analyze()
+
+
+## 前に作ったフライトシムのファイル (ZIP・設定だけの .json) なら読む。違えば false
+func _flight_sim_file(path: String, bytes: PackedByteArray, fname: String) -> bool:
+	var ext := fname.get_extension().to_lower()
+	if ext in ModelLoader.NATIVE and ext != "zip":
+		return false
+	var head := bytes.slice(0, 2)
+	if bytes.is_empty():
+		var f := FileAccess.open(path, FileAccess.READ)
+		head = f.get_buffer(2) if f else PackedByteArray()
+	if head.size() < 2:
+		return false
+	if head[0] == 0x7b:   # {
+		if bytes.is_empty():
+			bytes = FileAccess.get_file_as_bytes(path)
+		var d = JSON.parse_string(bytes.get_string_from_utf8())
+		if not PlaneConfig.is_config(d):
+			return false
+		busy = false
+		if type != "" or _ana == null:
+			message.emit("設定だけのファイルです。先に、その機体の 3D モデルを「3Dモデルを開く」で開いてください")
+			changed.emit()
+		else:
+			edit_build(FlightSimPack.clean(d))
+			message.emit("「%s」の設定を当てはめました" % d.get("name", fname))
+		return true
+	if head.get_string_from_ascii() != "PK":
+		return false
+	var tmp := ""
+	if not bytes.is_empty():
+		tmp = "user://import_flightsim.zip"
+		var f := FileAccess.open(tmp, FileAccess.WRITE)
+		if f == null:
+			return false
+		f.store_buffer(bytes)
+		f.close()
+		path = tmp
+	var pack := FlightSimPack.is_pack(path)
+	if pack:
+		_import_pack(path, tmp)
+	elif tmp != "":
+		DirAccess.remove_absolute(tmp)
+	return pack
+
+
+func _import_pack(path: String, tmp: String) -> void:
+	var job := _job
+	message.emit("フライトシムの機体を読み込んでいます…")
+	var sync: VehicleSync = main.model_panel.sync
+	var work := func(): return FlightSimPack.import_zip(path)
+	var r: Dictionary = await sync.threaded(work) if sync else work.call()
+	if tmp != "":
+		DirAccess.remove_absolute(tmp)
+	if job != _job:
+		return
+	busy = false
+	var t := "%d 機を読み込んで保存しました" % r.records.size()
+	if not r.skipped.is_empty():
+		t += "（モデルが無くて読めなかったもの: %s）" % "、".join(r.skipped)
+	message.emit(t)
+	if sync:
+		sync.sync()
+	changed.emit()
+	if not r.records.is_empty():
+		choose_record(r.records[0])
+
+
+## 部品 (翼・舵・エンジンなど) で決めた機体か
+func has_build() -> bool:
+	return type == "" and not (record.get("plane", {}).get("build", {}) as Dictionary).is_empty()
+
+
+## 部品の設定を替えて計算し直す
+func edit_build(c: Dictionary) -> void:
+	if type != "" or _ana == null:
+		return
+	var d: Dictionary = record.get("plane", {})
+	d["build"] = c
+	record["plane"] = d
+	await _analyze()
+
+
+## モデルの形から決めた機体を、部品の設定に直したもの
+func auto_build() -> Dictionary:
+	if type != "" or _ana == null or busy:
+		return {}
+	busy = true
+	changed.emit()
+	var a := _ana
+	a.cfg = cfg_from(record.get("plane", {}))
+	var out := []
+	var id := WorkerThreadPool.add_task(func(): out.append(a.analyze()))
+	while not WorkerThreadPool.is_task_completed(id):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(id)
+	busy = false
+	changed.emit()
+	if out[0] == null:
+		message.emit("モデルの形から翼が見つかりませんでした。先に「向き」のボタンで直してください")
+		return {}
+	return PlaneConfig.from_spec(out[0], String(record.get("name", "")))
 
 
 ## 今の置き方に、機体の座標で r を足して回す
@@ -200,16 +307,24 @@ func _analyze() -> void:
 	var a := _ana
 	a.cfg = cfg_from(record.get("plane", {}))
 	var out := []
-	var id := WorkerThreadPool.add_task(func(): out.append(a.analyze()))
-	while not WorkerThreadPool.is_task_completed(id):
+	var build := (record.get("plane", {}).get("build", {}) as Dictionary).duplicate(true)
+	# 前の計算がまだ動いていたら終わるのを待つ (同じ三角形と設定を使う)
+	while _calc >= 0:
 		await get_tree().process_frame
-	WorkerThreadPool.wait_for_task_completion(id)
+		if job != _job:
+			return
+	_calc = WorkerThreadPool.add_task(func(): out.append(a.analyze() if build.is_empty() else PlaneConfig.to_spec(build, a)))
+	while not WorkerThreadPool.is_task_completed(_calc):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(_calc)
+	_calc = -1
 	if job != _job:
 		return
 	busy = false
 	_spec = out[0]
 	if _spec == null:
-		message.emit("モデルの形から翼が見つかりませんでした。「向き」のボタンで直せることがあります")
+		message.emit("この設定には主翼がないので、まだ飛べません（ヘリコプターなど、上向きの力で飛ぶ機体は設定だけ引き継いであります）" if not build.is_empty()
+			else "モデルの形から翼が見つかりませんでした。「向き」のボタンで直せることがあります")
 		changed.emit()
 		return
 	_spec.name = String(record.get("name", ""))
@@ -251,9 +366,16 @@ func _build() -> Array:
 
 ## 飛んでいれば、同じ場所で機体を入れ替える
 func _swap() -> void:
+	if hold:
+		changed.emit()
+		return
 	if active and _again.is_valid():
 		_again.call()
 	changed.emit()
+
+
+func swap() -> void:
+	_swap()
 
 
 ## 機体を作って世界に置く (場所はこのあと決める)
@@ -542,6 +664,8 @@ func _process(delta: float) -> void:
 		return
 	if plane.parts:
 		plane.parts.update()
+	if plane.lights:
+		plane.lights.update(delta, plane)
 	_camera(delta)
 	_sound(delta)
 	if _crash_t > 0.0:
@@ -632,6 +756,7 @@ func key(k: int) -> bool:
 		KEY_K: toggle_spoiler()
 		KEY_N: toggle_reverse()
 		KEY_X: plane.throttle = 0.0
+		KEY_1, KEY_2, KEY_3, KEY_4: toggle_group(k - KEY_0)
 		KEY_V: set_view(view + 1)
 		KEY_ENTER:
 			if not plane.wrecked:
@@ -658,6 +783,14 @@ func toggle_gear() -> void:
 
 func toggle_spoiler() -> void:
 	plane.spoiler = not plane.spoiler
+
+
+## エンジンのグループを入れる・切る (2 つ以上に分けてある機体だけ)
+func toggle_group(g: int) -> void:
+	if not plane.spec.groups().has(g) or plane.spec.groups().size() < 2:
+		return
+	plane.group_on[g] = not plane.group_on[g]
+	message.emit("エンジンのグループ %d を%s" % [g, "入れました" if plane.group_on[g] else "切りました"])
 
 
 func toggle_reverse() -> void:
