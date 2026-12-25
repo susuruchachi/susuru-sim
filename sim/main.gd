@@ -719,6 +719,10 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.screw_cfg = model_panel.screw_cfg
 	s.bulkhead_cfg = model_panel.bulkhead_cfg
 	s.sub_cfg = model_panel.sub_cfg
+	var fit := model_panel.place_tab.items
+	if spec:
+		s.place = Fittings.places(fit, spec.model_transform)
+		s.bitts = Fittings.moor_points(fit, spec.model_transform)
 	s.turn_tuned.connect(func(): model_panel.show_turn(s))
 	s.waterway = waterway
 	s.terrain = terrain
@@ -728,11 +732,14 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		model.transform = spec.model_transform
 		var vis := Node3D.new()
 		vis.add_child(model)
-		vehicle_lights = VehicleLights.attach(model, vis, GraphicsQuality.value("lights"))
+		vehicle_lights = VehicleLights.attach(model, vis, GraphicsQuality.value("lights"), Fittings.lights(fit, spec.model_transform))
 		if vehicle_lights:
 			var ls: Dictionary = model_panel.light_settings()
 			vehicle_lights.set_strength(ls["area_w"], ls["emit_scale"])
 			vehicle_lights.set_sun_elevation(sky.sun_elevation_deg())
+		var fv := Fittings.new()
+		vis.add_child(fv)
+		fv.build(fit, spec.model_transform)
 		funnel_smoke = FunnelSmoke.new()
 		vis.add_child(funnel_smoke)
 		funnel_smoke.setup(model_panel.funnel_tab.funnels, spec.model_transform, GraphicsQuality.value("particles"))

@@ -15,6 +15,8 @@ extends Node3D
 
 signal changed(xf: Transform3D)
 signal drag_ended(xf: Transform3D)
+## 大きさの取っ手を引いた: 引き始めを 1 とした X・Y・Z の倍率 (changed の直前に出る)
+signal scaled(f: Vector3)
 
 ## 矢印 (動かす) と輪 (回す) を出すか
 @export var allow_move := true
@@ -25,9 +27,13 @@ signal drag_ended(xf: Transform3D)
 @export var screen_size := 0.18
 ## 動かす向き・回す軸のうち使うもの (X, Y, Z)
 @export var axes_enabled := Vector3i(1, 1, 1)
+## 回せる軸・大きさを変えられる軸 (大きさは、いつも物の向きに沿って変える)
+@export var move_axes := Vector3i(1, 1, 1)
+@export var rotate_axes := Vector3i(1, 1, 1)
+@export var scale_axes := Vector3i(0, 0, 0)
 
 static var dragging_any := false
-## 移動と回転の取っ手を同時に出すと押しにくいので、どちらかだけ出す ("move" / "rotate")。
+## 移動と回転の取っ手を同時に出すと押しにくいので、どちらかだけ出す ("move" / "rotate" / "scale")。
 ## 画面の切り替えボタンが変える (全部のギズモで共通。FunnelGizmo も見る)。
 ## 移動だけ・回転だけのギズモは、いつもそれを出す
 static var edit_mode := "move"
@@ -56,12 +62,21 @@ func _exit_tree() -> void:
 		dragging_any = false
 
 
+## 大きさの取っ手が無い物では、「大きさ」のときも移動の取っ手を出す
+static func basic_mode() -> String:
+	return "rotate" if edit_mode == "rotate" else "move"
+
+
+func _show_scale() -> bool:
+	return edit_mode == "scale" and scale_axes != Vector3i.ZERO
+
+
 func _show_move() -> bool:
-	return allow_move and (not allow_rotate or edit_mode == "move")
+	return allow_move and not _show_scale() and (not allow_rotate or basic_mode() == "move")
 
 
 func _show_rotate() -> bool:
-	return allow_rotate and (not allow_move or edit_mode == "rotate")
+	return allow_rotate and not _show_scale() and (not allow_move or basic_mode() == "rotate")
 
 
 func _build() -> void:
@@ -70,19 +85,24 @@ func _build() -> void:
 	_parts.clear()
 	_built_mode = edit_mode
 	for i in 3:
-		if axes_enabled[i] == 0:
-			continue
 		var dir := Vector3.ZERO
 		dir[i] = 1.0
 		var b := _basis_for(dir)
-		if _show_move():
+		if _show_scale() and scale_axes[i] != 0:
+			var mi := MeshInstance3D.new()
+			mi.mesh = _scale_mesh()
+			mi.transform = Transform3D(b, Vector3.ZERO)
+			mi.material_override = _mat(_COLORS[i])
+			_vis.add_child(mi)
+			_parts.append(["scale", i, mi])
+		if _show_move() and axes_enabled[i] != 0 and move_axes[i] != 0:
 			var mi := MeshInstance3D.new()
 			mi.mesh = _arrow_mesh()
 			mi.transform = Transform3D(b, Vector3.ZERO)
 			mi.material_override = _mat(_COLORS[i])
 			_vis.add_child(mi)
 			_parts.append(["move", i, mi])
-		if _show_rotate():
+		if _show_rotate() and axes_enabled[i] != 0 and rotate_axes[i] != 0:
 			var mi := MeshInstance3D.new()
 			var tm := TorusMesh.new()
 			tm.inner_radius = _RING_R - 0.02
@@ -133,6 +153,19 @@ static func _arrow_mesh() -> ArrayMesh:
 	return st.commit()
 
 
+## 大きさの取っ手: 棒の先に箱
+static func _scale_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var m := BoxMesh.new()
+	m.size = Vector3(0.03, 0.85, 0.03)
+	st.append_from(m, 0, Transform3D(Basis.IDENTITY, Vector3(0, 0.425, 0)))
+	m = BoxMesh.new()
+	m.size = Vector3.ONE * 0.13
+	st.append_from(m, 0, Transform3D(Basis.IDENTITY, Vector3(0, 0.9, 0)))
+	return st.commit()
+
+
 static func _mat(c: Color) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -145,7 +178,7 @@ static func _mat(c: Color) -> StandardMaterial3D:
 
 ## 取っ手の向き (local_space なら自分の向き、そうでなければ世界の軸)。大きさは除く
 func _frame() -> Basis:
-	return global_transform.basis.orthonormalized() if local_space else Basis.IDENTITY
+	return global_transform.basis.orthonormalized() if local_space or _show_scale() else Basis.IDENTITY
 
 
 func _process(_delta: float) -> void:
@@ -223,7 +256,7 @@ func pick(cam: Camera3D, pos: Vector2) -> int:
 	var thr := _PICK * _scale
 	for i in _parts.size():
 		var ax: Vector3 = f[_parts[i][1]]
-		if _parts[i][0] == "move":
+		if _parts[i][0] != "rot":
 			var r := _ray_segment(ro, rd, c + ax * 0.15 * _scale, c + ax * _ARROW_LEN * _scale)
 			if r.x < thr and r.y < best_t:
 				best = i
@@ -257,7 +290,7 @@ static func _ray_segment(ro: Vector3, rd: Vector3, a: Vector3, b: Vector3) -> Ve
 func _start(i: int, cam: Camera3D, pos: Vector2) -> void:
 	var ax: Vector3 = _frame()[_parts[i][1]]
 	_drag = {"part": i, "kind": _parts[i][0], "ax": ax, "start": global_transform}
-	if _drag.kind == "move":
+	if _drag.kind != "rot":
 		_drag["t0"] = _axis_param(cam, pos, global_position, ax)
 	else:
 		_drag["v0"] = _ring_vec(cam, pos, global_position, ax)
@@ -272,6 +305,13 @@ func _move(cam: Camera3D, pos: Vector2) -> void:
 		if is_nan(t) or is_nan(float(_drag.t0)):
 			return
 		global_transform = Transform3D(st.basis, st.origin + ax * (t - float(_drag.t0)))
+	elif _drag.kind == "scale":
+		var t := _axis_param(cam, pos, st.origin, ax)
+		if is_nan(t) or is_nan(float(_drag.t0)):
+			return
+		var f := Vector3.ONE
+		f[_parts[_drag.part][1]] = clampf(t / maxf(float(_drag.t0), 0.05 * _scale), 0.05, 50.0)
+		scaled.emit(f)
 	else:
 		var v0: Vector3 = _drag.v0
 		var v1 := _ring_vec(cam, pos, st.origin, ax)

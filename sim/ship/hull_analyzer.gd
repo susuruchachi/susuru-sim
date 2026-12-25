@@ -58,6 +58,8 @@ var length_overall := 0.0
 var extra_rotation := Basis.IDENTITY
 ## 画面の「前後反転」: 自動で決めた船首の向きを逆にする (向きを回しても船首は形から決め直すので、回転では反転できない)
 var flip_bow := false
+## 前の計算と同じ縮尺のまま計算する (少し傾けただけのとき。length_overall は使わない)
+var keep_scale := false
 ## 潜水艦: 丸い船体の上の細い甲板まで全部を船体とみなし、喫水は予備浮力 12 % ほどになる深さにする
 var submarine := false
 ## 喫水 [m] (0 = 自動)
@@ -87,6 +89,21 @@ static func from_model(model: Node3D) -> HullAnalyzer:
 	var an := HullAnalyzer.new(ModelLoader.collect_triangles(model, starts), fmt)
 	an.part_starts = PackedInt32Array(starts)
 	return an
+
+
+## 90°ずつ回しただけの向きか
+static func _square(b: Basis) -> bool:
+	for c in [b.x, b.y, b.z]:
+		if maxf(absf(c.x), maxf(absf(c.y), absf(c.z))) < 0.99999:
+			return false
+	return true
+
+
+## 画面で船の座標の向き d だけ回したいときの、新しい extra_rotation。b = 今のモデルの置き方の回転
+func turned_rotation(d: Basis, b: Basis) -> Basis:
+	var e := extra_rotation.orthonormalized()
+	var f := b.orthonormalized() * (e * _auto_basis).inverse()   # 船首の向きの決め直し (前後反転) の分
+	return (f.inverse() * d * f * e).orthonormalized()
 
 
 ## 計算する。重い (細かいモデルで数秒) のでスマホでは別スレッドで呼ぶ。
@@ -141,7 +158,20 @@ func analyze(threaded := true) -> HullSpec:
 	var turned := AABB(Vector3.ZERO, ext)
 	turned = Transform3D(extra_rotation * _auto_basis, Vector3.ZERO) * turned
 	var raw_len := maxf(turned.size.z, 1.0e-6)
-	if length_overall > 0.0:
+	if not _square(extra_rotation):
+		# 斜めに回したモデルは、箱でなく形そのものの前後の長さで測る
+		var row := extra_rotation * _auto_basis
+		var dir := Vector3(row.x.z, row.y.z, row.z.z)
+		var z0 := INF
+		var z1 := -INF
+		for p in raw_tris:
+			var z := dir.dot(p)
+			z0 = minf(z0, z)
+			z1 = maxf(z1, z)
+		raw_len = maxf(z1 - z0, 1.0e-6)
+	if keep_scale:
+		pass
+	elif length_overall > 0.0:
 		_scale = length_overall / raw_len
 	else:
 		_scale = 1.0

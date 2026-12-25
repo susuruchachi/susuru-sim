@@ -17,6 +17,8 @@ var length_overall := 12.0
 ## 質量 [kg] と重心 (船体の座標)
 var mass := 40000.0
 var center_of_mass := Vector3.ZERO
+## 重心を浮心の真上・真下から左右・前後へずらした量 [m] (x = 右舷へ, y = 船尾へ)。0 なら水平に浮く
+var cg_offset := Vector2.ZERO
 ## 慣性モーメント (Godot の軸: X = 縦揺れ, Y = 回頭, Z = 横揺れ) [kg·m²]
 var inertia := Vector3.ONE
 ## 推進・舵

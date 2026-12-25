@@ -93,6 +93,7 @@ func moor(ship: Ship, ground: Object) -> String:
 	# 取り付け点 (船の座標, 前 = -Z) と、ビットを取る前後位置
 	for pair in [[-0.45, -0.75], [-0.15, 0.05], [0.15, -0.05], [0.45, 0.75]]:
 		var fair := Vector3(side * B * 0.4, deck, pair[0] * L)
+		fair = ship.bitt_near(fair, side, 0.2 * L)
 		var bz: float = pair[1] * L
 		var d := side_gap(ship, ground, side, bz)
 		if is_inf(d):

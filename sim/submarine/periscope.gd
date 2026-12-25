@@ -23,12 +23,16 @@ func fit(s: Ship, want_len: float) -> void:
 	if not s.sub.on:
 		return
 	length = want_len if want_len > 0.0 else clampf(0.09 * s.hull_length, 4.0, 10.0)
-	if not s.sub_parts.scopes.is_empty():
+	if not s.place.has("scope") and not s.sub_parts.scopes.is_empty():
 		head = s.sub_parts.scopes[0].head
 		return
 	# 部品が無い: モデルのいちばん高い所 (中心線の近く) から伸ばす
 	head = Vector3(0, s.hull_freeboard + 2.0, 0)
-	if s._visual:
+	if s.place.has("scope"):
+		head = s.place.scope
+		if not s.sub_parts.scopes.is_empty():
+			return   # 上げ下げする部品はモデルのもの
+	elif s._visual:
 		var top := -INF
 		for p in ModelLoader.collect_triangles(s._visual):
 			if p.y > top and absf(p.x) < 0.25 * s.hull_beam + 0.5:

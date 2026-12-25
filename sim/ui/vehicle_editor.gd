@@ -42,6 +42,10 @@ var _stats: HFlowContainer
 var _tools: PanelContainer
 var _tools_at := Vector2.ZERO
 var _rooms: Node3D
+## 「配置」「砲・艦載機」「水密区画」のページで選んでいる物の取っ手と、「配置」の目印
+var _item: Gizmo3D
+var _item_scale := Vector3.ONE
+var _places: Node3D
 
 
 func _init(p: ModelPanel) -> void:
@@ -145,7 +149,7 @@ func _ready() -> void:
 	tb.add_child(_axis_pick)
 	# 移動と回転の取っ手は切り替え式 (同時に出すと押しにくい)。煙突のギズモも同じ
 	var grp := ButtonGroup.new()
-	for mv in [["移動", "move"], ["回転", "rotate"]]:
+	for mv in [["移動", "move"], ["回転", "rotate"], ["大きさ", "scale"]]:
 		var mb := _btn(mv[0])
 		mb.theme_type_variation = "FlatButton"
 		mb.toggle_mode = true
@@ -166,7 +170,9 @@ func _ready() -> void:
 	root.add_child(panel)
 	panel.ship_requested.connect(func(s, m): _spec = s; _model = m; _refresh())
 	panel.funnels_changed.connect(_refresh_funnels)
-	panel.room_tab.shown.connect(_refresh_rooms)
+	panel.room_tab.shown.connect(func(): _refresh_rooms(); _refresh_item())
+	panel.place_tab.shown.connect(_refresh_places)
+	panel.weapon_tab.picked.connect(_refresh_item)
 	panel.funnel_tab.selected.connect(func(_i): _refresh_funnels())
 	get_viewport().size_changed.connect(_fit)
 	add_to_group(UiScale.TOP_GROUP)
@@ -354,6 +360,15 @@ func _build_world() -> void:
 	_bridge_gizmo.changed.connect(func(xf): panel.set_sel_eye(xf.origin, false))
 	_bridge_gizmo.drag_ended.connect(func(xf): panel.set_sel_eye(xf.origin, true))
 	panel.bridge_changed.connect(_refresh_bridge)
+	_item = Gizmo3D.new()
+	_item.visible = false
+	_world.add_child(_item)
+	_item.scaled.connect(func(f): _item_scale = f)
+	_item.changed.connect(func(xf): _item_moved(xf, false))
+	_item.drag_ended.connect(func(xf):
+		_item_moved(xf, true)
+		_item_scale = Vector3.ONE
+		_refresh_item())
 
 
 func open() -> void:
@@ -368,6 +383,7 @@ func open() -> void:
 
 func close() -> void:
 	visible = false
+	panel.apply_places()
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	get_viewport().disable_3d = false
 	get_tree().paused = false
@@ -421,6 +437,7 @@ func _refresh() -> void:
 	_refresh_stats()
 	_refresh_funnels()
 	_refresh_bridge()
+	_refresh_places()
 	_pivot.position = Vector3(0.0, 0.0, 0.0)
 	if _cam.distance < 0.8 * L or _cam.distance > 4.0 * L:
 		_cam.distance = 2.2 * L
@@ -430,6 +447,57 @@ func _refresh() -> void:
 func _on_tab(_i: int) -> void:
 	_refresh_bridge()
 	_refresh_rooms()
+	_refresh_places()
+	_refresh_funnels()
+
+
+## 今のページで、取っ手で動かす物を持っている欄 (無ければ null)
+func _item_tab() -> Control:
+	if panel.tabs == null or _spec == null or _model == null:
+		return null
+	var page := panel.tabs.get_current_tab_control()
+	if page == panel.place_page:
+		return panel.place_tab
+	if page == panel.weapon_page:
+		return panel.weapon_tab
+	return panel.room_tab if page == panel.room_page else null
+
+
+func _refresh_item() -> void:
+	if Gizmo3D.dragging_any and not _item._drag.is_empty():
+		return
+	var t := _item_tab()
+	var g: Dictionary = t.giz_target() if t else {}
+	_item.visible = not g.is_empty()
+	if g.is_empty():
+		return
+	_item.move_axes = g.move
+	_item.rotate_axes = g.rotate
+	_item.scale_axes = g.scale
+	_item.allow_rotate = g.rotate != Vector3i.ZERO
+	_item.local_space = g.local
+	_item.global_transform = g.xf
+	_item._build()
+
+
+func _item_moved(xf: Transform3D, save: bool) -> void:
+	var t := _item_tab()
+	if t:
+		t.giz_apply(xf, _item_scale, save)
+
+
+## 「配置」で置いた物の目印 (そのページのときだけ)
+func _refresh_places() -> void:
+	if _places:
+		_places.queue_free()
+		_places = null
+	var on := visible and _item_tab() == panel.place_tab
+	if on:
+		_places = panel.place_tab.build_view()
+		_world.add_child(_places)
+	if _shown_model and is_instance_valid(_shown_model) and _spec:
+		_shown_model.transform = (panel.place_tab.model_drag() if on else Transform3D.IDENTITY) * _spec.model_transform
+	_refresh_item()
 
 
 ## 隔壁と蓋 (「水密区画」タブのときだけ)
@@ -468,7 +536,7 @@ func _refresh_funnels() -> void:
 	for c in _funnels.get_children():
 		c.queue_free()
 	var t := panel.funnel_tab
-	_gizmo.tab = t
+	_gizmo.tab = t if _item_tab() == null else null  # ほかの取っ手と重ならないように
 	var on := _spec != null and _model != null
 	_gizmo.visible = on
 	_gizmo.process_mode = Node.PROCESS_MODE_ALWAYS if on else Node.PROCESS_MODE_DISABLED

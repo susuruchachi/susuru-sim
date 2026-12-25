@@ -76,6 +76,8 @@ func setup(ship: Ship, visual: Node3D, cfg: Dictionary) -> void:
 		# 部品が水面より上なら (操作盤など) 場所には使わない
 		if part is Vector3 and part.y < ship.design_waterline and absf(part.z) < 0.6 * ship.hull_length:
 			pos = Vector3(0.0, part.y, part.z)
+		if ship.place.has("thr_" + k):
+			pos = ship.place["thr_" + k]
 		var u := {"key": k, "kw": kw, "pos": pos, "dia": clampf(2.0 * sqrt(kw / 1000.0), 0.1, 0.5 * draft),
 			"half_beam": half_beam(ship, pos.z), "cmd": 0.0, "key_cmd": NAN, "out": 0.0, "force": 0.0}
 		for o in old:

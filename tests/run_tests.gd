@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1241,6 +1241,105 @@ func test_rudder_prop_parts() -> void:
 
 
 ## ギズモ: 矢印を掴んで動かすとその向きだけに動き、輪を掴んで回すとその軸のまわりに回る
+## 「配置」: 置いた物の位置・向き・左右対称、明かり、船への付け方、重心、モデルの向き
+func test_fittings() -> void:
+	var mt := Transform3D(Basis(Vector3.UP, PI).scaled(Vector3.ONE * 0.5), Vector3(0, -2, 1))
+	var it := {"kind": "flood", "sym": true, "w": 500.0}
+	var want := Transform3D(Basis(Vector3.UP, 0.6) * Basis(Vector3.RIGHT, 0.4), Vector3(3, 5, -20))
+	Fittings.set_pose(it, want, mt)
+	it = JSON.parse_string(JSON.stringify(it))
+	var ps := Fittings.poses(it, mt)
+	check("配置: 位置と向きが戻る", ps[0].origin.distance_to(want.origin) < 0.001 and ps[0].basis.is_equal_approx(want.basis))
+	check("配置: 反対の舷は鏡に映した所", ps.size() == 2 and ps[1].origin.is_equal_approx(Vector3(-3, 5, -20))
+		and (-ps[1].basis.z).is_equal_approx(-want.basis.z * Vector3(-1, 1, 1)) and ps[1].basis.determinant() > 0.0)
+	# 箱の船のモデル (明かりの Empty が同じ場所に 2 つ) で、画面の欄から船まで通す
+	var m := Node3D.new()
+	_mesh_part(m, _box_tris(Vector3(-5, 0, -40), Vector3(5, 8, 40)))
+	for n in ["エリア1", "AreaLight_エリア1"]:
+		var e := Node3D.new()
+		e.name = n
+		e.position = Vector3(0, 12, 5)
+		e.scale = Vector3(2, 0.01, 3)
+		m.add_child(e)
+	var p := ModelPanel.new()
+	root.add_child(p)
+	p.model = m
+	p.analyzer = HullAnalyzer.from_model(m)
+	p.analyzer.draft = 4.0
+	p.spec = p.analyzer.analyze(false)
+	var t := p.place_tab
+	t.set_items([])
+	t.set_transform(p.spec.model_transform, p.model_box())
+	check("配置: 重なった Empty は 1 つにまとめる", t._empties.size() == 1 and t._empties[0].nodes.size() == 2)
+	t.select("e:" + String(t._empties[0].path))
+	var g := t.giz_target()
+	var before: Vector3 = g.xf.origin
+	t.giz_apply(Transform3D(g.xf.basis, before + Vector3(0, 1, 2)), Vector3(2, 1, 1), true)
+	check("配置: モデルの明かりを動かす・広げる", t.giz_target().xf.origin.distance_to(before + Vector3(0, 1, 2)) < 0.01
+		and absf((m.get_child(2) as Node3D).position.distance_to((m.get_child(1) as Node3D).position)) < 0.001
+		and absf((m.get_child(1) as Node3D).scale.x - 4.0) < 0.01)
+	var saved: Array = JSON.parse_string(JSON.stringify(t.items))
+	t.remove()
+	check("配置: モデルの明かりを元に戻す", (m.get_child(1) as Node3D).position.is_equal_approx(Vector3(0, 12, 5)) and t.items.is_empty())
+	t.set_items(saved)
+	check("配置: 記録から明かりの位置が戻る", t.giz_target().is_empty() == false and absf((m.get_child(1) as Node3D).scale.x - 4.0) < 0.01)
+	t.set_items([])
+	t.add("bitt")
+	check("配置: 金物は甲板に載る", absf(Fittings.pose(t.current(), t.mt).origin.y - 4.0) < 0.05, str(Fittings.pose(t.current(), t.mt).origin))
+	t.add("horn", Vector3(0, 15, -10))
+	t.add("prop", Vector3(0, -2, 35))
+	t.add("rudder", Vector3(0, -2, 38))
+	t.add("thr_bow", Vector3(0, -3, -30))
+	t.add("lamp")
+	t.add("flood")
+	t.add("panel")
+	t.add_nav_set()
+	t.add("cg")
+	t.apply_to_spec(p.spec)
+	var y0 := p.spec.center_of_mass.y
+	t._cg_moved(Vector3(0.5, y0, p.spec.center_of_buoyancy.z), false)
+	var c := t.current()
+	Fittings.set_pose(c, Transform3D(Basis.IDENTITY, Vector3(0.4, y0, p.spec.center_of_buoyancy.z + 1.0)), t.mt)
+	t.apply_to_spec(p.spec)
+	var xf := p.spec.model_transform
+	var s := Ship.new()
+	s.spec = p.spec
+	s.place = Fittings.places(t.items, xf)
+	s.bitts = Fittings.moor_points(t.items, xf)
+	s.thruster_cfg = {"bow": true}
+	var vis := Node3D.new()
+	var fv := Fittings.new()
+	vis.add_child(fv)
+	fv.build(t.items, xf)
+	var vl := VehicleLights.attach(Node3D.new(), vis, 2, Fittings.lights(t.items, xf))
+	s.set_visual(vis)
+	root.add_child(s)
+	check("配置: 重心がずれる", absf(s.center_of_mass.x - 0.4) < 0.01 and absf(s.center_of_mass.z - p.spec.center_of_buoyancy.z - 1.0) < 0.05, str(s.center_of_mass))
+	check("配置: スクリュー・舵・スラスターの場所", s._prop_pos.distance_to(Vector3(0, -2, 35)) < 0.01 and s._rudder_pos.distance_to(Vector3(0, -2, 38)) < 0.01
+		and (s.thrusters.get_unit("bow").pos as Vector3).distance_to(Vector3(0, -3, -30)) < 0.01)
+	check("配置: 索はいちばん近い金物から", s.bitts.size() == 2 and s.bitt_near(Vector3(4, 4, -30), 1.0, 20.0).x > 0.0
+		and s.bitt_near(Vector3(-4, 4, -30), -1.0, 20.0).x < 0.0 and s.bitt_near(Vector3(4, 4, 30), 1.0, 10.0) == Vector3(4, 4, 30))
+	check("配置: 明かりが付く", vl != null and vl._bulbs.size() == 2 and vl._own.size() >= 3 and vl._lights.size() >= 3, "%d %d" % [vl._own.size(), vl._lights.size()])
+	# 5°傾けても縮尺は変わらず、上に持ち上げると喫水が減る
+	var a := p.analyzer
+	var d := Basis(Vector3.RIGHT, deg_to_rad(5.0))
+	var old_b := p.spec.model_transform.basis
+	a.extra_rotation = a.turned_rotation(d, old_b)
+	a.keep_scale = true
+	var s2 := a.analyze(false)
+	check("配置: モデルを 5°傾ける", s2 != null and s2.model_transform.basis.is_equal_approx(d * old_b), str(s2.model_transform.basis))
+	# 傾けた船を保存して開き直しても同じ大きさ
+	a.keep_scale = false
+	a.length_overall = s2.length_overall
+	var s3 := a.analyze(false)
+	check("配置: 傾けた船の長さを入れ直しても同じ縮尺", s3.model_transform.basis.is_equal_approx(s2.model_transform.basis))
+	s.queue_free()
+	p.model = null
+	m.free()
+	p.queue_free()
+	await process_frame
+
+
 func test_gizmo() -> void:
 	var vp := SubViewport.new()
 	vp.size = Vector2i(800, 600)

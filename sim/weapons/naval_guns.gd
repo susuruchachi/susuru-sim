@@ -180,6 +180,8 @@ func max_range() -> float:
 ## 照準の視点の位置 (船の座標): 一番高い測距儀・方位盤・射撃レーダーのすぐ上。
 ## 無いか、艦橋などに視線をふさがれるなら艦橋の一番上。それも分からなければ INF
 func director_eye() -> Vector3:
+	if ship and ship.place.has("rf"):
+		return ship.place.rf
 	var best := Vector3.INF
 	for d in rig.directors:
 		var p: Vector3 = d.pivot

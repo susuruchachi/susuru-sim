@@ -111,6 +111,9 @@ var _light_emit: SpinBox
 var light_note: Label
 var funnel_tab: FunnelTab
 var room_tab: RoomTab
+var place_tab: PlaceTab
+var place_page: Control
+var weapon_page: Control
 var room_page: Control
 var weapon_tab: WeaponTab
 ## 汽笛・テレグラフ・舵輪 (BridgeConfig を乗り物ごとに保存)
@@ -207,6 +210,7 @@ func _ready() -> void:
 		screw_cfg = {}
 		bulkhead_cfg = {}
 		sub_cfg = {}
+		place_tab.set_items([])
 		ship_requested.emit(null, null))
 	row.add_child(back)
 	var subb := _button("内蔵の潜水艦")
@@ -326,12 +330,19 @@ func _ready() -> void:
 		+ "(Blender と同じワット数。Empty にカスタムプロパティ power を付けるとその値)。光る材質の面も照明になります。"
 		+ "ここは 100% のときの強さで、乗り物と一緒に保存されます。")
 
+	vb = _page("配置", "place")
+	place_page = vb.get_parent()
+	place_tab = PlaceTab.new(self)
+	vb.add_child(place_tab)
+	place_tab.changed.connect(_fittings_edited)
+
 	vb = _page("煙突", "funnel")
 	funnel_tab = FunnelTab.new(self)
 	vb.add_child(funnel_tab)
 	funnel_tab.changed.connect(_funnels_edited)
 
 	vb = _page("砲・艦載機", "gun")
+	weapon_page = vb.get_parent()
 	weapon_tab = WeaponTab.new(self)
 	vb.add_child(weapon_tab)
 	weapon_tab.changed.connect(_weapons_edited)
@@ -905,6 +916,65 @@ func _funnels_edited(save: bool) -> void:
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
 
+## 「配置」で置いた物が変わった。船には設定の画面を閉じるときにまとめて付ける (places_dirty)
+var places_dirty := false
+
+
+func _fittings_edited(save: bool) -> void:
+	if spec == null:
+		return
+	place_tab.apply_to_spec(spec)
+	places_dirty = true
+	if not save or _task >= 0:
+		return   # 重心の高さも変えたときは、計算が終わると保存と履歴への追加をする
+	_hist_push("fittings")
+	if not _settling and int(_record.get("rev", 0)) > 0 and var_to_str(_record.get("fittings", [])) != var_to_str(place_tab.items):
+		_record["fittings"] = place_tab.items.duplicate(true)
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+
+
+## 設定の画面を閉じる: 置いた物を船に付ける
+func apply_places() -> void:
+	if places_dirty and spec and model and _task < 0:
+		ship_requested.emit(spec, model)
+	places_dirty = false
+
+
+## 重心の高さ KG [m] (竜骨から) を決めて計算し直す
+func set_kg(v: float) -> void:
+	if analyzer == null or spec == null or absf(v - spec.kg) < 0.01:
+		return
+	_kg.set_value_no_signal(v)
+	_kg.set_meta("user", true)
+	_want = _ui_want()
+	_run()
+
+
+## モデルを船の座標の向き d だけ回し、up [m] だけ持ち上げる (持ち上げると喫水が減る)
+func turn_model(d: Basis, up: float) -> void:
+	if analyzer == null or spec == null:
+		return
+	var w := _ui_want()
+	var ang := d.get_rotation_quaternion().get_angle()
+	if ang > 0.001:
+		w["rot"] = analyzer.turned_rotation(d, spec.model_transform.basis)
+		if ang < deg_to_rad(20.0):
+			w["keep"] = true
+		else:
+			# 大きく回すと長さ・喫水の意味が変わるので自動に戻す
+			w = _auto_want(w["rot"])
+			w["flip"] = _want.get("flip", false)
+			_weight_mode = ""
+			_kg.set_meta("user", false)
+	if absf(up) > 0.001:
+		w["draft"] = clampf(spec.draft - up, 0.02 * spec.depth, 0.98 * spec.depth)
+		w["mass_t"] = 0.0
+		_weight_mode = "draft"
+	_want = w
+	_run()
+
+
 func _weapons_edited(c: Dictionary) -> void:
 	weapons_changed.emit(c)
 	_hist_push("weapons")
@@ -1218,7 +1288,7 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": "ship",
-		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "screws": screw_cfg, "sub": sub_cfg, "bulkheads": bulkhead_cfg, "parts": _record.get("parts", []), "lights": light_settings(),
+		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "screws": screw_cfg, "sub": sub_cfg, "bulkheads": bulkhead_cfg, "fittings": place_tab.items, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels, "weapons": weapon_tab.cfg, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
@@ -1419,6 +1489,7 @@ func _store_record() -> void:
 	_record["thrusters"] = thruster_cfg.duplicate()
 	_record["screws"] = screw_cfg.duplicate(true)
 	_record["bulkheads"] = bulkhead_cfg.duplicate(true)
+	_record["fittings"] = place_tab.items.duplicate(true)
 	_record["sub"] = sub_cfg.duplicate()
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
@@ -1999,6 +2070,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["thrusters"] = v.get("thrusters", {})
 		_record["screws"] = v.get("screws", {})
 		_record["bulkheads"] = v.get("bulkheads", {})
+		_record["fittings"] = v.get("fittings", [])
 		_record["sub"] = v.get("sub", {})
 		_name.text = _record["name"]
 		Glyphs.can_show(_name.text)
@@ -2016,6 +2088,7 @@ func _model_loaded(m: Node3D) -> void:
 		sub_cfg = (_cfg_pending.get("sub", {}) as Dictionary).duplicate()
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
+		place_tab.set_items(_cfg_pending.get("fittings", []))
 		weapon_tab.set_cfg(_cfg_pending.get("weapons", {}))
 		_set_bridge_from(_cfg_pending)
 		_set_class(String(_record.get("ship_class", "power")))
@@ -2038,6 +2111,7 @@ func _model_loaded(m: Node3D) -> void:
 		bulkhead_cfg = {}
 		sub_cfg = {}
 		funnel_tab.set_funnels([], funnel_tab.mt)
+		place_tab.set_items([])
 		weapon_tab.set_cfg({})
 		bridge_model = null
 		views = []
@@ -2086,6 +2160,7 @@ func _run() -> void:
 	var w := _want if not _want.is_empty() else _auto_want()
 	a.extra_rotation = w["rot"]
 	a.flip_bow = w.get("flip", false)
+	a.keep_scale = w.get("keep", false)
 	a.length_overall = w["length"]
 	a.draft = w["draft"]
 	a.mass_t = w["mass_t"]
@@ -2115,7 +2190,12 @@ func _finished() -> void:
 	spec = s
 	_settling = false
 	ShipAppendages.measure(model, s)
+	if _want.get("keep", false):
+		_want.erase("keep")
+		_want["length"] = s.length_overall
 	funnel_tab.set_transform(s.model_transform, model_box())
+	place_tab.apply_to_spec(s)
+	place_tab.set_transform(s.model_transform, funnel_tab.model_box)
 	_refresh_bridge()
 	bridge_changed.emit()
 	_len.set_value_no_signal(s.length_overall)
@@ -2147,7 +2227,7 @@ func _finished() -> void:
 # ======================================================================
 
 func _snapshot() -> Dictionary:
-	return {"ship": _ship_settings(), "turn": _turn.value, "thrusters": thruster_cfg.duplicate(), "screws": screw_cfg.duplicate(true), "sub": sub_cfg.duplicate(), "bulkheads": bulkhead_cfg.duplicate(true), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
+	return {"ship": _ship_settings(), "turn": _turn.value, "thrusters": thruster_cfg.duplicate(), "screws": screw_cfg.duplicate(true), "sub": sub_cfg.duplicate(), "bulkheads": bulkhead_cfg.duplicate(true), "fittings": place_tab.items.duplicate(true), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels.duplicate(true), "weapons": weapon_tab.cfg.duplicate(true), "bridge": _bridge_record(), "views": views.duplicate(true)}
 
 
@@ -2209,6 +2289,9 @@ func _hist_go(d: int) -> void:
 		_put_screws(s["screws"].duplicate(true))
 	if var_to_str(cur["bulkheads"]) != var_to_str(s["bulkheads"]):
 		set_bulkheads(s["bulkheads"].duplicate(true))
+	if var_to_str(cur["fittings"]) != var_to_str(s["fittings"]):
+		place_tab.set_items(s["fittings"])
+		_fittings_edited(true)
 	if cur["sub"] != s["sub"]:
 		_put_sub(s["sub"].duplicate())
 	if var_to_str(cur["funnels"]) != var_to_str(s["funnels"]):

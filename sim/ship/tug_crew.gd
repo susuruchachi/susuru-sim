@@ -184,7 +184,8 @@ func _outward(t: Dictionary) -> Vector3:
 func _fair(t: Dictionary) -> Vector3:
 	var s: Vector2 = SPOT[t.key]
 	var pushing: bool = not is_end(t.key) and t.dir > 0
-	return Vector3(s.x * t.half, ship.design_waterline + 1.5 * _scale() if pushing else ship.hull_freeboard, s.y * ship.hull_length)
+	var p := Vector3(s.x * t.half, ship.design_waterline + 1.5 * _scale() if pushing else ship.hull_freeboard, s.y * ship.hull_length)
+	return p if pushing else ship.bitt_near(p, s.x if not is_end(t.key) else 0.0, 0.15 * ship.hull_length)
 
 
 ## 船の点からタグの中心までの距離
