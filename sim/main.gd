@@ -69,6 +69,7 @@ func _ready() -> void:
 	_place = place
 	sky = SkyTime.new()
 	sky.latitude = Geo.origin_lat
+	sky.longitude = Geo.origin_lon
 	sky.name = "Sky"
 	add_child(sky)
 
@@ -791,10 +792,8 @@ func rebase_world(p: Vector3) -> void:
 	var sh := Geo.rebase(p)
 	SeaRoutes.rebase(sh)
 	propagate_call("geo_rebase", [sh])
-	# 太陽・月の高さは今いる緯度で決まる
-	if absf(sky.latitude - Geo.origin_lat) > 0.5:
-		sky.latitude = Geo.origin_lat
-		sky.set_hour(sky.hour)
+	# 太陽・月・星の高さと街明かりは今いる所で決まる
+	sky.set_place(Geo.origin_lat, Geo.origin_lon)
 
 
 ## 地形が読めたら、船が陸の上にいないか調べて、いれば近くの海へ移す
