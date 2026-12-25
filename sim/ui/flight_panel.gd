@@ -20,6 +20,10 @@ var _alt: CheckBox
 var _alt_m: SpinBox
 var _touch: CheckBox
 var _radius: Label
+var _dest: Label
+var _auto: Button
+var _find2: LineEdit
+var _to: HFlowContainer
 
 
 func _ready() -> void:
@@ -76,6 +80,7 @@ func _ready() -> void:
 	if OS.has_feature("web"):
 		panel._web_number_input(_find, "空港の名前か記号")
 	_found = _flow(_vb)
+	_make_auto()
 	_make_control()
 	_back = _btn("船に戻る", Color(1.0, 0.8, 0.45))
 	_back.pressed.connect(func():
@@ -88,6 +93,54 @@ func _ready() -> void:
 	visibility_changed.connect(func():
 		if visible:
 			refresh())
+
+
+## 自動操縦: 目的地と高さを選んで、離陸から着陸まで任せる
+func _make_auto() -> void:
+	_head("自動操縦（離陸から着陸まで）")
+	_dest = Label.new()
+	_dest.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_dest.add_theme_font_size_override("font_size", 14)
+	_vb.add_child(_dest)
+	var row := _flow(_vb)
+	_auto = _btn("自動操縦を始める", Color(0.6, 1.0, 0.75))
+	_auto.pressed.connect(func():
+		_find2.release_focus()
+		flight.main.hud.close_panels()
+		flight.toggle_auto())
+	row.add_child(_auto)
+	var map := _btn("地図で目的地を選ぶ", Color(0.7, 0.9, 1.0))
+	map.pressed.connect(func():
+		flight.main.hud.close_panels()
+		flight.main.chart.toggle())
+	row.add_child(map)
+	var l := Label.new()
+	l.text = "巡航の高さ"
+	row.add_child(l)
+	var h := SpinBox.new()
+	h.min_value = 0.0
+	h.max_value = 30000.0
+	h.step = 100.0
+	h.suffix = "m（0 = 自動）"
+	h.custom_minimum_size = Vector2(190, 40)
+	h.value = flight.cruise
+	h.value_changed.connect(func(v): flight.cruise = v)
+	row.add_child(h)
+	_label("地図では、地点を軽く押してから「ここへ自動航行」を押します。空港でない所を選ぶと、その上空で旋回します")
+	_label("目的地の空港（近くの空港か、名前・記号で探す）")
+	_find2 = LineEdit.new()
+	_find2.placeholder_text = "例: 羽田、Heathrow、JFK"
+	_find2.custom_minimum_size.y = 40
+	_find2.text_changed.connect(func(_t): _dests())
+	_vb.add_child(_find2)
+	if OS.has_feature("web"):
+		panel._web_number_input(_find2, "目的地の空港の名前か記号")
+	_to = _flow(_vb)
+
+
+func _dests() -> void:
+	var l := Airports.search(_find2.text, 12) if _find2.text.strip_edges() != "" else Airports.nearest_airports(flight.main.vehicle().global_position, 300000.0, 14).slice(1)
+	_airports(_to, l, func(a): flight.set_dest_airport(int(a["id"])))
 
 
 ## 操縦のしかた
@@ -168,13 +221,19 @@ func refresh() -> void:
 	_radius.visible = _radius.text != ""
 	_airports(_near, Airports.nearest_airports(flight.main.vehicle().global_position, 120000.0, 10))
 	_search()
+	_dests()
+	var nm := String(flight.dest.get("name", ""))
+	Glyphs.can_show(nm)
+	_dest.text = "目的地: " + (nm if nm != "" else "選んでいません（始めると、近くの空港へ飛びます）")
+	_auto.text = "自動操縦をやめる" if flight.pilot else "自動操縦を始める"
+	_auto.disabled = not flight.active
 
 
 func _search() -> void:
 	_airports(_found, Airports.search(_find.text, 12))
 
 
-func _airports(box: Control, l: Array) -> void:
+func _airports(box: Control, l: Array, f := Callable()) -> void:
 	for c in box.get_children():
 		c.queue_free()
 	for a in l:
@@ -184,7 +243,12 @@ func _airports(box: Control, l: Array) -> void:
 		if a.has("dist"):
 			t += "  %d km" % roundi(a["dist"] / 1000.0)
 		var b := _btn(t, Color(0.88, 0.95, 1.0))
-		b.pressed.connect(func(): _start(flight.start_airport.bind(int(a["id"]))))
+		if f.is_valid():
+			if flight.dest.get("ap", -1) == int(a["id"]):
+				b.add_theme_color_override("font_color", Color(0.6, 1.0, 0.75))
+			b.pressed.connect(f.bind(a))
+		else:
+			b.pressed.connect(func(): _start(flight.start_airport.bind(int(a["id"]))))
 		box.add_child(b)
 
 

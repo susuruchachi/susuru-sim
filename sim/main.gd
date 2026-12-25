@@ -294,11 +294,13 @@ func _ready() -> void:
 	get_viewport().disable_3d = false
 	chart.visibility_changed.connect(func():
 		get_viewport().disable_3d = chart.visible or vehicle_editor.visible)
-	chart.get_route = func(): return autopilot.remaining_route()
+	chart.get_route = func(): return flight.route() if flight and flight.active else autopilot.remaining_route()
 	chart.start_requested.connect(start_at)
 	chart.autopilot_requested.connect(func(p):
 		if flight.active:
-			hud.toast("自動航行は船で使えます。「飛行機」の「船に戻る」を押してください")
+			flight.stop_auto()
+			flight.set_dest_point(p)
+			flight.start_auto()
 			return
 		autopilot.go_to(p)
 		hud.toast("自動航行を始めます: " + autopilot.status))

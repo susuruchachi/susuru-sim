@@ -1,0 +1,536 @@
+class_name PlanePilot
+extends RefCounted
+## 飛行機の自動操縦: 離陸 → 上昇 → 巡航 → 降下 → 進入 → 着陸して止まるまで。
+## 外側の輪 (どこへ・どの高さ・どの速さ) だけを決めて、舵は Airplane の内側の輪 (上昇角と傾きを追う) に任せる。
+## 数字は失速速度・推力・抵抗から機体ごとに出すので、軽飛行機から音速の何倍もの機体まで同じ決まりで飛ぶ。
+
+signal message(text: String)
+## 終わった (ok = 目的地に着いて止まった)
+signal finished(ok: bool)
+
+enum Phase { TAKEOFF, CLIMB, CRUISE, DESCENT, APPROACH, FLARE, ROLLOUT, HOLD }
+
+const NAMES := ["離陸", "上昇", "巡航", "降下", "進入", "引き起こし", "着陸滑走", "上空で旋回"]
+const G := 9.80665
+const SLOPE := 0.0524          # 3° の降り道
+const CLEAR := 300.0           # 地面からこれだけ上を通る [m]
+const NEAR := 80000.0          # これより近ければ世界の座標で滑走路に合わせる [m]
+
+var phase: Phase = Phase.CLIMB
+## 目的地。滑走路が空なら、その地点の上で旋回して待つ
+var lat := 0.0
+var lon := 0.0
+var name := ""
+var runways: Array[Airports.Runway] = []
+var rw: Airports.Runway
+var rw_end := 0
+## 巡航の高さ [m]。0 = 距離と機体から決める
+var cruise := 0.0
+var dist := 0.0                # 目的地まで [m]
+var tries := 0
+## 離陸で追う線 (点と向き)
+var line_p := Vector3.ZERO
+var line_d := Vector3.FORWARD
+
+var _captured := false
+var _on_glide := false
+var _h_cruise := 1000.0
+var _floor := -1.0e9
+var _blocked := false
+var _scan := 0.0
+var _stuck := 0.0
+var _int := 0.0
+var _slow_v := PackedFloat32Array()    # 止まれる距離の表: i 番目の速さから進入の速さまで落とすのに要る距離
+var _slow_x := PackedFloat32Array()
+var _total := 0.0
+var _wait := 0.0
+
+
+# ---------------------------------------------------------------- 始める
+
+func to_airport(ap: int) -> void:
+	runways = Airports.runways_of(ap)
+	var a := Airports.airport(ap)
+	name = String(a["name"])
+	lat = (runways[0].lat1 + runways[0].lat2) * 0.5
+	lon = (runways[0].lon1 + runways[0].lon2) * 0.5
+
+
+func to_point(la: float, lo: float) -> void:
+	runways = []
+	lat = la
+	lon = lo
+	name = "選んだ地点"
+
+
+## p の今いる所から始める。地上なら離陸から (line_p・line_d に沿って走る)
+func begin(p: Airplane) -> void:
+	_measure(p)
+	_total = dist
+	_plan_height(p)
+	_make_slow_table(p)
+	p.cmd_on = true
+	p.alt_hold = false
+	p.group_on = [true, true, true, true, true]
+	phase = Phase.TAKEOFF if p.on_ground else Phase.CLIMB
+	if not p.on_ground:
+		p.throttle = maxf(p.throttle, 0.3)
+
+
+func stop(p: Airplane) -> void:
+	p.release_cmd()
+
+
+func status() -> String:
+	var t: String = NAMES[phase]
+	if phase == Phase.HOLD:
+		return "自動操縦　%s の%s" % [name, t]
+	return "自動操縦　%s　%s まで %s" % [t, name, "%.1f km" % (dist / 1000.0) if dist < 20000.0 else "%d km" % roundi(dist / 1000.0)]
+
+
+func _plan_height(p: Airplane) -> void:
+	_h_cruise = cruise
+	if cruise <= 0.0:
+		var top := 3000.0 if p.spec.power_kind == AircraftSpec.Power.PROP else (10500.0 if p.spec.power_kind == AircraftSpec.Power.JET else 15000.0)
+		_h_cruise = clampf(dist * 0.035, 600.0, top)
+	var g := p.ground_h
+	if not runways.is_empty():
+		g = maxf(g, runways[0].h1)
+	if cruise <= 0.0:
+		_h_cruise = maxf(_h_cruise, g + 500.0)
+
+
+## 速さ v から進入の速さまで落とすのに要る距離。出力を絞ってスポイラーを立てたとして、抵抗から足し上げる
+func _make_slow_table(p: Airplane) -> void:
+	var sp := p.spec
+	var h := minf(_h_cruise * 0.6, 4000.0)
+	var v := v_entry(p)
+	var x := 0.0
+	_slow_v = [v]
+	_slow_x = [0.0]
+	while v < sp.vmax * 1.3 and _slow_v.size() < 500:
+		var brake := 0.5 * 0.09 * sp.spoiler_k * sp.wing_area() * 0.5 * Airplane.density(h) * v * v
+		var a := clampf((sp.drag_at(v, h) + brake) * 0.8 / sp.mass - 0.45, 0.12, 5.0)
+		var dv := maxf(v * 0.02, 1.0)
+		x += v * dv / a
+		v += dv
+		_slow_v.append(v)
+		_slow_x.append(x)
+
+
+## 残り x [m] で落としきれる、いちばん速い速さ
+func _speed_for(x: float) -> float:
+	var i := _slow_x.bsearch(x)
+	if i <= 0:
+		return _slow_v[0]
+	if i >= _slow_x.size():
+		return INF
+	return lerpf(_slow_v[i - 1], _slow_v[i], (x - _slow_x[i - 1]) / maxf(_slow_x[i] - _slow_x[i - 1], 0.001))
+
+
+## 進入の前に落とす速さ (真対気速度、海面)
+static func v_entry(p: Airplane) -> float:
+	return maxf(p.spec.stall_clean * 1.5, p.spec.v_approach * 1.15)
+
+
+## 空気の薄さ: 指示対気速度 → 真対気速度
+static func _tas(p: Airplane, ias: float) -> float:
+	return ias / sqrt(Airplane.density(p.global_position.y) / Airplane.RHO0)
+
+
+func _measure(p: Airplane) -> void:
+	var w := Geo.to_world(lat, lon) - p.global_position
+	if Vector2(w.x, w.z).length() < NEAR:
+		dist = Vector2(w.x, w.z).length()
+		return
+	var ll := Geo.to_latlon(p.global_position)
+	dist = great_circle(ll, Vector2(lat, lon))[0]
+
+
+## 大圏の [距離 m, 出発点での方位 rad]
+static func great_circle(a: Vector2, b: Vector2) -> Array:
+	var p1 := deg_to_rad(a.x)
+	var p2 := deg_to_rad(b.x)
+	var dl := deg_to_rad(b.y - a.y)
+	var s := pow(sin((p2 - p1) * 0.5), 2.0) + cos(p1) * cos(p2) * pow(sin(dl * 0.5), 2.0)
+	return [2.0 * 6371000.0 * asin(minf(sqrt(s), 1.0)), atan2(sin(dl) * cos(p2), cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl))]
+
+
+## 目的地への方位 [rad] (北 = 0、東回り)
+func _bearing(p: Airplane) -> float:
+	if dist < NEAR:
+		return _to(p, Geo.to_world(lat, lon))
+	return great_circle(Geo.to_latlon(p.global_position), Vector2(lat, lon))[1]
+
+
+static func _to(p: Airplane, w: Vector3) -> float:
+	return atan2(w.x - p.global_position.x, -(w.z - p.global_position.z))
+
+
+# ---------------------------------------------------------------- 毎刻み
+
+func step(p: Airplane, dt: float) -> void:
+	if p.wrecked or p.in_water:
+		p.release_cmd()
+		finished.emit(false)
+		return
+	_measure(p)
+	p.cmd_on = true
+	p.stick = Vector2.ZERO
+	p.pedal = 0.0
+	p.cmd_yaw = NAN
+	p.cmd_pitch = NAN
+	match phase:
+		Phase.TAKEOFF: _takeoff(p, dt)
+		Phase.FLARE: _flare(p, dt)
+		Phase.ROLLOUT: _rollout(p, dt)
+		_: _fly(p, dt)
+
+
+static func _heading(p: Airplane) -> float:
+	var b := p.global_transform.basis
+	return atan2(-b.z.x, b.z.z)
+
+
+## 地上で線 (点 a、向き d) に沿って走るペダル
+func _steer(p: Airplane, a: Vector3, d: Vector3) -> void:
+	var r := p.global_position - a
+	var c := r.x * -d.z + r.z * d.x
+	var want := atan2(d.x, -d.z) - clampf(c * 0.02, -0.14, 0.14)
+	var err := wrapf(want - _heading(p), -PI, PI)
+	p.pedal = clampf(err * 3.5 + p.angular_velocity.y * 1.2, -1.0, 1.0)
+
+
+func _takeoff(p: Airplane, dt: float) -> void:
+	var sp := p.spec
+	var pitch := asin(clampf(-p.global_transform.basis.z.y, -1.0, 1.0))
+	p.brake = false
+	p.spoiler = false
+	p.reverse = false
+	p.flaps = 0.4
+	# とても力のある機体は、0.7 G くらいまでで加速する
+	var most := maxf(p.max_thrust(p.airspeed, p.global_position.y), 1.0)
+	_lever(p, clampf((0.7 * sp.mass * G + sp.drag_at(maxf(p.airspeed, sp.stall_clean), 0.0)) / most, 0.0, 1.0), dt)
+	_steer(p, line_p, line_d)
+	var want := deg_to_rad(9.0) if p.ias > sp.v_rotate else (deg_to_rad(2.0) if sp.tail_dragger else 0.0)
+	if p.ias > sp.v_rotate:
+		p.stick.y = clampf((want - pitch) * 5.0, 0.0, 0.9)
+	p.cmd_pitch = want
+	p.cmd_bank = 0.0
+	if not p.on_ground and p.agl > 3.0:
+		p.stick = Vector2.ZERO
+		if p.agl > maxf(12.0, sp.span * 0.4):
+			p.gear_down = false
+			phase = Phase.CLIMB
+
+
+## 空中: 行き先・高さ・速さを決めて、傾き・上昇角・出力にする
+func _fly(p: Airplane, dt: float) -> void:
+	var sp := p.spec
+	var y := p.global_position.y
+	var v := maxf(p.airspeed, 15.0)
+	var vg := maxf(Vector2(p.linear_velocity.x, p.linear_velocity.z).length(), 10.0)
+	var ve := _tas(p, v_entry(p))
+	var bank_max := _bank_limit(p, v)
+	var turn_r := maxf(ve * ve / (G * tan(deg_to_rad(25.0))), 250.0)
+	var track := atan2(p.linear_velocity.x, -p.linear_velocity.z)
+	var want := _bearing(p)
+	var h := _h_cruise
+	var slope := 0.0
+	var speed := sp.vmax * 0.93
+	var low := false          # 滑走路へ降りていく線の上にいるので、地形を見ない
+	var gap := dist
+	if runways.is_empty():
+		# 地点: 上空で旋回して待つ
+		var ro := maxf(turn_r * 1.6, 1500.0)
+		speed = minf(speed, _tas(p, _speed_for(maxf(dist - ro * 2.0, 0.0))))
+		if dist < ro * 3.0:
+			want = _around(want, dist, ro)
+			phase = Phase.HOLD
+			speed = ve
+		elif phase == Phase.HOLD:
+			phase = Phase.CRUISE
+	elif dist < NEAR:
+		if rw == null:
+			_pick_runway(p)
+		var d := rw.dir(rw_end)
+		var aim := _aim()
+		var r := p.global_position - aim
+		var s := -(r.x * d.x + r.z * d.z)           # 接地点まで、滑走路の向きに測った残り
+		var c := r.x * -d.z + r.z * d.x             # 右へのずれ
+		var va := _tas(p, sp.v_approach)
+		var fin := clampf(va * 80.0, 2500.0, 14000.0)
+		var glide := aim.y + maxf(s, 0.0) * SLOPE
+		var gate := aim - d * (fin + turn_r * 3.6)
+		var dir := atan2(d.x, -d.z)
+		if not _captured:
+			var side := 1.0 if c >= 0.0 else -1.0
+			var far := fin + turn_r * 3.6
+			var to := gate
+			if s < fin + turn_r * 2.0:
+				to = aim - d * (far + turn_r) + Vector3(-d.z, 0.0, d.x) * side * turn_r * 2.3   # 横をすれ違って、外で折り返す
+			var q := to - p.global_position
+			gap = Vector2(q.x, q.z).length()
+			var h_gate := aim.y + far * SLOPE
+			want = _to(p, to)
+			h = minf(h, h_gate + gap * SLOPE)
+			speed = minf(speed, _tas(p, _speed_for(gap)))
+			var room := s > fin + turn_r * 1.5 and absf(c) < maxf(turn_r * 2.6, (s - fin) * 0.5)
+			var high := y - glide > maxf(s - fin, 0.0) * 0.05 + 60.0 or v > ve * 1.35
+			if room and not high and (y > aim.y + fin * SLOPE * 0.8 or y > _h_cruise - 50.0):
+				_captured = true
+				_on_glide = false
+				_wait = 0.0
+			elif high and gap < turn_r * 3.0:
+				# 高すぎる・速すぎる: 入口の上を回りながら落とす
+				want = _around(_to(p, gate), Vector2(gate.x - p.global_position.x, gate.z - p.global_position.z).length(), maxf(turn_r * 1.5, v * v / (G * tan(bank_max * 0.8))))
+				h = h_gate
+				speed = ve
+			phase = Phase.DESCENT if h < _h_cruise - 30.0 else (Phase.CRUISE if phase != Phase.CLIMB else phase)
+		if _captured:
+			phase = Phase.APPROACH
+			low = true
+			want = dir - clampf(atan(c / maxf(v * v / (G * 0.47) * 0.75, 220.0)), -0.8, 0.8)
+			# 降り道に下から当たるまでは、今の高さで待つ
+			if y > glide - 15.0 and not _on_glide:
+				_on_glide = true
+			elif not _on_glide and _wait <= 0.0:
+				_wait = maxf(y, minf(aim.y + fin * SLOPE, _h_cruise))
+			h = glide if _on_glide else _wait
+			slope = -SLOPE if _on_glide else 0.0
+			var k := clampf((s - fin) / (turn_r + 1000.0), 0.0, 1.0)
+			speed = lerpf(_tas(p, sp.v_approach * 1.03), ve, k)
+			p.flaps = 1.0 if k < 0.6 and p.ias < sp.v_approach * 1.35 else (0.5 if p.ias < sp.stall_clean * 1.8 else 0.0)
+			if k < 1.0:
+				p.gear_down = true
+			# 着陸をやめて、やり直すかどうか
+			var over := p.agl
+			if s < fin * 0.5 and over < 70.0 + sp.span and over > 15.0 and s > 0.0:
+				if absf(c) > rw.width * 0.5 or y - glide > 40.0 or p.ias > sp.v_approach * 1.35:
+					_go_around(p)
+					return
+			if s < -300.0 and over > 20.0:
+				_go_around(p)
+				return
+			if s < fin * 0.4 and over < _flare_h(p) and absf(c) < rw.width:
+				phase = Phase.FLARE
+				_wait = 0.0
+				_flare(p, dt)
+				return
+	else:
+		rw = null
+		_captured = false
+		h = minf(h, _runway_h() + (dist - 20000.0) * SLOPE)
+		speed = minf(speed, _tas(p, _speed_for(dist - 30000.0)))
+		phase = phase if phase == Phase.CLIMB else (Phase.DESCENT if h < _h_cruise - 30.0 else Phase.CRUISE)
+	# ---- 地形 ----
+	_scan -= dt
+	if _scan <= 0.0:
+		_scan = 0.4
+		_look(p, track, minf(gap, dist), vg)
+	if not low and _floor > h:
+		h = _floor
+	if phase == Phase.CLIMB and (y > h - 40.0 or y > _h_cruise - 40.0):
+		phase = Phase.CRUISE
+		p.flaps = 0.0
+	# ---- 傾き ----
+	var err := wrapf(want - track, -PI, PI)
+	if absf(err) > 3.0 and absf(p.cmd_bank) > 0.1:
+		err = absf(err) * signf(p.cmd_bank)      # 真後ろへ折り返すとき、左右に迷わない
+	if _blocked and not low:
+		err = 1.0       # 前の山を越えられるだけ昇るまで、その場で回る
+	var bank := atan(v * clampf(err / (3.0 if low else 4.0), -0.5, 0.5) / G)
+	if phase == Phase.CLIMB:
+		bank_max *= clampf((p.agl - 60.0) / 200.0, 0.0, 1.0)
+	elif low and p.agl < 120.0:
+		bank_max *= 0.5
+	p.cmd_bank = move_toward(p.cmd_bank, clampf(bank, -bank_max, bank_max), dt * 0.35)
+	# ---- 高さ ----
+	var weight := sp.mass * G
+	var drag := sp.drag_at(v, y) * (1.0 + 0.5 * p.gear_pos + 0.6 * p.flap_pos * p.flap_pos)
+	var most := maxf(p.max_thrust(v, y), 1.0)
+	var can := asin(clampf((most - drag / maxf(cos(p.cmd_bank), 0.3)) / weight, -0.05, 0.45)) * 0.85
+	var vs0 := _tas(p, lerpf(sp.stall_clean, sp.stall_flap, p.flap_pos))
+	var v_climb := _tas(p, sp.stall_clean * 1.5)
+	can *= clampf((v - 1.2 * vs0) / maxf(v_climb - 1.2 * vs0, 1.0), 0.0, 1.0)
+	can = maxf(can, 0.02 if v > 1.25 * vs0 else -0.03)
+	var room_v := maxf(minf(0.12 * v, 60.0), 4.0)
+	var path := asin(clampf((slope * vg + clampf((h - y) * 0.12, -room_v, room_v)) / v, -0.12, 0.35))
+	# 急に変えると機首が大きく振れるので、少しずつ
+	p.cmd_path = move_toward(p.cmd_path, minf(path, can), dt * 0.04)
+	# 上昇限度: 昇れなくなったら、そこを巡航の高さにする
+	if phase == Phase.CLIMB and p.linear_velocity.y < 0.5 and p.agl > 150.0:
+		_stuck += dt
+		if _stuck > 20.0:
+			_h_cruise = y
+			phase = Phase.CRUISE
+			message.emit("これ以上は昇れないので、%d m で巡航します" % roundi(y))
+	else:
+		_stuck = 0.0
+	# ---- 速さ ----
+	if phase == Phase.CLIMB and p.cmd_path > can * 0.8 and h - y > 100.0:
+		speed = minf(speed, maxf(v_climb * 1.15, sp.vmax * 0.6))
+	_throttle(p, speed, v, drag, most, dt)
+	if phase != Phase.APPROACH:
+		p.flaps = 0.4 if p.ias < sp.stall_clean * 1.35 and phase == Phase.CLIMB else (0.0 if p.ias > sp.stall_clean * 1.4 else p.flaps)
+		if p.agl > 60.0:
+			p.gear_down = false
+	var fast := v > speed * (1.06 if not p.spoiler else 1.02) or low and slope < 0.0 and y - h > 60.0
+	p.spoiler = fast and p.throttle < 0.1 and p.ias > sp.stall_clean * 1.25 and p.agl > 100.0
+
+
+## 出力: 抵抗と重さから要る推力を出し、足りない分をゆっくり足す
+func _throttle(p: Airplane, speed: float, v: float, drag: float, most: float, dt: float) -> void:
+	var m := p.spec.mass
+	var e := speed - v
+	_int = clampf(_int + clampf(e, -5.0, 5.0) * 0.01 * dt, -0.3, 0.3)
+	var need := drag + m * clampf(e * 0.3, -3.0, 5.0) + m * G * sin(p.cmd_path)
+	_lever(p, clampf(need / most + _int, 0.0, 1.0), dt)
+
+
+func _lever(p: Airplane, want: float, dt: float) -> void:
+	p.throttle = move_toward(p.throttle, want, dt * 0.6)
+
+
+## 傾きの上限。遅いうちは 25°、速い機体は旋回が大きくなりすぎないよう深く傾ける
+func _bank_limit(p: Airplane, v: float) -> float:
+	var big := clampf(dist / 6.0, 3000.0, 40000.0)
+	var b := clampf(atan(v * v / (G * big)), deg_to_rad(25.0), deg_to_rad(65.0))
+	return minf(b, acos(clampf(1.0 / maxf(p.load_limit() * 0.85, 1.05), 0.0, 1.0)))
+
+
+## 中心からの距離 d のとき、半径 ro の輪に右回りで乗る向き
+static func _around(to_center: float, d: float, ro: float) -> float:
+	return to_center - clampf(PI * 0.5 - (d - ro) / ro * 1.2, 0.0, PI * 0.75)
+
+
+func _runway_h() -> float:
+	return runways[0].h1 if not runways.is_empty() else 0.0
+
+
+## 風に向かって降りる滑走路。風が弱ければ、今来た向きから入りやすい方
+func _pick_runway(p: Airplane) -> void:
+	var wind := p.wind_at(Vector3(0, 20, 0))
+	var from := Geo.to_world(lat, lon) - p.global_position
+	from.y = 0.0
+	from = from.normalized()
+	var best := -INF
+	for r in runways:
+		if r.length() < minf(runways[0].length() * 0.7, 2500.0):
+			continue
+		for e in 2:
+			var d := r.dir(e)
+			var score := -d.dot(wind) + d.dot(from) * 2.5 + r.length() * 0.0004 + (1.0 if r.paved else 0.0)
+			if score > best:
+				best = score
+				rw = r
+				rw_end = e
+	message.emit("%s の滑走路 %s へ降ります" % [name, Airports.runway_name(rw, rw_end)])
+
+
+## 接地をねらう点
+func _aim() -> Vector3:
+	var d := rw.dir(rw_end)
+	var a := rw.end(rw_end) + d * ((rw.d1 if rw_end == 0 else rw.d2) + minf(rw.length() * 0.08, 200.0))
+	a.y = rw.h1 if rw_end == 0 else rw.h2
+	return a
+
+
+## 前の地形を見て、今いるべき高さの下限を出す
+func _look(p: Airplane, track: float, far: float, vg: float) -> void:
+	_floor = -1.0e9
+	_blocked = false
+	if p.terrain == null:
+		return
+	var reach := minf(clampf(vg * 120.0, 8000.0, 60000.0), maxf(far, 2000.0))
+	var d := Vector3(sin(track), 0.0, -cos(track))
+	var v := maxf(p.airspeed, 15.0)
+	var y := p.global_position.y
+	var can := maxf(asin(clampf((p.max_thrust(v, y) - p.spec.drag_at(v, y)) / (p.spec.mass * G), 0.0, 0.4)) * 0.6, 0.015)
+	for i in 48:
+		var x := reach * (i / 47.0) * (i / 47.0)
+		var g: float = p.terrain.height_at(p.global_position + d * x)
+		if is_nan(g):
+			continue
+		g = maxf(g, 0.0)
+		var clear := CLEAR if phase != Phase.CLIMB or p.agl > CLEAR else minf(CLEAR, p.agl)
+		_floor = maxf(_floor, g + clear - maxf(x - v * 30.0, 0.0) * can * 0.5)
+		if y + x * can < g + 80.0 and x > 0.0 and phase != Phase.TAKEOFF and p.agl > 120.0:
+			_blocked = true
+
+
+func _go_around(p: Airplane) -> void:
+	tries += 1
+	_captured = false
+	phase = Phase.CLIMB
+	p.gear_down = false
+	p.flaps = 0.4
+	p.throttle = maxf(p.throttle, 0.7)
+	_h_cruise = minf(_h_cruise, maxf(_aim().y + 700.0, p.global_position.y))
+	message.emit("降りるのをやめて、やり直します（%d 回目）" % tries)
+
+
+# ---------------------------------------------------------------- 着陸
+
+static func _flare_h(p: Airplane) -> float:
+	var v := p.spec.v_approach
+	return maxf(0.0085 * v * v, 7.0)
+
+
+func _flare(p: Airplane, dt: float) -> void:
+	var sp := p.spec
+	var v := maxf(p.airspeed, 15.0)
+	var d := rw.dir(rw_end)
+	var r := p.global_position - _aim()
+	var c := r.x * -d.z + r.z * d.x
+	var high := _flare_h(p)
+	# 舵が効くまでの遅れの分、少し先の高さで決める。浮いたまま進まないよう、時間がたつと沈みを足す
+	_wait += dt
+	var ahead := p.agl + p.linear_velocity.y * 1.0
+	var sink := maxf(lerpf(0.35, v * SLOPE, clampf((ahead - 1.0) / high, 0.0, 1.0)), 0.05 * _wait)
+	p.cmd_path = -asin(clampf(sink / v, 0.0, 0.2))
+	p.gear_down = true
+	p.flaps = 1.0
+	# 接地まで少しずつ絞る。足りない速さは残しておく
+	var keep := clampf((sp.v_approach * 0.97 - p.ias) * 0.04, 0.0, 0.35) * clampf(p.agl / 3.0, 0.3, 1.0)
+	_lever(p, minf(p.throttle, keep) if p.throttle > keep else keep, dt)
+	var dir := atan2(d.x, -d.z)
+	var track := atan2(p.linear_velocity.x, -p.linear_velocity.z)
+	var want := dir - clampf(c * 0.01, -0.08, 0.08)
+	p.cmd_bank = move_toward(p.cmd_bank, clampf(atan(v * wrapf(want - track, -PI, PI) / 3.0 / G), -0.09, 0.09), dt * 0.4)
+	if p.agl < maxf(4.0, sp.span * 0.12):
+		p.cmd_yaw = dir       # 横風: 接地の前に機首を滑走路へ向ける
+	if p.on_ground:
+		phase = Phase.ROLLOUT
+		_wait = 0.0
+	elif p.global_position.y > _aim().y + high * 2.5 or -(r.x * d.x + r.z * d.z) < -rw.length() * 0.6:
+		_go_around(p)
+
+
+func _rollout(p: Airplane, dt: float) -> void:
+	var d := rw.dir(rw_end)
+	var vg := Vector2(p.linear_velocity.x, p.linear_velocity.z).length()
+	_lever(p, 0.0, dt * 3.0)
+	p.gear_down = true
+	p.spoiler = vg > 5.0
+	p.brake = p.on_ground
+	p.reverse = p.on_ground and vg > 30.0
+	p.cmd_bank = 0.0
+	p.cmd_pitch = deg_to_rad(4.0) if p.spec.tail_dragger else 0.0
+	if not p.on_ground:
+		p.cmd_pitch = NAN
+		p.cmd_path = -asin(clampf(0.7 / maxf(p.airspeed, 15.0), 0.0, 0.2))
+	else:
+		_steer(p, _aim(), d)
+	_wait = _wait + dt if vg < 0.6 else 0.0
+	if _wait > 1.0:
+		p.reverse = false
+		p.spoiler = false
+		p.flaps = 0.0
+		p.release_cmd()
+		message.emit("%s に着きました" % name)
+		finished.emit(true)
+
+
+func geo_rebase(sh: Geo.Shift) -> void:
+	line_p = sh.v3(line_p)

@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4634,6 +4634,62 @@ func test_sync_guard() -> void:
 
 
 ## 前のフライトシムの ZIP を読んで保存し、部品の設定から飛べる機体を作る
+class WindyPlane extends Airplane:
+	func wind_at(p: Vector3) -> Vector3:
+		return Vector3(8, 0, 3) * pow(clampf(p.y, 5.0, 500.0) / 10.0, 0.143)
+
+
+func _runway_at(x: float, z: float, hdg: float, l: float) -> Airports.Runway:
+	var r := Airports.Runway.new()
+	var a := Geo.to_latlon(Vector3(x, 0, z))
+	var b := Geo.to_latlon(Vector3(x, 0, z) + Vector3(sin(hdg), 0, -cos(hdg)) * l)
+	r.lat1 = a.x
+	r.lon1 = a.y
+	r.lat2 = b.x
+	r.lon2 = b.y
+	r.h1 = 10.0
+	r.h2 = 10.0
+	return r
+
+
+## 自動操縦: 横風の中で離陸して、別の滑走路に降りて止まる
+func test_plane_pilot() -> void:
+	for t: String in AircraftBuilder.TYPES:
+		var r := AircraftBuilder.build(t)
+		r[0].free()
+		var a := WindyPlane.new(r[1])
+		a.terrain = FlatLand.new()
+		root.add_child(a)
+		a.set_physics_process(false)
+		a.set_runways([_runway_at(0, 0, 0, 3000)])
+		a.place_on_ground(Vector3(0, 0, -60), Vector3.FORWARD, Vector3.ZERO)
+		var p := PlanePilot.new()
+		p.runways = [_runway_at(-6000, 14000, 2.6, 2500)]
+		var ll := Geo.to_latlon(Vector3(-6000, 0, 14000))
+		p.lat = ll.x
+		p.lon = ll.y
+		p.line_p = Vector3.ZERO
+		var done: Array = []
+		var fpm: Array = []
+		p.finished.connect(func(ok): done.append(ok))
+		a.touched_down.connect(func(f, _r): fpm.append(f))
+		p.begin(a)
+		var time := 0.0
+		while done.is_empty() and time < 1200.0:
+			p.step(a, 1.0 / 60.0)
+			a.step(1.0 / 60.0)
+			time += 1.0 / 60.0
+		var side := 1.0e9
+		if p.rw:
+			var d := p.rw.dir(p.rw_end)
+			var q := a.global_position - p.rw.end(p.rw_end)
+			side = absf(q.x * -d.z + q.z * d.x)
+		check("自動操縦 %s: 離陸して、滑走路に降りて止まる" % t, done == [true] and side < 8.0 and not fpm.is_empty() and fpm[-1] < 500.0,
+			"%.0f 秒、接地 %s ft/分、中心線から %.1f m、やり直し %d 回" % [time, fpm, side, p.tries])
+		a.queue_free()
+	await process_frame
+
+
 ## 飛行機の設定の画面の計算: 重心の決め方、推力合わせ、仮の形と炎
 func test_plane_config() -> void:
 	var built := AircraftBuilder.build("airliner")

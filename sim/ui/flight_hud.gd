@@ -101,7 +101,7 @@ func _ready() -> void:
 		_yaw.append(b)
 	_lever = _pad(false, _paint_lever)
 	_lever.moved.connect(func(v: Vector2):
-		if flight.plane:
+		if flight.plane and flight.pilot == null:
 			flight.plane.throttle = clampf(v.y * 0.5 + 0.5, 0.0, 1.0))
 	_dial = Control.new()
 	_dial.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -127,6 +127,7 @@ func _ready() -> void:
 		_button("grp%d" % i, "E%d" % i, func(): flight.toggle_group(i))
 	_button("ctl", "操縦：直接", func(): flight.key(KEY_M))
 	_button("alt", "高度維持", func(): flight.toggle_alt_hold())
+	_button("auto", "自動操縦", func(): flight.toggle_auto())
 	_button("more", "ほか", func():
 		_more = not _more
 		fit(_scale))
@@ -253,6 +254,7 @@ func _process(delta: float) -> void:
 	_state("brake", "ブレーキ", p.brake and not flight.park)
 	_state("ctl", ["操縦：補助", "操縦：直接", "操縦：半径"][flight.control], flight.control == Airplane.Ctl.RADIUS)
 	_state("alt", "高度維持", p.alt_hold)
+	_state("auto", "自動操縦", flight.pilot != null)
 	_state("park", "駐機", flight.park)
 	_state("light", "着陸灯", p.landing_light)
 	_state("att", "水平器", flight.attitude)
@@ -358,6 +360,11 @@ func _paint_dial() -> void:
 	c.draw_string(f, Vector2(s.x * 0.72, s.y * 0.92), "%+d ft/分" % vs, HORIZONTAL_ALIGNMENT_CENTER, s.x * 0.28, fs, GREEN if absi(vs) < 1000 else AMBER)
 	c.draw_string(f, Vector2(0, s.y * 0.92), "%.1f G  M%.2f" % [i.g, i.mach], HORIZONTAL_ALIGNMENT_CENTER, s.x * 0.28, fs, LINE)
 	c.draw_string(f, Vector2(0, s.y * 0.13), "方位 %03d°" % (roundi(i.heading_deg) % 360), HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, LINE)
+	if flight.pilot:
+		var line := flight.pilot.status()
+		Glyphs.can_show(line)
+		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 1.7), line, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
+		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 1.7), line, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, GREEN)
 	# ---- 着陸の案内: 横 (下の点) と降りる角 (右の点) ----
 	if not _app.is_empty() and _app.dist > 0.0:
 		var x := clampf(-float(_app.loc) / 2.5, -1.0, 1.0)
@@ -389,11 +396,11 @@ func _paint_dial() -> void:
 		warn = "失速 機首を下げて出力を上げる"
 	elif slow:
 		warn = "速度が足りません"
-	elif not p.gear_down and p.agl < 250.0 and p.linear_velocity.y < -1.0 and p.throttle < 0.6:
+	elif flight.pilot == null and not p.gear_down and p.agl < 250.0 and p.linear_velocity.y < -1.0 and p.throttle < 0.6:
 		warn = "脚が出ていません"
 	if warn != "":
-		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 1.8), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), 5, Color.BLACK)
-		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 1.8), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), RED)
+		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 3.0), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), 5, Color.BLACK)
+		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 3.0), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), RED)
 
 
 ## 姿勢 (空と地面)

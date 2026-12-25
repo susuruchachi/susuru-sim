@@ -47,6 +47,12 @@ var hold_attitude := true
 ## 高度を保つ。昇降舵を動かしている間は休み、離した所の高さが新しい目標になる
 var alt_hold := false
 var alt_target := 0.0
+## 自動操縦 (PlanePilot) の指示: 上昇角 [rad] (か機首の角度 cmd_pitch) と傾き。cmd_yaw は機首を向ける方位 (NAN = つり合い)
+var cmd_on := false
+var cmd_path := 0.0
+var cmd_pitch := NAN
+var cmd_bank := 0.0
+var cmd_yaw := NAN
 ## 着陸灯のスイッチ
 var landing_light := true
 var trim := 0.0
@@ -251,6 +257,7 @@ func _reset() -> void:
 	on_deck = false
 	stalled = 0.0
 	alt_hold = false
+	cmd_on = false
 	_hold_on = false
 	_int = 0.0
 	_clw = 0.3
@@ -371,7 +378,7 @@ func _actuators(dt: float) -> void:
 	flap_pos = move_toward(flap_pos, flaps, dt / 6.0)
 	if not on_ground:
 		gear_pos = move_toward(gear_pos, 1.0 if gear_down or not spec.retract else 0.0, dt / 5.0)
-	spoiler_pos = move_toward(spoiler_pos, 1.0 if spoiler else 0.0, dt / 0.7)
+	spoiler_pos = move_toward(spoiler_pos, 1.0 if spoiler else 0.0, dt / (3.0 if cmd_on and not on_ground else 0.7))
 	var e := stick.y
 	var a := stick.x
 	var r := pedal
@@ -379,7 +386,7 @@ func _actuators(dt: float) -> void:
 		e = 0.0
 		a = 0.0
 		r = 0.0
-	elif assist or control != Ctl.COACH or alt_hold:
+	elif assist or cmd_on or control != Ctl.COACH or alt_hold:
 		var o := _assist(dt)
 		e = o.x
 		a = o.y
@@ -427,6 +434,8 @@ func _assist(dt: float) -> Vector3:
 			up = maxf(up, 0.8)   # 引いて尾輪を押さえる
 		return Vector3(up + trim * 0.6, stick.x - bank * 1.5 - w.z * -0.3, clampf(pedal + w.y * 0.8, -1.0, 1.0))
 	var v := maxf(airspeed, 15.0)
+	if cmd_on:
+		return _command(dt, ae, aa, ar, pitch, bank)
 	if control == Ctl.RADIUS:
 		return _radius(dt, ae, aa, ar, pitch, bank)
 	# 機首
@@ -483,6 +492,39 @@ func _assist(dt: float) -> Vector3:
 	# 横滑りを消す
 	var r := pedal * 0.8 + beta * minf(2.5, 60.0 / ar) + (w.y + G / v * sin(bank) * cos(pitch)) * 1.5 / ar
 	return Vector3(e, a, clampf(r, -1.0, 1.0))
+
+
+## 自動操縦の指示 (上昇角・傾き) を追う
+func _command(dt: float, ae: float, aa: float, ar: float, pitch: float, bank: float) -> Vector3:
+	var w := global_transform.basis.inverse() * angular_velocity
+	var v := maxf(airspeed, 15.0)
+	var agile := clampf(14.0 / spec.span, 0.35, 1.6)
+	var qw := 0.0
+	if is_nan(cmd_pitch):
+		qw = _path_q(cmd_path, v, bank)
+	else:
+		var qmax := minf(G * 1.2 / v, 0.45 * agile + 0.1)
+		qw = clampf((cmd_pitch - pitch) * 1.6, -qmax, qmax)
+	qw = minf(qw, (_alpha_max() - alpha) * 2.5)
+	var pmax := 0.6 * agile
+	var a := (clampf((cmd_bank - bank) * 1.8, -pmax, pmax) + w.z) * 5.0 / aa
+	var r := pedal * 0.8 + beta * minf(2.5, 60.0 / ar) + (w.y + G / v * sin(bank) * cos(pitch)) * 1.5 / ar
+	if not is_nan(cmd_yaw) and not on_ground:
+		var b := global_transform.basis
+		r = clampf(wrapf(cmd_yaw - atan2(-b.z.x, b.z.z), -PI, PI), -0.4, 0.4) * 2.0 / ar + w.y * 1.5 / ar + beta * 0.5
+	return Vector3(_pitch_loop(qw - w.x, ae, dt, 2.5), a, clampf(r, -1.0, 1.0))
+
+
+## 自動操縦をやめて、今の姿勢のまま手に返す
+func release_cmd() -> void:
+	if not cmd_on:
+		return
+	cmd_on = false
+	cmd_yaw = NAN
+	cmd_pitch = NAN
+	_hold_on = false
+	_hold_bank = atan2(-global_transform.basis.x.y, global_transform.basis.y.y)
+	trim = clampf(elevator, -1.0, 1.0)
 
 
 func set_control(m: Ctl) -> void:
@@ -782,7 +824,7 @@ func _contacts(xf: Transform3D, dt: float) -> Array:
 			var fw := Vector3(-b.z.x, 0.0, -b.z.z).normalized()
 			if wh.steer:
 				var sp := maxf(absf(v.dot(fw)), 1.0)
-				var ang := clampf(pedal + (rudder * 0.3 if assist else 0.0), -1.0, 1.0) * clampf(9.0 / sp, 0.05, 1.0) * 0.9
+				var ang := clampf(pedal + (rudder * 0.3 if assist or cmd_on else 0.0), -1.0, 1.0) * clampf(9.0 / sp, 0.05, 1.0) * 0.9 * (1.0 if wh.pos.z < 0.0 else -1.0)   # 尾輪は前輪と逆へ切る
 				fw = fw.rotated(Vector3.UP, -ang)
 			var rt := Vector3(-fw.z, 0.0, fw.x)
 			var vf := v.dot(fw)
@@ -790,7 +832,7 @@ func _contacts(xf: Transform3D, dt: float) -> Array:
 			var mu := 0.02
 			if wh.brake and brake:
 				mu = 0.45
-				if spec.tail_dragger and assist:
+				if spec.tail_dragger and (assist or cmd_on):
 					# 前のめりにならないよう、尾が浮いたら緩める
 					mu *= clampf((asin(clampf(-b.z.y, -1.0, 1.0)) - 0.02) / 0.12, 0.05, 1.0)
 			if sf[1] == 2 and sf[3] and not wh.steer and throttle < 0.5 and vf > 2.0 and spec.span < 25.0:
