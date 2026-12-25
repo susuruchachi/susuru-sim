@@ -1,0 +1,170 @@
+class_name PlaneExtras
+extends Node3D
+## 飛行機の見た目に足すもの (前のフライトシムと同じ数字): ロケットとアフターバーナーの炎、
+## 「飛行画面でも仮の形を出す」にした部品 (翼の板・エンジンの筒・脚)。
+
+const ROCKET := {"len": 9.8, "core": Color("fff6e0"), "halo": Color("ffa33c"), "a": 1.0}
+const BURNER := {"len": 6.6, "core": Color("fff0d0"), "halo": Color("ff7a2a"), "a": 0.6}
+
+var _flames: Array = []     # [Motor, 炎の節 [芯, ふち], 見た目の決まり]
+var _legs: Array[Node3D] = []
+var _t := 0.0
+static var _cone: ArrayMesh
+
+
+## 何か足すものがあるか
+static func wanted(s: AircraftSpec) -> bool:
+	return not s.proxies.is_empty() or s.engines.any(func(e): return e.kind == AircraftSpec.Power.ROCKET or e.ab > 0.0 or e.kind < 0 and s.power_kind == AircraftSpec.Power.ROCKET)
+
+
+## ノズルの半径 [m]。0 = 推力から (実在のエンジンの平均)
+static func nozzle(width: float, thrust: float, size: float) -> float:
+	return width * 0.5 if width > 0.0 else clampf(0.0008 * sqrt(maxf(thrust, 1.0)), 0.002 * size, 0.012 * size)
+
+
+func setup(s: AircraftSpec) -> void:
+	var size := maxf(maxf(s.length, s.span), 2.0)
+	for e in s.engines:
+		var kind := e.kind if e.kind >= 0 else int(s.power_kind)
+		var look: Dictionary = ROCKET if kind == AircraftSpec.Power.ROCKET else (BURNER if e.ab > 0.0 else {})
+		if look.is_empty():
+			continue
+		var r := nozzle(e.plume_w, e.thrust, size) * (e.plume_scale if e.plume_w <= 0.0 else 1.0)
+		var set := []
+		for it in [[look.core, look.a, 1.0], [look.halo, look.a * 0.7, 1.2]]:
+			var mi := MeshInstance3D.new()
+			mi.mesh = cone()
+			var m := StandardMaterial3D.new()
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			m.vertex_color_use_as_albedo = true
+			m.albedo_color = Color(it[0], it[1])
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+			mi.material_override = m
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var back := -e.dir.normalized()
+			mi.transform = Transform3D(Basis.looking_at(back, Vector3.UP if absf(back.y) < 0.95 else Vector3.RIGHT), e.pos)
+			mi.set_meta("r", r * it[2])
+			mi.set_meta("a", it[1])
+			mi.visible = false
+			add_child(mi)
+			set.append(mi)
+		_flames.append([e, set, look])
+	for p: Dictionary in s.proxies:
+		var n := MeshInstance3D.new()
+		n.mesh = p.mesh
+		var m := StandardMaterial3D.new()
+		m.albedo_color = p.color
+		m.metallic = 0.3
+		m.roughness = 0.5
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		n.material_override = m
+		add_child(n)
+		if p.leg:
+			_legs.append(n)
+
+
+func update(dt: float, a: Airplane) -> void:
+	_t = fmod(_t + dt, 10.0)
+	var flick := 1.0 + 0.14 * sin(_t * 17.0 * TAU)
+	for f: Array in _flames:
+		var e: AircraftSpec.Motor = f[0]
+		var k := a.spool if a.group_on[e.group] and not a.wrecked and not a.reverse else 0.0
+		if f[2] == BURNER:
+			k = clampf((k - 0.9) * 10.0, 0.0, 1.0)
+		for mi: MeshInstance3D in f[1]:
+			mi.visible = k > 0.01
+			if mi.visible:
+				var r: float = mi.get_meta("r")
+				var b := mi.basis.orthonormalized()
+				mi.basis = b * Basis.from_scale(Vector3(r, r, r * float(f[2].len) * e.plume_len * k * flick))
+				mi.material_override.albedo_color.a = float(mi.get_meta("a")) * k
+	for l in _legs:
+		l.visible = a.gear_pos > 0.5
+
+
+## 根元の半径 1、-Z へ長さ 1 の炎。先へ行くほど薄い
+static func cone() -> ArrayMesh:
+	if _cone:
+		return _cone
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in 8:
+		for j in 16:
+			var q := []
+			for c in [[i, j], [i + 1, j], [i + 1, j + 1], [i, j], [i + 1, j + 1], [i, j + 1]]:
+				var t: float = c[0] / 8.0
+				var d := Vector2.from_angle(TAU * c[1] / 16.0) * (1.0 - 0.9 * t * t)
+				st.set_color(Color(1, 1, 1, pow(1.0 - t, 0.7) * 0.5))
+				st.add_vertex(Vector3(d.x, d.y, -t))
+	_cone = st.commit()
+	return _cone
+
+
+# ---------------------------------------------------------------- 仮の形 (PlaneConfig から)
+
+const TINT := {"wing": Color("b8c4d0"), "control_surface": Color("8fa3b5"), "engine": Color("6d7680"), "landing_gear": Color("c9ced4")}
+
+
+static func tube(st: SurfaceTool, a: Vector3, b: Vector3, r: float) -> void:
+	var d := (b - a).normalized()
+	var x := d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
+	var y := d.cross(x)
+	for i in 12:
+		var p := (x * cos(TAU * i / 12.0) + y * sin(TAU * i / 12.0)) * r
+		var q := (x * cos(TAU * (i + 1) / 12.0) + y * sin(TAU * (i + 1) / 12.0)) * r
+		for v in [a + p, b + p, b + q, a + p, b + q, a + q, a, a + q, a + p, b, b + p, b + q]:
+			st.add_vertex(v)
+
+
+## 厚みのある板
+static func slab(st: SurfaceTool, q: Array, th: float) -> void:
+	var n: Vector3 = (q[1] - q[0]).cross(q[3] - q[0]).normalized() * th * 0.5
+	var u := q.map(func(v): return v + n)
+	var l := q.map(func(v): return v - n)
+	for f in [u, l, [u[0], u[1], l[1], l[0]], [u[1], u[2], l[2], l[1]], [u[2], u[3], l[3], l[2]], [u[3], u[0], l[0], l[3]]]:
+		for i in [0, 1, 2, 0, 2, 3]:
+			st.add_vertex(f[i])
+
+
+## 「仮の形を出す」部品の形 (重心を原点にした機体の座標)
+static func proxies(c: Dictionary, mb: Basis, fix: Basis, cg: Vector3, size: float) -> Array:
+	var out := []
+	for p: Dictionary in c.get("parts", []):
+		var pr := PlaneConfig.props(p)
+		if pr.get("proxyInFlight", false) != true:
+			continue
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var at := mb * PlaneConfig.v3(p.get("position")) - cg
+		match String(p.get("type")):
+			"wing":
+				var w := PlaneConfig._corners(p, mb)
+				for k: String in w:
+					w[k] -= cg
+				var th: float = 0.08 * (w.rootTrailing - w.rootLeading).length()
+				if w.has("kinkLeading") and w.has("kinkTrailing"):
+					slab(st, [w.rootLeading, w.kinkLeading, w.kinkTrailing, w.rootTrailing], th)
+					slab(st, [w.kinkLeading, w.tipLeading, w.tipTrailing, w.kinkTrailing], th)
+				else:
+					slab(st, [w.rootLeading, w.tipLeading, w.tipTrailing, w.rootTrailing], th)
+			"control_surface":
+				var q := PlaneConfig.control_quad(c, p, mb)
+				if q.is_empty():
+					continue
+				slab(st, q.map(func(v): return v - cg), 0.1 * (q[3] - q[0]).length())
+			"engine":
+				var d: Vector3 = fix * PlaneConfig.part_rotation(p) * ({"y": Vector3.UP, "x": Vector3.RIGHT}.get(pr.get("spinAxis", "z"), Vector3.FORWARD) as Vector3)
+				var r := nozzle(PlaneConfig.num(pr.get("plumeWidth")), PlaneConfig.num(pr.get("thrustKgf")) * PlaneConfig.KGF, size)
+				tube(st, at, at + d * r * 5.0, r)
+			"landing_gear":
+				var tip: Vector3 = Transform3D(mb, Vector3.ZERO) * PlaneConfig.part_xf(p) * PlaneConfig.gear_tip(pr) - cg
+				var r := maxf(0.008 * size, 0.05)
+				tube(st, at, tip, r * 0.5)
+				tube(st, tip + Vector3(-r * 0.6, r, 0), tip + Vector3(r * 0.6, r, 0), r * 1.6)
+			_:
+				continue
+		st.generate_normals()
+		out.append({"mesh": st.commit(), "color": TINT[p.type], "leg": p.type == "landing_gear"})
+	return out

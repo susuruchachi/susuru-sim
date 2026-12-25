@@ -1,21 +1,17 @@
 class_name FlightPanel
 extends PanelContainer
 ## 「飛行機」の画面: 機体を選ぶ (内蔵・保存したもの・3D モデルを開く) → 出発する所を選ぶ (近くの空港・世界の空港を探す・
-## 空中・自分の船の飛行甲板)。自分のモデルなら、向き・翼幅・重さなどもここで直す。
+## 空中・自分の船の飛行甲板)。機体の設定は「乗り物」の画面 (PlaneEditor) で直す。
 
 var flight: Flight
 var panel: ModelPanel
 var _vb: VBoxContainer
 var _scroll: ScrollContainer
 var _types: HFlowContainer
-var _own: VBoxContainer
 var _info: Label
 var _near: HFlowContainer
 var _found: HFlowContainer
 var _find: LineEdit
-var _name: LineEdit
-var _spin := {}
-var _power: OptionButton
 var _deck: Button
 var _back: Button
 var _ctl: OptionButton
@@ -24,8 +20,6 @@ var _alt: CheckBox
 var _alt_m: SpinBox
 var _touch: CheckBox
 var _radius: Label
-var _loading := false
-var _auto_only: Array[Control] = []
 
 
 func _ready() -> void:
@@ -57,7 +51,9 @@ func _ready() -> void:
 	_info.add_theme_font_size_override("font_size", 13)
 	_info.add_theme_color_override("font_color", Color(0.75, 0.86, 0.95))
 	_vb.add_child(_info)
-	_make_own()
+	var set := _btn("機体の設定（重さ・最高速・翼・舵・エンジン・脚・重心）", Color(1.0, 0.85, 0.5))
+	set.pressed.connect(func(): flight.main.open_plane_editor())
+	_vb.add_child(set)
 	_head("出発（押すと、その場所から飛びます）")
 	var r2 := _flow(_vb)
 	var air := _btn("空中から", Color(0.7, 0.9, 1.0))
@@ -137,62 +133,6 @@ func _check(t: String, f: Callable) -> CheckBox:
 	return c
 
 
-## 自分のモデルのときだけ出す設定
-func _make_own() -> void:
-	_own = VBoxContainer.new()
-	_own.add_theme_constant_override("separation", 6)
-	_vb.add_child(_own)
-	var parts := _btn("部品を直す（翼・舵・エンジン・脚・灯り・重心）", Color(1.0, 0.85, 0.5))
-	parts.pressed.connect(func(): flight.main.open_plane_editor())
-	_own.add_child(parts)
-	var turn := _flow(_own)
-	_auto_only.append(turn)
-	for t in [["左へ90°", Basis(Vector3.UP, PI / 2)], ["前後を逆に", Basis(Vector3.UP, PI)], ["横へ90°", Basis(Vector3.BACK, PI / 2)], ["縦へ90°", Basis(Vector3.RIGHT, PI / 2)]]:
-		var b := _btn(t[0], Color(0.85, 0.9, 0.95))
-		b.pressed.connect(func(): flight.turn_model(t[1]))
-		turn.add_child(b)
-	var grid := GridContainer.new()
-	grid.columns = 4
-	_auto_only.append(grid)
-	grid.add_theme_constant_override("h_separation", 8)
-	_own.add_child(grid)
-	for d in [["span_m", "翼幅 m", 0.5, 150.0, 0.1], ["mass_t", "重さ t", 0.05, 700.0, 0.01], ["vmax_kn", "最高速 kt", 20.0, 100000.0, 1.0]]:
-		var s: SpinBox = panel._spin(grid, d[1], d[2], d[3], d[4])
-		_spin[d[0]] = s
-		s.value_changed.connect(func(v):
-			if not _loading:
-				flight.edit({d[0]: v}))
-		s.allow_greater = d[0] == "vmax_kn"
-	var l := Label.new()
-	l.text = "動力"
-	grid.add_child(l)
-	_power = OptionButton.new()
-	_power.focus_mode = Control.FOCUS_NONE
-	for t in [["自動", "auto"], ["プロペラ", "prop"], ["ジェット", "jet"], ["ロケット", "rocket"]]:
-		_power.add_item(t[0])
-		_power.set_item_metadata(_power.item_count - 1, t[1])
-	_power.item_selected.connect(func(i): flight.edit({"power": _power.get_item_metadata(i), "vmax_kn": 0.0}))
-	grid.add_child(_power)
-	var sr := HBoxContainer.new()
-	_own.add_child(sr)
-	_name = LineEdit.new()
-	_name.placeholder_text = "名前"
-	_name.custom_minimum_size = Vector2(180, 40)
-	sr.add_child(_name)
-	if OS.has_feature("web"):
-		panel._web_number_input(_name, "名前")
-	var auto := _btn("数字を自動に", Color(0.85, 0.9, 0.95))
-	auto.pressed.connect(func(): flight.edit({"span_m": 0.0, "mass_t": 0.0, "vmax_kn": 0.0}))
-	sr.add_child(auto)
-	_auto_only.append(auto)
-	var sv := _btn("保存", Color(0.6, 1.0, 0.75))
-	sv.pressed.connect(func():
-		var ok: bool = await flight.save_model(_name.text)
-		flight.message.emit("「%s」を保存しました" % flight.record.get("name", "") if ok else "保存できませんでした")
-		refresh())
-	sr.add_child(sv)
-
-
 func refresh() -> void:
 	var win := get_viewport_rect().size
 	_scroll.custom_minimum_size = Vector2(minf(520.0, win.x - 50.0), minf(win.y - 110.0 - UiScale.top, 640.0))
@@ -211,25 +151,9 @@ func refresh() -> void:
 		var b := _btn(nm, Color(0.6, 1.0, 0.75) if flight.type == "" and flight.record.get("id") == r["id"] else Color(0.88, 0.95, 1.0))
 		b.pressed.connect(func(): flight.choose_record(r))
 		_types.add_child(b)
-	var own := flight.type == "" and is_instance_valid(flight._model)
-	_own.visible = own
-	# 部品で決めた機体は、部品の画面で直す
-	for c in _auto_only:
-		c.visible = not flight.has_build()
 	var sp: AircraftSpec = flight._spec if flight.type == "" else (flight.plane.spec if flight.plane else null)
 	_info.text = "モデルの形から翼・重心・脚・性能を計算しています…" if flight.busy else (sp.describe() if sp else "")
 	_info.visible = _info.text != ""
-	if own and sp:
-		_loading = true
-		_spin["span_m"].set_value_no_signal(sp.span)
-		_spin["mass_t"].set_value_no_signal(sp.mass / 1000.0)
-		_spin["vmax_kn"].set_value_no_signal(sp.vmax * 1.943844)
-		for i in _power.item_count:
-			if _power.get_item_metadata(i) == String(flight.record.get("plane", {}).get("power", "auto")):
-				_power.select(i)
-		if not _name.has_focus():
-			_name.text = String(flight.record.get("name", ""))
-		_loading = false
 	_deck.visible = not flight.deck_info().is_empty()
 	_back.visible = flight.active
 	_ctl.select(_ctl.get_item_index(flight.control))
