@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2, 3, 4, 5]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -20,6 +20,11 @@ jobs:
         run: |
           curl -sSfL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
           unzip -q godot.zip && mv Godot_v*_linux.x86_64 godot && chmod +x godot
+      - name: Build clip encoder (H.264)
+        if: matrix.group == 1
+        run: |
+          sudo apt-get install -y -qq nasm || (sudo apt-get update -qq && sudo apt-get install -y -qq nasm)
+          native/clip_encoder/build.sh linux
       - name: Import project
         run: timeout 300 ./godot --headless --path . --import
       - name: Check fonts (no missing glyphs)
