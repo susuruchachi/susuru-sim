@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind"],
@@ -357,6 +357,40 @@ func test_screenshot_file() -> void:
 	check("書けない場所では空を返す", Screenshot.write_to(path, n, PackedByteArray([1])) == "")
 	DirAccess.remove_absolute(path)
 	DirAccess.remove_absolute("user://test_shots")
+
+
+## 直前の動画: 古いコマの捨て方と、MP4 の中身
+func test_clip() -> void:
+	var ring := []
+	for i in 100:
+		ring.append({"key": i % 20 == 0, "ms": i * 50, "data": PackedByteArray([i])})
+		ClipRecorder.trim(ring, 2000)
+	check("動画は 2 秒以上 3 秒未満ぶん残り、鍵のコマで始まる", ring[0].key and ring[-1].ms - ring[0].ms >= 2000
+		and ring[-1].ms - ring[0].ms < 3000, "%d ms" % (ring[-1].ms - ring[0].ms))
+	check("動画の大きさは偶数", ClipRecorder.clip_size(Vector2(2360, 1640)) == Vector2i(960, 666)
+		and ClipRecorder.clip_size(Vector2(641, 361)) == Vector2i(640, 360))
+	var nals := Mp4Writer.split_nals(PackedByteArray([0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 0, 0, 3, 1, 9]))
+	check("NAL を切り分ける", nals == [PackedByteArray([0x67, 1]), PackedByteArray([0x68, 2]), PackedByteArray([0x65, 0, 0, 3, 1, 9])], str(nals))
+	var mp4 := Mp4Writer.build(ring, Vector2i(64, 48), PackedByteArray([1, 2, 3]))
+	var at := _find_bytes(mp4, "stco") + 12
+	var off := mp4[at] << 24 | mp4[at + 1] << 16 | mp4[at + 2] << 8 | mp4[at + 3]
+	check("MP4 の中身の位置が最初のコマを指す", off == mp4.size() - ring.size() and mp4[off] == ring[0].data[0], str(off))
+	if not ClassDB.class_exists("ClipEncoder"):
+		print("SKIP 録画の部品が無い (native/clip_encoder/build.sh linux で作る)")
+		return
+	var enc: RefCounted = ClassDB.instantiate("ClipEncoder")
+	check("奇数の大きさは断る", not enc.call("open", 65, 48, 20, 500))
+	check("録画の部品が開く", enc.call("open", 64, 48, 20, 500))
+	var img := Image.create(64, 48, false, Image.FORMAT_RGBA8)
+	img.fill(Color.RED)
+	var first := Mp4Writer.to_sample(enc.call("encode", img.get_data(), true, 0))
+	var second := Mp4Writer.to_sample(enc.call("encode", img.get_data(), false, 50))
+	check("最初は鍵のコマで SPS・PPS が付き、次は差分", first.key and first.has("sps") and first.has("pps") and not second.key and not second.data.is_empty())
+	check("大きさの違う画像は断る", enc.call("encode", PackedByteArray([1, 2]), false, 100).is_empty())
+
+
+func _find_bytes(b: PackedByteArray, tag: String) -> int:
+	return b.hex_encode().find(tag.to_ascii_buffer().hex_encode()) / 2
 
 
 func test_core() -> void:
