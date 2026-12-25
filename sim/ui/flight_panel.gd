@@ -1,26 +1,25 @@
 class_name FlightPanel
 extends PanelContainer
 ## 「飛行機」の画面: 機体を選ぶ (内蔵・保存したもの・3D モデルを開く) → 出発する所を選ぶ (近くの空港・世界の空港を探す・
-## 空中・自分の船の飛行甲板)。自分のモデルなら、向き・翼幅・重さなどもここで直す。
+## 空中・自分の船の飛行甲板)。機体の設定は「乗り物」の画面 (PlaneEditor) で直す。
 
 var flight: Flight
 var panel: ModelPanel
 var _vb: VBoxContainer
 var _scroll: ScrollContainer
 var _types: HFlowContainer
-var _own: VBoxContainer
 var _info: Label
 var _near: HFlowContainer
 var _found: HFlowContainer
 var _find: LineEdit
-var _name: LineEdit
-var _spin := {}
-var _power: OptionButton
 var _deck: Button
 var _back: Button
-var _assist: CheckBox
-var _loading := false
-var _auto_only: Array[Control] = []
+var _ctl: OptionButton
+var _hold: CheckBox
+var _alt: CheckBox
+var _alt_m: SpinBox
+var _touch: CheckBox
+var _radius: Label
 
 
 func _ready() -> void:
@@ -52,7 +51,9 @@ func _ready() -> void:
 	_info.add_theme_font_size_override("font_size", 13)
 	_info.add_theme_color_override("font_color", Color(0.75, 0.86, 0.95))
 	_vb.add_child(_info)
-	_make_own()
+	var set := _btn("機体の設定（重さ・最高速・翼・舵・エンジン・脚・重心）", Color(1.0, 0.85, 0.5))
+	set.pressed.connect(func(): flight.main.open_plane_editor())
+	_vb.add_child(set)
 	_head("出発（押すと、その場所から飛びます）")
 	var r2 := _flow(_vb)
 	var air := _btn("空中から", Color(0.7, 0.9, 1.0))
@@ -75,11 +76,7 @@ func _ready() -> void:
 	if OS.has_feature("web"):
 		panel._web_number_input(_find, "空港の名前か記号")
 	_found = _flow(_vb)
-	_assist = CheckBox.new()
-	_assist.text = "操縦の補助（手を離すと姿勢を保つ・失速を防ぐ）"
-	_assist.focus_mode = Control.FOCUS_NONE
-	_assist.toggled.connect(func(on): flight.set_assist(on))
-	_vb.add_child(_assist)
+	_make_control()
 	_back = _btn("船に戻る", Color(1.0, 0.8, 0.45))
 	_back.pressed.connect(func():
 		flight.main.hud.close_panels()
@@ -93,59 +90,47 @@ func _ready() -> void:
 			refresh())
 
 
-## 自分のモデルのときだけ出す設定
-func _make_own() -> void:
-	_own = VBoxContainer.new()
-	_own.add_theme_constant_override("separation", 6)
-	_vb.add_child(_own)
-	var parts := _btn("部品を直す（翼・舵・エンジン・脚・灯り・重心）", Color(1.0, 0.85, 0.5))
-	parts.pressed.connect(func(): flight.main.open_plane_editor())
-	_own.add_child(parts)
-	var turn := _flow(_own)
-	_auto_only.append(turn)
-	for t in [["左へ90°", Basis(Vector3.UP, PI / 2)], ["前後を逆に", Basis(Vector3.UP, PI)], ["横へ90°", Basis(Vector3.BACK, PI / 2)], ["縦へ90°", Basis(Vector3.RIGHT, PI / 2)]]:
-		var b := _btn(t[0], Color(0.85, 0.9, 0.95))
-		b.pressed.connect(func(): flight.turn_model(t[1]))
-		turn.add_child(b)
-	var grid := GridContainer.new()
-	grid.columns = 4
-	_auto_only.append(grid)
-	grid.add_theme_constant_override("h_separation", 8)
-	_own.add_child(grid)
-	for d in [["span_m", "翼幅 m", 0.5, 150.0, 0.1], ["mass_t", "重さ t", 0.05, 700.0, 0.01], ["vmax_kn", "最高速 kt", 20.0, 1500.0, 1.0]]:
-		var s: SpinBox = panel._spin(grid, d[1], d[2], d[3], d[4])
-		_spin[d[0]] = s
-		s.value_changed.connect(func(v):
-			if not _loading:
-				flight.edit({d[0]: v}))
-	var l := Label.new()
-	l.text = "動力"
-	grid.add_child(l)
-	_power = OptionButton.new()
-	_power.focus_mode = Control.FOCUS_NONE
-	for t in [["自動", "auto"], ["プロペラ", "prop"], ["ジェット", "jet"], ["ロケット", "rocket"]]:
-		_power.add_item(t[0])
-		_power.set_item_metadata(_power.item_count - 1, t[1])
-	_power.item_selected.connect(func(i): flight.edit({"power": _power.get_item_metadata(i), "vmax_kn": 0.0}))
-	grid.add_child(_power)
-	var sr := HBoxContainer.new()
-	_own.add_child(sr)
-	_name = LineEdit.new()
-	_name.placeholder_text = "名前"
-	_name.custom_minimum_size = Vector2(180, 40)
-	sr.add_child(_name)
-	if OS.has_feature("web"):
-		panel._web_number_input(_name, "名前")
-	var auto := _btn("数字を自動に", Color(0.85, 0.9, 0.95))
-	auto.pressed.connect(func(): flight.edit({"span_m": 0.0, "mass_t": 0.0, "vmax_kn": 0.0}))
-	sr.add_child(auto)
-	_auto_only.append(auto)
-	var sv := _btn("保存", Color(0.6, 1.0, 0.75))
-	sv.pressed.connect(func():
-		var ok: bool = await flight.save_model(_name.text)
-		flight.message.emit("「%s」を保存しました" % flight.record.get("name", "") if ok else "保存できませんでした")
+## 操縦のしかた
+func _make_control() -> void:
+	_head("操縦")
+	_ctl = OptionButton.new()
+	_ctl.focus_mode = Control.FOCUS_NONE
+	_ctl.custom_minimum_size.y = 40
+	_ctl.add_item("直接（レバーは舵の角度そのもの）", Airplane.Ctl.DIRECT)
+	_ctl.add_item("旋回半径（100% で最小の半径、水平に曲がる）", Airplane.Ctl.RADIUS)
+	_ctl.add_item("補助つき（失速を防ぐ）", Airplane.Ctl.COACH)
+	_ctl.item_selected.connect(func(i):
+		flight.set_control(_ctl.get_item_id(i))
 		refresh())
-	sr.add_child(sv)
+	_vb.add_child(_ctl)
+	_hold = _check("レバーを離したら、その瞬間の姿勢を保つ", func(on): flight.set_hold(on))
+	_radius = Label.new()
+	_radius.add_theme_font_size_override("font_size", 13)
+	_vb.add_child(_radius)
+	var row := _flow(_vb)
+	_alt = _check("高度を保つ", func(_on): flight.toggle_alt_hold())
+	_alt.reparent(row, false)
+	_alt_m = SpinBox.new()
+	_alt_m.min_value = 0.0
+	_alt_m.max_value = 30000.0
+	_alt_m.step = 50.0
+	_alt_m.allow_greater = true
+	_alt_m.suffix = "m"
+	_alt_m.custom_minimum_size = Vector2(130, 40)
+	_alt_m.value_changed.connect(func(v):
+		if flight.active and flight.plane and not flight.plane.on_ground:
+			flight.toggle_alt_hold(v))
+	row.add_child(_alt_m)
+	_touch = _check("画面にレバーとボタンを出す", func(on): flight.set_touch_ui(on))
+
+
+func _check(t: String, f: Callable) -> CheckBox:
+	var c := CheckBox.new()
+	c.text = t
+	c.focus_mode = Control.FOCUS_NONE
+	c.toggled.connect(f)
+	_vb.add_child(c)
+	return c
 
 
 func refresh() -> void:
@@ -166,28 +151,21 @@ func refresh() -> void:
 		var b := _btn(nm, Color(0.6, 1.0, 0.75) if flight.type == "" and flight.record.get("id") == r["id"] else Color(0.88, 0.95, 1.0))
 		b.pressed.connect(func(): flight.choose_record(r))
 		_types.add_child(b)
-	var own := flight.type == "" and is_instance_valid(flight._model)
-	_own.visible = own
-	# 部品で決めた機体は、部品の画面で直す
-	for c in _auto_only:
-		c.visible = not flight.has_build()
 	var sp: AircraftSpec = flight._spec if flight.type == "" else (flight.plane.spec if flight.plane else null)
 	_info.text = "モデルの形から翼・重心・脚・性能を計算しています…" if flight.busy else (sp.describe() if sp else "")
 	_info.visible = _info.text != ""
-	if own and sp:
-		_loading = true
-		_spin["span_m"].set_value_no_signal(sp.span)
-		_spin["mass_t"].set_value_no_signal(sp.mass / 1000.0)
-		_spin["vmax_kn"].set_value_no_signal(sp.vmax * 1.943844)
-		for i in _power.item_count:
-			if _power.get_item_metadata(i) == String(flight.record.get("plane", {}).get("power", "auto")):
-				_power.select(i)
-		if not _name.has_focus():
-			_name.text = String(flight.record.get("name", ""))
-		_loading = false
 	_deck.visible = not flight.deck_info().is_empty()
 	_back.visible = flight.active
-	_assist.set_pressed_no_signal(flight.assist)
+	_ctl.select(_ctl.get_item_index(flight.control))
+	_hold.set_pressed_no_signal(flight.hold_attitude)
+	_hold.visible = flight.control == Airplane.Ctl.DIRECT
+	_touch.set_pressed_no_signal(flight.touch_ui)
+	var p := flight.plane if flight.active else null
+	_alt.disabled = p == null or p.on_ground
+	_alt.set_pressed_no_signal(p != null and p.alt_hold)
+	_alt_m.set_value_no_signal(p.alt_target if p and p.alt_hold else p.global_position.y if p else 1500.0)
+	_radius.text = "今の速さでの最小の旋回半径 %.2f km" % (p.min_radius() / 1000.0) if p and not p.on_ground else ""
+	_radius.visible = _radius.text != ""
 	_airports(_near, Airports.nearest_airports(flight.main.vehicle().global_position, 120000.0, 10))
 	_search()
 

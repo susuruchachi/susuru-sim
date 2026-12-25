@@ -1,7 +1,8 @@
 class_name FlightHud
 extends Control
-## 飛行機の計器と操作。真ん中の下に計器 (速度・姿勢・高度・方位・着陸の案内)、左下に出力のレバーと
-## フラップ・脚などのボタン、右下に操縦桿と方向舵。指でもマウスでも動かせる (キーは Flight)。
+## 飛行機の計器と操作 (前のフライトシムと同じ組み合わせ)。真ん中の下に計器 (速度・姿勢・高度・方位・着陸の案内)、
+## 左下に昇降舵と補助翼のレバー (離すと中央へ戻る) と旋回のボタン、右下に出力のレバー (離した所に残る) とボタン。
+## 指でもマウスでも動かせる (キーは Flight)。
 
 const LINE := Color(0.88, 0.97, 1.0)
 const GREEN := Color(0.35, 1.0, 0.5)
@@ -9,8 +10,10 @@ const AMBER := Color(1.0, 0.8, 0.35)
 const RED := Color(1.0, 0.4, 0.35)
 
 var flight: Flight
-var _stick: Pad
-var _pedal: Pad
+var _ele: Pad
+var _ail: Pad
+var _yaw: Array[Button] = []
+var _more := false
 var _lever: Pad
 var _dial: Control
 var _btns := {}
@@ -18,7 +21,7 @@ var _box: GridContainer
 var _again: Button
 var _t := 0.0
 var _app := {}
-var _rows := 3
+var _shown := []
 var _app_t := 0.0
 var _scale := 1.0
 ## 下に空ける高さ (キーの説明の行)
@@ -85,12 +88,17 @@ func _init() -> void:
 
 
 func _ready() -> void:
-	_stick = _pad(true, _paint_stick)
-	_stick.moved.connect(func(v: Vector2):
-		# 真ん中は鈍く、下へ引くと機首上げ (操縦桿と同じ)
-		flight.touch_stick = Vector2(v.x * absf(v.x) * 0.5 + v.x * 0.5, -(v.y * absf(v.y) * 0.5 + v.y * 0.5)))
-	_pedal = _pad(true, _paint_pedal)
-	_pedal.moved.connect(func(v: Vector2): flight.touch_pedal = v.x)
+	# 昇降舵: 下へ引くと機首上げ。補助翼とは別のレバーなので、片方だけを細かく動かせる
+	_ele = _pad(true, _paint_axis.bind(true))
+	_ele.moved.connect(func(v: Vector2): flight.touch_stick.y = -v.y)
+	_ail = _pad(true, _paint_axis.bind(false))
+	_ail.moved.connect(func(v: Vector2): flight.touch_stick.x = v.x)
+	for d in [-1.0, 1.0]:
+		var b := _plain("◀ 旋回" if d < 0.0 else "旋回 ▶")
+		b.button_down.connect(func(): flight.touch_pedal = d)
+		b.button_up.connect(func(): flight.touch_pedal = 0.0)
+		add_child(b)
+		_yaw.append(b)
 	_lever = _pad(false, _paint_lever)
 	_lever.moved.connect(func(v: Vector2):
 		if flight.plane:
@@ -105,16 +113,29 @@ func _ready() -> void:
 	_box.add_theme_constant_override("v_separation", 6)
 	_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_box)
-	_button("flap_up", "フラップ −", func(): flight.set_flaps(flight.plane.flaps - 0.25))
-	_button("flap_dn", "フラップ ＋", func(): flight.set_flaps(flight.plane.flaps + 0.25))
-	_button("gear", "脚", func(): flight.toggle_gear())
 	var br := _button("brake", "ブレーキ", func(): pass)
 	br.button_down.connect(func(): flight.touch_brake = true)
 	br.button_up.connect(func(): flight.touch_brake = false)
+	var rv := _button("reverse", "逆噴射", func(): flight.key(KEY_N))
+	rv.button_down.connect(func(): flight.touch_reverse = true)
+	rv.button_up.connect(func(): flight.touch_reverse = false)
 	_button("spoiler", "スポイラー", func(): flight.toggle_spoiler())
-	_button("reverse", "逆噴射", func(): flight.toggle_reverse())
+	_button("gear", "脚", func(): flight.toggle_gear())
+	_button("flap_dn", "フラップ▼", func(): flight.set_flaps(flight.plane.flaps + 0.5))
+	_button("flap_up", "フラップ▲", func(): flight.set_flaps(flight.plane.flaps - 0.5))
 	for i in range(1, 5):
-		_button("grp%d" % i, "エンジン %d" % i, func(): flight.toggle_group(i))
+		_button("grp%d" % i, "E%d" % i, func(): flight.toggle_group(i))
+	_button("ctl", "操縦：直接", func(): flight.key(KEY_M))
+	_button("alt", "高度維持", func(): flight.toggle_alt_hold())
+	_button("more", "ほか", func():
+		_more = not _more
+		fit(_scale))
+	_button("trim", "トリム", func(): flight.auto_trim())
+	_button("park", "駐機", func(): flight.toggle_park())
+	_button("light", "着陸灯", func(): flight.toggle_light())
+	_button("view", "視点", func(): flight.next_view())
+	_button("att", "水平器", func(): flight.set_attitude(not flight.attitude))
+	_button("again", "もう一度", func(): flight.restart())
 	_again = Button.new()
 	_again.text = "もう一度"
 	_again.focus_mode = Control.FOCUS_NONE
@@ -125,8 +146,10 @@ func _ready() -> void:
 	add_child(_again)
 	visibility_changed.connect(func():
 		if not visible:
-			for p: Pad in [_stick, _pedal]:
+			for p: Pad in [_ele, _ail]:
 				p.release()
+			flight.touch_pedal = 0.0
+			flight.touch_reverse = false
 			flight.touch_brake = false)
 
 
@@ -139,12 +162,19 @@ func _pad(spring: bool, paint: Callable) -> Pad:
 
 
 func _button(key: String, text: String, f: Callable) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.focus_mode = Control.FOCUS_NONE
+	var b := _plain(text)
 	b.pressed.connect(func():
 		if flight.plane:
 			f.call())
+	_box.add_child(b)
+	_btns[key] = b
+	return b
+
+
+func _plain(text: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
 	for s in ["normal", "hover", "pressed"]:
 		var sb := StyleBoxFlat.new()
 		sb.bg_color = Color(0.04, 0.1, 0.16, 0.78) if s != "pressed" else Color(0.1, 0.25, 0.35, 0.9)
@@ -152,8 +182,6 @@ func _button(key: String, text: String, f: Callable) -> Button:
 		sb.set_border_width_all(1)
 		sb.set_corner_radius_all(6)
 		b.add_theme_stylebox_override(s, sb)
-	_box.add_child(b)
-	_btns[key] = b
 	return b
 
 
@@ -161,23 +189,37 @@ func _button(key: String, text: String, f: Callable) -> Button:
 func fit(c: float) -> void:
 	_scale = c
 	var s := size - Vector2(0.0, foot)
-	_put(_lever, Vector2(20 * c, s.y - 222 * c), Vector2(66, 200) * c)
-	_box.position = Vector2(96 * c, s.y - (22 + 46 * _rows) * c)
+	var ui := flight == null or flight.touch_ui
+	for n: Control in [_ele, _ail, _lever, _box, _yaw[0], _yaw[1]]:
+		n.visible = ui
+	for k in ["trim", "park", "light", "view", "att", "again"]:
+		_btns[k].visible = _more
+	_btns["more"].text = "閉じる" if _more else "ほか"
+	_put(_ele, Vector2(14 * c, s.y - 216 * c), Vector2(66, 200) * c)
+	_put(_ail, Vector2(90 * c, s.y - 146 * c), Vector2(190, 66) * c)
+	for i in 2:
+		_put(_yaw[i], Vector2((90 + 97 * i) * c, s.y - 70 * c), Vector2(93, 54) * c)
+		_yaw[i].add_theme_font_size_override("font_size", int(15 * c))
+	_put(_lever, Vector2(s.x - 80 * c, s.y - 216 * c), Vector2(66, 200) * c)
 	for k in _btns:
 		_btns[k].custom_minimum_size = Vector2(84, 40) * c
-		_btns[k].add_theme_font_size_override("font_size", int(14 * c))
+		_btns[k].add_theme_font_size_override("font_size", int(13 * c))
+	var n := _btns.values().filter(func(b): return b.visible).size()
+	var tall := s.x < 640.0 * c           # 縦長の画面: ボタンはレバーの上に並べる
+	_box.columns = maxi(int((s.x - 20.0 * c) / (90.0 * c)), 1) if tall else 3
+	var rows := ceili(float(n) / _box.columns)
+	var bw := (90 * _box.columns - 6) * c
+	_box.position = Vector2((s.x - bw) * 0.5 if tall else s.x - 90 * c - bw, s.y - (16.0 + 46 * rows - 6 + (212 if tall else 0)) * c)
 	_box.size = Vector2.ZERO
-	_put(_stick, Vector2(s.x - 190 * c, s.y - 236 * c), Vector2(170, 170) * c)
-	_put(_pedal, Vector2(s.x - 190 * c, s.y - 58 * c), Vector2(170, 44) * c)
-	var left := 290.0 * c
-	var right := s.x - 204.0 * c
+	var left := 290.0 * c if ui else 0.0
+	var right := (s.x - 100.0 * c - bw) if ui else s.x
 	var w := minf(right - left, 330.0 * c)
-	if w >= 200.0 * c:
-		_put(_dial, Vector2((left + right - w) * 0.5, s.y - w * 0.47 - 14.0 * c), Vector2(w, w * 0.47))
-	else:
-		# 縦長の画面: 操作の上に置く
+	if tall and ui or w < 190.0 * c:
 		w = minf(s.x - 20.0, 330.0 * c)
-		_put(_dial, Vector2((s.x - w) * 0.5, s.y - 250.0 * c - w * 0.47), Vector2(w, w * 0.47))
+		var top := (16.0 + 46 * rows + (212 if tall else 0)) * c if ui else 0.0
+		_put(_dial, Vector2((s.x - w) * 0.5, s.y - maxf(top, 230.0 * c) - w * 0.47 - 8.0), Vector2(w, w * 0.47))
+	else:
+		_put(_dial, Vector2((left + right - w) * 0.5, s.y - w * 0.47 - 14.0 * c), Vector2(w, w * 0.47))
 	_again.position = Vector2(s.x * 0.5 - 80, s.y * 0.42)
 
 
@@ -201,24 +243,31 @@ func _process(delta: float) -> void:
 	_t = 1.0 / 30.0
 	if not _lever.held():
 		_lever.value = Vector2(0.0, p.throttle * 2.0 - 1.0)
-	for c: Control in [_dial, _lever, _stick, _pedal]:
+	for c: Control in [_dial, _lever, _ele, _ail]:
 		c.queue_redraw()
 	_state("gear", ("脚 出" if p.gear_pos > 0.99 else "脚 入" if p.gear_pos < 0.01 else "脚 …"), p.gear_down)
-	_state("flap_dn", "フラップ ＋", p.flaps > 0.01)
-	_state("flap_up", "フラップ %d" % roundi(p.flaps * 100.0) if p.flaps > 0.01 else "フラップ −", false)
+	_state("flap_dn", "フラップ▼", p.flaps > 0.01)
+	_state("flap_up", "▲ %d%%" % roundi(p.flaps * 100.0) if p.flaps > 0.01 else "フラップ▲", false)
 	_state("spoiler", "スポイラー", p.spoiler)
 	_state("reverse", "逆噴射", p.reverse)
-	_state("brake", "ブレーキ", p.brake)
-	_btns["gear"].visible = p.spec.retract
+	_state("brake", "ブレーキ", p.brake and not flight.park)
+	_state("ctl", ["操縦：補助", "操縦：直接", "操縦：半径"][flight.control], flight.control == Airplane.Ctl.RADIUS)
+	_state("alt", "高度維持", p.alt_hold)
+	_state("park", "駐機", flight.park)
+	_state("light", "着陸灯", p.landing_light)
+	_state("att", "水平器", flight.attitude)
 	var gs := p.spec.groups()
-	var rows := 3
+	var show := [p.spec.retract, p.spec.power_kind != AircraftSpec.Power.PROP or p.spec.prop_reverse]
 	for i in range(1, 5):
-		_btns["grp%d" % i].visible = gs.size() > 1 and gs.has(i)
-		_state("grp%d" % i, "エンジン %d" % i, p.group_on[i])
-	if gs.size() > 1:
-		rows += ceili(gs.size() * 0.5)
-	if rows != _rows:
-		_rows = rows
+		show.append(gs.size() > 1 and gs.has(i))
+		_state("grp%d" % i, "E%d" % i, p.group_on[i])
+	show.append(flight.touch_ui)
+	if show != _shown:
+		_shown = show
+		_btns["gear"].visible = show[0]
+		_btns["reverse"].visible = show[1]
+		for i in range(1, 5):
+			_btns["grp%d" % i].visible = show[1 + i]
 		fit(_scale)
 	_again.visible = p.wrecked or p.in_water
 
@@ -239,30 +288,33 @@ func _back(c: Control, r: Rect2, rad := 8.0) -> void:
 	c.draw_style_box(sb, r)
 
 
-func _paint_stick(c: Control) -> void:
+## 中央へ戻るレバー。触っていない間は、キーや姿勢の保持が当てている舵を映す
+func _paint_axis(c: Control, vert: bool) -> void:
 	if flight == null or flight.plane == null:
 		return
-	var h := c.size * 0.5
-	c.draw_circle(h, h.x, Color(0.04, 0.1, 0.16, 0.5))
-	c.draw_arc(h, h.x - 1.0, 0.0, TAU, 48, Color(0.7, 0.85, 1.0, 0.5), 1.5, true)
-	c.draw_line(Vector2(h.x, h.y * 0.2), Vector2(h.x, h.y * 1.8), Color(1, 1, 1, 0.15))
-	c.draw_line(Vector2(h.x * 0.2, h.y), Vector2(h.x * 1.8, h.y), Color(1, 1, 1, 0.15))
-	var s := flight.plane.stick
-	c.draw_circle(h + Vector2(s.x, s.y) * h * 0.7, h.x * 0.24, Color(0.35, 0.75, 1.0, 0.75))
-	var f := get_theme_default_font()
-	var fs := int(h.x * 0.15)
-	c.draw_string(f, Vector2(0, h.y * 1.9), "引く＝機首上げ", HORIZONTAL_ALIGNMENT_CENTER, c.size.x, fs, Color(1, 1, 1, 0.55))
-
-
-func _paint_pedal(c: Control) -> void:
-	if flight == null or flight.plane == null:
-		return
+	var p := flight.plane
+	var rad := flight.control == Airplane.Ctl.RADIUS
+	var v := (p.stick.y if vert else p.stick.x)
+	if absf(v) < 0.01 and not rad:
+		v = p.elevator if vert else p.aileron
 	_back(c, Rect2(Vector2.ZERO, c.size))
 	var h := c.size * 0.5
-	c.draw_line(Vector2(h.x * 0.2, h.y), Vector2(h.x * 1.8, h.y), Color(1, 1, 1, 0.3), 2.0)
-	c.draw_line(Vector2(h.x, h.y * 0.5), Vector2(h.x, h.y * 1.5), Color(1, 1, 1, 0.3), 2.0)
-	c.draw_circle(Vector2(h.x * (1.0 + 0.8 * flight.plane.pedal), h.y), h.y * 0.55, Color(0.35, 0.75, 1.0, 0.75))
-	c.draw_string(get_theme_default_font(), Vector2(6, h.y * 0.75), "方向舵", HORIZONTAL_ALIGNMENT_LEFT, -1, int(h.y * 0.5), Color(1, 1, 1, 0.55))
+	var held: bool = c.held()
+	var col := Color(0.35, 0.75, 1.0, 0.75 if held or absf(p.stick.y if vert else p.stick.x) > 0.01 else 0.4)
+	if vert:
+		c.draw_rect(Rect2(h.x * 0.3, minf(h.y, h.y * (1.0 + 0.8 * v)), h.x * 1.4, absf(v) * h.y * 0.8), Color(col, col.a * 0.5))
+		c.draw_line(Vector2(h.x * 0.2, h.y), Vector2(h.x * 1.8, h.y), Color(1, 1, 1, 0.5), 2.0)
+		c.draw_rect(Rect2(h.x * 0.2, h.y * (1.0 + 0.8 * v) - h.y * 0.07, h.x * 1.6, h.y * 0.14), col)
+	else:
+		c.draw_rect(Rect2(minf(h.x, h.x * (1.0 + 0.8 * v)), h.y * 0.3, absf(v) * h.x * 0.8, h.y * 1.4), Color(col, col.a * 0.5))
+		c.draw_line(Vector2(h.x, h.y * 0.2), Vector2(h.x, h.y * 1.8), Color(1, 1, 1, 0.5), 2.0)
+		c.draw_rect(Rect2(h.x * (1.0 + 0.8 * v) - h.x * 0.07, h.y * 0.2, h.x * 0.14, h.y * 1.6), col)
+	var f := get_theme_default_font()
+	var fs := int(minf(h.x, h.y) * 0.4)
+	var nm := ("上下旋回" if vert else "水平旋回") if rad else ("昇降舵" if vert else "補助翼")
+	var at := HORIZONTAL_ALIGNMENT_CENTER if vert else HORIZONTAL_ALIGNMENT_LEFT
+	c.draw_string(f, Vector2(0.0 if vert else fs * 0.4, fs * 1.2), nm, at, c.size.x, fs, Color(1, 1, 1, 0.8))
+	c.draw_string(f, Vector2(0.0 if vert else fs * 0.4, c.size.y - fs * 0.45), "%d%%" % roundi(v * 100.0), at, c.size.x, fs, Color(1, 1, 1, 0.8))
 
 
 func _paint_lever(c: Control) -> void:
@@ -296,9 +348,57 @@ func _paint_dial() -> void:
 	var big := int(s.y * 0.2)
 	var o := Vector2(s.x * 0.5, s.y * 0.54)
 	var r := s.y * 0.36
-	# ---- 姿勢 (空と地面) ----
-	var bank := deg_to_rad(float(i.bank_deg))
-	var pit: float = i.pitch_deg
+	if flight.attitude:
+		_paint_ball(c, o, r, float(i.bank_deg), float(i.pitch_deg))
+	# ---- 速度・高度 ----
+	var slow := not p.on_ground and p.ias < lerpf(p.spec.stall_clean, p.spec.stall_flap, p.flap_pos) * 1.12
+	_num(c, f, 0.0, "速度 kt", "%d" % roundi(i.ias_kn), "対地 %d" % roundi(i.gs_kn), big, fs, RED if slow else LINE)
+	_num(c, f, s.x * 0.72, "高度 ft", "%d" % roundi(i.alt_ft), "地上 %d" % roundi(i.agl_ft), big, fs, LINE)
+	var vs := roundi(float(i.vs_fpm) / 10.0) * 10
+	c.draw_string(f, Vector2(s.x * 0.72, s.y * 0.92), "%+d ft/分" % vs, HORIZONTAL_ALIGNMENT_CENTER, s.x * 0.28, fs, GREEN if absi(vs) < 1000 else AMBER)
+	c.draw_string(f, Vector2(0, s.y * 0.92), "%.1f G  M%.2f" % [i.g, i.mach], HORIZONTAL_ALIGNMENT_CENTER, s.x * 0.28, fs, LINE)
+	c.draw_string(f, Vector2(0, s.y * 0.13), "方位 %03d°" % (roundi(i.heading_deg) % 360), HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, LINE)
+	# ---- 着陸の案内: 横 (下の点) と降りる角 (右の点) ----
+	if not _app.is_empty() and _app.dist > 0.0:
+		var x := clampf(-float(_app.loc) / 2.5, -1.0, 1.0)
+		var y := clampf((3.0 - float(_app.gs)) / 0.7, -1.0, 1.0)     # 上にあれば「上へ」
+		var by := o.y + r * 1.13
+		c.draw_line(Vector2(o.x - r, by), Vector2(o.x + r, by), Color(1, 1, 1, 0.4), 1.0)
+		c.draw_circle(Vector2(o.x + x * r, by), 4.0, Color(1.0, 0.4, 1.0))
+		var bx := o.x + r * 1.13
+		c.draw_line(Vector2(bx, o.y - r), Vector2(bx, o.y + r), Color(1, 1, 1, 0.4), 1.0)
+		c.draw_circle(Vector2(bx, o.y - y * r), 4.0, Color(1.0, 0.4, 1.0))
+		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 0.4), _app_text(), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
+		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 0.4), _app_text(), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, Color(1.0, 0.75, 1.0))
+	elif not p.on_ground:
+		var st := []
+		if p.alt_hold:
+			st.append("高度維持 %d m" % roundi(p.alt_target))
+		if flight.control == Airplane.Ctl.RADIUS:
+			st.append("最小の旋回半径 %.2f km" % (p.min_radius() / 1000.0))
+		if not st.is_empty():
+			c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 0.4), "   ".join(st), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
+			c.draw_string(f, Vector2(-s.x * 0.2, -fs * 0.4), "   ".join(st), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, GREEN)
+	elif flight.park:
+		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 0.4), "駐機ブレーキ（出力を上げると外れます）", HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
+		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 0.4), "駐機ブレーキ（出力を上げると外れます）", HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, AMBER)
+	var warn := ""
+	if p.wrecked:
+		warn = "機体が壊れました"
+	elif p.stalled > 0.35 and not p.on_ground:
+		warn = "失速 機首を下げて出力を上げる"
+	elif slow:
+		warn = "速度が足りません"
+	elif not p.gear_down and p.agl < 250.0 and p.linear_velocity.y < -1.0 and p.throttle < 0.6:
+		warn = "脚が出ていません"
+	if warn != "":
+		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 1.8), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), 5, Color.BLACK)
+		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 1.8), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), RED)
+
+
+## 姿勢 (空と地面)
+func _paint_ball(c: Control, o: Vector2, r: float, bank_deg: float, pit: float) -> void:
+	var bank := deg_to_rad(bank_deg)
 	var k := r / 28.0       # 1 度の画素
 	var up := Vector2(sin(-bank), -cos(bank))
 	var rt := Vector2(cos(bank), sin(-bank))
@@ -326,41 +426,6 @@ func _paint_dial() -> void:
 	c.draw_circle(o, 2.0, AMBER)
 	# 傾きの三角
 	c.draw_colored_polygon(PackedVector2Array([o + up * r, o + up * (r * 0.86) + rt * r * 0.07, o + up * (r * 0.86) - rt * r * 0.07]), Color.WHITE)
-	# ---- 速度・高度 ----
-	var slow := not p.on_ground and p.ias < lerpf(p.spec.stall_clean, p.spec.stall_flap, p.flap_pos) * 1.12
-	var over: bool = p.ias > p.spec.vmax * 1.12
-	_num(c, f, 0.0, "速度 kt", "%d" % roundi(i.ias_kn), "対地 %d" % roundi(i.gs_kn), big, fs, RED if slow or over else LINE)
-	_num(c, f, s.x * 0.72, "高度 ft", "%d" % roundi(i.alt_ft), "地上 %d" % roundi(i.agl_ft), big, fs, LINE)
-	var vs := roundi(float(i.vs_fpm) / 10.0) * 10
-	c.draw_string(f, Vector2(s.x * 0.72, s.y * 0.92), "%+d ft/分" % vs, HORIZONTAL_ALIGNMENT_CENTER, s.x * 0.28, fs, GREEN if absi(vs) < 1000 else AMBER)
-	c.draw_string(f, Vector2(0, s.y * 0.92), "%.1f G  M%.2f" % [i.g, i.mach], HORIZONTAL_ALIGNMENT_CENTER, s.x * 0.28, fs, LINE)
-	c.draw_string(f, Vector2(0, s.y * 0.13), "方位 %03d°" % (roundi(i.heading_deg) % 360), HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, LINE)
-	# ---- 着陸の案内: 横 (下の点) と降りる角 (右の点) ----
-	if not _app.is_empty() and _app.dist > 0.0:
-		var x := clampf(-float(_app.loc) / 2.5, -1.0, 1.0)
-		var y := clampf((3.0 - float(_app.gs)) / 0.7, -1.0, 1.0)     # 上にあれば「上へ」
-		var by := o.y + r * 1.13
-		c.draw_line(Vector2(o.x - r, by), Vector2(o.x + r, by), Color(1, 1, 1, 0.4), 1.0)
-		c.draw_circle(Vector2(o.x + x * r, by), 4.0, Color(1.0, 0.4, 1.0))
-		var bx := o.x + r * 1.13
-		c.draw_line(Vector2(bx, o.y - r), Vector2(bx, o.y + r), Color(1, 1, 1, 0.4), 1.0)
-		c.draw_circle(Vector2(bx, o.y - y * r), 4.0, Color(1.0, 0.4, 1.0))
-		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 0.4), _app_text(), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
-		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 0.4), _app_text(), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, Color(1.0, 0.75, 1.0))
-	var warn := ""
-	if p.wrecked:
-		warn = "機体が壊れました"
-	elif p.stalled > 0.35 and not p.on_ground:
-		warn = "失速 機首を下げて出力を上げる"
-	elif slow:
-		warn = "速度が足りません"
-	elif not p.gear_down and p.agl < 250.0 and p.linear_velocity.y < -1.0 and p.throttle < 0.6:
-		warn = "脚が出ていません"
-	elif over:
-		warn = "速すぎます"
-	if warn != "":
-		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 1.8), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), 5, Color.BLACK)
-		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 1.8), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), RED)
 
 
 func _app_text() -> String:

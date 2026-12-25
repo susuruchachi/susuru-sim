@@ -88,6 +88,11 @@ class Motor:
 	var reverse := true           # 逆噴射できる
 	var group := 1
 	var group_v := 0.0            # このグループで出せる最高速 [m/s] (0 = 機体と同じ)
+	var plume_w := 0.0            # ノズルの直径 [m] (0 = 推力から)
+	var plume_len := 1.0          # 炎の長さの倍率
+	var plume_scale := 1.0
+	var boost_v := 0.0            # この速さに届くまで、抵抗の分だけ推力を足す (0 = 足さない)
+	var boost_k := 0.0            # 足す推力のうち、このエンジンが受け持つ割合
 
 
 class Wheel:
@@ -138,6 +143,7 @@ var spoiler_k := 1.0              # スポイラーの効き (0 = 無い)
 var prop_reverse := false
 var lights: Array = []            # {pos, color, blink, landing, down, spread, range, basis}
 var bone_axes := {}               # ボーンの名前 → "x" / "y" / "z" (舵の回る軸)
+var proxies: Array = []          # 飛行画面でも出す仮の形 {mesh, color, leg} (PlaneExtras)
 var gear_bones := {}              # ボーンの名前 → {axis, deg}
 
 
@@ -226,6 +232,7 @@ func finish() -> void:
 	if cd_gear <= 0.0 and retract:
 		cd_gear = 0.018 * S
 	_size_engines()
+	_boost_engines()
 	_make_strips()
 	_rig()
 	if inertia.x <= 0.0:
@@ -241,6 +248,58 @@ func clean_clmax() -> float:
 	return wing().cl_max * 0.92
 
 
+## 設定した最高速 [m/s] (0 = 決めていない)
+var _want := 0.0
+var _drag_tab := PackedFloat32Array()   # 海面での抵抗。0〜_drag_top を 128 に分けた表
+var _drag_top := 1.0
+## 止まっているときの推力はこの倍 (重さに対して) までにする。これより要る分は速さに応じて足す
+const MAX_TW := 3.0
+
+
+## 最高速に上限は無い。とても速い機体は、最高速での抵抗に見合う推力を初めから出すと加速で手に負えなくなるので、
+## 静止の推力はほどほどにして、速くなるほど抵抗の分だけ推力を足す。だから決めた最高速には、海面でも必ず届く
+func _boost_engines() -> void:
+	var groups_t := {}
+	for e in engines:
+		e.boost_v = 0.0
+		var top := e.group_v if e.group_v > 0.0 else _want
+		if not e.fixed and e.thrust * engines.size() > MAX_TW * mass * G:
+			e.thrust = MAX_TW * mass * G / engines.size()
+		elif top < 340.0:
+			continue
+		e.boost_v = top
+		groups_t[top] = groups_t.get(top, 0.0) + e.thrust
+	if groups_t.is_empty():
+		return
+	if power_kind != Power.PROP and not engines[0].fixed:
+		power_ratio = engines.reduce(func(t, e): return t + e.thrust, 0.0) / mass / G
+	_drag_top = groups_t.keys().max()
+	_drag_tab.resize(129)
+	var lo := stall_guess()
+	for i in 129:
+		_drag_tab[i] = drag_at(maxf(_drag_top * i / 128.0, lo), 0.0)
+	for top: float in groups_t:
+		var natural := 0.0
+		for e in engines:
+			if e.boost_v == top:
+				e.boost_v = 0.0
+				natural += motor_thrust(e, top, 0.0, 1.0)
+				e.boost_v = top
+		for e in engines:
+			if e.boost_v == top:
+				e.boost_k = e.thrust / maxf(groups_t[top], 1.0)
+				if natural >= drag_at(top, 0.0) * 0.98:
+					e.boost_v = 0.0
+	if engines.any(func(e): return e.boost_v > 0.0):
+		vmax = maxf(vmax, _drag_top)
+
+
+func _sea_drag(v: float) -> float:
+	var x := clampf(v / _drag_top, 0.0, 1.0) * 128.0
+	var i := mini(int(x), 127)
+	return lerpf(_drag_tab[i], _drag_tab[i + 1], x - i)
+
+
 func _size_engines() -> void:
 	var S := wing_area()
 	var ws := mass / S
@@ -253,6 +312,7 @@ func _size_engines() -> void:
 	if engines[0].fixed:
 		_fixed_engines()
 		return
+	_want = vmax
 	if kind == Power.PROP:
 		var pm := power_ratio * 1000.0
 		if pm <= 0.0:
@@ -293,6 +353,7 @@ func _fixed_engines() -> void:
 		var A := PI * e.prop_r * e.prop_r
 		e.power = 0.8 * sqrt(pow(e.thrust / 0.72, 3.0) / (2.0 * RHO0 * A)) if e.kind == Power.PROP else 0.0
 	var want := vmax
+	_want = want
 	if want > 0.0 and total > 0.0:
 		# 速い機体の最高速は空の高い所で出すもの: 動圧 18 kPa になる高さで合わせる
 		var h := 0.0
@@ -327,7 +388,12 @@ func motor_thrust(e: Motor, v: float, h: float, lever := 0.0) -> float:
 		t = t0 * pv / pow(pow(t0, 4.0) + pow(pv, 4.0), 0.25)
 	elif kind == Power.JET:
 		t *= pow(s, 0.8) * ram(v / Airplane.sound(h)) * (1.0 + e.ab * clampf((lever - 0.9) * 10.0, 0.0, 1.0))
-	if e.group_v > 0.0:
+	if e.boost_v > 0.0:
+		var x := minf(v / e.boost_v, 1.0)
+		t = maxf(t, t * (1.0 - x * x) + _sea_drag(minf(v, e.boost_v)) * 1.05 * e.boost_k * s)
+		if e.group_v > 0.0:
+			t *= clampf((1.08 * e.group_v - v) / (0.08 * e.group_v), 0.0, 1.0)
+	elif e.group_v > 0.0:
 		t *= clampf((1.08 * e.group_v - v) / (0.16 * e.group_v), 0.0, 1.0)
 	return t
 
@@ -337,10 +403,15 @@ func ram(m: float) -> float:
 	return maxf(1.0 - 0.55 * m + 0.45 * m * m, 0.6) if m < 1.6 else 1.27
 
 
+## 動かしているグループだけで出せる最高速 [m/s] (海面)
+func vmax_with(on: Array) -> float:
+	return _solve_vmax(func(v): return engines.reduce(func(t, e): return t + (motor_thrust(e, v, 0.0, 1.0) if on[e.group] else 0.0), 0.0))
+
+
 func _solve_vmax(thrust: Callable) -> float:
 	var v := stall_guess() * 1.2
-	while v < 900.0 and float(thrust.call(v)) > drag_at(v, 0.0):
-		v += 1.0
+	while v < 1.0e5 and float(thrust.call(v)) > drag_at(v, 0.0):
+		v += maxf(1.0, 0.002 * v)
 	return v
 
 

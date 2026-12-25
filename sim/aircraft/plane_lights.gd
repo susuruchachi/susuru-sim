@@ -65,7 +65,7 @@ func update(dt: float, a: Airplane) -> void:
 			"pulse": on = smoothstep(0.55, 1.0, sin(_t * TAU / 1.2))
 			"strobe": on = 1.0 if fmod(_t, 1.2) < 0.06 or absf(fmod(_t, 1.2) - 0.2) < 0.03 else 0.0
 		if l.landing:
-			on = 1.0 if a.gear_pos > 0.5 else 0.0
+			on = 1.0 if a.landing_light and a.gear_pos > 0.5 else 0.0
 		if a.wrecked:
 			on = 0.0
 		it[0].visible = on > 0.01

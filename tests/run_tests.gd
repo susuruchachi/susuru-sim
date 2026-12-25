@@ -7,7 +7,7 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_vehicle_bundle", "test_model_bulb_and_appendages",
+	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -1040,6 +1040,146 @@ func test_vehicle_bundle() -> void:
 	for d in [a, b]:
 		ModelLoader._remove_dir(d)
 	DirAccess.remove_absolute(zip)
+
+
+## 姉妹船: 原点・向き・大きさの違うモデルでも、視点と煙突が船の同じ所に来る。変えた項目だけが写る
+func test_sister_ships() -> void:
+	VehicleLibrary.dir_override = "user://test_sisters"
+	ModelLoader._remove_dir("user://test_sisters")
+	var xa := Transform3D(Basis.IDENTITY, Vector3(0, -10, 3))
+	var xb := Transform3D(Basis(Vector3.UP, PI).scaled(Vector3.ONE * 0.5), Vector3(1, -4, -20))
+	var a := VehicleLibrary.new_record()
+	a.merge({"name": "A", "frame": SisterShips.make_frame(xa, 200.0, 10.0), "ship": {"length_m": 200.0, "flip_bow": true},
+		"lights": {"area_w": 5}, "turn_diameter": 3.0}, true)
+	var b := VehicleLibrary.new_record()
+	b.merge({"name": "B", "frame": SisterShips.make_frame(xb, 220.0, 11.5), "ship": {"length_m": 220.0, "flip_bow": false}, "axes": {"x": 1}}, true)
+	var put := func(r: Dictionary, x: Transform3D, eye: Vector3, dir: Vector3) -> void:
+		var p := x.affine_inverse() * eye
+		var d := (x.affine_inverse().basis * dir).normalized()
+		r["bridge"] = [p.x, p.y, p.z]
+		r["views"] = [{"name": "甲板", "pos": [p.x, p.y, p.z], "dir": [d.x, d.y, d.z]}]
+		r["funnels"] = [{"base": [p.x, p.y, p.z], "height": 20.0, "diameter": 6.0, "type": "coal"}]
+	put.call(a, xa, Vector3(4, 20, -50), Vector3(0.6, 0.0, -0.8))
+	VehicleLibrary.save_record(a)
+	VehicleLibrary.save_record(b)
+	SisterShips.share(a, [b], ["views", "funnels", "lights"])
+	VehicleLibrary.save_record(a)
+	var got := VehicleLibrary.load_record(b["id"])
+	var v3 := func(q: Array) -> Vector3: return Vector3(q[0], q[1], q[2])
+	var want := Vector3(4.4, 30.0 * 1.1 - 11.5, -55.0)  # 前後・左右は長さの比、高さは船底から
+	check("姉妹船: 視点が船の同じ所に来る", (xb * v3.call(got["views"][0]["pos"])).distance_to(want) < 0.01
+		and (xb * v3.call(got["bridge"])).distance_to(want) < 0.01
+		and (xb.basis * v3.call(got["views"][0]["dir"])).normalized().distance_to(Vector3(0.6, 0, -0.8)) < 0.001, str(xb * v3.call(got["bridge"])))
+	check("姉妹船: 煙突の位置と大きさ", (xb * v3.call(got["funnels"][0]["base"])).distance_to(want) < 0.01 and absf(got["funnels"][0]["height"] - 22.0) < 0.01)
+	check("姉妹船: 選ばない項目・向き・名前は写さない", not got.has("turn_diameter") and got["ship"]["length_m"] == 220.0 and got["name"] == "B" and got.has("axes"))
+	check("姉妹船: 互いに相手が見える", SisterShips.others(a).size() == 1 and SisterShips.others(got).size() == 1)
+	# 配置: 位置・向き・面の大きさは船に合わせて写し、モデルの中のランプを動かした記録は船ごとに残す
+	var fa := {"kind": "panel", "a": 1.0, "b": 2.0, "w": 50.0}
+	var pose := Transform3D(Basis(Vector3(1, 2, 3).normalized(), 0.7), Vector3(4, 20, -50))
+	Fittings.set_pose(fa, pose, xa)
+	var fr := {"id": "x", "frame": a["frame"], "fittings": [fa, {"kind": "empty", "nodes": {"a": []}}]}
+	var to := {"id": "y", "frame": b["frame"], "fittings": [{"kind": "lamp", "pos": [0, 0, 0]}, {"kind": "empty", "nodes": {"b": []}}]}
+	SisterShips.copy_parts(fr, to, ["fittings"])
+	var fb: Dictionary = to["fittings"][0]
+	var pb := Fittings.pose(fb, xb)
+	check("姉妹船: 配置の位置・向き・大きさ", to["fittings"].size() == 2 and pb.origin.distance_to(want) < 0.01
+		and pb.basis.is_equal_approx(pose.basis) and absf(fb["b"] - 2.2) < 0.001 and fb["w"] == 50.0, str(pb))
+	check("姉妹船: モデルの中のランプの位置は船ごと", to["fittings"][1]["nodes"].has("b"))
+	SisterShips.copy_parts({"frame": a["frame"]}, to, ["fittings"])
+	check("姉妹船: 配置を全部消したときも、船ごとの分は残る", to["fittings"].size() == 1 and to["fittings"][0]["kind"] == "empty")
+	# B で変えると A に戻る。変えていない項目は触らない
+	var base := SisterShips.norm(got)
+	got["lights"] = {"area_w": 9}
+	VehicleLibrary.save_record(got)
+	var before := VehicleLibrary.load_record(a["id"])
+	check("姉妹船: 変えた項目だけ写す", SisterShips.changed(base, SisterShips.norm(got), SisterShips.parts_of(got)) == ["lights"] and SisterShips.push(base, got) == 1)
+	var after := VehicleLibrary.load_record(a["id"])
+	check("姉妹船: 相手に反映される", after["lights"]["area_w"] == 9.0 and after["views"] == before["views"] and int(after["rev"]) == int(before["rev"]) + 1)
+	check("姉妹船: 変えていなければ相手を書かない", SisterShips.push(SisterShips.norm(got), got) == 0)
+	SisterShips.copy_parts(a, got, ["size"])
+	check("姉妹船: 寸法は写しても前後反転は写さない", got["ship"]["length_m"] == 200.0 and got["ship"]["flip_bow"] == false)
+	got.erase("sister")
+	VehicleLibrary.save_record(got)
+	check("姉妹船: 外すと共有しない", SisterShips.others(after).is_empty())
+	ModelLoader._remove_dir("user://test_sisters")
+	await _sister_panel()
+	ModelLoader._remove_dir("user://test_sisters")
+	VehicleLibrary.dir_override = ""
+
+
+## 姉妹船: 画面から。モデルを読んで保存した 2 隻を共有し、片方を直すと両方の記録が変わる
+func _sister_panel() -> void:
+	var p := ModelPanel.new()
+	root.add_child(p)
+	var last := ConfigFile.new()
+	last.load(ModelPanel.SETTINGS)
+	var ids := []
+	for i in 2:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var box := BoxMesh.new()
+		box.size = Vector3(4, 3, 24)
+		# 2 隻目は大きさが 2 倍・原点が違うモデル
+		st.append_from(box, 0, Transform3D(Basis.from_scale(Vector3.ONE * (1.0 + i)), Vector3(0, 5.0 * i, 7.0 * i)))
+		var mi := MeshInstance3D.new()
+		mi.mesh = st.commit()
+		var holder := Node3D.new()
+		holder.add_child(mi)
+		mi.owner = holder
+		var doc := GLTFDocument.new()
+		var gs := GLTFState.new()
+		doc.append_from_scene(holder, gs)
+		p._load_bytes(doc.generate_buffer(gs), "box%d.glb" % i)
+		holder.free()
+		await _wait_panel(p)
+		p._name.text = "箱%d" % i
+		await p._save(false)
+		ids.append(p._record["id"])
+	var len1 := p.spec.length_overall
+	p.set_bridge_eye(Vector3(0, 4, -0.25 * len1), true)
+	p.sister_tab.refresh()
+	check("姉妹船の画面: 相手の候補が出る", p.sister_tab._ids == [ids[0]] and p.sister_tab._pull.visible)
+	# 位置の手がかりの無い古い記録でも、モデルを読んで合わせる
+	var old := VehicleLibrary.load_record(ids[0])
+	var f0: Dictionary = old["frame"]
+	old.erase("frame")
+	VehicleLibrary.write_raw(old)
+	await p.sister_tab._do_push()
+	var r0 := VehicleLibrary.load_record(ids[0])
+	check("姉妹船の画面: 古い記録の形も調べられる", SisterShips.same_frame(r0.get("frame", {}), f0))
+	var x: Array = r0["frame"]["xf"]
+	var z0: float = float(x[2]) * r0["bridge"][0] + float(x[5]) * r0["bridge"][1] + float(x[8]) * r0["bridge"][2] + float(x[11])
+	check("姉妹船の画面: 視点が相手に写る", absf(z0 / r0["frame"]["loa"] + 0.25) < 0.01, "%.3f" % (z0 / r0["frame"]["loa"]))
+	p._light_w.value = 77.0
+	await process_frame
+	check("姉妹船の画面: あとから変えた明かりも相手に写る", VehicleLibrary.load_record(ids[0])["lights"]["area_w"] == 77.0)
+	# 相手を開いて直すと、こちらに戻る
+	await p.open_record(VehicleLibrary.load_record(ids[0]))
+	await _wait_panel(p)
+	p._light_w.value = 55.0
+	await process_frame
+	check("姉妹船の画面: 相手で変えても戻ってくる", VehicleLibrary.load_record(ids[1])["lights"]["area_w"] == 55.0)
+	# 外して別の値にしてから、相手の設定を取り込む
+	await p.sister_tab._do_leave()
+	p._light_w.value = 11.0
+	await process_frame
+	check("姉妹船の画面: 外すと写らない", VehicleLibrary.load_record(ids[1])["lights"]["area_w"] == 55.0)
+	p.sister_tab.refresh()
+	await p.sister_tab._do_pull()
+	await _wait_panel(p)
+	check("姉妹船の画面: 相手の設定を取り込んで開き直す", p._light_w.value == 55.0 and SisterShips.others(p._record).size() == 1
+		and VehicleLibrary.load_record(ids[0])["lights"]["area_w"] == 55.0)
+	last.save(ModelPanel.SETTINGS)
+	p.queue_free()
+	await process_frame
+
+
+func _wait_panel(p: ModelPanel) -> void:
+	for i in 4000:
+		await process_frame
+		OS.delay_msec(5)  # 計算は別スレッド。本当の時間を待つ
+		if not p._settling and p._task < 0 and p.spec != null:
+			return
 
 
 func test_vehicle_library() -> void:
@@ -4443,6 +4583,34 @@ func test_sync_guard() -> void:
 
 
 ## 前のフライトシムの ZIP を読んで保存し、部品の設定から飛べる機体を作る
+## 飛行機の設定の画面の計算: 重心の決め方、推力合わせ、仮の形と炎
+func test_plane_config() -> void:
+	var built := AircraftBuilder.build("airliner")
+	var c := PlaneConfig.from_spec(built[1], "test")
+	var ana := AircraftAnalyzer.from_model(built[0])
+	c.cg.z = PlaneConfig.num(c.cg.z) + 3.0
+	PlaneConfig.cg_from_wings(c)
+	var s := PlaneConfig.to_spec(c, ana)
+	check("cg from wings is stable", s.margin > 0.02 and s.margin < 0.5, "margin %.2f" % s.margin)
+	for p: Dictionary in c.parts:
+		p.props.proxyInFlight = true
+		if p.type == "engine":
+			p.props.engineKind = "rocket"
+	s = PlaneConfig.to_spec(c, ana)
+	check("proxy shapes for parts", s.proxies.size() > 8, str(s.proxies.size()))
+	var a := Airplane.new(s)
+	a.set_visual(Node3D.new())
+	a.spool = 1.0
+	a.extras.update(0.01, a)
+	var lit: int = a.extras._flames.filter(func(f): return f[1][0].visible).size()
+	check("rocket flames at full power", lit == s.engines.size())
+	a.spool = 0.0
+	a.extras.update(0.01, a)
+	check("no flame when idle", not a.extras._flames[0][1][0].visible)
+	a.free()
+	built[0].free()
+
+
 func test_flight_sim_pack() -> void:
 	VehicleLibrary.dir_override = "user://test_vehicles"
 	for t: String in AircraftBuilder.TYPES:
@@ -4491,6 +4659,80 @@ func test_flight_sim_pack() -> void:
 		DirAccess.remove_absolute(path)
 		r[0].free()
 	VehicleLibrary.dir_override = ""
+	await process_frame
+
+
+## 前のフライトシムと同じ操縦のしかた: 直接 (離すと姿勢を保つ)・旋回半径・高度維持
+func test_airplane_controls() -> void:
+	for t: String in AircraftBuilder.TYPES:
+		var a := _plane_on(t)
+		var v := a.spec.vmax * 0.8
+		a.assist = false
+		a.set_control(Airplane.Ctl.DIRECT)
+		a.place_in_air(Vector3(0, 1500, 0), Vector3.FORWARD, v)
+		a.stick = Vector2(0.4, 0.25)
+		for i in 60:
+			a.step(1.0 / 60.0)
+		var bent := Vector2(a.info().bank_deg, a.info().pitch_deg)
+		a.stick = Vector2.ZERO
+		for i in 60:
+			a.step(1.0 / 60.0)
+		var held := Vector2(a.info().bank_deg, a.info().pitch_deg)
+		for i in 60 * 4:
+			a.step(1.0 / 60.0)
+		var last := Vector2(a.info().bank_deg, a.info().pitch_deg)
+		check("操縦 %s: 直接。離すとその姿勢を保つ" % t, bent.x > 5.0 and bent.y > 1.0 and absf(last.x - bent.x) < 5.0 and absf(last.y - bent.y) < 4.0, "%s → %s → %s" % [bent, held, last])
+		a.set_control(Airplane.Ctl.RADIUS)
+		a.place_in_air(Vector3(0, 1500, 0), Vector3.FORWARD, v)
+		a.throttle = 1.0
+		a.stick = Vector2(0.5, 0.0)
+		var low := 1500.0
+		for i in 60 * 12:
+			a.step(1.0 / 60.0)
+			low = minf(low, a.global_position.y)
+		check("操縦 %s: 旋回半径。高さを変えずに曲がる" % t, a.info().bank_deg > 20.0 and absf(a.global_position.y - 1500.0) < 60.0 and low > 1440.0, "傾き %.0f°、高さ %.0f m (最低 %.0f)" % [a.info().bank_deg, a.global_position.y, low])
+		a.stick = Vector2.ZERO
+		for i in 60 * 10:
+			a.step(1.0 / 60.0)
+		check("操縦 %s: 旋回半径。離すとまっすぐ飛ぶ" % t, absf(a.info().bank_deg) < 2.0 and absf(a.info().vs_fpm) < 400.0, "傾き %.1f°、%.0f ft/分" % [a.info().bank_deg, a.info().vs_fpm])
+		a.set_control(Airplane.Ctl.DIRECT)
+		a.place_in_air(Vector3(0, 1500, 0), Vector3.FORWARD, v)
+		a.alt_target = 1700.0
+		a.alt_hold = true
+		a.throttle = 1.0
+		for i in 60 * 70:
+			a.step(1.0 / 60.0)
+		check("操縦 %s: 高度維持" % t, absf(a.global_position.y - 1700.0) < 15.0, "%.0f m" % a.global_position.y)
+		a.queue_free()
+	await process_frame
+
+
+## 最高速に上限が無い: 決めた速さまで、高さを保ったまま加速できる
+func test_airplane_no_speed_cap() -> void:
+	for kn: float in [2500.0, 8000.0, 40000.0]:
+		var r := AircraftBuilder.build("zero")
+		var an := AircraftAnalyzer.from_model(r[0])
+		an.cfg = AircraftAnalyzer.default_cfg()
+		an.cfg.power = "rocket"
+		an.cfg.vmax_kn = kn
+		var s: AircraftSpec = an.analyze()
+		r[0].free()
+		var a := Airplane.new(s)
+		a.terrain = FlatLand.new()
+		root.add_child(a)
+		a.set_physics_process(false)
+		a.place_in_air(Vector3(0, 3000, 0), Vector3.FORWARD, 250.0 if kn < 3000.0 else s.vmax * 0.96)
+		a.alt_target = 3000.0
+		a.alt_hold = true
+		a.throttle = 1.0
+		var top := 0.0
+		var off := 0.0
+		for i in 60 * 100:
+			a.step(1.0 / 60.0)
+			top = maxf(top, a.linear_velocity.length() * 1.943844)
+			off = maxf(off, absf(a.global_position.y - 3000.0))
+		check("飛行機: 最高速 %d kt まで出る" % kn, top > kn * (0.93 if kn < 3000.0 else 0.975) and off < 300.0 and absf(a.info().bank_deg) < 5.0, "%.0f kt、高さのずれ %.0f m、傾き %.0f°" % [top, off, a.info().bank_deg])
+		a.queue_free()
 	await process_frame
 
 
@@ -4573,7 +4815,7 @@ func test_airplane_landing() -> void:
 			if down > 0.0 and a.linear_velocity.length() < 0.5:
 				break
 		check("飛行機 %s: 着陸して止まれる" % t, not fpm.is_empty() and not a.wrecked and a.linear_velocity.length() < 0.6 and fpm[0] < 600.0,
-			"接地 %s ft/分、止まるまで %.0f 秒、横 %.1f m" % [fpm, down, a.global_position.x])
+			"接地 %s ft/分、止まるまで %.0f 秒、横 %.1f m%s" % [fpm, down, a.global_position.x, "、壊れた" if a.wrecked else ""])
 		a.queue_free()
 	await process_frame
 
