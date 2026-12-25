@@ -270,7 +270,8 @@ func _others(me: TrafficShip, pl: Ship) -> Array[NavRules.Vessel]:
 	for o in ships:
 		if o != me:
 			out.append(NavRules.of_traffic(o))
-	out.append(NavRules.of_ship(pl))
+	if not pl.sub.under():
+		out.append(NavRules.of_ship(pl))   # 潜っている潜水艦は見えない
 	return out
 
 
@@ -488,7 +489,8 @@ func _collide(pl: Ship, dt: float) -> void:
 				_report(a, b, -vn)
 			a.pos -= nrm * pen * mb / (ma + mb)
 			b.pos += nrm * pen * ma / (ma + mb)
-	# 自船
+	# 自船 (深く潜っていればほかの船の下を通る)
+	var deck := pl.sub.depth - pl.hull_freeboard if pl.sub.on else -INF
 	var pp := _p2(pl)
 	var pf3 := -pl.global_transform.basis.z
 	var pf := Vector2(pf3.x, pf3.z).normalized()
@@ -496,7 +498,7 @@ func _collide(pl: Ship, dt: float) -> void:
 	var hh := pf * maxf(0.5 * pl_len - 0.5 * pl.hull_beam, 0.0)
 	var cp := [pp + hh, pp - hh, 0.5 * pl.hull_beam]
 	for s in ships:
-		if s.pos.distance_to(pp) > 0.5 * (s.length + pl_len) + 5.0:
+		if s.pos.distance_to(pp) > 0.5 * (s.length + pl_len) + 5.0 or deck > s.draft:
 			continue
 		var hit := _capsule_hit(cp, s.capsule())
 		if hit.is_empty():
