@@ -37,6 +37,7 @@ var _gizmo: FunnelGizmo
 var _bridge_gizmo: Gizmo3D
 var _bridge_mark: MeshInstance3D
 var _bar: HBoxContainer
+var _rooms: Node3D
 
 
 func _init(p: ModelPanel) -> void:
@@ -128,6 +129,7 @@ func _ready() -> void:
 	root.add_child(panel)
 	panel.ship_requested.connect(func(s, m): _spec = s; _model = m; _refresh())
 	panel.funnels_changed.connect(_refresh_funnels)
+	panel.room_tab.shown.connect(_refresh_rooms)
 	panel.funnel_tab.selected.connect(func(_i): _refresh_funnels())
 	get_viewport().size_changed.connect(_fit)
 	add_to_group(UiScale.TOP_GROUP)
@@ -335,6 +337,17 @@ func _refresh() -> void:
 
 func _on_tab(_i: int) -> void:
 	_refresh_bridge()
+	_refresh_rooms()
+
+
+## 隔壁と蓋 (「水密区画」タブのときだけ)
+func _refresh_rooms() -> void:
+	if _rooms:
+		_rooms.queue_free()
+		_rooms = null
+	if visible and panel.tabs.get_current_tab_control() == panel.room_page:
+		_rooms = panel.room_tab.build_view()
+		_world.add_child(_rooms)
 
 
 ## 選んでいる視点の目の位置の玉とギズモ (「視点」タブのときだけ)

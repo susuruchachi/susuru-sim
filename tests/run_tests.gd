@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
+	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 	["test_airplane", "test_airplane_landing", "test_aircraft_analyzer", "test_airports", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -3276,6 +3276,32 @@ func test_flooding() -> void:
 	# 大きい船ほど軽い接触では破れない
 	check("ゆっくり当たっても破れない", ShipFlooding.tear_energy(270.0) > 0.5 * 5.0e7 * 0.5 * 0.5)
 	w[0].queue_free()
+
+
+## 区画ごとの設定: 隔壁の高さ・蓋・長さ
+func test_flood_rooms() -> void:
+	var hz := Engine.physics_ticks_per_second
+	var got: Array = []
+	# 同じ穴を、蓋なし (低い隔壁)・高い隔壁・低い所に蓋、の 3 通りで
+	for k in 3:
+		var w := make_world(0)
+		var s: Ship = w[2]
+		var f := s.flooding
+		var h := 0.95 if k == 1 else 0.3
+		s.bulkhead_cfg = {"n": 5, "rooms": range(5).map(func(_i): return {"h": h, "lid": k == 2})}
+		f.pumps_on = false
+		await steps(hz * 6)
+		f.build(s)
+		s.apply_blast(s.to_global(f.on_hull(Vector3(2.0, -1.4, 0.0))[0]), 0.2)
+		await steps(hz * 40)
+		got.append([f.water_total, f.comps.filter(func(c): return c.water > 0.01).size(), f.reserve, f.comps.size(), f.sunk])
+		w[0].queue_free()
+	check("低い隔壁に蓋が無いと、隣へ次々にあふれる", got[0][1] >= 3 and got[0][0] > 1.5 * got[1][0], str(got[0]))
+	check("高い隔壁なら 1 区画で止まる", got[1][1] == 1 and not got[1][4], str(got[1]))
+	check("低くても蓋があれば止まり、入る水も少ない", got[2][1] == 1 and got[2][0] < got[1][0] and got[2][3] > 5, str(got[2]))
+	check("区切り方を変えても沈むまでの余裕は同じ", absf(got[0][2] - got[2][2]) < 0.01 * got[0][2])
+	var b := ShipFlooding.bounds({"cuts": [0.1, 0.5]}, 3, -10.0, 10.0)
+	check("区画の長さを変えられる", b.size() == 4 and absf(b[1] + 8.0) < 0.01 and absf(b[2]) < 0.01)
 
 
 func test_traffic_sinking() -> void:

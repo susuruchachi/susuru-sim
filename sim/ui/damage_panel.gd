@@ -46,7 +46,9 @@ func _ready() -> void:
 		_set_cfg({"n": steps[(steps.find(n) + 1) % steps.size()], "wings": bool(f.cfg.get("wings", false))}))
 	_wing_b = _button(g, "", func():
 		var f := _f()
-		_set_cfg({"n": int(f.cfg.get("n", 0)), "wings": not bool(f.cfg.get("wings", false))}))
+		var c := f.cfg.duplicate(true)
+		c["wings"] = not bool(c.get("wings", false))
+		_set_cfg(c))
 	var fix := _button(vb, "修理する (穴をふさいで水を抜く。沈んでいれば引き揚げる)", func(): get_ship.call().repair())
 	fix.add_theme_color_override("font_color", Color(0.6, 1.0, 0.7))
 	_label(vb, "穴をあけて試す")
@@ -54,7 +56,7 @@ func _ready() -> void:
 	_button(g, "氷山 (右舷船首)", func(): _try("ice"), 176)
 	_button(g, "衝突 (右舷中央)", func(): _try("ram"), 176)
 	_button(g, "魚雷 (左舷中央)", func(): _try("torpedo"), 176)
-	_label(vb, "衝突や座礁の勢いが強いと船体が裂けます。穴のあいた区画の水が隔壁の上を越えると隣の区画へ広がります。区画の数と舷側の区画は、変えると一度修理した状態に戻ります。損傷そのものは「設定」の「船の損傷」で切れます。")
+	_label(vb, "衝突や座礁の勢いが強いと船体が裂けます。穴のあいた区画の水が隔壁の上を越えると隣の区画へ広がります。区画ごとの長さ・隔壁の高さ・蓋は「乗り物」の「水密区画」で決められます。区画の設定は、変えると一度修理した状態に戻ります。損傷そのものは「設定」の「船の損傷」で切れます。")
 
 
 func _label(p: Control, t: String) -> void:
@@ -135,7 +137,7 @@ func _refresh() -> void:
 	_pump_b.text = "排水ポンプ: %s (毎時 %.0f トン)" % ["動" if f.pumps_on else "停", f.pump_capacity * 3600.0 * 1.025 * (0.33 if f.engine_dead else 1.0)]
 	_door_b.text = "水密扉: " + ("開いている" if f.doors_open else "閉まっている")
 	var n := int(f.cfg.get("n", 0))
-	_num_b.text = "横の区画: " + ("自動 (%d)" % ShipFlooding.auto_count(s.hull_length) if n == 0 else str(n))
+	_num_b.text = "横の区画: " + ("自動 (%d)" % ShipFlooding.auto_count(s.hull_length) if n == 0 else str(n)) + (" 個別に設定" if f.cfg.has("rooms") or f.cfg.has("cuts") else "")
 	_wing_b.text = "舷側の区画: " + ("あり (軍艦など)" if f.cfg.get("wings", false) else "なし")
 	var t := "無傷です"
 	var c := Color(0.6, 1.0, 0.7)
@@ -160,12 +162,17 @@ static func _ton(m3: float) -> String:
 	return "%.1f" % t if t < 100.0 else "%.0f" % t
 
 
-## 横から見た図 (左 = 船首)。水の高さは区画の中の水の割合、赤い点が穴
 func _draw_ship() -> void:
 	var s: Ship = get_ship.call()
-	if s == null or s.flooding.comps.is_empty():
+	if s:
+		draw_rooms(_view, s.flooding, s.design_waterline, -1)
+
+
+## 横から見た図 (左 = 船首)。水の高さは区画の中の水の割合、赤い点が穴、黄色い太線が蓋、
+## 縦の太線が隔壁 (高さまで)。sel: 選んでいる区画 (0〜、-1 = なし)。図の中の x → 船の z は room_at
+static func draw_rooms(view: Control, f: ShipFlooding, wl_y: float, sel: int) -> void:
+	if f.comps.is_empty():
 		return
-	var f := s.flooding
 	var a := f.comps[0]
 	var b := f.comps[-1]
 	var lo := INF
@@ -173,25 +180,44 @@ func _draw_ship() -> void:
 	for c in f.comps:
 		lo = minf(lo, c.bottom)
 		hi = maxf(hi, c.top)
-	var w := _view.size.x - 8.0
+	var w := view.size.x - 8.0
 	var kx := w / (b.z1 - a.z0)
-	var ky := (_view.size.y - 8.0) / (hi - lo)
+	var ky := (view.size.y - 8.0) / (hi - lo)
 	var pt := func(z: float, y: float) -> Vector2: return Vector2(4.0 + (z - a.z0) * kx, 4.0 + (hi - y) * ky)
 	for c in f.comps:
 		# 舷側の区画があるときは、左舷・中央・右舷を上・中・下の 3 段に分けて描く
 		var y0 := c.bottom
 		var y1 := c.top
-		if f.cfg.get("wings", false):
-			var h := (hi - lo) / 3.0
-			y0 = lo + h * (1 - c.side)
+		if f.cfg.get("wings", false) and not c.upper:
+			var h := (y1 - y0) / 3.0
+			y0 += h * (1 - c.side)
 			y1 = y0 + h
 		var r := Rect2(pt.call(c.z0, y1), Vector2((c.z1 - c.z0) * kx, (y1 - y0) * ky))
-		_view.draw_rect(r, Color(0.12, 0.2, 0.27))
+		view.draw_rect(r, Color(0.2, 0.36, 0.46) if c.index - 1 == sel else Color(0.12, 0.2, 0.27))
 		var k := c.ratio()
 		if k > 0.0:
-			_view.draw_rect(Rect2(r.position + Vector2(0, r.size.y * (1.0 - k)), Vector2(r.size.x, r.size.y * k)), Color(0.15, 0.55, 0.95))
-		_view.draw_rect(r, COL if c.holed else Color(0.6, 0.75, 0.85), false, 2.0 if c.holed else 1.0)
-	var wl: Vector2 = pt.call(a.z0, s.design_waterline)
-	_view.draw_dashed_line(wl, wl + Vector2(w, 0), Color(0.5, 0.9, 1.0, 0.7), 1.0, 6.0)
+			view.draw_rect(Rect2(r.position + Vector2(0, r.size.y * (1.0 - k)), Vector2(r.size.x, r.size.y * k)), Color(0.15, 0.55, 0.95))
+		view.draw_rect(r, COL if c.holed else Color(0.45, 0.57, 0.66, 0.6), false, 2.0 if c.holed else 1.0)
+	for i in f.rooms.size():
+		var r := f.rooms[i]
+		if i > 0:
+			var q := f.rooms[i - 1]
+			var top := minf(maxf(q.h, r.h), minf(q.deck, r.deck))
+			view.draw_line(pt.call(r.z0, lo), pt.call(r.z0, top), Color(0.85, 0.95, 1.0), 2.5)
+		if r.lid:
+			view.draw_line(pt.call(r.z0, r.h), pt.call(r.z1, r.h), Color(1.0, 0.85, 0.3), 3.5)
+	var wl: Vector2 = pt.call(a.z0, wl_y)
+	view.draw_dashed_line(wl, wl + Vector2(w, 0), Color(0.5, 0.9, 1.0, 0.7), 1.0, 6.0)
 	for h in f.holes:
-		_view.draw_circle(pt.call(h.pos.z, h.pos.y), 4.0, Color(1.0, 0.25, 0.2))
+		view.draw_circle(pt.call(h.pos.z, h.pos.y), 4.0, Color(1.0, 0.25, 0.2))
+
+
+## 図の中の横の位置 x にある区画 (0〜)
+static func room_at(view: Control, f: ShipFlooding, x: float) -> int:
+	if f.rooms.is_empty():
+		return -1
+	var z := lerpf(f.rooms[0].z0, f.rooms[-1].z1, clampf((x - 4.0) / (view.size.x - 8.0), 0.0, 1.0))
+	for i in f.rooms.size():
+		if z <= f.rooms[i].z1:
+			return i
+	return f.rooms.size() - 1

@@ -29,6 +29,8 @@ const PHASES := 4
 
 class Comp:
 	var index := 0          ## 船首から数えた番号 (1〜)
+	var upper := false      ## 蓋の上の階
+	var sealed := false     ## 上に水密の蓋がある
 	var side := 0           ## 0 = 中央または全幅、-1 = 左舷側、1 = 右舷側
 	var z0 := 0.0
 	var z1 := 0.0
@@ -48,7 +50,7 @@ class Comp:
 	var hz := 0.1
 
 	func label() -> String:
-		return "第%d区画%s" % [index, ["左舷", "", "右舷"][side + 1]]
+		return "第%d区画%s" % [index, "の蓋の上" if upper else ["左舷", "", "右舷"][side + 1]]
 
 	func ratio() -> float:
 		return water / cap if cap > 0.0 else 0.0
@@ -107,7 +109,7 @@ class Comp:
 		level = h
 
 
-## 隔壁の設定: {"n": 区画の数 (0 = 自動), "wings": 舷側の区画を分ける}
+## 隔壁の設定: {"n": 区画の数 (0 = 自動), "wings": 舷側の区画を分ける, "cuts": 隔壁の位置 (bounds), "rooms": 区画ごと (room_cfg)}
 var cfg := {}
 ## 水密扉が開いているか・ポンプを動かすか
 var doors_open := false
@@ -118,6 +120,9 @@ var sealed_deck := false
 var comps: Array[Comp] = []
 ## 破孔: {pos, area, r, comp (番号), flow [m³/s]}
 var holes: Array[Dictionary] = []
+## 横隔壁で区切った区画 (船首から): {z0, z1, h (隔壁の上端の高さ), lid, deck, main (side → comps の番号), up (蓋の上の階)}
+var rooms: Array[Dictionary] = []
+var deck_y := 0.0
 var active := false
 ## 機関室が浸水して止まった
 var engine_dead := false
@@ -170,47 +175,73 @@ func build(ship: Ship) -> void:
 	var wings := bool(cfg.get("wings", false))
 	var dz := (z1 - z0) / n
 	var total := 0.0
-	var prev := {}
 	# 隔壁の上端 (隔壁甲板): 喫水線の上、喫水の 6 割まで (甲板が低ければ甲板まで)
 	var bh_top := _wl + 0.6 * (_wl - _keel)
+	var zs := bounds(cfg, n, z0, z1)
+	deck_y = y1
+	rooms.clear()
 	for i in n:
+		var room := {"z0": zs[i], "z1": zs[i + 1], "lid": false, "h": bh_top, "deck": -INF, "main": {}, "up": -1}
+		var rc: Dictionary = room_cfg(cfg, i)
+		if float(rc.get("h", 0.0)) > 0.0:
+			room.h = _keel + float(rc.h) * (y1 - _keel)
+		room.lid = bool(rc.get("lid", false))
+		dz = zs[i + 1] - zs[i]
 		var cs := {}
-		for sd: int in ([-1, 0, 1] if wings else [0]):
+		for sd: int in ([-1, 0, 1, 2] if wings else [0, 2]):
 			var c := Comp.new()
 			c.index = i + 1
-			c.side = sd
-			c.z0 = z0 + dz * i
-			c.z1 = c.z0 + dz
+			c.upper = sd == 2
+			c.side = 0 if c.upper else sd
+			c.sealed = room.lid and not c.upper
+			c.z0 = zs[i]
+			c.z1 = zs[i + 1]
 			c.bottom = INF
 			c.top = -INF
 			c.hz = 0.25 * dz
 			cs[sd] = c
+		var segs: Array = []
+		var lo := INF
+		var hi := -INF
 		for s in 2:
-			var z: float = z0 + dz * (i + 0.25 + 0.5 * s)
-			var seg := _section(z)
-			if seg.is_empty():
-				continue
-			var lo := INF
-			var hi := -INF
+			var seg := _section(zs[i] + dz * (0.25 + 0.5 * s))
+			segs.append(seg)
 			for q in seg:
 				lo = minf(lo, q.y)
 				hi = maxf(hi, q.y)
-			var dy := (hi - lo) / LEVELS
+		room.deck = hi
+		room.h = minf(room.h, hi)
+		# 高さの段: [段の真ん中, 厚み, 蓋の上か]。蓋が甲板より低ければ、蓋の上は別の (仕切りの無い) 階になる
+		var rows: Array = []
+		var split: bool = room.lid and room.h < hi - 0.04 * (hi - lo)
+		if split:
+			var h: float = maxf(room.h, lo)
+			var k := clampi(roundi(LEVELS * (h - lo) / (hi - lo)), 2, LEVELS - 2) if h > lo else 0
+			for l in k:
+				rows.append([lerpf(lo, h, (l + 0.5) / k), (h - lo) / k, false])
+			for l in LEVELS - k:
+				rows.append([lerpf(h, hi, (l + 0.5) / (LEVELS - k)), (hi - h) / (LEVELS - k), true])
+		elif hi > lo:
 			for l in LEVELS:
-				var y := lo + dy * (l + 0.5)
-				var hb := _breadth(seg, y)
+				rows.append([lerpf(lo, hi, (l + 0.5) / LEVELS), (hi - lo) / LEVELS, false])
+		for s in 2:
+			var z: float = zs[i] + dz * (0.25 + 0.5 * s)
+			for row: Array in rows:
+				var y: float = row[0]
+				var dy: float = row[1]
+				var hb := _breadth(segs[s], y)
 				if hb < 0.01:
 					continue
 				var dx := 2.0 * hb / COLUMNS
 				for k in COLUMNS:
-					var sd := 0
-					if wings and (k == 0 or k == COLUMNS - 1):
+					var sd := 2 if row[2] else 0
+					if wings and sd == 0 and (k == 0 or k == COLUMNS - 1):
 						sd = -1 if k == 0 else 1
 					var c: Comp = cs[sd]
 					c.p.append(Vector3(-hb + dx * (k + 0.5), y, z))
 					c.half_x.append(0.5 * dx)
 					c.v.append(dx * dy * 0.5 * dz)
-					c.hy = maxf(c.hy, 0.5 * dy) if c.v.size() > 1 else 0.5 * dy
+					c.hy = 0.5 * dy
 					c.bottom = minf(c.bottom, y - 0.5 * dy)
 					c.top = maxf(c.top, y + 0.5 * dy)
 					total += dx * dy * 0.5 * dz
@@ -220,21 +251,16 @@ func build(ship: Ship) -> void:
 				continue
 			comps.append(c)
 			var id := comps.size() - 1
-			if prev.has(sd):
-				var a: Comp = comps[prev[sd]]
-				var width := _beam * (0.2 if wings and sd != 0 else 1.0)
-				var top := minf(bh_top, minf(a.top, c.top))
-				var x := c.p[0].x if sd != 0 else 0.0
-				# 隔壁の上の通路・階段
-				_links.append({"a": prev[sd], "b": id, "pos": Vector3(x, top, c.z0), "area": 0.04 * width, "door": false})
-				if sd == 0:
-					var h := _wl - _keel
-					_links.append({"a": prev[sd], "b": id, "pos": Vector3(0.0, _keel + 0.3 * h, c.z0),
-						"area": minf(2.0, 0.012 * _beam * h), "door": true})
-			prev[sd] = id
+			if c.upper:
+				room.up = id
+				continue
+			room.main[sd] = id
 			# 機関室: 中央より少し後ろ
 			if sd == 0 and c.z1 > 0.1 * _len and c.z0 < 0.22 * _len:
 				_engine.append(id)
+		rooms.append(room)
+		if i > 0:
+			_link_rooms(rooms[i - 1], room, wings)
 	var vol := HullHydrodynamics.displaced_volume(_tris, y1 + 1.0)
 	var k := PERMEABILITY * vol / maxf(total, 1.0e-6)
 	for c in comps:
@@ -244,6 +270,43 @@ func build(ship: Ship) -> void:
 	reserve = maxf(vol - HullHydrodynamics.displaced_volume(_tris, _wl), 0.0)
 	var d := 0.001 * (25.0 + 1.68 * sqrt(_len * (_beam + y1 - _keel)))
 	pump_capacity = 0.25 * PI * d * d * 2.0 * (3 if _len > 91.0 else 2)
+
+
+## 隣り合う区画 a・b の間の、水の通り道。隔壁の高さは高い方の区画に合わせる。
+## 隔壁を越えた水は、蓋の無い区画には入り、蓋のある区画では蓋の上の階を流れていく
+func _link_rooms(a: Dictionary, b: Dictionary, wings: bool) -> void:
+	var y := minf(maxf(a.h, b.h), minf(a.deck, b.deck))
+	for sd: int in ([-1, 0, 1] if wings else [0]):
+		var ia: int = a.up if a.lid else a.main.get(sd, -1)
+		var ib: int = b.up if b.lid else b.main.get(sd, -1)
+		# 蓋の上の階どうしは、1 回だけつなぐ
+		if ia < 0 or ib < 0 or (a.lid and b.lid and sd != 0):
+			continue
+		var side := 0.0 if sd == 0 else comps[ib if a.lid else ia].p[0].x
+		var width := _beam * (0.2 if sd != 0 else 1.0)
+		# 隔壁の上の通路・階段 (蓋の上どうしは広くあいている)
+		_links.append({"a": ia, "b": ib, "pos": Vector3(side, y, b.z0), "area": (0.15 if a.lid and b.lid else 0.04) * width, "door": false})
+	if a.main.has(0) and b.main.has(0):
+		var h := _wl - _keel
+		var dy := minf(_keel + 0.3 * h, minf(a.h, b.h))
+		_links.append({"a": a.main[0], "b": b.main[0], "pos": Vector3(0.0, dy, b.z0), "area": minf(2.0, 0.012 * _beam * h), "door": true})
+
+
+## 隔壁の前後の位置 (n + 1 個)。cfg.cuts = 船首から見た隔壁の位置 (全長を 1 とした割合)。無ければ等分
+static func bounds(c: Dictionary, n: int, z0: float, z1: float) -> PackedFloat32Array:
+	var out := PackedFloat32Array([z0])
+	var cuts: Array = c.get("cuts", [])
+	for i in range(1, n):
+		var t := float(cuts[i - 1]) if cuts.size() == n - 1 else float(i) / n
+		out.append(clampf(lerpf(z0, z1, t), out[-1] + 0.005 * (z1 - z0), z1 - 0.005 * (n - i) * (z1 - z0)))
+	out.append(z1)
+	return out
+
+
+## i 番目 (0〜) の区画の設定: {"h": 隔壁の高さ (船底から甲板までを 1 とした割合。0 = 自動), "lid": 上に蓋があるか}
+static func room_cfg(c: Dictionary, i: int) -> Dictionary:
+	var r: Array = c.get("rooms", [])
+	return r[i] if i < r.size() and r[i] is Dictionary else {}
 
 
 ## 前後の位置 z での断面の線分 (x, y の組)
@@ -320,10 +383,15 @@ func breach(ship: Ship, pos: Vector3, area: float, half: Vector2, kind := "blast
 		if ov <= 0.0:
 			continue
 		var w := ov / (2.0 * half.x)
+		if rooms[c.index - 1].up >= 0:
+			# 蓋で上下に分かれた区画: 穴の高さの範囲にかかる方だけ
+			w *= maxf(minf(at.y + half.y, c.top) - maxf(at.y - half.y, c.bottom), 0.0) / (2.0 * half.y)
+			if w <= 0.0:
+				continue
 		if c.side != 0:
 			if signf(at.x) != c.side or (s[1] as Vector3).y < -0.5:
 				continue
-		elif cfg.get("wings", false) and (s[1] as Vector3).y > -0.5:
+		elif cfg.get("wings", false) and not c.upper and (s[1] as Vector3).y > -0.5:
 			# 舷側の区画の奥: 深い破孔 (船幅の 1/6 より大きい) だけが中央まで届く
 			if minf(half.x, half.y) < _beam / 6.0:
 				continue
@@ -333,7 +401,8 @@ func breach(ship: Ship, pos: Vector3, area: float, half: Vector2, kind := "blast
 	for h in hits:
 		var c := comps[h[0]]
 		var z := clampf(at.z, c.z0, c.z1)
-		_add_hole(h[0], Vector3(at.x, at.y, z), area * h[1] / sum, half.y)
+		var y := clampf(at.y, c.bottom, c.top) if rooms[c.index - 1].up >= 0 else at.y
+		_add_hole(h[0], Vector3(at.x, y, z), area * h[1] / sum, half.y)
 		c.holed = true
 
 
@@ -466,7 +535,7 @@ func step(ship: Ship, dt: float) -> void:
 		for i in range(_phase, comps.size(), PHASES):
 			var c := comps[i]
 			hatch_flow.erase(i)
-			if c.side != 0 or c.water >= c.cap:
+			if c.side != 0 or c.sealed or c.water >= c.cap:
 				continue
 			var w := xf * Vector3(0.0, c.top, 0.5 * (c.z0 + c.z1))
 			var eta := ocean.height_at(w.x, w.z)
@@ -484,12 +553,13 @@ func step(ship: Ship, dt: float) -> void:
 		if a.water <= 0.0 and b.water <= 0.0:
 			continue
 		var y := oy + (l.pos as Vector3).dot(up)
-		var la := oy + a.level
-		var lb := oy + b.level
+		# 空の区画の水面は、ずっと下にあるとみなす
+		var la := oy + a.level if a.water > 0.0 else -1.0e6
+		var lb := oy + b.level if b.water > 0.0 else -1.0e6
 		var q := orifice(la, lb, y, 0.5 * sqrt(l.area), l.area) * h
 		if q == 0.0:
 			continue
-		var lim := 0.3 * absf(la - maxf(lb, y) if q > 0.0 else lb - maxf(la, y)) * minf(a.area, b.area)
+		var lim := 0.3 * absf(la - maxf(lb, y) if q > 0.0 else lb - maxf(la, y)) * (minf(a.area, b.area) if a.water > 0.0 and b.water > 0.0 else (a.area if a.water > 0.0 else b.area))
 		q = clampf(q, -lim, lim)
 		q = clampf(q, -minf(b.water, a.cap - a.water), minf(a.water, b.cap - b.water))
 		_put(a, -q)
