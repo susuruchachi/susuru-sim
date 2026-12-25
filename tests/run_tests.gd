@@ -4058,7 +4058,8 @@ func test_underwater() -> void:
 	cam.pitch = -0.4
 	for i in 3:
 		await process_frame
-	check("水から出ると空と光が元に戻る", not u.active and is_equal_approx(env.fog_density, fog) and is_equal_approx(env.tonemap_exposure, expo)
+	check("水から出ると空と光が元に戻る", not u.active and env.ambient_light_source == Environment.AMBIENT_SOURCE_SKY
+		and env.reflected_light_source == Environment.REFLECTION_SOURCE_SKY and is_equal_approx(env.fog_density, fog) and is_equal_approx(env.tonemap_exposure, expo)
 		and is_equal_approx(sky.sun.light_energy, sun), "霧 %.6f 露出 %.2f" % [env.fog_density, env.tonemap_exposure])
 
 

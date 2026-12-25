@@ -122,7 +122,8 @@ void sky() {
 	if (night > 0.0 && !AT_CUBEMAP_PASS) {
 		COLOR = max(COLOR + (fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 512.0, vec3(0.0));
 	}
-	if (uw_on) {
+	// 映り込みとまわりの光の地図 (数コマかけて作り直される) は空のまま残す。水の色にすると、水から出た後も船が青く残る
+	if (uw_on && !AT_CUBEMAP_PASS) {
 		COLOR = out_color(water_radiance(EYEDIR));
 	}
 }
