@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_sub_parts", "test_submarine"],
+	["test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -3934,6 +3934,66 @@ func test_air_group() -> void:
 		t += 0.05
 	check("後ろから降りて甲板で止まる", hit[1] == 1 and stop > -100.0 and stop < 90.0 and air.on_deck() == air.total, "止まった所 z=%.0f m、%.0f 秒" % [stop, t])
 	(w[0] as Node).queue_free()
+
+
+## 水中の見え方: 光の弱まり、スネルの窓、海底の網、出入りで空と光が元に戻るか
+func test_underwater() -> void:
+	var t := Underwater.transmission(Underwater.KD_CLEAR, 20.0)
+	check("水深 20 m では赤が一番弱く、青が一番残る", t.x < 0.01 and t.x < t.y and t.y < t.z and t.z > 0.5, str(t))
+	var s := Underwater.refracted_up(Vector3(1.0, 0.0, 0.0))
+	check("水平線の太陽は水中では真上から 48.6 度に見える", absf(rad_to_deg(acos(s.y)) - 48.6) < 0.1 and absf(s.length() - 1.0) < 1e-5, str(s))
+	check("自動の視程: 沖ほど澄み、大きな船は形が見える", Underwater.visibility_for(0, 1.0) > Underwater.visibility_for(0, 0.0)
+		and Underwater.visibility_for(0, 0.0, 269.0) > 800.0 and Underwater.visibility_for(1, 1.0, 269.0) == 10.0)
+	var h := PackedFloat32Array()
+	for j in 3:
+		for i in 3:
+			h.append(-10.0 - i)
+	var arr := Underwater.bed_mesh(h, 2, 10.0).surface_get_arrays(0)
+	var n: Vector3 = arr[Mesh.ARRAY_NORMAL][4]
+	check("海底の網の向き (東へ深くなる坂)", n.y > 0.9 and n.x > 0.05 and absf(n.z) < 1e-3, str(n))
+
+	# main.tscn を丸ごと読むと、Godot が終了するときに落ちる (水中とは関係ない) ので、要る物だけ組む
+	var w := make_world(0)
+	var world: Node3D = w[0]
+	var sky := SkyTime.new()
+	world.add_child(sky)
+	var cam := OrbitCamera.new()
+	cam.target = w[2]
+	world.add_child(cam)
+	cam.make_current()
+	cam.far = 60000.0
+	var terrain := Terrain.new()
+	terrain.camera = cam
+	world.add_child(terrain)
+	var weather := Weather.new()
+	weather.ocean = w[1]
+	weather.sky = sky
+	weather.get_ship = func(): return w[2]
+	world.add_child(weather)
+	var u := Underwater.new()
+	u.ocean = w[1]
+	u.sky = sky
+	u.terrain = terrain
+	u.weather = weather
+	u.cam = cam
+	u.get_ship = func(): return w[2]
+	world.add_child(u)
+	await process_frame
+	var env: Environment = sky.environment
+	sky.set_hour(12.0)
+	var fog := env.fog_density
+	var expo := env.tonemap_exposure
+	var sun := sky.sun.light_energy
+	cam.pitch = 1.0
+	cam.distance = 30.0
+	for i in 5:
+		await process_frame
+	check("カメラが海面の下に入ると水中になる", u.active and u.depth > 5.0 and env.fog_density > 10.0 * fog and cam.far < 1000.0, "深さ %.1f m" % u.depth)
+	cam.pitch = -0.4
+	for i in 3:
+		await process_frame
+	check("水から出ると空と光が元に戻る", not u.active and is_equal_approx(env.fog_density, fog) and is_equal_approx(env.tonemap_exposure, expo)
+		and is_equal_approx(sky.sun.light_energy, sun), "霧 %.6f 露出 %.2f" % [env.fog_density, env.tonemap_exposure])
 
 
 func _sub_world() -> Array:
