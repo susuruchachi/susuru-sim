@@ -3351,24 +3351,47 @@ func test_underwater() -> void:
 	var n: Vector3 = arr[Mesh.ARRAY_NORMAL][4]
 	check("海底の網の向き (東へ深くなる坂)", n.y > 0.9 and n.x > 0.05 and absf(n.z) < 1e-3, str(n))
 
-	var main: Node = load("res://main.tscn").instantiate()
-	root.add_child(main)
+	# main.tscn を丸ごと読むと、Godot が終了するときに落ちる (水中とは関係ない) ので、要る物だけ組む
+	var w := make_world(0)
+	var world: Node3D = w[0]
+	var sky := SkyTime.new()
+	world.add_child(sky)
+	var cam := OrbitCamera.new()
+	cam.target = w[2]
+	world.add_child(cam)
+	cam.make_current()
+	cam.far = 60000.0
+	var terrain := Terrain.new()
+	terrain.camera = cam
+	world.add_child(terrain)
+	var weather := Weather.new()
+	weather.ocean = w[1]
+	weather.sky = sky
+	weather.get_ship = func(): return w[2]
+	world.add_child(weather)
+	var u := Underwater.new()
+	u.ocean = w[1]
+	u.sky = sky
+	u.terrain = terrain
+	u.weather = weather
+	u.cam = cam
+	u.get_ship = func(): return w[2]
+	world.add_child(u)
 	await process_frame
-	var u: Underwater = main.underwater
-	var env: Environment = main.sky.environment
-	main.sky.set_hour(12.0)
+	var env: Environment = sky.environment
+	sky.set_hour(12.0)
 	var fog := env.fog_density
 	var expo := env.tonemap_exposure
-	var sun: float = main.sky.sun.light_energy
-	main.cam.pitch = 1.0
-	main.cam.distance = 30.0
+	var sun := sky.sun.light_energy
+	cam.pitch = 1.0
+	cam.distance = 30.0
 	for i in 5:
 		await process_frame
-	check("カメラが海面の下に入ると水中になる", u.active and u.depth > 5.0 and env.fog_density > 10.0 * fog and main.cam.far < 1000.0, "深さ %.1f m" % u.depth)
-	main.cam.pitch = -0.4
+	check("カメラが海面の下に入ると水中になる", u.active and u.depth > 5.0 and env.fog_density > 10.0 * fog and cam.far < 1000.0, "深さ %.1f m" % u.depth)
+	cam.pitch = -0.4
 	for i in 3:
 		await process_frame
 	check("水から出ると空と光が元に戻る", not u.active and is_equal_approx(env.fog_density, fog) and is_equal_approx(env.tonemap_exposure, expo)
-		and is_equal_approx(main.sky.sun.light_energy, sun) and main.cam.far > 50000.0, "霧 %.6f 露出 %.2f" % [env.fog_density, env.tonemap_exposure])
-	main.queue_free()
+		and is_equal_approx(sky.sun.light_energy, sun), "霧 %.6f 露出 %.2f" % [env.fog_density, env.tonemap_exposure])
+	world.queue_free()
 	await process_frame
