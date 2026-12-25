@@ -3,6 +3,8 @@ extends PanelContainer
 ## 操船の画面 (上の「操船」ボタンで開く): 自動操船と、テレグラフ・舵輪のデザイン、ベル、汽笛の種類と音程。
 ## 汽笛・テレグラフ・舵輪の設定は乗り物ごとに保存するので、「乗り物」画面の「汽笛・機関音・テレグラフ」の欄にある。
 
+signal tugs_requested
+
 var autopilot: Autopilot
 var _resume_b: Button
 var telegraph: Telegraph
@@ -71,6 +73,7 @@ func _ready() -> void:
 			var s: Ship = get_ship.call()
 			set_thruster.call(k, s.thrusters.get_unit(k).is_empty())
 			_refresh())
+	_button(g, func(): tugs_requested.emit()).text = "タグボートを呼ぶ…"
 	var horn := _button(g, func(): pass)
 	horn.text = "汽笛を鳴らす (押している間・F キー)"
 	horn.button_down.connect(func(): weather.horn(true))
@@ -84,7 +87,7 @@ func _ready() -> void:
 	note.add_theme_color_override("font_color", Color(0.75, 0.85, 0.9))
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.custom_minimum_size = Vector2(540, 0)
-	note.text = "目的地へ自動航行するには、海図 (M) で地点をタップして「ここへ自動航行」。実在の航路 (分離通航帯・推薦航路など、海図の紫の線) があればそれに沿って走り、陸や浅瀬は先を調べてよけ、近づくと減速して止まります。目的地を岸壁のそばにすると岸壁と平行に止まり、60 m 以上の船はタグボートが押して着岸させます (係留中に出発するとタグが引き離します)。P キーで針路保持の入・切、, と . で針路を 1° ずつ。舵輪を手で回すと自動操船は切れます。スラスターを付けると、テレグラフの右に出るレバー (J/L・U/O キー) で船首・船尾を横へ押せます。止まっているときに一番よく効きます。アジポッド用のレバーではポッドごと推進器の向きが変わります (±180°)。"
+	note.text = "目的地へ自動航行するには、海図 (M) で地点をタップして「ここへ自動航行」。実在の航路 (分離通航帯・推薦航路など、海図の紫の線) があればそれに沿って走り、陸や浅瀬は先を調べてよけ、近づくと減速して止まります。目的地を岸壁のそばにすると岸壁と平行に止まり、60 m 以上の船はタグボートが押して着岸させます (係留中に出発するとタグが引き離します)。P キーで針路保持の入・切、, と . で針路を 1° ずつ。舵輪を手で回すと自動操船は切れます。スラスターを付けると、テレグラフの右に出るレバー (J/L・U/O キー) で船首・船尾を横へ押せます。止まっているときに一番よく効きます。「タグボートを呼ぶ」では、船のまわりの 6 か所へ 4 隻まで呼んで、押す・引くと力を指示できます (船が速いと効かず、10 ノットで 0)。アジポッド用のレバーではポッドごと推進器の向きが変わります (±180°)。"
 	outer.add_child(note)
 	autopilot.changed.connect(_refresh)
 	_refresh()

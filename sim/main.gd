@@ -10,6 +10,7 @@ var cam: OrbitCamera
 var model_panel: ModelPanel
 var vehicle_editor: VehicleEditor
 var sky: SkyTime
+var clip: ClipRecorder
 var settings_panel: SettingsPanel
 var storage: StorageCare
 var water_fx: HullWaterFx
@@ -22,6 +23,7 @@ var vehicle_lights: VehicleLights
 var funnel_smoke: FunnelSmoke
 var weather: Weather
 var autopilot: Autopilot
+var tug_crew: TugCrew
 var bridge_panel: BridgePanel
 var horn_signals: HornSignals
 var horn_panel: HornPanel
@@ -37,6 +39,7 @@ var chart: ChartPanel
 ## 建物 (OpenStreetMap)
 var buildings: Buildings
 var skyline: Skyline
+var landmarks: Landmarks
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -189,6 +192,15 @@ func _ready() -> void:
 	museum.approached.connect(func(t): hud.toast(t, 8.0))
 	add_child(museum)
 
+	landmarks = Landmarks.new()
+	landmarks.name = "Landmarks"
+	landmarks.terrain = terrain
+	landmarks.sky = sky
+	landmarks.get_ship = func(): return ship
+	landmarks.approached.connect(func(t): hud.toast(t, 8.0))
+	add_child(landmarks)
+	_update_building_night()
+
 	canal = PanamaCanal.new()
 	canal.name = "PanamaCanal"
 	canal.ocean = ocean
@@ -221,11 +233,14 @@ func _ready() -> void:
 	chart.bathy = terrain.bathy
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
+	clip = ClipRecorder.new()
+	add_child(clip)
+	clip.seconds = GameSettings.value("clip")
 	var shot := Screenshot.new()
+	shot.recorder = clip
 	add_child(shot)
-	shot.finished.connect(func(t):
-		hud.flash()
-		hud.toast(t))
+	shot.taken.connect(hud.flash)
+	shot.finished.connect(func(t): hud.toast(t))
 	hud.shot_requested.connect(shot.shoot)
 	hud.add_top_button("撮影", Color(1.0, 0.75, 0.8)).pressed.connect(shot.shoot)
 	# 海図は画面全体を隠すので、開いている間は後ろの 3D を描かない (電池と熱の節約)
@@ -371,6 +386,17 @@ func _make_bridge_panel() -> void:
 	hud.add_panel(bridge_panel)
 	hud.add_top_button("操船", Color(1.0, 0.8, 0.45)).pressed.connect(func(): hud.toggle_panel(bridge_panel))
 	hud.autopilot = autopilot
+	tug_crew = TugCrew.new()
+	tug_crew.name = "TugCrew"
+	tug_crew.ship = ship
+	tug_crew.terrain = terrain
+	tug_crew.spray = water_fx.spray
+	tug_crew.busy = func(): return autopilot.tugs != null and autopilot.tugs.job != ShipTugs.Job.NONE
+	tug_crew.note.connect(func(t): hud.toast(t))
+	add_child(tug_crew)
+	hud.tug_pad.crew = tug_crew
+	bridge_panel.tugs_requested.connect(_open_tug_pad)
+	hud.add_menu_button("船", "タグボート", Color(1.0, 0.8, 0.45)).pressed.connect(_open_tug_pad)
 	_make_horn_signals()
 
 
@@ -399,6 +425,12 @@ func _watch_damage(s: Ship) -> void:
 	s.flooding.repaired.connect(func():
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.visible = true)
+
+
+## タグボートの画面を出す。操船の画面は閉じる (重なるので)
+func _open_tug_pad() -> void:
+	hud.close_panels()
+	hud.tug_pad.visible = true
 
 
 ## 汽笛信号: 自動で鳴らす信号・他船の汽笛と、舵輪の左の「汽笛」「信号」ボタン
@@ -448,6 +480,8 @@ func _make_settings_panel() -> void:
 func _apply_settings() -> void:
 	GameSettings.apply()
 	storage.set_limit(GameSettings.cache_limit())
+	if clip:
+		clip.seconds = GameSettings.value("clip")
 	cam.set_base_fov(GameSettings.fov())
 	hud._apply_ui_scale()
 	GraphicsQuality.apply_resolution(get_viewport())
@@ -549,6 +583,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	cam.target = s
 	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
 	hud.set_ship(s)
+	tug_crew.set_ship(s)
 	if view_panel:
 		_sync_view()
 	# 水深は喫水の何倍かで決めているので、新しい船の喫水に合わせ直す
@@ -1005,6 +1040,8 @@ func _update_building_night() -> void:
 	var night := 1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg())
 	buildings.set_night(night)
 	skyline.set_night(night)
+	if landmarks:
+		landmarks.set_night(night)
 	RenderingServer.global_shader_parameter_set("town_night", night)
 	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
 	Seamarks.set_on(night)
