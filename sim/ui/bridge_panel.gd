@@ -13,7 +13,11 @@ var get_ship: Callable
 ## スラスターを付ける・外す (key, on)。設定は乗り物に保存される
 var set_thruster := Callable()
 
+## スクリューを 1 軸ずつ操作するか (on)。設定は乗り物に保存される
+var set_split := Callable()
+
 var _thr_b := {}
+var _split_b: Button
 var _ap_b: Button
 var _cruise_b: Button
 var _status: Label
@@ -71,6 +75,11 @@ func _ready() -> void:
 			var s: Ship = get_ship.call()
 			set_thruster.call(k, s.thrusters.get_unit(k).is_empty())
 			_refresh())
+	_split_b = _button(g, func():
+		var s: Ship = get_ship.call()
+		if s.screws.units.size() > 1:
+			set_split.call(not s.screws.split)
+		_refresh())
 	var horn := _button(g, func(): pass)
 	horn.text = "汽笛を鳴らす (押している間・F キー)"
 	horn.button_down.connect(func(): weather.horn(true))
@@ -84,7 +93,7 @@ func _ready() -> void:
 	note.add_theme_color_override("font_color", Color(0.75, 0.85, 0.9))
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.custom_minimum_size = Vector2(540, 0)
-	note.text = "目的地へ自動航行するには、海図 (M) で地点をタップして「ここへ自動航行」。実在の航路 (分離通航帯・推薦航路など、海図の紫の線) があればそれに沿って走り、陸や浅瀬は先を調べてよけ、近づくと減速して止まります。目的地を岸壁のそばにすると岸壁と平行に止まり、60 m 以上の船はタグボートが押して着岸させます (係留中に出発するとタグが引き離します)。P キーで針路保持の入・切、, と . で針路を 1° ずつ。舵輪を手で回すと自動操船は切れます。スラスターを付けると、テレグラフの右に出るレバー (J/L・U/O キー) で船首・船尾を横へ押せます。止まっているときに一番よく効きます。アジポッド用のレバーではポッドごと推進器の向きが変わります (±180°)。"
+	note.text = "目的地へ自動航行するには、海図 (M) で地点をタップして「ここへ自動航行」。実在の航路 (分離通航帯・推薦航路など、海図の紫の線) があればそれに沿って走り、陸や浅瀬は先を調べてよけ、近づくと減速して止まります。目的地を岸壁のそばにすると岸壁と平行に止まり、60 m 以上の船はタグボートが押して着岸させます (係留中に出発するとタグが引き離します)。P キーで針路保持の入・切、, と . で針路を 1° ずつ。舵輪を手で回すと自動操船は切れます。スラスターを付けると、テレグラフの右に出るレバー (J/L・U/O キー) で船首・船尾を横へ押せます。止まっているときに一番よく効きます。スクリューが 2 軸以上の船は「1 軸ずつ」にすると軸ごとのレバーが出て、左右を前進・後進に分けるとその場で回れます (テレグラフを動かすと、またまとめて動きます)。アジポッド用のレバーではポッドごと推進器の向きが変わります (±180°)。"
 	outer.add_child(note)
 	autopilot.changed.connect(_refresh)
 	_refresh()
@@ -109,6 +118,9 @@ func _refresh() -> void:
 	var s: Ship = get_ship.call()
 	for k: String in SideThrusters.KEYS:
 		_thr_b[k].text = "%s: %s" % [SideThrusters.LABELS[k], "あり" if s and s.thrusters.get_unit(k) else "なし"]
+	var nu := s.screws.units.size() if s else 1
+	_split_b.disabled = nu < 2
+	_split_b.text = "スクリュー: 1 軸だけ" if nu < 2 else "スクリュー (%d 軸): %s" % [nu, "1 軸ずつ" if s.screws.split else "まとめて"]
 	var notes := BridgeConfig.horn_midi(s.hull_length if s else 50.0)
 	var names: Array[String] = []
 	for m in notes:

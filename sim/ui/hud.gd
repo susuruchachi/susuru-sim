@@ -27,6 +27,7 @@ var telegraph: Telegraph
 var wheel: HelmWheel
 var nav: NavDisplay
 var thruster_pad: ThrusterPad
+var screw_pad: ScrewPad
 var autopilot: Autopilot
 var waterway: Waterway
 ## UiScale.current() の結果 (表示用)
@@ -83,6 +84,9 @@ func _ready() -> void:
 	thruster_pad = ThrusterPad.new()
 	thruster_pad.ship = ship
 	_root.add_child(thruster_pad)
+	screw_pad = ScrewPad.new()
+	screw_pad.ship = ship
+	_root.add_child(screw_pad)
 	nav = NavDisplay.new()
 	nav.ship = ship
 	nav.waterway = waterway
@@ -122,6 +126,8 @@ func _apply_ui_scale() -> void:
 	_place(telegraph, Vector2(0, 1), Vector2(30, -222) * c, Vector2(196, 216) * c)
 	_place(wheel, Vector2(1, 1), Vector2(-218, -280) * c, Vector2(206, 274) * c)
 	_place(thruster_pad, Vector2(0, 1), Vector2(30 + 196 + 14, -ThrusterPad.SIZE.y - 34 / c) * c, ThrusterPad.SIZE * c)
+	_place(screw_pad, Vector2(0, 1), Vector2(30 + 196 + 14, -ScrewPad.HEIGHT - 34 / c) * c,
+		Vector2(ThrusterPad.SIZE.x + 10.0 + ScrewPad.COL * ShipScrews.MAX_N, ScrewPad.HEIGHT) * c)
 	if _side:
 		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -136), Vector2(74, 96))
 	_place_nav.call_deferred()
@@ -402,6 +408,7 @@ func set_ship(s: Ship) -> void:
 	wheel.ship = s
 	wheel.set_design(wheel.design)
 	thruster_pad.ship = s
+	screw_pad.ship = s
 	nav.set_ship(s)
 
 

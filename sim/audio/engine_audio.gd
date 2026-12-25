@@ -35,7 +35,7 @@ func _process(delta: float) -> void:
 		voice.stop()
 		return
 	# 機関終了のあとは補機だけを残してゆっくり止まり、次の指令で起きる
-	var off := telegraph != null and telegraph.answer == Telegraph.FWE and absf(ship.throttle) < 0.02
+	var off := telegraph != null and telegraph.answer == Telegraph.FWE and ship.screws.power() < 0.02
 	_live = move_toward(_live, 0.0 if off else 1.0, delta / (6.0 if off else 3.0))
 	# 機関室: 船の中央より少し後ろ、喫水線の下
 	voice.global_position = ship.global_transform * Vector3(0.0, 0.0, ship.hull_length * 0.12)
@@ -47,7 +47,7 @@ func _process(delta: float) -> void:
 
 ## スクリューの回転 (全速 = 1)。外輪船もスロットルから同じように決まる
 static func turns(ship: Ship) -> float:
-	return clampf(absf(ship.throttle), 0.0, 1.0)
+	return clampf(ship.screws.power(), 0.0, 1.0)
 
 
 ## 機関の負荷 (0..1): 速さがまだ乗っていないとき (加速・逆転中) ほど苦しそうに
@@ -58,6 +58,6 @@ static func load_of(ship: Ship) -> float:
 	var full := ship.spec.design_speed if ship.spec else 0.0
 	if full <= 0.0:
 		full = 1.6 * sqrt(ship.hull_length)
-	var u := -(ship.global_transform.basis.inverse() * ship.linear_velocity).z * signf(ship.throttle)
+	var u := -(ship.global_transform.basis.inverse() * ship.linear_velocity).z * signf(ship.screws.mean())
 	var slip := clampf(1.0 - u / (full * r), 0.0, 1.0)
 	return minf(1.0, r * (0.6 + 0.8 * slip))
