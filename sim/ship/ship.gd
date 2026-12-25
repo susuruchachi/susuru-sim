@@ -194,6 +194,10 @@ func _setup_sub() -> void:
 	var enabled := bool(sub_cfg.get("on", Submarine.auto_on(sub_parts)))
 	center_of_mass.y = sub.lowered_com(_base_com_y, hull_tris, hull_depth) if enabled else _base_com_y
 	sub.setup(self, enabled, float(sub_cfg.get("max_depth", 0.0)))
+	# 浸水の計算があれば、潜っても甲板から水を入れない
+	var flood: Object = get("flooding")
+	if flood:
+		flood.set("sealed_deck", enabled)
 
 
 ## 船体の寸法・排水量から MMG の係数を推定する (小型船の推定式)
