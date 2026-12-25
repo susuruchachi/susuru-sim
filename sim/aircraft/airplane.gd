@@ -81,6 +81,7 @@ var compress: PackedFloat32Array = []
 var prop_angle := 0.0
 var parts: PlaneParts
 var lights: PlaneLights
+var extras: PlaneExtras
 
 var _runways: Array[Airports.Runway] = []
 var _strips: Array = []
@@ -128,6 +129,10 @@ func set_visual(n: Node3D) -> void:
 		lights = PlaneLights.new()
 		add_child(lights)
 		lights.setup(spec)
+	if PlaneExtras.wanted(spec):
+		extras = PlaneExtras.new()
+		add_child(extras)
+		extras.setup(spec)
 
 
 # ---------------------------------------------------------------- 置く

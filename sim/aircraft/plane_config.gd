@@ -270,6 +270,7 @@ static func to_spec(c: Dictionary, ana: AircraftAnalyzer) -> AircraftSpec:
 				"spread": maxf(num(pr.get("beamSpreadDeg"), 9.0), 1.0), "range": maxf(num(pr.get("beamRangeM"), 600.0), 10.0)})
 	s.bone_axes = c.get("modelBoneAxisOverrides") if c.get("modelBoneAxisOverrides") is Dictionary else {}
 	s.gear_bones = c.get("modelGearBones") if c.get("modelGearBones") is Dictionary else {}
+	s.proxies = PlaneExtras.proxies(c, mb, fix, cg, maxf(s.length, s.span))
 	s.cd_body = 0.0
 	s.cd_gear = 0.0
 	s.vmax = speed(c)
@@ -429,6 +430,10 @@ static func _engines(c: Dictionary, s: AircraftSpec, fix: Basis, mb: Basis, cg: 
 		e.reverse = pr.get("noReverse", false) != true
 		e.group = clampi(roundi(num(pr.get("engineGroup"), 1.0)), 1, 4)
 		e.group_v = to_mps(num(pr.get("groupMaxSpeedValue")), String(pr.get("groupMaxSpeedUnit", "mach")))
+		var sc := v3(p.get("scale"), Vector3.ONE)
+		e.plume_scale = maxf((absf(sc.x) + absf(sc.y) + absf(sc.z)) / 3.0, 0.01)
+		e.plume_w = maxf(num(pr.get("plumeWidth")), 0.0) * e.plume_scale
+		e.plume_len = maxf(num(pr.get("plumeLength"), 1.0), 0.0)
 		e.prop_r = clampf(0.05 * sqrt(kgf), 0.3, 3.5)
 		if e.kind == AircraftSpec.Power.PROP:
 			s.prop_reverse = s.prop_reverse or e.reverse
@@ -539,11 +544,152 @@ static func _bare(by_role: Dictionary, place: Transform3D, ana: AircraftAnalyzer
 	return s
 
 
+## 舵の板の 4 つの角 (付いている翼の後ろの縁から切り取る)
+static func control_quad(c: Dictionary, p: Dictionary, mb: Basis) -> Array:
+	for w: Dictionary in c.parts:
+		if w.type == "wing" and w.id == props(p).get("parentWingId", ""):
+			var k := _corners(w, mb)
+			var s := shape_of(p.props)
+			var at := func(f: float, t: float) -> Vector3:
+				if k.has("kinkLeading") and k.has("kinkTrailing"):
+					var d0: float = ((k.kinkLeading + k.kinkTrailing - k.rootLeading - k.rootTrailing) * 0.5).length()
+					var d1: float = ((k.tipLeading + k.tipTrailing - k.kinkLeading - k.kinkTrailing) * 0.5).length()
+					var m := d0 / maxf(d0 + d1, 1.0e-6)
+					if f < m:
+						return k.rootLeading.lerp(k.kinkLeading, f / m).lerp(k.rootTrailing.lerp(k.kinkTrailing, f / m), t)
+					var u := (f - m) / maxf(1.0 - m, 1.0e-6)
+					return k.kinkLeading.lerp(k.tipLeading, u).lerp(k.kinkTrailing.lerp(k.tipTrailing, u), t)
+				return k.rootLeading.lerp(k.tipLeading, f).lerp(k.rootTrailing.lerp(k.tipTrailing, f), t)
+			return [at.call(s[0], 1.0 - s[2]), at.call(s[1], 1.0 - s[2]), at.call(s[1], 1.0), at.call(s[0], 1.0)]
+	return []
+
+
 ## 重心を、揚力の中心より平均翼弦の 12 % 前へ (高さはそのまま)。画面の座標で動かした分を返す
-static func auto_cg(c: Dictionary, s: AircraftSpec) -> void:
-	var z := s.neutral_z() - 0.12 * s.wing().mac()
+static func auto_cg(c: Dictionary, s: AircraftSpec, ahead := 0.12) -> void:
+	var z := s.neutral_z() - ahead * s.wing().mac()
 	var mb := nose_fix(c) * model_basis(c)
 	c["cg"] = d3(v3(c.get("cg")) + mb.inverse() * Vector3(0.0, 0.0, z))
+
+
+## 揚力のかかる点 (平均空力翼弦の前縁から 1/4)
+static func lift_point(p: Dictionary, mb: Basis) -> Array:
+	var w := _corners(p, mb)
+	var c0: float = (w.rootTrailing - w.rootLeading).length()
+	var c1: float = (w.tipTrailing - w.tipLeading).length()
+	var f := (c0 + 2.0 * c1) / maxf(3.0 * (c0 + c1), 1.0e-6)
+	var a: Vector3 = w.rootLeading.lerp(w.tipLeading, f)
+	return [a.lerp(w.rootTrailing.lerp(w.tipTrailing, f), 0.25), _quad(w.rootLeading, w.tipLeading, w.tipTrailing, w.rootTrailing)]
+
+
+## 重心を主翼の揚力の中心へ (左右は真ん中、高さは主翼の面)。thrust: 高さは前へ押すエンジンの推力線に合わせる
+static func cg_from_wings(c: Dictionary, thrust := false) -> bool:
+	var mb := nose_fix(c) * model_basis(c)
+	var sum := Vector3.ZERO
+	var area := 0.0
+	var lo := INF
+	var hi := -INF
+	var ty := 0.0
+	var tk := 0.0
+	for p: Dictionary in c.get("parts", []):
+		if p.get("type") == "wing" and props(p).get("role", "main") == "main":
+			var l := lift_point(p, mb)
+			sum += l[0] * l[1]
+			area += l[1]
+			for v in _corners(p, mb).values():
+				lo = minf(lo, v.x)
+				hi = maxf(hi, v.x)
+		elif p.get("type") == "engine" and props(p).get("spinAxis", "z") == "z":
+			var k := num(props(p).get("thrustKgf"))
+			ty += (mb * v3(p.get("position"))).y * k
+			tk += k
+	if area <= 0.0:
+		return false
+	var at := sum / area
+	at.x = (lo + hi) * 0.5
+	if thrust:
+		if tk <= 0.0:
+			return false
+		at.y = ty / tk
+	c["cg"] = d3(mb.inverse() * at)
+	return true
+
+
+## 重心を、上へ押すエンジン (ローター) の真下へ。高さはそのまま
+static func cg_from_lift(c: Dictionary) -> bool:
+	var mb := nose_fix(c) * model_basis(c)
+	var sum := Vector3.ZERO
+	var tk := 0.0
+	for p: Dictionary in c.get("parts", []):
+		if p.get("type") == "engine" and props(p).get("spinAxis", "z") == "y":
+			var k := num(props(p).get("thrustKgf"))
+			sum += mb * v3(p.get("position")) * k
+			tk += k
+	if tk <= 0.0:
+		return false
+	var at := mb * v3(c.get("cg"))
+	c["cg"] = d3(mb.inverse() * Vector3(sum.x / tk, at.y, sum.z / tk))
+	return true
+
+
+## 空力のつり合い: 重心を中立点より平均翼弦の 10 % 前へ置き、推力が機首を振る分は、エンジンを少し傾けて打ち消す
+static func balance(c: Dictionary, s: AircraftSpec) -> void:
+	auto_cg(c, s, 0.1)
+	var fix := nose_fix(c)
+	var mb := fix * model_basis(c)
+	var cg := mb * v3(c.get("cg"))
+	var list := (c.get("parts", []) as Array).filter(func(p): return p.get("type") == "engine" and props(p).get("spinAxis", "z") == "z" and num(props(p).get("thrustKgf")) > 0.0)
+	var moment := func(tilt: float) -> float:
+		var m := 0.0
+		for p: Dictionary in list:
+			var r := v3(p.get("rotation"))
+			var d := fix * Basis.from_euler(Vector3(r.x + tilt, r.y, r.z) * (PI / 180.0), EULER_ORDER_XYZ) * Vector3.FORWARD
+			m += (mb * v3(p.get("position")) - cg).cross(d * num(props(p).get("thrustKgf"))).x
+		return m
+	if list.is_empty():
+		return
+	var lo := -15.0
+	var hi := 15.0
+	var a: float = moment.call(lo)
+	var b: float = moment.call(hi)
+	var t := lo if absf(a) < absf(b) else hi
+	if a * b < 0.0:
+		for i in 30:
+			t = (lo + hi) * 0.5
+			if float(moment.call(t)) * a > 0.0:
+				lo = t
+			else:
+				hi = t
+	if absf(moment.call(t)) >= absf(moment.call(0.0)):
+		return
+	for p: Dictionary in list:
+		var r := v3(p.get("rotation"))
+		p["rotation"] = d3(Vector3(snappedf(r.x + t, 0.01), r.y, r.z))
+
+
+## エンジンの部品を除いた設定 c で、最高速に見合う推力の合計 [kgf] (形と重さから自動で決めるときと同じ計算)
+static func auto_thrust(c: Dictionary, ana: AircraftAnalyzer, kind: AircraftSpec.Power) -> float:
+	var s := to_spec(c, ana)
+	if s == null or s.engines.is_empty():
+		return 0.0
+	s.power_kind = kind
+	s.power_ratio = 0.0
+	s.vmax = speed(c)
+	for e in s.engines:
+		e.kind = -1
+		e.fixed = false
+	s.finish()
+	var t := 0.0
+	for e in s.engines:
+		t += e.thrust
+	return t / KGF
+
+
+## 飛べる翼が見つからないモデルの、何も部品の無い設定
+static func blank(m: Transform3D, name: String, center: Vector3) -> Dictionary:
+	var sc := m.basis.get_scale()
+	return {"name": name, "parts": [], "cg": d3(center), "modelWeightKg": 5000, "modelMaxSpeedValue": 300, "modelMaxSpeedUnit": "kt",
+		"modelTransform": {"rotation": d3(m.basis.orthonormalized().get_euler(EULER_ORDER_XYZ)), "scale": {"x": sc.x, "y": sc.y, "z": sc.z}},
+		"modelMeshOffset": d3(Vector3.ZERO), "modelBoneAxisOverrides": {}, "modelGearBones": {}}
 
 
 # ---------------------------------------------------------------- 飛行の数字 → 設定 (形から決めた機体を、部品で直せるように)

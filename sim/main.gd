@@ -293,7 +293,7 @@ func _ready() -> void:
 	# 海図は画面全体を隠すので、開いている間は後ろの 3D を描かない (電池と熱の節約)
 	get_viewport().disable_3d = false
 	chart.visibility_changed.connect(func():
-		get_viewport().disable_3d = chart.visible or vehicle_editor.visible or (plane_editor and plane_editor.visible))
+		get_viewport().disable_3d = chart.visible or vehicle_editor.visible)
 	chart.get_route = func(): return autopilot.remaining_route()
 	chart.start_requested.connect(start_at)
 	chart.autopilot_requested.connect(func(p):
@@ -1242,34 +1242,34 @@ func _make_flight() -> void:
 	p.panel = model_panel
 	hud.add_panel(p)
 	plane_editor = PlaneEditor.new(flight, model_panel)
-	add_child(plane_editor)
-	plane_editor.closed.connect(func(): hud.visible = true)
+	vehicle_editor.add_plane(plane_editor)
 	hud.add_menu_button("船", "飛行機", Color(0.6, 1.0, 0.75)).pressed.connect(func(): hud.toggle_panel(p))
-	# 「乗り物」の画面で飛行機を選んだときは、その画面を閉じて「飛行機」の画面へ
-	var show := func():
-		if vehicle_editor.visible:
-			vehicle_editor.close()
-		model_panel.reset_kind()
+	# 「乗り物」の画面で開いた飛行機は、その画面のまま直す。「飛ぶ」で「飛行機」の画面 (出発する所) へ
+	plane_editor.fly_wanted.connect(func():
+		vehicle_editor.close()
 		if not p.visible:
-			hud.toggle_panel(p)
+			hud.toggle_panel(p))
 	model_panel.plane_picked.connect(func(path, bytes, fname):
-		show.call()
+		if vehicle_editor.visible:
+			model_panel.reset_kind("plane")
+			await plane_editor.flush()
 		flight.open_model(path, bytes, fname))
 	model_panel.plane_opened.connect(func(r):
-		show.call()
+		if vehicle_editor.visible:
+			model_panel.reset_kind("plane")
+			await plane_editor.flush()
 		flight.choose_record(r))
-	model_panel.plane_wanted.connect(show)
 	model_panel.plane_deleted.connect(func(id):
 		if flight.record.get("id") == id:
 			flight.record["rev"] = 0)  # 消した飛行機を、次の自動保存で戻さない
 
 
-## 自分の機体の部品の設定画面
+## 「乗り物」の画面を、飛行機の設定で開く
 func open_plane_editor() -> void:
-	await plane_editor.open()
-	if plane_editor.visible:
-		hud.close_panels()
-		hud.visible = false
+	hud.close_panels()
+	hud.visible = false
+	model_panel.reset_kind("plane")
+	vehicle_editor.open()
 
 
 ## 飛行機に乗った (first: 船から乗り換えた)

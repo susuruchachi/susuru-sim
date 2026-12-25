@@ -88,6 +88,9 @@ class Motor:
 	var reverse := true           # 逆噴射できる
 	var group := 1
 	var group_v := 0.0            # このグループで出せる最高速 [m/s] (0 = 機体と同じ)
+	var plume_w := 0.0            # ノズルの直径 [m] (0 = 推力から)
+	var plume_len := 1.0          # 炎の長さの倍率
+	var plume_scale := 1.0
 	var boost_v := 0.0            # この速さに届くまで、抵抗の分だけ推力を足す (0 = 足さない)
 	var boost_k := 0.0            # 足す推力のうち、このエンジンが受け持つ割合
 
@@ -140,6 +143,7 @@ var spoiler_k := 1.0              # スポイラーの効き (0 = 無い)
 var prop_reverse := false
 var lights: Array = []            # {pos, color, blink, landing, down, spread, range, basis}
 var bone_axes := {}               # ボーンの名前 → "x" / "y" / "z" (舵の回る軸)
+var proxies: Array = []          # 飛行画面でも出す仮の形 {mesh, color, leg} (PlaneExtras)
 var gear_bones := {}              # ボーンの名前 → {axis, deg}
 
 
