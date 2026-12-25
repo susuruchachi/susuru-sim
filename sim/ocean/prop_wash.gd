@@ -260,7 +260,7 @@ func _emit_bubbles(j: Dictionary, xf: Transform3D, c: Vector3, surf: float, D: f
 		var p := c + q * r + dir * randf_range(0.0, 0.3) * D
 		if p.y > surf - 0.03 * D:
 			continue
-		var swirl := (right * -sin(a) + up * cos(a)) * tip * 0.08
+		var swirl := (right * -sin(a) + up * cos(a)) * tip * 0.04
 		var v := drag + dir * push * randf_range(0.6, 1.1) + swirl
 		_emit(p, v, D * randf_range(0.3, 0.6), randf_range(3.0, 7.0) * (0.6 + 0.4 * gas), surf, maxf(push, 0.5) / (9.0 * D), randf_range(0.1, 0.3))
 
