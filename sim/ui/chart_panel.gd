@@ -10,6 +10,8 @@ extends Control
 signal start_requested(p: Vector3)
 ## 選んだ地点へ自動航行したい
 signal autopilot_requested(p: Vector3)
+## 岸壁に着ける側: 0 = おまかせ、1 = 右舷付け、-1 = 左舷付け
+var berth_side := 0
 
 const BASE_URL := "https://cyberjapandata.gsi.go.jp/xyz/pale/%d/%d/%d.png"
 const BASE_URL_WORLD := "https://cyberjapandata.gsi.go.jp/xyz/std/%d/%d/%d.png"
@@ -163,6 +165,12 @@ func _ready() -> void:
 			start_requested.emit(_pick)
 		_set_pick(null))
 	_pick_bar.add_child(go)
+	# 岸壁に着ける側 (押すたびに おまかせ → 右舷付け → 左舷付け)。埠頭の上をタップすると、その岸壁へ
+	var side := _button("着け方: おまかせ")
+	side.pressed.connect(func():
+		berth_side = 1 if berth_side == 0 else (-1 if berth_side == 1 else 0)
+		side.text = "着け方: " + ["左舷付け", "おまかせ", "右舷付け"][berth_side + 1])
+	_pick_bar.add_child(side)
 	var ap := _button("ここへ自動航行")
 	ap.add_theme_color_override("font_color", Color(0.0, 0.85, 0.7))
 	ap.pressed.connect(func():

@@ -300,6 +300,7 @@ func _ready() -> void:
 		if flight.active:
 			hud.toast("自動航行は船で使えます。「飛行機」の「船に戻る」を押してください")
 			return
+		autopilot.berth_side = chart.berth_side
 		autopilot.go_to(p)
 		hud.toast("自動航行を始めます: " + autopilot.status))
 	hud.nav.chart = chart
