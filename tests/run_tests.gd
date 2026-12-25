@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_landmarks", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1842,6 +1842,30 @@ func test_city_style() -> void:
 			if (vs[ix[t * 3 + 1]] - a).cross(vs[ix[t * 3 + 2]] - a).dot(ns[ix[t * 3]]) >= 0.0:
 				wrong += 1
 	check("街並み: 切妻屋根の面が外向き", wrong == 0, "逆 %d" % wrong)
+
+
+## 英国の街の SRB1: 5 cm 刻み → 世界の m、面の向き、圧縮したまま読めること
+func test_srb() -> void:
+	var lat := 53.4
+	var b := StreamPeerBuffer.new()
+	b.put_data("SRB1".to_ascii_buffer())
+	b.put_double(lat)
+	b.put_double(-3.0)
+	for x in [1, 3, 1, 3, 1]:
+		b.put_u32(x)
+	# 東へ 100 m, 北へ 100 m の屋根 (上から見て反時計回り)、高さ 20 m
+	for x in [0, 400, 0, 2000, 400, 0, 0, 400, -2000]:
+		b.put_16(x)
+	for x in [0, 1, 2]:
+		b.put_u16(x)
+	var r := Plateau.parse_tile(b.data_array.compress(FileAccess.COMPRESSION_GZIP), 512, false)
+	var ok: bool = not r.is_empty() and r.prims[0].idx.size() == 3
+	check("測量の建物: 読める", ok)
+	if ok:
+		var want := Geo.to_world(lat, -3.0 + 0.1) - Geo.to_world(lat, -3.0)
+		var m := 0.1 * PI / 180.0 * Geo.R * cos(deg_to_rad(lat))
+		check("測量の建物: 位置", absf(r.prims[0].verts[1].x / 100.0 / (want.x / m) - 1.0) < 0.001 and is_equal_approx(r.prims[0].verts[1].y, 20.0), str(r.prims[0].verts[1]))
+		check("測量の建物: 屋根が上向き", r.prims[0].norms[0].distance_to(Vector3.UP) < 0.001)
 
 
 ## 米国の街の I3S: 度の差 → 世界の m、建物ごとの範囲、底の面を捨てること
