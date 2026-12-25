@@ -12,6 +12,8 @@ signal plane_picked(path: String, bytes: PackedByteArray, fname: String)
 signal plane_opened(record: Dictionary)
 ## 種類で「飛行機」を選んで「内蔵の飛行機」を押した (「飛行機」の画面を開く)
 signal plane_wanted
+## 保存の一覧から飛行機を消した
+signal plane_deleted(id: String)
 ## 計算が終わって船を作り直すとき (model は表示用のモデル、spec が null なら内蔵の船へ戻す)
 signal ship_requested(spec: HullSpec, model: Node3D)
 ## 喫水線と物理の船体の表示を切り替えたとき
@@ -433,6 +435,10 @@ func _ready() -> void:
 	vb.add_child(_autoload)
 	_list = VBoxContainer.new()
 	vb.add_child(_list)
+	# 飛行機は別の画面 (Flight) で保存するので、一覧を出すたびに読み直す
+	_list.visibility_changed.connect(func():
+		if _list.is_visible_in_tree():
+			_refresh_list())
 	var zrow := HBoxContainer.new()
 	vb.add_child(zrow)
 	var zout := _button("ZIP に書き出す")
@@ -1349,32 +1355,61 @@ func _refresh_list() -> void:
 	var recs := VehicleLibrary.list()
 	if recs.is_empty():
 		_note(_list, "保存した乗り物はまだありません。")
-	for r in recs:
-		Glyphs.can_show(String(r.get("name", "")))
-		var row := HBoxContainer.new()
-		_list.add_child(row)
-		var b := _button("%s（%s）" % [r.get("name", "?"), VehicleLibrary.KINDS.get(r.get("kind", ""), "?")])
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		b.pressed.connect(open_record.bind(r))
-		row.add_child(b)
-		var del := Button.new()
-		del.text = "削除"
-		del.focus_mode = Control.FOCUS_NONE
-		del.custom_minimum_size = Vector2(56, 40)
-		del.mouse_filter = Control.MOUSE_FILTER_PASS
-		var armed := [false]
-		del.pressed.connect(func():
-			if not armed[0]:  # 押し間違い防止: 2 回押して消す
-				armed[0] = true
-				del.text = "本当に?"
-				return
-			VehicleLibrary.delete_record(r["id"])
-			sync.sync()
-			if _record.get("id") == r["id"]:
-				_record["rev"] = 0  # 画面の内容は残すが、もう上書きしない
-			_refresh_list())
-		row.add_child(del)
+	# 種類ごとにまとめる。見出しを押すと開く・たたむ
+	for k: String in VehicleLibrary.KINDS:
+		var mine := recs.filter(func(r): return String(r.get("kind", "ship")) == k)
+		if mine.is_empty():
+			continue
+		# 多い種類は初めはたたんでおき、ほかの種類の見出しが下へ押し流されないようにする
+		var open: bool = _open_kinds.get(k, mine.size() <= 8)
+		var head := _button("")
+		head.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		head.add_theme_color_override("font_color", Color(0.55, 0.85, 1.0))
+		_list.add_child(head)
+		var box := VBoxContainer.new()
+		_list.add_child(box)
+		var show := func(on: bool):
+			box.visible = on
+			head.text = "%s %s（%d）" % ["▼" if on else "▶", VehicleLibrary.KINDS[k], mine.size()]
+		show.call(open)
+		head.pressed.connect(func():
+			_open_kinds[k] = not box.visible
+			show.call(_open_kinds[k]))
+		for r: Dictionary in mine:
+			_list_row(box, r)
+
+
+var _open_kinds := {}
+
+
+func _list_row(box: Control, r: Dictionary) -> void:
+	Glyphs.can_show(String(r.get("name", "")))
+	var row := HBoxContainer.new()
+	box.add_child(row)
+	var b := _button(String(r.get("name", "?")))
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	b.pressed.connect(open_record.bind(r))
+	row.add_child(b)
+	var del := Button.new()
+	del.text = "削除"
+	del.focus_mode = Control.FOCUS_NONE
+	del.custom_minimum_size = Vector2(56, 40)
+	del.mouse_filter = Control.MOUSE_FILTER_PASS
+	var armed := [false]
+	del.pressed.connect(func():
+		if not armed[0]:  # 押し間違い防止: 2 回押して消す
+			armed[0] = true
+			del.text = "本当に?"
+			return
+		VehicleLibrary.delete_record(r["id"])
+		sync.sync()
+		if _record.get("id") == r["id"]:
+			_record["rev"] = 0  # 画面の内容は残すが、もう上書きしない
+		if r.get("kind", "") == "plane":
+			plane_deleted.emit(r["id"])
+		_refresh_list())
+	row.add_child(del)
 
 
 ## 保存した乗り物を開く (モデルが見つからなければ、同じファイルを開いてもらう)
