@@ -7,7 +7,7 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_model_bulb_and_appendages",
+	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
@@ -852,6 +852,82 @@ func test_telemetry_fold() -> void:
 	hud._root.queue_free()
 	hud.nav.free()
 	hud.free()
+
+
+func test_vehicle_bundle() -> void:
+	var a := "user://test_bundle_a"
+	var b := "user://test_bundle_b"
+	for d in [a, b]:
+		ModelLoader._remove_dir(d)
+		DirAccess.make_dir_recursive_absolute(d)
+	var put := func(p: String, t: String):
+		var f := FileAccess.open(p, FileAccess.WRITE)
+		f.store_string(t)
+		f.close()
+	put.call(a + "/ship.obj", "mtllib ship.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n")
+	put.call(a + "/ship.mtl", "newmtl red\nKd 1 0 0\n")
+	VehicleLibrary.dir_override = a
+	var stl := "solid x\nendsolid x\n".to_utf8_buffer()
+	var recs := []
+	for n in ["一号", "二号", "三号", "四号"]:
+		var r := VehicleLibrary.new_record()
+		r["name"] = n
+		r["ship"] = {"length_m": 100.0}
+		r["model"] = {"name": "x.glb", "ext": "glb", "sha256": "ab".repeat(32)} if n == "四号" else \
+			(VehicleLibrary.store_model("ship.obj", a + "/ship.obj", PackedByteArray()) if n == "三号" else VehicleLibrary.store_model("a.stl", "", stl))
+		VehicleLibrary.save_record(r)
+		recs.append(r)
+	var zip := "user://test_bundle.zip"
+	var w := VehicleBundle.new()
+	var ok := w.begin_write(zip, "me", 4)
+	for r in recs:
+		ok = w.write_vehicle(r) and ok
+	check("まとめ書き出し: 4 台、モデルの無いものが分かる", w.end_write() and ok and Array(w.no_model) == ["四号"], str(w.no_model))
+	var zr := ZIPReader.new()
+	zr.open(zip)
+	var models := Array(zr.get_files()).filter(func(f): return f.begins_with("models/"))
+	var text := zr.read_file("vehicles/%s.json" % recs[2]["id"]).get_string_from_utf8()
+	zr.close()
+	check("まとめ書き出し: 同じモデルは 1 つ、端末の場所は入れない", models.size() == 2 and not text.contains("user://"), str(models))
+	check("まとめ書き出し: 見分けられる", VehicleBundle.is_bundle(zip) and not VehicleBundle.is_bundle(a + "/ship.obj"))
+	var load_zip := func(user: String) -> VehicleBundle:
+		var x := VehicleBundle.new()
+		for e in x.begin_read(zip, user):
+			x.read_vehicle(e)
+		x.end_read()
+		return x
+	VehicleLibrary.dir_override = b
+	var x: VehicleBundle = load_zip.call("me")
+	check("まとめ読み込み: 空のデバイスに 4 台", x.added == 4 and x.failed == 0 and Array(x.no_model) == ["四号"], x.summary())
+	var got := VehicleLibrary.load_record(recs[2]["id"])
+	var m := ModelLoader.load_model(VehicleLibrary.model_path(got.get("model", {})))
+	var red: bool = m != null and (m.find_children("*", "MeshInstance3D", true, false)[0] as MeshInstance3D).mesh.surface_get_material(0).albedo_color.is_equal_approx(Color.RED)
+	check("まとめ読み込み: OBJ は色 (.mtl) ごと戻る", red and got["name"] == "三号" and got["ship"]["length_m"] == 100.0)
+	if m:
+		m.free()
+	# 新しい方を残す / 消したものは戻る / モデルだけ無ければ補う
+	var one := VehicleLibrary.load_record(recs[0]["id"])
+	one["name"] = "一号改"
+	VehicleLibrary.save_record(one)
+	VehicleLibrary.delete_record(recs[2]["id"])
+	DirAccess.remove_absolute(VehicleLibrary.model_path(VehicleLibrary.load_record(recs[1]["id"])["model"]))
+	x = load_zip.call("me")
+	var back := VehicleLibrary.load_record(recs[2]["id"])
+	check("まとめ読み込み: 新しい方は残し、消したものは戻す", x.added == 1 and x.kept == 3 and x.updated == 0
+		and VehicleLibrary.load_record(recs[0]["id"])["name"] == "一号改" and not back.get("deleted", false)
+		and int(back["rev"]) == 3, x.summary() + str(back.get("rev")))
+	check("まとめ読み込み: 無くなったモデルを補う", VehicleLibrary.model_path(VehicleLibrary.load_record(recs[1]["id"])["model"]) != "")
+	# 別の人が読む: id は新しく、2 度読んでも増えない
+	ModelLoader._remove_dir(b)
+	x = load_zip.call("other")
+	var ids := VehicleLibrary.list().map(func(r): return r["id"])
+	var x2: VehicleBundle = load_zip.call("other")
+	check("まとめ読み込み: 別の人の乗り物は新しい id で、2 度目は増えない", x.added == 4 and not recs[0]["id"] in ids
+		and x2.added == 0 and x2.kept == 4 and VehicleLibrary.list().size() == 4, x2.summary())
+	VehicleLibrary.dir_override = ""
+	for d in [a, b]:
+		ModelLoader._remove_dir(d)
+	DirAccess.remove_absolute(zip)
 
 
 func test_vehicle_library() -> void:
