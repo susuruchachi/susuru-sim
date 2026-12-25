@@ -11,10 +11,10 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
+	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 	["test_sub_parts", "test_submarine"],
@@ -1383,6 +1383,12 @@ func test_model_import() -> void:
 	var kb := bs.center_of_buoyancy.y + bs.draft
 	check("箱船: 排水容積・浮心・BM が式どおり", absf(bs.volume - 180.0) < 2.0 and absf(kb - 0.75) < 0.02 and absf(bs.bm - 2.0) < 0.06,
 		"V %.1f m³ KB %.3f m BM %.3f m" % [bs.volume, kb, bs.bm])
+	# 画面の「横に90°」で回した船でも、決めた全長になる (回す前の前後の長さで縮尺を決めると何倍にもなる)
+	an.extra_rotation = Basis(Vector3.UP, PI * 0.5)
+	an.length_overall = 12.0
+	an.draft = 1.0
+	var turned := an.analyze()
+	check("90°回した船も、決めた全長になる", turned != null and absf(turned.length_overall - 12.0) < 0.01, "%.2f m" % (turned.length_overall if turned else 0.0))
 
 	# 穴あき (甲板と船尾板が無い) + 船内の箱 + 船室 + マスト でも同じ船体になる
 	var messy := PackedVector3Array()
@@ -2720,6 +2726,80 @@ func test_engine_sound() -> void:
 	w[0].queue_free()
 
 
+## 汽笛のこだま: 崖の向きと道のりどおりに遅れて返り、陸がなければ返らない
+func test_horn_echo() -> void:
+	var wt := Weather.new()
+	var ec := wt.echo
+	ec.weather = wt
+	root.add_child(ec)
+	ec.set_voice(ShipSounds.horn_loop(HornSignals.TRAFFIC_HORN), PackedFloat32Array([1.0]))
+	# 東 1 km より先が高さ 100 m の崖、西 4 km より先は 5 m の低い陸
+	ec.height = func(p: Vector3) -> float: return 100.0 if p.x > 1000.0 else (5.0 if p.x < -4000.0 else 0.0)
+	var dt := 1.0 / 30.0
+	var first := -1.0
+	var last := -1.0
+	for i in 600:
+		ec.feed(1.0 if i < 60 else 0.0, 1.0, dt, Vector3.ZERO)
+		if ec.taps.size() > 0 and ec.taps[0].vol > 0.001:
+			if first < 0.0:
+				first = i * dt
+			last = i * dt
+	var ok: bool = ec.taps.size() > 0 and ec.taps[0].on
+	var x: float = ec.taps[0].point.x if ok else 0.0
+	check("こだま: いちばん強いのは近い崖から返る", ok and x > 1000.0 and x < 1200.0, "%.0f m" % x)
+	check("こだま: 往復の道のり ÷ 音速だけ遅れ、鳴らした長さだけ続く",
+		absf(first - 2.0 * x / 340.0) < 0.4 and absf(last - first - 2.0) < 0.2, "%.2f〜%.2f 秒" % [first, last])
+	check("こだま: 遠いほど、低いほど小さい", HornEcho.gain(1000.0, 0.5) > HornEcho.gain(4000.0, 0.5)
+		and HornEcho.reflectivity(100.0) > HornEcho.reflectivity(5.0))
+	for t in ec.taps:
+		t.on = false
+		t.vol = 0.0
+	ec.height = func(_p: Vector3) -> float: return 0.0
+	ec._clock += 100.0
+	for i in 60:
+		ec.feed(1.0, 1.0, dt, Vector3.ZERO)
+	check("こだま: 沖では返らない", ec.taps.all(func(t): return not t.on))
+	root.remove_child(ec)
+	wt.free()
+	ec.free()
+
+
+## 雷: 強い積乱雲だけで起き、「雷雨」ではいつも近くにあり、雷鳴は遠いほど長く小さく低い
+func test_lightning() -> void:
+	var f := RainField.new(5)
+	f.set_kind(3)
+	f.update(1.0, Vector2.ZERO, Vector3(8, 0, 0))
+	f.set_kind(RainField.THUNDERSTORM, true)
+	var near := func() -> bool: return f.storms(Vector2.ZERO, 16000.0).any(func(s): return Lightning.per_minute(s[2]) > 0.5)
+	var soon: bool = near.call()
+	var held := 0
+	for i in 360:
+		f.update(20.0, Vector2.ZERO, Vector3(12, 0, 0))
+		held += int(near.call())
+	check("雷: 「雷雨」を選ぶとすぐ、その後 2 時間もほぼずっと近くに雷雲がある", soon and held > 300, "%d/360" % held)
+	var calm := RainField.new(5)
+	calm.set_kind(3)
+	calm.update(1.0, Vector2.ZERO, Vector3(8, 0, 0))
+	check("雷: 弱い雨では起きない", Lightning.per_minute(15.0) == 0.0 and calm.storms(Vector2.ZERO, 6e4).all(func(s): return Lightning.per_minute(s[2]) <= 2.0))
+	var a := Lightning.thunder(600.0, 1)
+	var b := Lightning.thunder(10000.0, 1)
+	# 高い音の割合: 隣の値との差 ÷ 大きさ
+	var rough := func(w: AudioStreamWAV) -> float:
+		var hi := 0.0
+		var al := 0.0
+		var d := w.data   # 毎回 w.data と書くと、そのたびに全部を写す
+		for i in range(2, d.size(), 2):
+			hi += absf(d.decode_s16(i) - d.decode_s16(i - 2))
+			al += absf(d.decode_s16(i))
+		return hi / al
+	check("雷鳴: 遠いほど低い音になる", rough.call(a) > 1.5 * rough.call(b), "%.3f / %.3f, %.1f 秒 / %.1f 秒" % [rough.call(a), rough.call(b), a.get_length(), b.get_length()])
+	check("雷鳴: 遠いほど小さく、20 km で聞こえない", Lightning.loudness(500.0) > Lightning.loudness(5000.0) and Lightning.loudness(20000.0) == 0.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3
+	var bb := Lightning.bolt_mesh(rng).get_aabb()
+	check("稲妻: 雲の底から地面まで届く", absf(bb.position.y) < 60.0 and bb.end.y > 850.0, str(bb))
+
+
 ## 汽笛信号: 並びの長さ、変針・後進・警告を自動で鳴らす、他船が挨拶・追越しに答える
 func test_horn_signals() -> void:
 	check("汽笛信号: 長音 5 秒・短音 1 秒の並びになる", HornSignals.sequence("LLS") == [5.0, 2.0, 5.0, 2.0, 1.0]
@@ -3142,6 +3222,88 @@ func test_autopilot_turn_circle() -> void:
 
 
 ## サイドスラスター: 止まった船の船首を横へ押して回す。速いと効かない。設定で付け外しできる
+## 浸水: 1 区画では浮いていて、釣り合いが重さと浮力に合い、修理で戻る。大きな破孔では沈む
+func test_flooding() -> void:
+	var w := make_world(0)
+	var hz := Engine.physics_ticks_per_second
+	var s: Ship = w[2]
+	var f := s.flooding
+	await steps(hz * 15)
+	var y0 := s.global_position.y
+	check("無傷では区画を作らない", not f.active and f.comps.is_empty())
+	f.pumps_on = false
+	f.build(s)
+	s.apply_blast(s.to_global(f.on_hull(Vector3(2.5, -1.0, -4.6))[0]), 0.05)
+	var n0 := f.holes.size()
+	check("船首の小さな爆発で穴があく", n0 >= 1 and f.comps.size() == 4, "%d 個, 区画 %d" % [n0, f.comps.size()])
+	await steps(hz * 90)
+	var bow := s.info()
+	var c := f.comps[0]
+	check("船首の区画に水が入り、船首が下がって浮いている", f.water_total > 0.3 and bow.pitch_deg < -0.5 and not f.sunk,
+		"%.2f m³ / 容量 %.2f, 縦傾斜 %.1f°" % [f.water_total, c.cap, bow.pitch_deg])
+	var lift := s.hydro.last_buoyancy.y
+	var load := (s.mass + f.water_total * 1025.0) * 9.81
+	check("浮力 = 船 + 水の重さ", absf(lift - load) / load < 0.02, "%.0f / %.0f N" % [lift, load])
+	check("中の水面が外の水面と同じ高さになる", c.water >= 0.98 * c.cap or absf(s.global_position.y + c.level) < 0.15,
+		"%.2f m" % (s.global_position.y + c.level))
+	f.pumps_on = true
+	s.repair()
+	await steps(hz * 12)
+	check("修理すると元の喫水に戻る", absf(s.global_position.y - y0) < 0.03 and f.water_total == 0.0, "%.3f → %.3f m" % [y0, s.global_position.y])
+	# 片舷に寄った水は船を傾ける (舷側の区画あり)
+	f.cfg = {"n": 4, "wings": true}
+	f.comps.clear()
+	s.apply_shell(s.to_global(Vector3(3.0, -0.9, 0.5)), Vector3.LEFT, 0.1, 0.1)
+	await steps(hz * 40)
+	check("右舷の区画だけに入った水で右へ傾く", s.info().roll_deg < -1.0, "%.1f°" % s.info().roll_deg)
+	s.repair()
+	f.cfg = {}
+	f.comps.clear()
+	await steps(hz * 5)
+	# 沈没
+	var sank := [false]
+	f.sank.connect(func(): sank[0] = true)
+	s.throttle_cmd = 0.5
+	s.apply_blast(s.to_global(Vector3(-2.0, -1.0, 0.0)), 200.0)
+	check("沈むと分かる", f.doomed())
+	await steps(hz * 90)
+	check("大きな破孔で沈む", sank[0] and s.global_position.y < -3.0 and s.linear_velocity.is_finite(), "高さ %.1f m, 水 %.1f m³" % [s.global_position.y, f.water_total])
+	check("機関が止まる", f.engine_dead and s.throttle == 0.0)
+	s.throttle_cmd = 0.0
+	s.repair()
+	await steps(hz * 10)
+	check("引き揚げると浮く", absf(s.global_position.y - y0) < 0.05 and absf(s.info().roll_deg) < 2.0)
+	# 大きい船ほど軽い接触では破れない
+	check("ゆっくり当たっても破れない", ShipFlooding.tear_energy(270.0) > 0.5 * 5.0e7 * 0.5 * 0.5)
+	w[0].queue_free()
+
+
+func test_traffic_sinking() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1
+	var s := TrafficShip.new()
+	root.add_child(s)
+	s.setup("coaster", rng)
+	s.u = 5.0
+	s.u_cmd = 5.0
+	s.place(null, 0.1, false)
+	s.apply_shell(s.to_global(Vector3(0.5 * s.beam, 3.0, 0.0)), Vector3.LEFT, 0.127, 3.0)
+	for i in 600:
+		s.step(0.1)
+		s.place(null, 0.1, false)
+	check("他船: 水面より上の砲弾の穴では沈まない", s.damage.water_total() < 1.0 and not s.damage.sinking)
+	s.apply_blast(s.to_global(Vector3(0.5 * s.beam, -2.0, -0.35 * s.length)), 300.0)
+	var bow_down := false
+	for i in 12000:
+		s.step(0.1)
+		s.place(null, 0.1, false)
+		bow_down = bow_down or s.rotation.x < -0.02
+		if s.arrived:
+			break
+	check("他船: 魚雷で船首から沈んで消える", s.arrived and bow_down and s.position.y < -10.0, "高さ %.0f m" % s.position.y)
+	s.queue_free()
+
+
 func test_side_thrusters() -> void:
 	var w := make_world(0)
 	var hz := Engine.physics_ticks_per_second
@@ -3674,6 +3836,14 @@ func test_guns() -> void:
 				break
 	check("連装 2 基で 4 発撃つ", hits[1] == 4, str(hits[1]))
 	check("走っている船の未来位置に撃って当たる (24 発)", hits[0] >= 4, "命中 %d 発" % hits[0])
+	check("当たった船に穴があく", t.damage != null)
+	var far := TrafficShip.new()
+	far.setup("tanker", rng)
+	g.add_child(far)
+	NavalGuns._near_miss(far, Vector3(0.5 * far.beam + 30.0, -3, 0), 60.0)
+	check("30 m 離れた至近弾では穴があかない", far.damage == null)
+	NavalGuns._near_miss(far, Vector3(0.5 * far.beam + 2.0, -3, 0), 60.0)
+	check("2 m の至近弾では穴があく", far.damage != null)
 	# 真後ろの目標: 1 番は艦橋が邪魔で向けられない
 	t.position = Vector3(0, 0, 8000)
 	for i in 400:

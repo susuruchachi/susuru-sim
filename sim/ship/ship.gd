@@ -28,6 +28,16 @@ var waterway: Waterway
 ## 地形 (Terrain など height_at(Vector3) を持つもの)。海岸・岸壁への衝突と座礁、浅水の水深に使う
 var terrain: Object
 var grounding := ShipGrounding.new()
+## 損傷と浸水 (水密区画・破孔・ポンプ)
+var flooding := ShipFlooding.new()
+## 隔壁の設定 (ShipFlooding.cfg)。変えると修理した状態に戻る
+var bulkhead_cfg := {}:
+	set(v):
+		bulkhead_cfg = v
+		flooding.cfg = v
+		flooding.comps.clear()
+		if is_inside_tree():
+			repair()
 ## 岸壁への係留索
 var mooring := ShipMooring.new()
 ## 風を受ける面積と係数 (_ready で船の形から決める)
@@ -365,9 +375,64 @@ func _physics_process(delta: float) -> void:
 	if sub.on:
 		sub.update(self, delta)
 	_apply_water_forces(delta)
+	flooding.step(self, delta)
+	if flooding.sunk and global_position.y < -SUNK_STOP:
+		# 水深の分からない海で沈み続けないように
+		freeze = true
 	if terrain:
 		grounding.apply(self, terrain, delta)
+		_tear_hull()
 	mooring.apply(self, terrain, delta)
+
+
+const SUNK_STOP := 600.0
+
+
+## 魚雷・機雷・至近弾: 世界の点 world_pos で TNT tnt_kg [kg] ぶんの爆発
+func apply_blast(world_pos: Vector3, tnt_kg: float) -> void:
+	if GameSettings.damage_on():
+		flooding.blast(self, to_local(world_pos), tnt_kg)
+
+
+## 砲弾: dir = 弾の進む向き (世界)、calibre_m = 口径 [m]、he_kg = 炸薬 [kg]
+func apply_shell(world_pos: Vector3, _dir: Vector3, calibre_m: float, he_kg: float) -> void:
+	if GameSettings.damage_on():
+		flooding.shell(self, to_local(world_pos), calibre_m, he_kg)
+
+
+## 衝突: energy = つぶれて失われるエネルギー [J]
+func apply_collision(world_pos: Vector3, energy: float) -> void:
+	if GameSettings.damage_on():
+		flooding.collide(self, to_local(world_pos), energy)
+
+
+## 座礁・岸壁でこすった所が、外板の耐えられるエネルギーを超えたら裂ける
+func _tear_hull() -> void:
+	var i := grounding.worst
+	if i < 0 or grounding.strain[i] < 0.5 * ShipFlooding.tear_energy(hull_length) or flooding.sunk:
+		return
+	if GameSettings.damage_on():
+		flooding.scrape(self, grounding.points[i], grounding.strain[i])
+	grounding.strain[i] = 0.0
+
+
+## 穴をふさぎ、水を抜く。沈んでいれば引き揚げる
+func repair() -> void:
+	var up := flooding.sunk or global_transform.basis.y.y < 0.5
+	flooding.repair()
+	if up and sub.on:
+		sub.reset()
+	grounding.strain.fill(0.0)
+	freeze = false
+	if not up:
+		return
+	var xf := Transform3D(Basis(Vector3.UP, global_rotation.y), global_position)
+	xf.origin.y = (ocean.height_at(xf.origin.x, xf.origin.z) if ocean else 0.0) + 0.2
+	global_transform = xf
+	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	reset_physics_interpolation()
 
 
 ## 力が発散して速度・位置が異常な値になったら、最後の正常な状態へ戻す
@@ -398,7 +463,7 @@ func _guard_state() -> void:
 func _follow_commands(delta: float) -> void:
 	throttle_cmd = clampf(throttle_cmd, -0.5, 1.0)
 	rudder_cmd = clampf(rudder_cmd, -1.0, 1.0)
-	throttle = move_toward(throttle, throttle_cmd, engine_rate * delta)
+	throttle = move_toward(throttle, 0.0 if flooding.engine_dead else throttle_cmd, engine_rate * delta)
 	# 舵取機: 舵輪の指示へ一定の速さで追いつく (ポッドは旋回の速さで)
 	var rate := pod_slew_deg_s / 180.0 if azipod else steering_gear_deg_s / max_rudder_deg
 	rudder = move_toward(rudder, rudder_cmd, rate * delta)
@@ -549,6 +614,8 @@ func _environment_forces(xf: Transform3D, mid: Vector3, u: float, v: float, m: S
 	# 風: 船から見た風 (相対風)。u_rw = 船の速度 - 風の速度 (船の座標)
 	var wv := ocean.wind_velocity()
 	var wnd := wind.forces(u - wv.dot(fwd), v - wv.dot(right))
+	if flooding.sunk:
+		wnd = Vector3.ZERO
 	if sub.on and sub.depth > 0.0:
 		wnd *= clampf(1.0 - sub.depth / maxf(2.0 * hull_freeboard, 1.0), 0.0, 1.0)
 	# 水深
@@ -620,6 +687,8 @@ func info() -> Dictionary:
 		"sub_bottom": sub.bottom,
 		"aground": grounding.aground,
 		"ashore": grounding.ashore,
+		"flood_t": flooding.water_total * 1.025,
+		"sunk": flooding.sunk,
 		"contact_kN": grounding.contact_force / 1000.0,
 	}
 

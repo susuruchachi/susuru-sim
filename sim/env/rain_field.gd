@@ -17,7 +17,10 @@ const KINDS := [
 	[0.0, 0, 0.0, 0.0, 0, 0.0, 0.0],
 	[3.0, 70, 30.0, 100.0, 18, 10.0, 25.0],
 	[0.0, 90, 10.0, 80.0, 0, 0.0, 0.0],
+	[0.8, 70, 40.0, 110.0, 8, 6.0, 15.0],
 ]
+## 雷雨。発達した積乱雲がいつも近くに 1 つはあるようにする
+const THUNDERSTORM := 7
 ## セルを計算する範囲 (半径の何倍まで)。exp(-2.6²) ≈ 0.1%
 const EXTENT := 2.6
 
@@ -67,6 +70,8 @@ func set_kind(kind: int, here := false) -> void:
 		_balance(0.0)
 	if here and _center.is_finite():
 		_place_here()
+		if kind == THUNDERSTORM:
+			_keep_storm(5000.0, 0.7)
 
 
 func update(delta: float, center: Vector2, wind: Vector3) -> void:
@@ -85,6 +90,8 @@ func update(delta: float, center: Vector2, wind: Vector3) -> void:
 		cells.clear()
 		_balance(1.0)
 		_place_here(1.0)
+		if _kind == THUNDERSTORM:
+			_keep_storm(5000.0, 1.0)
 		return
 	_center = center
 	motion = motion.lerp(want, 1.0 - exp(-dt / 120.0))
@@ -101,6 +108,8 @@ func update(delta: float, center: Vector2, wind: Vector3) -> void:
 			keep.append(c)
 	cells = keep
 	_balance(0.0)
+	if _kind == THUNDERSTORM:
+		_keep_storm(11000.0, 0.2)
 
 
 ## 生まれて強まり、弱まって消える
@@ -160,6 +169,37 @@ func _place_here(w := 0.0) -> void:
 			c.w = maxf(c.w, w)
 			_strength(c)
 			return
+
+
+## 14 km 以内に盛んな積乱雲がなければ、いちばん遠いセルを風上 d [m] へ移して発達させる
+func _keep_storm(d: float, w: float) -> void:
+	var far: Cell = null
+	for c in cells:
+		if c.wide or c.leaving:
+			continue
+		var r := c.pos.distance_to(_center)
+		if r < 14000.0 and c.age < c.life * 0.85 and c.peak > 55.0:
+			return
+		if far == null or r > far.pos.distance_to(_center):
+			far = c
+	if far == null:
+		return
+	far.pos = _center - motion.normalized().rotated(_rng.randf_range(-0.5, 0.5)) * d
+	far.peak = _rng.randf_range(70.0, 100.0)
+	far.top = 5000.0 + 1000.0 * sqrt(far.peak)
+	far.life = _rng.randf_range(2700.0, 5400.0)
+	far.age = far.life * 0.2
+	far.w = w
+	_strength(far)
+
+
+## p のまわり r [m] の、雷の起きそうな発達した雲: [位置, 半径 [m], 雨の強さ [mm/h]] の並び
+func storms(p: Vector2, r: float) -> Array:
+	var out := []
+	for c in cells:
+		if not c.wide and c.now > 20.0 and c.pos.distance_to(p) < r:
+			out.append([c.pos, c.rb, c.now])
+	return out
 
 
 ## 雨の濃淡のむら (雲といっしょに流れる)

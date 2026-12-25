@@ -69,6 +69,17 @@ func sample_line(o: Vector2, d: Vector2, step: float, n: int, h0 := 0.0, slope :
 	return out
 
 
+## 記録は 1 時間・数十 km の平均なので、10 mm/h を超える所は雷雲とみなす
+func storms(p: Vector2, r: float) -> Array:
+	var out := []
+	for i in 16:
+		var q := p + Vector2.from_angle(TAU * i / 8.0) * minf(r, 24000.0) * (0.25 if i < 8 else 0.8)
+		var v := rate_at(q)
+		if v > 10.0:
+			out.append([q, 5000.0, 12.0 + v])
+	return out
+
+
 func geo_rebase(sh: Geo.Shift) -> void:
 	super(sh)
 	_fit()

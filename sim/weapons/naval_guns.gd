@@ -552,7 +552,7 @@ func _hit(s: Dictionary, a: Vector3, list: Array[Node3D]) -> bool:
 		# 至近弾: 水中の爆発の圧力
 		for n in list:
 			if n.has_method("apply_blast") and n.global_position.distance_to(p) < 0.6 * _len(n) + 40.0:
-				n.call("apply_blast", p - Vector3(0, 3, 0), s.he)
+				_near_miss(n, p - Vector3(0, 3, 0), s.he)
 		return true
 	# 水中弾: 舷側のすぐ手前に落ちた弾は、浅い角度のまま水の中を少し進んで船体に当たる
 	var e := p + (s.v as Vector3).normalized() * 60.0 * float(s.cal) * 0.001
@@ -563,6 +563,19 @@ func _hit(s: Dictionary, a: Vector3, list: Array[Node3D]) -> bool:
 				_strike(s, n, q)
 				break
 	return true
+
+
+## 船体から離れて爆発した分だけ弱めて、一番近い外板に当てる
+static func _near_miss(n: Node3D, p: Vector3, he: float) -> void:
+	var t := n as TrafficShip
+	if t == null:
+		n.call("apply_blast", p, he)   # 自船は船体までの距離を自分で測る
+		return
+	var q := t.to_local(p)
+	var c := q.clamp(Vector3(-0.5 * t.beam, -t.draft, -0.5 * t.length), Vector3(0.5 * t.beam, 0.0, 0.5 * t.length))
+	var r := ShipFlooding.blast_radius(he, c.distance_to(q))
+	if r > 0.05:
+		t.apply_blast(t.to_global(c), pow(r / 0.7, 3.0))
 
 
 static func _len(n: Node3D) -> float:

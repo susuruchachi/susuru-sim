@@ -30,7 +30,12 @@ var aground := false
 var ashore := false
 var contact_force := 0.0
 
+## 点ごとに、当たって・こすって失ったエネルギー [J] (時間とともに薄れる) と、一番大きい点 (-1 = なし)
+var strain := PackedFloat32Array()
+var worst := -1
+
 var _near := false
+var _dt := 0.0
 var _scan_t := 0.0
 var _radius := 0.0
 var _keel_depth := 0.0
@@ -90,12 +95,17 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 	_scan_t -= delta
 	if _scan_t <= 0.0:
 		_scan_t = SCAN_EVERY
-		_near = _scan(ground, xf.origin)
+		_near = _scan(ground, xf)
 	aground = false
 	ashore = false
 	contact_force = 0.0
+	worst = -1
 	if not _near:
 		return
+	_dt = delta
+	if strain.size() != points.size():
+		strain.resize(points.size())
+		strain.fill(0.0)
 	var has_coast := ground.has_method("coast_at")
 	var m := body.mass
 	var k := m * pow(TAU * FREQ, 2.0) / N_SHARE
@@ -115,7 +125,7 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 			if ct != null:
 				# 閘門の中: 高さの格子 (約 10 m) では粗いので、壁・扉・底の面で調べる
 				if not ct.is_empty():
-					total += _push(body, p, ct[0], ct[1], com, k, c)
+					total += _push(i, body, p, ct[0], ct[1], com, k, c)
 					ashore = true
 					_touch[i] = 1
 				continue
@@ -133,7 +143,7 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 				var nw := Vector3.UP if gs < 1e-4 else Vector3(-cs.y, 0.0, -cs.z) / gs
 				var pw := MAX_PEN if gs < 1e-4 else minf((cs.x - 0.5) / gs, MAX_PEN)
 				ashore = true
-				total += _push(body, p, nw, pw, com, k, c)
+				total += _push(i, body, p, nw, pw, com, k, c)
 				continue
 			if h > 0.0:
 				continue
@@ -164,11 +174,11 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 			# めり込みをそのまま力にすると船が吹き飛ぶ (値が発散して落ちる) ので上限を
 			pen = minf((h - p.y) * n.y, MAX_PEN)
 			aground = true
-		total += _push(body, p, n, pen, com, k, c)
+		total += _push(i, body, p, n, pen, com, k, c)
 	contact_force = total.length()
 
 ## 点 p を向き n へ押し返す力 (ばね・ダンパーと摩擦) を加える
-func _push(body: RigidBody3D, p: Vector3, n: Vector3, pen: float, com: Vector3, k: float, c: float) -> Vector3:
+func _push(i: int, body: RigidBody3D, p: Vector3, n: Vector3, pen: float, com: Vector3, k: float, c: float) -> Vector3:
 	var r := p - com
 	var vel := body.linear_velocity + body.angular_velocity.cross(r)
 	var vn := vel.dot(n)
@@ -179,20 +189,28 @@ func _push(body: RigidBody3D, p: Vector3, n: Vector3, pen: float, com: Vector3, 
 	if vts > 1e-4:
 		f -= vt / vts * (FRICTION * fn * minf(vts / 0.2, 1.0))
 	body.apply_force(f, p - body.global_position)
+	# ゆっくりした接岸 (0.5 m/s まで) では外板は傷まない
+	if vel.length_squared() > 0.25:
+		strain[i] = strain[i] * (1.0 - _dt / 20.0) + (FRICTION * fn * vts + fn * maxf(-vn, 0.0)) * _dt
+		if worst < 0 or strain[i] > strain[worst]:
+			worst = i
 	return f
 
 
 ## 船のまわり (5x5 点) に陸か、キールが届きそうな浅い海があるか
-func _scan(ground: Object, o: Vector3) -> bool:
+func _scan(ground: Object, xf: Transform3D) -> bool:
 	if aground or ashore:
 		return true
+	var o := xf.origin
 	var r := _radius + 25.0
+	# 船体の一番深い所 (沈んでいく船は、沈んだ分と縦の傾きの分だけ深い)
+	var deep := _keel_depth + 6.0 - minf(o.y, 0.0) + _radius * maxf(absf(xf.basis.z.y) - 0.1, 0.0)
 	for i in 5:
 		for j in 5:
 			var p := o + Vector3((i - 2) * 0.5 * r, 0.0, (j - 2) * 0.5 * r)
 			var h: float = ground.height_at(p)
 			if is_nan(h):
 				continue
-			if h > 0.02 or (h < -0.02 and h > minf(o.y, 0.0) - (_keel_depth + 6.0)):
+			if h > 0.02 or (h < -0.02 and h > -deep):
 				return true
 	return false
