@@ -4129,6 +4129,24 @@ func test_underwater() -> void:
 		and env.reflected_light_source == Environment.REFLECTION_SOURCE_SKY and is_equal_approx(env.fog_density, fog) and is_equal_approx(env.tonemap_exposure, expo)
 		and is_equal_approx(sky.sun.light_energy, sun), "霧 %.6f 露出 %.2f" % [env.fog_density, env.tonemap_exposure])
 
+	# 船に置いた視点。船を手で沈めて、目の高さだけを変える
+	var ship: Ship = w[2]
+	ship.freeze = true
+	ship.set_physics_process(false)
+	cam.bridge = true
+	var look := func(ship_y: float, eye_y: float, sunk: bool) -> bool:
+		ship.global_position.y = ship_y
+		ship.flooding.sunk = sunk
+		cam.bridge_eye = Vector3(0, eye_y, 0)
+		for i in 4:
+			await process_frame
+		return u.active
+	var deck := ship.hull_freeboard
+	check("船橋の視点: 浮いていれば空気中、船ごと潜れば水中になる",
+		not await look.call(0.0, deck + 2.0, false) and await look.call(-20.0, deck + 2.0, false))
+	check("甲板より下の船内の視点: 潜っても水中にならず、沈没すると水中になる",
+		not await look.call(-20.0, deck - 0.5, false) and await look.call(-20.0, deck - 0.5, true))
+
 
 func _sub_world() -> Array:
 	var w := make_world(1)
