@@ -37,9 +37,21 @@ func breach(p: Vector3, area: float, half: Vector2) -> void:
 	var i0 := clampi(floori((p.z - half.x) / dz + 0.5 * N), 0, N - 1)
 	var i1 := clampi(floori((p.z + half.x) / dz + 0.5 * N), 0, N - 1)
 	for i in range(i0, i1 + 1):
-		holes.append({"i": i, "z": (i + 0.5 - 0.5 * N) * dz, "y": maxf(p.y, -_s.draft), "area": area / (i1 - i0 + 1), "r": maxf(half.y, 0.05)})
+		_add_hole(i, (i + 0.5 - 0.5 * N) * dz, maxf(p.y, -_s.draft), area / (i1 - i0 + 1), maxf(half.y, 0.05))
 	if p.y < _s.freeboard:
 		_side = clampf(_side + 0.5 * p.x / (0.5 * _s.beam), -1.0, 1.0)
+
+
+## 同じ区画のほぼ同じ高さ (30 cm 以内) の穴は 1 つにまとめる。機銃を浴び続けても計算が増えない
+func _add_hole(i: int, z: float, y: float, area: float, r: float) -> void:
+	for h in holes:
+		if h.i == i and absf(float(h.y) - y) < 0.3 and maxf(h.r, r) < 2.0 * minf(h.r, r):
+			var a: float = h.area + area
+			h.y = (float(h.y) * float(h.area) + y * area) / a
+			h.r = (float(h.r) * float(h.area) + r * area) / a
+			h.area = a
+			return
+	holes.append({"i": i, "z": z, "y": y, "area": area, "r": r})
 
 
 func step(dt: float) -> void:

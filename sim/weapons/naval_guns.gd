@@ -7,6 +7,8 @@ extends Node3D
 ## - 命中: 相手の apply_shell / apply_blast (損傷・浸水の側) を呼ぶ。閃光・水柱・音は BlastFx
 
 signal message(text: String)
+## 弾・爆弾が当たった。text = 同じ船への命中をまとめた 1 行 (例「フェリーに命中 ×12」)
+signal hit(target: Node3D, text: String)
 signal changed
 
 enum State { IDLE, MOVING, RELOAD, BLOCKED, NONE, READY }
@@ -32,7 +34,7 @@ var auto_fire := false
 ## 狙っている点 (世界、海面)
 var aim := Vector3.ZERO
 var lock: Node3D
-## 飛んでいる弾・爆弾: {p, v, k, cal, he, node, t, bomb}
+## 飛んでいる弾・爆弾: {p, v, k, cal, he, t, bomb}
 var shells: Array[Dictionary] = []
 
 var _queue: Array = []   # [あと何秒, 砲, 砲口の番号]
@@ -41,7 +43,13 @@ var _busy := false
 var _task := -1
 var _pending: DeckMap
 var _auto_t := 0.0
-static var _shell_mesh: SphereMesh
+var _dots: MultiMeshInstance3D
+## 続けて当てている船ごとの命中数: {n, under (喫水線の下), at (最後の命中の時刻)}
+var _tally := {}
+var _clock := 0.0
+
+const MAX_DOTS := 512        # 一度に描く弾の数
+const TALLY_SEC := 6.0       # これだけ当たらなければ数え直す
 
 
 # ----------------------------------------------------------------------
@@ -281,6 +289,7 @@ func _aim_from_camera() -> void:
 
 
 func _process(delta: float) -> void:
+	_clock += delta
 	_fly(minf(delta, 0.25))
 	if ship == null or not is_instance_valid(ship) or rig.mounts.is_empty():
 		return
@@ -460,24 +469,43 @@ func _shoot(m: Dictionary, idx: int) -> void:
 
 
 func add_shell(p: Vector3, v: Vector3, cal: float, he: float) -> Dictionary:
-	if _shell_mesh == null:
-		_shell_mesh = SphereMesh.new()
-		_shell_mesh.radius = 0.5
-		_shell_mesh.height = 1.0
-		_shell_mesh.radial_segments = 8
-		_shell_mesh.rings = 4
+	var s := {"p": p, "v": v, "k": Ballistics.drag_k(cal), "cal": cal, "he": he, "t": 0.0, "bomb": false, "land": 0}
+	shells.append(s)
+	return s
+
+
+## 飛んでいる弾の見た目。1 発ずつ部品にすると機銃まで撃ったとき 200 個を超えるので、まとめて描く
+func _draw_shells(c: Vector3) -> void:
+	if _dots == null:
+		var mesh := SphereMesh.new()
+		mesh.radius = 0.5
+		mesh.height = 1.0
+		mesh.radial_segments = 8
+		mesh.rings = 4
 		var mat := StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		mat.albedo_color = Color(1.0, 0.75, 0.4)
-		_shell_mesh.material = mat
-	var n := MeshInstance3D.new()
-	n.mesh = _shell_mesh
-	n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	n.position = p
-	add_child(n)
-	var s := {"p": p, "v": v, "k": Ballistics.drag_k(cal), "cal": cal, "he": he, "node": n, "t": 0.0, "bomb": false}
-	shells.append(s)
-	return s
+		mesh.material = mat
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		mm.custom_aabb = AABB(Vector3(-1e5, -200, -1e5), Vector3(2e5, 3e4, 2e5))
+		mm.instance_count = MAX_DOTS
+		_dots = MultiMeshInstance3D.new()
+		_dots.top_level = true
+		_dots.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		_dots.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_dots.multimesh = mm
+		add_child(_dots)
+	var n := mini(shells.size(), MAX_DOTS)
+	_dots.visible = n > 0
+	_dots.multimesh.visible_instance_count = n
+	for i in n:
+		var s := shells[i]
+		var p: Vector3 = s.p
+		# 遠くても点に見える大きさ
+		var r := maxf(float(s.cal) * 0.0012, minf(c.distance_to(p) * 0.0016, 6.0))
+		_dots.multimesh.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3(r, r, r)), p))
 
 
 ## 爆弾 (艦載機から)。tnt = 炸薬 [kg]
@@ -514,14 +542,10 @@ func _fly(delta: float) -> void:
 			s.v = n[1]
 			done = _hit(s, a, list)
 		if done or s.t > 220.0:
-			(s.node as Node).queue_free()
 			shells.remove_at(i)
 			continue
-		var node: MeshInstance3D = s.node
-		node.global_position = s.p
-		# 遠くても点に見える大きさ
-		node.scale = Vector3.ONE * maxf(float(s.cal) * 0.0012, minf(c.distance_to(s.p) * 0.0016, 6.0))
 		i += 1
+	_draw_shells(c)
 
 
 func _hit(s: Dictionary, a: Vector3, list: Array[Node3D]) -> bool:
@@ -534,7 +558,9 @@ func _hit(s: Dictionary, a: Vector3, list: Array[Node3D]) -> bool:
 			if q != Vector3.INF:
 				_strike(s, n, q)
 				return true
-	if terrain and b.y < 4000.0 and s.t > 0.3:
+	# 陸の高さを調べるのは重いので、高い所では 4 回に 1 回 (50 m ほど進むごと)
+	s.land += 1
+	if terrain and b.y < 4000.0 and s.t > 0.3 and (b.y < 60.0 or s.land % 4 == 0):
 		var gh: float = terrain.height_at(b)
 		if not is_nan(gh) and gh > 0.0 and b.y < gh:
 			fx.explosion(Vector3(b.x, gh, b.z), s.he)
@@ -591,7 +617,24 @@ func _strike(s: Dictionary, n: Node3D, q: Vector3) -> void:
 		n.call("apply_blast", q, s.he)
 	elif n.has_method("apply_shell"):
 		n.call("apply_shell", q, (s.v as Vector3).normalized(), float(s.cal) * 0.001, float(s.he))
-	message.emit("%sに命中！%s" % [target_name(n), "（喫水線の下）" if q.y < 0.0 else ""])
+	hit.emit(n, _count_hit(n, q.y < 0.0))
+
+
+## 同じ船への続けての命中を数えて 1 行にする
+func _count_hit(n: Node3D, under: bool) -> String:
+	var id := n.get_instance_id()
+	for k in _tally.keys():
+		if _clock - float(_tally[k].at) > TALLY_SEC:
+			_tally.erase(k)
+	var c: Dictionary = _tally.get(id, {"n": 0, "under": 0, "at": 0.0})
+	c.n += 1
+	c.under += 1 if under else 0
+	c.at = _clock
+	_tally[id] = c
+	var t := "%sに命中" % target_name(n) + ("！" if c.n == 1 else " ×%d" % c.n)
+	if c.under > 0:
+		t += "（喫水線の下）" if c.n == 1 else "（喫水線の下 %d）" % c.under
+	return t
 
 
 ## 線分 a→b が船に当たる点 (世界)。当たらなければ INF。船体と上の建物を箱とみなす
@@ -635,4 +678,3 @@ func geo_rebase(sh: Geo.Shift) -> void:
 	aim = sh.v3(aim)
 	for s in shells:
 		s.p = sh.v3(s.p)
-		(s.node as Node3D).position = s.p
