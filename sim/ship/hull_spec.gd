@@ -28,6 +28,8 @@ var rudder_span := 1.0
 var n_props := 1
 var prop_from_model := false
 var prop_center := Vector3.ZERO
+## モデルのスクリュー 1 個ずつの位置 (prop_from_model のとき)
+var prop_positions := PackedVector3Array()
 ## 舵の面積・高さ・位置をモデルの「舵」の部品から取ったか (ShipAppendages.measure)
 var rudder_from_model := false
 var rudder_center := Vector3.ZERO

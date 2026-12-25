@@ -21,7 +21,6 @@ static var _prop_re: RegEx
 
 ## 見た目を動かす部品: {node, kind ("prop"/"rudder"), base, m, minv, axis, pivot, dir}
 var parts: Array = []
-var _spin := 0.0
 var _last_rudder := INF
 
 
@@ -157,6 +156,7 @@ static func measure(model: Node3D, spec: HullSpec) -> void:
 ## 直径が喫水の 15〜130% でない部品は数えない
 static func _measure_props(model: Node3D, spec: HullSpec) -> void:
 	spec.prop_from_model = false
+	spec.prop_positions = PackedVector3Array()
 	var ds := PackedFloat32Array()
 	var center := Vector3.ZERO
 	for it: Array in find_nodes(model):
@@ -172,6 +172,7 @@ static func _measure_props(model: Node3D, spec: HullSpec) -> void:
 			continue
 		ds.append(d)
 		center += bb.get_center()
+		spec.prop_positions.append(bb.get_center())
 	if ds.is_empty():
 		return
 	ds.sort()
@@ -179,6 +180,8 @@ static func _measure_props(model: Node3D, spec: HullSpec) -> void:
 	spec.n_props = ds.size()
 	center /= float(ds.size())
 	spec.prop_center = Vector3(0.0, minf(center.y, -0.3 * spec.propeller_diameter), center.z)
+	for i in ds.size():
+		spec.prop_positions[i].y = minf(spec.prop_positions[i].y, -0.3 * spec.propeller_diameter)
 	spec.prop_from_model = true
 	if spec.has_meta("need_resist"):
 		HullAnalyzer.size_engine(spec, spec.get_meta("need_resist"))
@@ -201,6 +204,7 @@ func setup(ship: Node3D, visual: Node3D, hull_length: float, draft: float) -> vo
 			var ax := hub_axis(info.tris)
 			p["axis"] = ax[1]
 			p["pivot"] = ax[0]
+			p["ang"] = 0.0
 			# 船尾から見て、右舷 (と中央) は時計回り、左舷は反時計回り (外回り)
 			p["dir"] = 1.0 if c.x < -0.01 * hull_length else -1.0
 		elif kind == "paddle":
@@ -449,20 +453,22 @@ static func _eigen(a: Array) -> Array:
 
 
 ## rps = スクリューの回転 [回/秒] (負 = 後進)、rudder_rad = 舵角 (正 = 右へ曲がる = 舵の後縁が右舷へ)、
-## paddle_tip = 外輪の水かきの速さ [m/s] (負 = 後進)
-func update(delta: float, rps: float, rudder_rad: float, paddle_tip := 0.0) -> void:
+## paddle_tip = 外輪の水かきの速さ [m/s] (負 = 後進)。
+## shafts: 軸ごとの出力の、rps・paddle_tip に対する割合 (部品の "shaft" 番目を使う。空なら全部同じ)
+func update(delta: float, rps: float, rudder_rad: float, paddle_tip := 0.0, shafts := PackedFloat32Array()) -> void:
 	if parts.is_empty():
 		return
-	# 画面のコマ数より速く回すと止まって・逆に回って見えるので、毎秒 4 回転まで
-	_spin = fmod(_spin + clampf(rps, -4.0, 4.0) * TAU * delta, TAU)
 	var rudder_changed := absf(rudder_rad - _last_rudder) > 1e-4
 	_last_rudder = rudder_rad
 	for p: Dictionary in parts:
 		var ang: float
+		var k := shafts[p.shaft] if int(p.get("shaft", 0)) < shafts.size() else 1.0
 		if p.kind == "prop":
-			ang = _spin * float(p.dir)
+			# 画面のコマ数より速く回すと止まって・逆に回って見えるので、毎秒 4 回転まで
+			p.ang = fmod(float(p.ang) + clampf(rps * k, -4.0, 4.0) * TAU * delta, TAU)
+			ang = float(p.ang) * float(p.dir)
 		elif p.kind == "paddle":
-			p.w = paddle_tip / maxf(float(p.radius), 0.1)
+			p.w = paddle_tip * k / maxf(float(p.radius), 0.1)
 			p.ang = fmod(float(p.ang) + float(p.w) * delta, TAU)
 			ang = -float(p.ang)  # 横の軸 (+X) まわりに負 = 下が後ろ (+Z) へ動く
 		elif rudder_changed:
