@@ -36,6 +36,11 @@ func _physics_process(dt: float) -> void:
 		return
 	var s: Ship = get_ship.call() if get_ship.is_valid() else null
 	if s == null:
+		# 船が眠っている (飛行機で遠くにいる): 海抜 0 m に戻し、起きたらその場所の水面へすぐ合わせる
+		_snap = true
+		if datum != 0.0:
+			_apply(0.0)
+			_drop_mask()
 		return
 	var p3 := s.global_position
 	var p := Vector2(p3.x, p3.z)
@@ -52,9 +57,13 @@ func _physics_process(dt: float) -> void:
 	if datum > 0.5 and (p.distance_to(_mc) > MASK_MOVE or absf(datum - _md) > 0.5):
 		_build_mask(p)
 	elif datum <= 0.5 and _md >= 0.0:
-		_md = -1.0
-		_mc = Vector2(INF, INF)
-		RenderingServer.global_shader_parameter_set("river_k", Vector4.ZERO)
+		_drop_mask()
+
+
+func _drop_mask() -> void:
+	_md = -1.0
+	_mc = Vector2(INF, INF)
+	RenderingServer.global_shader_parameter_set("river_k", Vector4.ZERO)
 
 
 ## p のまわり (船の長さほど) の水面の高さ (真ん中の値)。水が無ければ NAN

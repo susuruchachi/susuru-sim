@@ -618,7 +618,7 @@ func _process(_delta: float) -> void:
 			var to := _near_target.global_position - p
 			to.y = 0.0
 			var d := to.length()
-			var shift := minf(0.5 * d, maxf(0.0, d - 0.55 * mesh_size * 0.5))
+			var shift := _shift_to_target(d)
 			if d > 1e-3 and shift > 0.0:
 				p += to / d * shift
 		_mesh_instance.global_position = Vector3(snappedf(p.x, step), 0.0, snappedf(p.z, step))
@@ -689,6 +689,12 @@ func _push_params() -> void:
 	# 風の向き (さざ波の向き)
 	var wd := Vector2.from_angle(deg_to_rad(wind_dir_deg))
 	_param("u_wind_dir", wd)
+
+
+## カメラから d [m] の船の方へ、海面の中心を寄せる距離 [m]。船が遠すぎるとき (飛行機で離れたとき) は寄せない:
+## 寄せたままだと海面の板ごとカメラから離れ、丸みの分だけ沈んで、数百 km では海が見えなくなる
+func _shift_to_target(d: float) -> float:
+	return minf(0.5 * d, maxf(0.0, d - 0.55 * mesh_size * 0.5)) * (1.0 - smoothstep(4.0 * mesh_size, 8.0 * mesh_size, d))
 
 
 ## 船のまわりの細かい海面を置く。広い海面の格子の線にそろえて置き、広い海面はその四角の中を描かない。

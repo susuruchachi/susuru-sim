@@ -469,6 +469,8 @@ static func _is_near() -> bool:
 func _physics_process(dt: float) -> void:
 	var s: Ship = get_ship.call() if get_ship.is_valid() else null
 	if s == null:
+		if near:
+			_leave()
 		return
 	if not _is_near():
 		if near:

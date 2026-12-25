@@ -224,7 +224,9 @@ func _ready() -> void:
 	canal = PanamaCanal.new()
 	canal.name = "PanamaCanal"
 	canal.ocean = ocean
-	canal.get_ship = func(): return ship
+	# 飛行機で遠くにいて船が眠っている間は、船のいる水面ではなく海 (海抜 0 m) を基準にする
+	var afloat := func(): return null if flight and flight.sleeping_ship() != null else ship
+	canal.get_ship = afloat
 	canal.roots = [terrain, buildings, skyline, seamarks, museum]
 	canal.traffic = traffic
 	canal.message.connect(func(t): hud.toast(t))
@@ -235,7 +237,7 @@ func _ready() -> void:
 	rl.name = "RiverLevel"
 	rl.terrain = terrain
 	rl.canal = canal
-	rl.get_ship = func(): return ship
+	rl.get_ship = afloat
 	add_child(rl)
 
 	underwater = Underwater.new()
@@ -1226,12 +1228,20 @@ func _make_flight() -> void:
 	p.panel = model_panel
 	hud.add_panel(p)
 	hud.add_menu_button("船", "飛行機", Color(0.6, 1.0, 0.75)).pressed.connect(func(): hud.toggle_panel(p))
-	model_panel.plane_picked.connect(func(path, bytes, fname): flight.open_model(path, bytes, fname))
-	model_panel.plane_opened.connect(func(r):
-		vehicle_editor.close()
-		flight.choose_record(r)
+	# 「乗り物」の画面で飛行機を選んだときは、その画面を閉じて「飛行機」の画面へ
+	var show := func():
+		if vehicle_editor.visible:
+			vehicle_editor.close()
+		model_panel.reset_kind()
 		if not p.visible:
-			hud.toggle_panel(p))
+			hud.toggle_panel(p)
+	model_panel.plane_picked.connect(func(path, bytes, fname):
+		show.call()
+		flight.open_model(path, bytes, fname))
+	model_panel.plane_opened.connect(func(r):
+		show.call()
+		flight.choose_record(r))
+	model_panel.plane_wanted.connect(show)
 
 
 ## 飛行機に乗った (first: 船から乗り換えた)

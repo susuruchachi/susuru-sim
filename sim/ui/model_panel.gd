@@ -10,6 +10,8 @@ extends PanelContainer
 signal plane_picked(path: String, bytes: PackedByteArray, fname: String)
 ## 一覧で飛行機の記録が選ばれた
 signal plane_opened(record: Dictionary)
+## 種類で「飛行機」を選んで「内蔵の飛行機」を押した (「飛行機」の画面を開く)
+signal plane_wanted
 ## 計算が終わって船を作り直すとき (model は表示用のモデル、spec が null なら内蔵の船へ戻す)
 signal ship_requested(spec: HullSpec, model: Node3D)
 ## 喫水線と物理の船体の表示を切り替えたとき
@@ -74,6 +76,9 @@ var _src_path := ""
 var _src_bytes := PackedByteArray()
 var _name: LineEdit
 var _kind: OptionButton
+var _plane_box: VBoxContainer
+var _plane_use: Button
+var _ship_rows: Array[Control] = []
 ## 船の種類 (航法の優先順位。NavRules.CLASSES)
 var _class: OptionButton
 var _parts: Label
@@ -164,9 +169,12 @@ func _ready() -> void:
 	_kind = OptionButton.new()
 	_kind.focus_mode = Control.FOCUS_NONE
 	for k in VehicleLibrary.KINDS:
-		_kind.add_item(VehicleLibrary.KINDS[k])
-		_kind.set_item_disabled(_kind.item_count - 1, k != "ship")  # 飛行機は「メニュー」の「飛行機」で作る。ほかは準備中
+		var ready: bool = k in ["ship", "plane"]
+		_kind.add_item(VehicleLibrary.KINDS[k] + ("" if ready else "（準備中）"))
+		_kind.set_item_disabled(_kind.item_count - 1, not ready)
+	_kind.item_selected.connect(func(_i): _kind_changed())
 	nrow.add_child(_kind)
+	_make_plane_box(vb)
 	var crow := HBoxContainer.new()
 	vb.add_child(crow)
 	var cl := Label.new()
@@ -217,6 +225,7 @@ func _ready() -> void:
 		_set_class("power")
 		_save_status.text = "新しい乗り物です。モデルを開いて設定し、保存してください。")
 	row.add_child(newb)
+	_ship_rows = [crow, row]
 
 	_status = Label.new()
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1108,7 +1117,7 @@ func _export() -> void:
 	if glb.is_empty():
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
-	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
+	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": "ship",
 		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "screws": screw_cfg, "sub": sub_cfg, "bulkheads": bulkhead_cfg, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels, "weapons": weapon_tab.cfg, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
@@ -1296,7 +1305,7 @@ func _store_record() -> void:
 	if _settling:
 		return  # 読み込み中: 画面の値 (spec・煙突の置き方) が前のモデルと混ざっている
 	_record["name"] = _name.text.strip_edges()
-	_record["kind"] = VehicleLibrary.KINDS.keys()[_kind.selected]
+	_record["kind"] = "ship"   # 飛行機は Flight.save_model が保存する
 	_record["ship_class"] = NavRules.own_class
 	if String(_record.get("model", {}).get("sha256", "")) == "":
 		# 大きいモデルの sha256 とコピーは別スレッドで (スマホで画面が止まって落ちないように)
@@ -1505,6 +1514,39 @@ func _set_dirty() -> void:
 
 ## 次に選ばれるファイルを船ではなく飛行機として渡す
 var _for_plane := false
+
+
+## 種類で「飛行機」を選んだときに、船のボタンの代わりに出すもの。作った飛行機は「飛行機」の画面で直して飛ばす
+func _make_plane_box(vb: VBoxContainer) -> void:
+	_plane_box = VBoxContainer.new()
+	_plane_box.visible = false
+	vb.add_child(_plane_box)
+	_note(_plane_box, "飛行機にする 3D モデルを選んでください。選ぶと「飛行機」の画面に移り、向き・翼幅・重さを直して保存したり、空港から飛んだりできます。")
+	var open := _button("飛行機の3Dモデルを開く…")
+	open.pressed.connect(pick_plane)
+	if OS.has_feature("web"):
+		open.button_down.connect(_open_file_web_armed)
+	_plane_box.add_child(open)
+	_plane_use = _button("今開いているモデルを飛行機にする")
+	_plane_use.pressed.connect(func(): plane_picked.emit(_src_path, _src_bytes, _file_name))
+	_plane_box.add_child(_plane_use)
+	var built := _button("内蔵の飛行機に乗る")
+	built.pressed.connect(func(): plane_wanted.emit())
+	_plane_box.add_child(built)
+
+
+func _kind_changed() -> void:
+	var on: bool = VehicleLibrary.KINDS.keys()[_kind.selected] == "plane"
+	_plane_box.visible = on
+	_plane_use.visible = model != null and (_src_path != "" or not _src_bytes.is_empty())
+	for c in _ship_rows:
+		c.visible = not on
+
+
+## 種類の選択を船に戻す (この画面で直すのは船)
+func reset_kind() -> void:
+	_kind.select(0)
+	_kind_changed()
 
 
 func pick_plane() -> void:
