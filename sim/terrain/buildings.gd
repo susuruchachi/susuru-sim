@@ -174,12 +174,14 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	for c in MuseumShips.centers():
 		if Rect2(o.x, o.z, s, s).grow(MuseumShips.DROP_R).has_point(c):
 			drop.append(Rect2(c - Vector2(o.x, o.z), Vector2.ZERO).grow(MuseumShips.DROP_R))
+	# 作り込んだ名所の足元の建物も消す
+	var clears := Landmarks.clears_in(Rect2(o.x, o.z, s, s))
 	t.state = 2
 	_busy += 1
 	var data: PackedByteArray = t.data
 	var style := CityStyle.at(o + Vector3(s * 0.5, 0, s * 0.5))
 	WorkerThreadPool.add_task(func():
-		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip, drop, style)
+		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip, drop, style, clears)
 		var br := Bridges.build(data, s, gr)
 		var lt := StreetLights.build(data, s, ground, G, lod != 0)
 		_done.call_deferred(key, x, y, lod, arr, br, lt))
@@ -222,7 +224,7 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array, lt: Arr
 ## ベクトルタイルの建物 → 網の配列 (別スレッドで呼ぶ)。ground = タイルの地面の高さ G x G
 ## style = 地域ごとの見た目 (CityStyle)。
 ## skip = PLATEAU の建物がある範囲 (タイルの中の座標 [m])。中心がそこにある建物は印を付け、近くではシェーダーが消す
-static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = [], drop: Array = [], style: Dictionary = CityStyle.DEFAULT) -> Array:
+static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = [], drop: Array = [], style: Dictionary = CityStyle.DEFAULT, clears: Array[Vector3] = []) -> Array:
 	var layer := Mvt.read_polygons(data, "building")
 	var ext := float(layer.extent)
 	var k := size / ext
@@ -254,7 +256,7 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 			c /= outer.size()
 			if c.x < 0 or c.y < 0 or c.x >= ext or c.y >= ext:
 				continue
-			var dropped := false
+			var dropped := Landmarks.cleared(c * k, clears)
 			for r in drop:
 				if (r as Rect2).has_point(c * k):
 					dropped = true

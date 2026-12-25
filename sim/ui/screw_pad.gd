@@ -5,6 +5,8 @@ extends Control
 ## 水色の帯が実際の出力。上の「まとめる」をタップするか、テレグラフで指令すると全部の軸がまた一緒に動く。
 
 signal touched
+## レバーの出る・消える、数や位置が変わった (まわりの画面をよけさせるため)
+signal width_changed
 
 const HEIGHT := 178.0
 const COL := 62.0
@@ -14,18 +16,23 @@ const FOOT := 0.13
 var ship: Ship
 var _drag := {}
 var _shown := ""
+var _right := 0.0
 
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
-func _active() -> bool:
+func active() -> bool:
 	return ship != null and is_instance_valid(ship) and ship.screws.split and ship.screws.units.size() > 1
 
 
 func _process(_delta: float) -> void:
-	visible = _active()
+	visible = active()
+	var right := box().end.x if visible else 0.0
+	if right != _right:
+		_right = right
+		width_changed.emit()
 	mouse_filter = Control.MOUSE_FILTER_STOP if visible else Control.MOUSE_FILTER_IGNORE
 	if not visible:
 		_drag.clear()
@@ -73,7 +80,7 @@ static func notch(v: float) -> float:
 
 
 func _has_point(p: Vector2) -> bool:
-	return _active() and box().has_point(p)
+	return active() and box().has_point(p)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -93,7 +100,7 @@ func _gui_input(event: InputEvent) -> void:
 		released = not event.pressed
 	elif not event is InputEventMouseMotion:
 		return
-	if not _active():
+	if not active():
 		return
 	var p: Vector2 = event.position
 	if pressed:
@@ -118,7 +125,7 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _draw() -> void:
-	if not _active():
+	if not active():
 		return
 	var font := get_theme_default_font()
 	var units := ship.screws.units

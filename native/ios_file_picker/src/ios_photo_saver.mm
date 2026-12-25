@@ -15,6 +15,10 @@ using namespace godot;
 
 @implementation SusuruSimPhotoDelegate
 
+- (void)video:(NSString *)path didFinishSavingWithError:(NSError *)error contextInfo:(void *)info {
+	[self image:nil didFinishSavingWithError:error contextInfo:info];
+}
+
 - (void)image:(UIImage *)image didFinishSavingWithError:(NSError *)error contextInfo:(void *)info {
 	if (error) {
 		NSLog(@"SusuruSim: photo save failed: %@", error);
@@ -40,12 +44,19 @@ bool IOSPhotoSaver::save(const String &p_path) {
 	if ([NSBundle.mainBundle objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"] == nil) {
 		return false;
 	}
-	UIImage *image = [UIImage imageWithContentsOfFile:[NSString stringWithUTF8String:p_path.utf8().get_data()]];
-	if (image == nil) {
+	NSString *path = [NSString stringWithUTF8String:p_path.utf8().get_data()];
+	const bool video = [path.pathExtension isEqualToString:@"mp4"];
+	UIImage *image = video ? nil : [UIImage imageWithContentsOfFile:path];
+	if (video ? !UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(path) : image == nil) {
 		return false;
 	}
 	SusuruSimPhotoDelegate *d = [SusuruSimPhotoDelegate new];
 	d->owner = Ref<IOSPhotoSaver>(this);
+	if (video) {
+		UISaveVideoAtPathToSavedPhotosAlbum(path, d, @selector(video:didFinishSavingWithError:contextInfo:),
+				(__bridge_retained void *)d);
+		return true;
+	}
 	UIImageWriteToSavedPhotosAlbum(image, d, @selector(image:didFinishSavingWithError:contextInfo:),
 			(__bridge_retained void *)d);
 	return true;

@@ -350,6 +350,10 @@ static func parse(body: PackedByteArray, origin: Vector3, tx: int, ty: int):
 		if not has_part:
 			kept.append(it)
 	kept.append_array(parts)
+	# 作り込んだ名所 (Landmarks) の所は出さない
+	var clears := Landmarks.clears_in(Rect2(origin.x, origin.z, Geo.tile_size(Z), Geo.tile_size(Z)))
+	if not clears.is_empty():
+		kept = kept.filter(func(it): return not Landmarks.cleared(it.c, clears))
 	# 有名な塔: 実寸の形に差し替え (まわりの OSM の形は消す)
 	var n := float(1 << Z)
 	for f in FAMOUS:
