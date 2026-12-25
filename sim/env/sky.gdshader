@@ -29,22 +29,14 @@ uniform float overcast_e = 0.0;    // 曇り空の水平面の明るさ (晴れ�
 // 夜空そのものの明るさ (大気光・星の光の合計。sky_time.gd の NIGHT_SKY と同じ)
 const vec3 night_sky = vec3(0.005, 0.007, 0.014);
 
-float hash13(vec3 p) {
-	return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-}
-
-// 星: 向きを細かい格子に分け、ところどころのマスに 1 つ置く (時間で変わらないので空の地図は作り直さない)
-float stars(vec3 dir) {
-	vec3 p = dir * 140.0;
-	vec3 c = floor(p);
-	float h = hash13(c);
-	if (h < 0.96) return 0.0;
-	vec3 o = vec3(hash13(c + 17.1), hash13(c + 41.7), hash13(c + 73.3)) * 0.6 + 0.2;
-	float d = length(fract(p) - o);
-	// 等級のばらつき: 暗い星が多く、明るい星は少ない
-	float mag = pow((h - 0.96) / 0.04, 6.0);
-	return smoothstep(0.24, 0.0, d) * (0.6 + 6.0 * mag);
-}
+// 天の川 (J2000 の赤道座標の正距円筒図。値は明るさの平方根)。星と惑星は点の網で描く (stars.gdshader)
+uniform sampler2D milky_way : filter_linear, repeat_enable;
+uniform mat3 sky_basis = mat3(1.0);
+uniform float milky_gain = 0.0;
+// オーロラの幕 (aurora.gdshader) のまわりのぼんやりした明るさ。海への映り込みと船を照らす光にもなる
+uniform vec3 aurora_light = vec3(0.0);
+uniform vec3 aurora_dir = vec3(0.0, 1.0, 0.0);
+#include "res://sim/env/night_glow.gdshaderinc"
 
 float airmass(float sin_elev) {
 	// Kasten & Young (1989)。地平線より下は地平線の値で頭打ち。
@@ -82,8 +74,10 @@ void sky() {
 		float d = smoothstep(sun_disk_cos - 0.000015, sun_disk_cos, c);
 		col += e0 * exp(-tau * mv) * d * (AT_CUBEMAP_PASS ? 0.0 : 3000.0) * pow(1.0 - overcast, 3.0);
 	}
-	// 夜: 夜空の明るさ + 月明かりの散乱 (太陽と同じ式を月の光で) + 月の円盤 + 星
-	if (night > 0.0 || moon_dir.y > -0.05) {
+	// 夜: 夜空の明るさ + 街明かり + 月明かりの散乱 (太陽と同じ式を月の光で) + 天の川 + 月の円盤
+	vec3 city = vec3(0.0);
+	if (night > 0.0) {
+		city = city_glow_light(city_glow(dir));
 		vec3 md = normalize(moon_dir);
 		float ms2 = airmass(md.y);
 		float c2 = dot(dir, md);
@@ -92,7 +86,15 @@ void sky() {
 		vec3 path2 = mix((a2 - b) / (vec3(mv - ms2) + 1e-6), tau * a2, step(abs(mv - ms2), 1e-3));
 		float mvis = smoothstep(-0.02, 0.03, md.y);
 		vec3 ext = exp(-tau * mv);
-		vec3 ncol = night_sky * (1.6 - 0.8 * view_up) + moon_e * p2 * mv * path2 * 3.14159 * mvis;
+		vec3 ncol = night_sky * (1.6 - 0.8 * view_up) + moon_e * p2 * mv * path2 * 3.14159 * mvis + city;
+		float ad = max(dot(dir, aurora_dir) * 0.5 + 0.5, 0.0);
+		// 映り込みの地図には幕そのものが描かれないので、幕の平均の明るさまで上げる
+		ncol += aurora_light * ad * ad * ad * (AT_CUBEMAP_PASS ? 18.0 : 1.0);
+		if (milky_gain > 0.0 && dir.y > -0.01) {
+			vec3 q = dir * sky_basis;   // 世界 → 赤道座標 (転置を掛ける)
+			float m = texture(milky_way, vec2(atan(q.y, q.x) / 6.2831853, acos(clamp(q.z, -1.0, 1.0)) / 3.14159265)).r;
+			ncol += vec3(0.92, 0.95, 1.0) * m * m * milky_gain * ext / (1.0 + city_glow(dir));
+		}
 		if (!AT_CUBEMAP_PASS && dir.y > -0.01) {
 			float md_disk = smoothstep(0.99995, 0.99997, c2);
 			// 月の満ち欠け: 円盤の各点の月面の向き (見る人の側の半球) と太陽の向きから、光っている所だけ明るく
@@ -100,13 +102,12 @@ void sky() {
 			vec3 nrm = q - md * sqrt(max(1.0 - dot(q, q), 0.0));
 			float lit = moon_lit ? smoothstep(-0.05, 0.1, dot(nrm, sd)) : 0.0;
 			ncol += vec3(1.0, 0.96, 0.88) * 40.0 * md_disk * ext * mvis * mix(0.015, 1.0, lit);
-			ncol += vec3(0.85, 0.9, 1.0) * stars(dir) * ext * smoothstep(-0.01, 0.08, dir.y) * 0.4;
 		}
 		col += ncol * night;
 	}
 	// 雲: 灰色の曇り空 (CIE 曇天空: 明るさ ∝ (1 + 2 sinθ)/3、平均して水平面の明るさ overcast_e になる)
 	if (overcast > 0.0) {
-		vec3 oc = vec3(0.92, 0.95, 1.0) * overcast_e * (1.0 + 2.0 * view_up) / 3.0 * 1.2857 + night_sky * night * 0.6;
+		vec3 oc = vec3(0.92, 0.95, 1.0) * overcast_e * (1.0 + 2.0 * view_up) / 3.0 * 1.2857 + (night_sky * 0.6 + city * 1.8) * night;
 		col = mix(col, oc, overcast);
 	}
 	// 地平線より下: 海。地平線の空を薄く映した暗い色 (反射の取りこぼしを防ぐ)
@@ -116,5 +117,12 @@ void sky() {
 		// 空の映り込み用の地図 (霧の色にも使われる) では地平線の明るさを保つ。遠くの海は空を映して明るいため
 		col = AT_CUBEMAP_PASS ? hz * mix(1.0, 0.55, t) : mix(hz, sea_color * (sun_ground.g + 0.05) * 3.0 + hz * 0.08, clamp((-dir.y - 0.004) * 8.0, 0.0, 1.0));
 	}
-	COLOR = uw_on ? out_color(water_radiance(EYEDIR)) : col * sky_energy;
+	COLOR = col * sky_energy;
+	// 暗い空の明るさの段が縞に見えないよう、1 段ぶん (スマホの描画は 10 bit) の細かいざらつきを混ぜる
+	if (night > 0.0 && !AT_CUBEMAP_PASS) {
+		COLOR = max(COLOR + (fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 512.0, vec3(0.0));
+	}
+	if (uw_on) {
+		COLOR = out_color(water_radiance(EYEDIR));
+	}
 }

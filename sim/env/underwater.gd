@@ -157,6 +157,7 @@ func _set_active(on: bool) -> void:
 		return
 	active = on
 	weather.submerged = on
+	sky.night_view.visible = not on   # 星とオーロラは水面の向こう
 	_mute(on)
 	if on:
 		_sky_sent.clear()

@@ -78,7 +78,7 @@ func start(year: int, month: int, day: int, hour: float) -> void:
 		return
 	if not active:
 		_old = {field = weather.field, wind = ocean.wind_override, dir = ocean.wind_dir_deg, sea = ocean.sea_level, swell = ocean.swell_hs, swell_dir = ocean.swell_dir_deg,
-			day = sky.day_of_year, hour = sky.hour, moon = sky.moon_phase}
+			hour = sky.hour, moon = sky.moon_phase}
 		active = true
 	_field = HistoryRain.new()
 	weather.set_field(_field)
@@ -103,7 +103,7 @@ func stop() -> void:
 		ocean.swell_hs = _old.swell
 		ocean.swell_dir_deg = _old.swell_dir
 		sea_wanted.emit(_old.sea)
-		sky.day_of_year = _old.day
+		sky.apply_date()
 		sky.moon_phase = _old.moon
 		sky.set_hour(_old.hour)
 		_a = null
@@ -207,7 +207,8 @@ func _apply_sky() -> void:
 		return
 	var d := Time.get_datetime_dict_from_unix_time(int(floorf(lt)))
 	sky.day_of_year = int((floorf(lt / 86400.0) * 86400.0 - Time.get_unix_time_from_datetime_dict({year = d.year, month = 1, day = 1})) / 86400.0) + 1
-	sky.moon_phase = moon_phase(clock)
+	sky.year = d.year
+	sky.moon_phase = SkyTime.MOON_ELONG.size()   # 日付どおりの月
 	_hour = h
 	sky.set_hour(h)
 
@@ -218,16 +219,5 @@ static func sea_for(u: float) -> int:
 	var best := 0
 	for i in Ocean.SEA_HS.size():
 		if absf(Ocean.SEA_HS[i] - hs) < absf(Ocean.SEA_HS[best] - hs):
-			best = i
-	return best
-
-
-## その日の月 (SkyTime の 5 段階)。新月 2000-01-06 18:14 UTC から朔望月で数える
-static func moon_phase(t: float) -> int:
-	var age := fposmod((t - 947182440.0) / (29.530588 * 86400.0), 1.0)
-	var elong := 180.0 - absf(age * 360.0 - 180.0)
-	var best := 0
-	for i in SkyTime.MOON_ELONG.size():
-		if absf(SkyTime.MOON_ELONG[i] - elong) < absf(SkyTime.MOON_ELONG[best] - elong):
 			best = i
 	return best

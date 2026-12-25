@@ -1,22 +1,35 @@
 class_name SkyTime
 extends Node3D
 ## 空・太陽・時刻。
-## 太陽の位置は緯度・日付・時刻から天文の式で求め、太陽光の色と強さは
+## 太陽・月・星の位置は緯度経度・日付・時刻から天文の式 (Astro) で求め、太陽光の色と強さは
 ## 空のシェーダー (sky.gdshader) と同じ大気の光学的厚さから計算する (夕日が赤いのは同じ理由)。
 
 signal changed
 
-## 時刻の切り替え (時)。夜明け・朝・昼・午後・夕日・薄暮・夜・深夜
-const PRESETS: Array[float] = [5.4, 8.0, 12.0, 15.5, 18.25, 18.75, 20.5, 0.0]
+## 時刻の切り替え (時)。INF の所 (夜明け・夕日・薄暮・夜) は、その日その場所の日の出・日の入りから決める (preset_hour)
+const PRESETS: Array[float] = [INF, 8.0, 12.0, 15.5, INF, INF, INF, 0.0]
 const PRESET_NAMES: Array[String] = ["夜明け", "朝", "昼", "午後", "夕日", "薄暮", "夜", "深夜"]
 ## 月の光の強さ (本物は太陽の約 40 万分の 1 だが、目が暗さに慣れた見え方に合わせて明るめにする)
 const MOON_E := 0.05
 ## 月齢 (5 段階): 名前、太陽と月の離角 [度] (光って見える割合 = (1 - cos 離角)/2 が 0, 1/4, 1/2, 3/4, 1)、
 ## 満月を 1 とした明るさ (月面の影と、満月の近くで急に明るくなる「衝効果」のため、光る割合よりずっと急に変わる)
-const MOON_PHASE_NAMES: Array[String] = ["新月", "三日月", "半月", "十三夜", "満月"]
+const MOON_PHASE_NAMES: Array[String] = ["新月", "三日月", "半月", "十三夜", "満月", "日付どおり"]
 const MOON_ELONG: Array[float] = [0.0, 60.0, 90.0, 120.0, 180.0]
 const MOON_BRIGHT: Array[float] = [0.0, 0.04, 0.1, 0.3, 1.0]
 var moon_phase := 4
+## 日付: 星座と惑星、日の長さ、「日付どおり」の月が変わる。[名前, 1月1日を 1 とした日数]
+const DATES: Array = [["春 (5月初め)", 120], ["夏 (8月初め)", 213], ["秋 (11月初め)", 305], ["冬 (2月初め)", 32], ["今日", 0]]
+var date_mode := 0
+var year := 2026
+var longitude := 139.76
+## オーロラ: 地磁気の緯度と日ごとの荒れ具合どおり / どこでも見える / 切
+const AURORA_NAMES: Array[String] = ["自動 (高緯度の夜)", "どこでも見える", "切"]
+var aurora_mode := 0
+var night_view: NightSky
+var _milky := 0.0
+## OpenGL (Compatibility) は同じ値でも暗い所が Mobile / Vulkan よりずっと沈んで見えるので、夜空の淡い光をその分だけ変える
+var _faint := Vector3(1.3, 2.6, 1.1) if GraphicsQuality.is_compat() else Vector3(0.4, 0.75, 0.75)   # 街明かり、天の川、オーロラ
+var _glow := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0])
 ## 夜空そのものの明るさ (大気光と星の光。空のシェーダーの night_sky と同じ値)
 const NIGHT_SKY := Color(0.005, 0.007, 0.014)
 
@@ -87,13 +100,19 @@ func _ready() -> void:
 	environment.fog_density = 0.00011
 	environment.fog_aerial_perspective = 1.0
 	environment.fog_sky_affect = 0.0
+	sky_material.set_shader_parameter("milky_way", preload("res://assets/sky/milkyway.png"))
+	night_view = NightSky.new()
+	add_child(night_view)
 	var we := WorldEnvironment.new()
 	we.environment = environment
 	add_child(we)
 	var cfg := ConfigFile.new()
 	cfg.load(GraphicsQuality.SETTINGS_PATH)
-	moon_phase = clampi(int(cfg.get_value("sky", "moon_phase", 4)), 0, 4)
-	set_hour(hour)
+	moon_phase = clampi(int(cfg.get_value("sky", "moon_phase", 4)), 0, MOON_PHASE_NAMES.size() - 1)
+	date_mode = clampi(int(cfg.get_value("sky", "date", 0)), 0, DATES.size() - 1)
+	aurora_mode = clampi(int(cfg.get_value("sky", "aurora", 0)), 0, AURORA_NAMES.size() - 1)
+	apply_date()
+	set_place(latitude, longitude)
 
 
 ## 太陽の影を使うか (画質の設定)
@@ -119,16 +138,79 @@ func set_weather(c: float, tr: float, vis: float) -> void:
 ## 月齢を次の段階へ (保存する)
 func next_moon_phase() -> void:
 	moon_phase = (moon_phase + 1) % MOON_PHASE_NAMES.size()
+	_save("moon_phase", moon_phase)
+	set_hour(hour)
+
+
+func next_date() -> void:
+	date_mode = (date_mode + 1) % DATES.size()
+	_save("date", date_mode)
+	# 夜明け・夕日などを選んでいたら、新しい日付のその時刻へ移る
+	var follow := absf(hour - preset_hour(preset_index)) < 0.01
+	apply_date()
+	set_hour(preset_hour(preset_index) if follow else hour)
+
+
+func next_aurora() -> void:
+	aurora_mode = (aurora_mode + 1) % AURORA_NAMES.size()
+	_save("aurora", aurora_mode)
+	set_hour(hour)
+
+
+func _save(key: String, v: Variant) -> void:
 	var cfg := ConfigFile.new()
 	cfg.load(GraphicsQuality.SETTINGS_PATH)
-	cfg.set_value("sky", "moon_phase", moon_phase)
+	cfg.set_value("sky", key, v)
 	cfg.save(GraphicsQuality.SETTINGS_PATH)
+
+
+## 選んである日付にする (過去の天気の再現をやめたときにも呼ぶ)
+func apply_date() -> void:
+	var now := Time.get_datetime_dict_from_system()
+	year = now.year
+	day_of_year = DATES[date_mode][1]
+	if day_of_year == 0:
+		day_of_year = int((Time.get_unix_time_from_datetime_dict({year = now.year, month = now.month, day = now.day})
+			- Time.get_unix_time_from_datetime_dict({year = now.year, month = 1, day = 1})) / 86400.0) + 1
+
+
+## 自船のいる所。太陽・星の高さと、街明かりの強さが決まる
+func set_place(lat: float, lon: float) -> void:
+	latitude = lat
+	longitude = lon
+	_glow = NightSky.city_glow(lat, lon)
+	for m: ShaderMaterial in [sky_material, night_view.star_material]:
+		m.set_shader_parameter("glow_scale", _faint.x)
+		m.set_shader_parameter("glow_zenith", _glow[0])
+		m.set_shader_parameter("glow_ne", Vector4(_glow[1], _glow[2], _glow[3], _glow[4]))
+		m.set_shader_parameter("glow_sw", Vector4(_glow[5], _glow[6], _glow[7], _glow[8]))
 	set_hour(hour)
 
 
 func next_preset() -> void:
 	preset_index = (preset_index + 1) % PRESETS.size()
-	set_hour(PRESETS[preset_index])
+	set_hour(preset_hour(preset_index))
+
+
+## 切り替えの i 番目の時刻
+func preset_hour(i: int) -> float:
+	if is_finite(PRESETS[i]):
+		return PRESETS[i]
+	# 日の出・日の入りの時角 (白夜・極夜では端の値)
+	var decl := asin(Astro.ecliptic(Astro.sun_longitude(_jd(12.0)), 0.0).z)
+	var half := clampf(rad_to_deg(acos(clampf(-tan(deg_to_rad(clampf(latitude, -89.0, 89.0))) * tan(decl), -1.0, 1.0))) / 15.0, 1.0, 10.5)
+	match i:
+		0:
+			return 12.0 - half + 0.1
+		4:
+			return 12.0 + half - 0.45
+		5:
+			return 12.0 + half + 0.05
+	return minf(12.0 + half + 1.8, 23.5)
+
+
+func _jd(h: float) -> float:
+	return Astro.julian_day(year, day_of_year, h, longitude)
 
 
 func preset_name() -> String:
@@ -142,7 +224,11 @@ func sun_elevation_deg() -> float:
 
 func set_hour(h: float) -> void:
 	hour = h
-	sun_dir = solar_direction(latitude, day_of_year, hour)
+	var jd := _jd(hour)
+	# その日の春分点の赤道座標 → 世界。太陽・月・星はこれで一緒に回る
+	var frame := Astro.sky_basis(jd, latitude, hour)
+	var sun_lon := Astro.sun_longitude(jd)
+	sun_dir = (frame * Astro.ecliptic(sun_lon, 0.0)).normalized()
 	var m := airmass(sun_dir.y)
 	var t := Vector3(exp(-(TAU_R.x + TAU_A.x) * m), exp(-(TAU_R.y + TAU_A.y) * m), exp(-(TAU_R.z + TAU_A.z) * m))
 	# 日没後は直射光が無い (太陽の円盤が地平線の下に入るにつれて消える)
@@ -155,10 +241,17 @@ func set_hour(h: float) -> void:
 	var hide := clampf(pow(cloud, 1.5), 0.0, 1.0)
 	e *= lerpf(1.0, cloud_trans * 0.25, hide)
 	sun_color = col * e
-	# 月の向き: 満月は太陽の反対側。それ以外は太陽から離角ぶん東 (太陽より離角/15 時間遅れて同じ道を通る)
-	var elong := MOON_ELONG[moon_phase]
-	var mb := MOON_BRIGHT[moon_phase]
-	moon_dir = -sun_dir if moon_phase == 4 else solar_direction(latitude, day_of_year, hour - elong / 15.0)
+	# 月の向き: 太陽から離角ぶん東の黄道の上 (満月は太陽の反対側)。「日付どおり」は本当の月の位置
+	var mb: float
+	if moon_phase < MOON_ELONG.size():
+		mb = MOON_BRIGHT[moon_phase]
+		moon_dir = (frame * Astro.ecliptic(sun_lon + MOON_ELONG[moon_phase], 0.0)).normalized()
+	else:
+		var me := Astro.moon_ecliptic(jd)
+		moon_dir = frame * Astro.ecliptic(me.x, me.y)
+		mb = moon_brightness(rad_to_deg(moon_dir.angle_to(sun_dir)))
+		# 地球の大きさのぶん、地面からは中心から見るより低く見える (視差 0.95 度)
+		moon_dir = (moon_dir * 60.3 - Vector3.UP).normalized()
 	var el := sun_elevation_deg()
 	# 太陽が地平線の 12° 下 (航海薄明の終わり) で星空、3° 下までに消える
 	night = 1.0 - smoothstep(-12.0, -3.0, el)
@@ -188,10 +281,11 @@ func set_hour(h: float) -> void:
 		sky_material.set_shader_parameter("moon_lit", mb > 0.0)
 		sky_material.set_shader_parameter("overcast", cloud)
 		sky_material.set_shader_parameter("overcast_e", ghi * cloud_trans)
+		_update_night_view(jd, frame, el, mb * moon_vis)
 	# 地平線の空の色 (霧と海の照り返しの目安): 空のシェーダーと同じ式を CPU で
-	horizon_color = _sky_radiance(Vector3(-sun_dir.x, 0.02, -sun_dir.z).normalized()) + NIGHT_SKY * night
+	horizon_color = _sky_radiance(Vector3(-sun_dir.x, 0.02, -sun_dir.z).normalized()) + (NIGHT_SKY + _city_light()) * night
 	# 曇り空: 明るさが一様に近い灰色の空 (CIE 曇天空、地平線は天頂の 1/3)
-	var oc := Color(0.92, 0.95, 1.0) * (ghi * cloud_trans / 3.0 * 9.0 / 7.0) + NIGHT_SKY * night * 0.6
+	var oc := Color(0.92, 0.95, 1.0) * (ghi * cloud_trans / 3.0 * 9.0 / 7.0) + (NIGHT_SKY * 0.6 + _city_light() * 1.8) * night
 	horizon_color = horizon_color.lerp(oc, cloud)
 	zenith_color = (_sky_radiance(Vector3.UP) + NIGHT_SKY * night).lerp(oc * 3.0, cloud)
 	if environment:
@@ -208,7 +302,70 @@ func set_hour(h: float) -> void:
 		exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 1.5 + 2.0 * night * sqrt(mb))
 		environment.tonemap_exposure = exposure
 		environment.ambient_light_energy = 1.0
+	if night_view:
+		# 星は露出によらず同じ見え方にする (新月の夜は船も海も暗いが、星は一番よく見える)
+		var g := 3.0 / environment.tonemap_exposure
+		night_view.star_material.set_shader_parameter("gain", g)
+		night_view.aurora_material.set_shader_parameter("gain", g * _faint.z)
+		sky_material.set_shader_parameter("milky_gain", _milky * g * _faint.y)
 	changed.emit()
+
+
+## 街明かりで明るい空 (night_glow.gdshaderinc の city_glow_light と同じ。地平線の 8 方位の平均)
+func _city_light() -> Color:
+	var g := 0.0
+	for i in 8:
+		g += _glow[1 + i] / 8.0
+	return Color(0.0140, 0.0120, 0.0100) * _faint.x * sqrt(g * 3.0)
+
+
+## 満月を 1 とした月の明るさ (離角 [度] から。5 段階の値の間をつなぐ)
+static func moon_brightness(elong: float) -> float:
+	for i in range(1, MOON_ELONG.size()):
+		if elong <= MOON_ELONG[i]:
+			return lerpf(MOON_BRIGHT[i - 1], MOON_BRIGHT[i], inverse_lerp(MOON_ELONG[i - 1], MOON_ELONG[i], elong))
+	return 1.0
+
+
+## 星・天の川・オーロラへ、向きと見え方を渡す。el: 太陽の高さ [度]、moon: 空を照らす月の明るさ
+func _update_night_view(jd: float, frame: Basis, el: float, moon: float) -> void:
+	var j2000 := frame * Astro.precession(jd)
+	var clear := pow(1.0 - cloud, 1.5) * smoothstep(600.0, 8000.0, visibility)
+	night_view.show_stars(el < -2.0 and clear > 0.01)
+	night_view.update_planets(jd)
+	var sm := night_view.star_material
+	sm.set_shader_parameter("sky_basis", j2000)
+	sm.set_shader_parameter("moon_dir", moon_dir)
+	sm.set_shader_parameter("moon_wash", 25.0 * moon)
+	# 薄明: 太陽が 4° 下で金星・木星、6° 下で 1 等星、12° 下で 4 等星、18° 下で全部
+	sm.set_shader_parameter("twilight_limit", 7.0 - 9.5 * pow(clampf((el + 18.0) / 14.0, 0.0, 1.2), 1.7))
+	sm.set_shader_parameter("clarity", clear)
+	sky_material.set_shader_parameter("sky_basis", j2000)
+	_milky = 0.1 * (smoothstep(-11.0, -17.0, el) * clear / (1.0 + 12.0 * moon))
+	# オーロラ: 幕のいちばん赤道側の地磁気緯度は、荒れるほど下がる (Kp 0 で 67 度、9 で 49 度)
+	var dark := smoothstep(-6.0, -12.0, el) * clear
+	var mlat := absf(Astro.magnetic_latitude(latitude, longitude))
+	var kp := Astro.kp_of_day(jd)
+	var arc := 67.0 - 2.0 * kp
+	if aurora_mode == 1:
+		kp = 6.0
+		arc = mlat + 0.6
+	# 幕の上端 (330 km) が地平線から出るのは 18 度先まで。極の側へは幕 4 枚分
+	var on := aurora_mode != 2 and dark > 0.0 and mlat > arc - 17.0 and mlat < arc + 22.0
+	night_view.show_aurora(on)
+	var light := Vector3.ZERO
+	if on:
+		var strength := lerpf(0.45, 1.5, clampf(kp / 8.0, 0.0, 1.0))
+		var pole := Astro.magnetic_pole_dir(latitude, longitude)
+		var am := night_view.aurora_material
+		am.set_shader_parameter("obs_mlat", deg_to_rad(mlat))
+		am.set_shader_parameter("arc_mlat", deg_to_rad(arc))
+		am.set_shader_parameter("pole_dir", pole)
+		am.set_shader_parameter("strength", strength * dark)
+		var off := arc + 1.8 - mlat   # 幕の真ん中までの緯度の差 (1 度 = 111 km、高さ約 120 km)
+		sky_material.set_shader_parameter("aurora_dir", (pole * off * 111.0 + Vector3.UP * 120.0).normalized())
+		light = Vector3(0.0025, 0.012, 0.006) * strength * dark / (1.0 + pow(off / 4.0, 2.0))
+	sky_material.set_shader_parameter("aurora_light", light)
 
 
 ## 空の明るさ (sky.gdshader の単散乱の式と同じ)
@@ -239,21 +396,6 @@ func _sky_radiance(dir: Vector3) -> Color:
 static func airmass(sin_elev: float) -> float:
 	var e := maxf(rad_to_deg(asin(clampf(sin_elev, -1.0, 1.0))), -1.0)
 	return 1.0 / (sin(deg_to_rad(maxf(e, 0.0))) + 0.50572 * pow(e + 6.07995, -1.6364))
-
-
-## 太陽の向き (Godot の座標: -Z = 北, +X = 東, +Y = 上)。平均太陽時、均時差は無視。
-static func solar_direction(lat_deg: float, day: int, h: float) -> Vector3:
-	var decl := deg_to_rad(23.44) * sin(TAU * (284.0 + day) / 365.0)
-	var lat := deg_to_rad(lat_deg)
-	var ha := deg_to_rad(15.0 * (h - 12.0))
-	var sin_el := sin(lat) * sin(decl) + cos(lat) * cos(decl) * cos(ha)
-	var el := asin(sin_el)
-	# 方位角 (北から東回り)
-	var cos_az := (sin(decl) - sin_el * sin(lat)) / maxf(cos(el) * cos(lat), 1e-6)
-	var az := acos(clampf(cos_az, -1.0, 1.0))
-	if ha > 0.0:
-		az = TAU - az
-	return Vector3(sin(az) * cos(el), sin_el, -cos(az) * cos(el))
 
 
 ## 目 (カメラ) の高さ [m]。霞 (エアロゾル) は高さ約 1.5 km で薄くなるので、高い所からは遠くまで見える。
