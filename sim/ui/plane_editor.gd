@@ -111,7 +111,8 @@ func _ready() -> void:
 	var g := _grid(vb)
 	_all["mass"] = panel._spin(g, "重さ kg", 50.0, 5000000.0, 1.0)
 	_all["span"] = panel._spin(g, "翼幅 m", 0.5, 300.0, 0.01)
-	_all["v"] = panel._spin(g, "最高速", 1.0, 20000.0, 0.01)
+	_all["v"] = panel._spin(g, "最高速", 1.0, 100000.0, 0.01)
+	_all["v"].allow_greater = true
 	var u := OptionButton.new()
 	u.focus_mode = Control.FOCUS_NONE
 	u.custom_minimum_size.y = 36
@@ -713,7 +714,7 @@ func _show_fields() -> void:
 			_num_field(g, "推力 kgf", PlaneConfig.num(pr.get("thrustKgf"), 2000.0), 0.0, 50000000.0, 1.0, func(x): pr["thrustKgf"] = x)
 			_pick(g, "推す向き", {"z": "前へ", "y": "上へ", "x": "横へ"}, String(pr.get("spinAxis", "z")), func(k): pr["spinAxis"] = k)
 			_pick(g, "グループ", {"1": "1", "2": "2", "3": "3", "4": "4"}, str(int(PlaneConfig.num(pr.get("engineGroup"), 1.0))), func(k): pr["engineGroup"] = k.to_int())
-			_num_field(g, "グループの最高速", PlaneConfig.num(pr.get("groupMaxSpeedValue")), 0.0, 20000.0, 0.01, func(x): pr["groupMaxSpeedValue"] = x)
+			_num_field(g, "グループの最高速", PlaneConfig.num(pr.get("groupMaxSpeedValue")), 0.0, 100000.0, 0.01, func(x): pr["groupMaxSpeedValue"] = x)
 			_pick(g, "その単位", {"mach": "マッハ", "kt": "ノット"}, String(pr.get("groupMaxSpeedUnit", "mach")), func(k): pr["groupMaxSpeedUnit"] = k)
 			_check("逆噴射できる", pr.get("noReverse", false) != true, func(on): pr["noReverse"] = not on)
 			_rot_fields(g, p)

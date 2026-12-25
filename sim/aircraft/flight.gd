@@ -4,8 +4,9 @@ extends Node
 ## 船は同じ世界にそのまま残る。遠く離れたら眠らせて (計算も描画も止めて) 緯度経度で場所を覚え、近づくか
 ## 「船に戻る」を押すと起こす。だから自分の空母から発艦して、戻って着艦することもできる。
 ##
-## キー: ↓/S 機首上げ  ↑/W 機首下げ  ←→/A・D 傾き  Q/E 方向舵  Shift/Ctrl 出力  B・Space ブレーキ
-##       G 脚  F/C フラップ下げ・上げ  K スポイラー  N 逆噴射  V 視点
+## キー (前のフライトシムと同じ): ↓/S 機首上げ  ↑/W 機首下げ  ←→/A・D 傾き  Q/E (, .) 方向舵  Shift/Ctrl 出力
+##       B・Space ブレーキ  N 逆噴射 (押している間)  G 脚  V/C フラップ下げ・上げ  K スポイラー  Y/H トリム  T 自動トリム
+##       M 操縦のしかた  O 高度維持  P 駐機ブレーキ  L 着陸灯  U 水平器  1〜4 エンジンのグループ  Tab 視点  R もう一度  F 船に戻る
 
 signal changed
 signal message(text: String)
@@ -22,13 +23,21 @@ var active := false
 var type := "light"
 ## 自分のモデルの記録 (VehicleLibrary, kind = plane)。"plane" に設定
 var record := {}
-var assist := true
-var view := 0              # 0 後ろから 1 操縦席 2 自由
+## 操縦のしかた (Airplane.Ctl) と、レバーを離したら姿勢を保つか
+var control: int = Airplane.Ctl.DIRECT
+var hold_attitude := true
+## 画面にレバーとボタンを出す・水平器を出す
+var touch_ui := true
+var attitude := true
+## 駐機ブレーキ (出力を上げるか、ブレーキを踏むと外れる)
+var park := false
+var view := 0              # 0 後ろから 1 操縦席 2 自由 3 機体固定
 var hud: FlightHud
 ## 画面のスティック・ペダル (指)。触っていなければ 0
 var touch_stick := Vector2.ZERO
 var touch_pedal := 0.0
 var touch_brake := false
+var touch_reverse := false
 ## 計算の中 (自分のモデル)
 var busy := false
 ## 部品の設定画面を開いている間は、直すたびに機体を入れ替えない
@@ -58,7 +67,10 @@ func _ready() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(SETTINGS) == OK:
 		type = String(cf.get_value("flight", "type", type))
-		assist = bool(cf.get_value("flight", "assist", true))
+		control = clampi(int(cf.get_value("flight", "control", control)), 0, 2)
+		hold_attitude = bool(cf.get_value("flight", "hold_attitude", true))
+		touch_ui = bool(cf.get_value("flight", "touch_ui", true))
+		attitude = bool(cf.get_value("flight", "attitude", true))
 		if type != "" and not AircraftBuilder.TYPES.has(type):
 			type = "light"
 		if type == "":
@@ -76,16 +88,71 @@ func _exit_tree() -> void:
 func _remember() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("flight", "type", type)
-	cf.set_value("flight", "assist", assist)
+	for k in ["control", "hold_attitude", "touch_ui", "attitude"]:
+		cf.set_value("flight", k, get(k))
 	cf.set_value("flight", "record", String(record.get("id", "")))
 	cf.save(SETTINGS)
 
 
-func set_assist(on: bool) -> void:
-	assist = on
+## 操縦のしかたを替える
+func set_control(m: int) -> void:
+	control = m
 	if plane:
-		plane.assist = on
+		plane.assist = m == Airplane.Ctl.COACH
+		plane.set_control(m)
+		message.emit(["操縦：補助つき（レバーは向きの変わる速さ。失速を防ぐ）", "操縦：直接（レバーは舵の角度そのもの）",
+			"操縦：旋回半径（昇降舵で上下、補助翼で水平に旋回。100% で最小の半径）"][m])
 	_remember()
+	changed.emit()
+
+
+func set_hold(on: bool) -> void:
+	hold_attitude = on
+	if plane:
+		plane.hold_attitude = on
+	_remember()
+
+
+func set_attitude(on: bool) -> void:
+	attitude = on
+	_remember()
+
+
+func set_touch_ui(on: bool) -> void:
+	touch_ui = on
+	_remember()
+
+
+## 高度維持: 今の高さ (か h [m]) を保つ
+func toggle_alt_hold(h := NAN) -> void:
+	if plane == null:
+		return
+	if plane.on_ground:
+		message.emit("高度維持は飛んでいる間に使えます")
+		return
+	plane.alt_hold = not plane.alt_hold or not is_nan(h)
+	if plane.alt_hold:
+		plane.alt_target = plane.global_position.y if is_nan(h) else h
+	message.emit("高度維持 %d m" % roundi(plane.alt_target) if plane.alt_hold else "高度維持 切")
+	changed.emit()
+
+
+func auto_trim() -> void:
+	if plane.on_ground:
+		message.emit("自動トリムは飛んでいる間に使えます")
+		return
+	plane.auto_trim()
+	message.emit("トリムを今の姿勢に合わせました")
+
+
+func toggle_park() -> void:
+	park = not park and plane.on_ground
+	message.emit("駐機ブレーキ" if park else "駐機ブレーキ解除" if plane.on_ground else "駐機ブレーキは地上で使えます")
+
+
+func toggle_light() -> void:
+	plane.landing_light = not plane.landing_light
+	message.emit("着陸灯 点灯" if plane.landing_light else "着陸灯 消灯")
 
 
 func craft_name() -> String:
@@ -155,6 +222,7 @@ func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) 
 	if is_instance_valid(_model):
 		_model.free()
 	_model = m
+	GlowMaterials.register(m)
 	_ana = AircraftAnalyzer.from_model(m)
 	_file = {"name": fname, "path": path, "bytes": bytes}
 	if rec.is_empty():
@@ -360,6 +428,7 @@ func _build() -> Array:
 	var vis := Node3D.new()
 	var m: Node3D = _model.duplicate()
 	m.transform = _spec.model_transform
+	GlowMaterials.register(m, true)
 	vis.add_child(m)
 	return [vis, _spec]
 
@@ -396,7 +465,9 @@ func _make() -> bool:
 	p.ocean = main.ocean
 	p.terrain = main.terrain
 	p.get_deck = _deck_at
-	p.assist = assist
+	p.assist = control == Airplane.Ctl.COACH
+	p.hold_attitude = hold_attitude
+	p.set_control(control)
 	main.add_child(p)
 	p.set_visual(r[0])
 	p.message.connect(func(t): message.emit(t))
@@ -439,7 +510,7 @@ func start_air(p: Vector3, h := 1000.0, dir := Vector3(0, 0, -1)) -> void:
 	p = _again.get_bound_arguments()[0]
 	var g: float = main.terrain.height_at(p)
 	var y := maxf(h, (0.0 if is_nan(g) else g) + 500.0)
-	plane.place_in_air(Vector3(p.x, y, p.z), dir, maxf(plane.spec.stall_clean * 1.7, 0.55 * plane.spec.vmax))
+	plane.place_in_air(Vector3(p.x, y, p.z), dir, maxf(plane.spec.stall_clean * 1.7, minf(0.55 * plane.spec.vmax, 300.0)))
 	_begin()
 
 
@@ -486,6 +557,7 @@ func _begin() -> void:
 	_rw_t = 0.0
 	_keys = Vector2.ZERO
 	_key_pedal = 0.0
+	park = plane.on_ground and not plane.on_deck
 	if plane.spec.power_kind == AircraftSpec.Power.PROP and not plane.on_ground:
 		plane.throttle = maxf(plane.throttle, 0.3)
 	main.enter_flight(first)
@@ -635,9 +707,12 @@ func _control(delta: float) -> void:
 	if free:
 		k.x = _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT])
 		k.y = _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
-		ped = _axis([KEY_Q], [KEY_E])
+		ped = _axis([KEY_Q, KEY_COMMA], [KEY_E, KEY_PERIOD])
 		var t := _axis([KEY_CTRL, KEY_PAGEDOWN], [KEY_SHIFT, KEY_PAGEUP])
-		p.throttle = clampf(p.throttle + t * delta * 0.5, 0.0, 1.0)
+		p.throttle = clampf(p.throttle + t * delta * 0.55, 0.0, 1.0)
+		var tr := _axis([KEY_H], [KEY_Y])
+		if tr != 0.0:
+			p.nudge_trim(tr * delta * 0.35)
 		brk = brk or Input.is_key_pressed(KEY_B) or Input.is_key_pressed(KEY_SPACE)
 	# キーは入 / 切なので、少しずつ倒す
 	_keys.x = move_toward(_keys.x, k.x, delta * (3.0 if k.x != 0.0 else 6.0))
@@ -645,7 +720,11 @@ func _control(delta: float) -> void:
 	_key_pedal = move_toward(_key_pedal, ped, delta * (2.0 if ped != 0.0 else 5.0))
 	p.stick = (_keys + touch_stick).clamp(-Vector2.ONE, Vector2.ONE)
 	p.pedal = clampf(_key_pedal + touch_pedal, -1.0, 1.0)
-	p.brake = brk
+	var rev := touch_reverse or free and Input.is_key_pressed(KEY_N)
+	p.reverse = rev and (p.on_ground or p.reverse)
+	if brk or rev or p.throttle > 0.02:
+		park = false
+	p.brake = brk or park
 
 
 static func _axis(neg: Array, pos: Array) -> float:
@@ -689,13 +768,20 @@ func _camera(_delta: float) -> void:
 		_heading = h
 
 
-## 視点を替える (0 後ろから 1 操縦席 2 自由)
+## 視点を順に替える: 追尾 → 機体固定 → 操縦席 → 自由
+func next_view() -> void:
+	set_view([3, 2, 0, 1][view])
+
+
+## 視点を替える (0 後ろから 1 操縦席 2 自由 3 機体固定)
 func set_view(i: int, reset := false) -> void:
-	view = i % 3
+	view = i % 4
 	var cam: OrbitCamera = main.cam
 	cam.target = plane
 	cam.set_binoc(false)
 	cam.bridge = view == 1
+	cam.rigid = view == 3
+	cam.look_top = 1.48
 	# 胴体の内側で前が見えなくなるので、操縦席からは機体を消す
 	for c in plane.get_children():
 		if c is Node3D:
@@ -707,6 +793,10 @@ func set_view(i: int, reset := false) -> void:
 		cam.bridge_eye = plane.spec.pilot
 		cam.look_yaw = 0.0
 		cam.look_pitch = -0.04
+	elif view == 3:
+		cam.yaw = 0.0
+		cam.pitch = -0.28
+		cam.distance = maxf(plane.spec.length, plane.spec.span) * 1.5 + 4.0
 	elif reset or view == 0:
 		var f := -plane.global_basis.z
 		_heading = atan2(f.x, -f.z)
@@ -714,7 +804,7 @@ func set_view(i: int, reset := false) -> void:
 		cam.pitch = -0.2
 		if reset:
 			cam.distance = maxf(plane.spec.length, plane.spec.span) * 1.5 + 4.0
-	main.hud.set_view_name(["後ろ", "操縦席", "自由"][view], view == 1)
+	main.hud.set_view_name(["追尾", "操縦席", "自由", "機体固定"][view], view == 1)
 
 
 func _sound(delta: float) -> void:
@@ -751,25 +841,37 @@ func _on_touch(fpm: float, on_runway: bool) -> void:
 func key(k: int) -> bool:
 	match k:
 		KEY_G: toggle_gear()
-		KEY_F: set_flaps(plane.flaps + 0.25)
-		KEY_C: set_flaps(plane.flaps - 0.25)
+		KEY_V: set_flaps(plane.flaps + 0.5)
+		KEY_C: set_flaps(plane.flaps - 0.5)
 		KEY_K: toggle_spoiler()
-		KEY_N: toggle_reverse()
-		KEY_X: plane.throttle = 0.0
+		KEY_N:
+			if not plane.on_ground:
+				message.emit("逆噴射は接地してから使えます")
+		KEY_M: set_control([Airplane.Ctl.DIRECT, Airplane.Ctl.RADIUS, Airplane.Ctl.DIRECT][control])
+		KEY_T: auto_trim()
+		KEY_O: toggle_alt_hold()
+		KEY_P: toggle_park()
+		KEY_L: toggle_light()
+		KEY_U: set_attitude(not attitude)
+		KEY_R: restart()
+		KEY_F: leave()
+		KEY_X, KEY_Z, KEY_J: message.emit("垂直用のエンジンとホバリングは、まだ動かせません")
+		KEY_I: message.emit("離陸から着陸までの自動操縦は、まだありません")
 		KEY_1, KEY_2, KEY_3, KEY_4: toggle_group(k - KEY_0)
-		KEY_V: set_view(view + 1)
+		KEY_TAB: next_view()
 		KEY_ENTER:
 			if not plane.wrecked:
 				return false
 			restart()
 		_:
 			return k in [KEY_W, KEY_S, KEY_A, KEY_D, KEY_Q, KEY_E, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_B, KEY_SPACE,
-				KEY_P, KEY_COMMA, KEY_PERIOD, KEY_I, KEY_J, KEY_L, KEY_U, KEY_O, KEY_PAGEUP, KEY_PAGEDOWN, KEY_SHIFT, KEY_CTRL]
+				KEY_Y, KEY_H, KEY_COMMA, KEY_PERIOD, KEY_PAGEUP, KEY_PAGEDOWN, KEY_SHIFT, KEY_CTRL]
 	return true
 
 
 func set_flaps(v: float) -> void:
-	plane.flaps = clampf(snappedf(v, 0.25), 0.0, 1.0)
+	plane.flaps = clampf(snappedf(v, 0.1), 0.0, 1.0)
+	message.emit("フラップ %d%%" % roundi(plane.flaps * 100.0))
 
 
 func toggle_gear() -> void:
@@ -789,15 +891,11 @@ func toggle_spoiler() -> void:
 func toggle_group(g: int) -> void:
 	if not plane.spec.groups().has(g) or plane.spec.groups().size() < 2:
 		return
-	plane.group_on[g] = not plane.group_on[g]
-	message.emit("エンジンのグループ %d を%s" % [g, "入れました" if plane.group_on[g] else "切りました"])
-
-
-func toggle_reverse() -> void:
-	if not plane.on_ground and not plane.reverse:
-		message.emit("逆噴射は接地してから使えます")
+	if plane.group_on[g] and not plane.spec.groups().any(func(o): return o != g and plane.group_on[o]):
+		message.emit("最後のエンジンは止められません")
 		return
-	plane.reverse = not plane.reverse
+	plane.group_on[g] = not plane.group_on[g]
+	message.emit("エンジン %d %s（最高速 %d kt）" % [g, "始動" if plane.group_on[g] else "停止", roundi(plane.spec.vmax_with(plane.group_on) * 1.943844)])
 
 
 func geo_rebase(sh: Geo.Shift) -> void:

@@ -401,6 +401,7 @@ func _make_env_panel() -> void:
 	env_panel.waterway = waterway
 	env_panel.get_ship = func(): return ship
 	env_panel.lights_changed.connect(func():
+		GlowMaterials.refresh()
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.refresh())
 	hud.add_panel(env_panel)
@@ -950,7 +951,7 @@ var _sub_btn: Button
 ## 外から → 船橋 → 足した視点 … → 外から
 func _toggle_view() -> void:
 	if flight.active:
-		flight.set_view(flight.view + 1)
+		flight.next_view()
 		return
 	set_view(view_index + 1 if view_index < model_panel.views.size() else -1)
 
@@ -1307,6 +1308,8 @@ func leave_flight() -> void:
 	cam.target = ship
 	cam.distance = _ship_dist
 	cam.bridge = false
+	cam.rigid = false
+	cam.look_top = 0.9
 	view_index = -1
 	_view_changed()
 
@@ -1528,6 +1531,7 @@ func _update_building_night() -> void:
 	if landmarks:
 		landmarks.set_night(night)
 	RenderingServer.global_shader_parameter_set("town_night", night)
+	GlowMaterials.set_sun_elevation(sky.sun_elevation_deg())
 	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
 	Seamarks.set_on(night)
 

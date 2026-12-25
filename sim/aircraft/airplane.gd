@@ -38,6 +38,17 @@ var spoiler := false
 var reverse := false
 ## 操縦の補助: 手を離すと姿勢を保ち、失速の手前で止め、旋回をつり合わせる
 var assist := true
+## 操縦のしかた。COACH: スティックは向きの変わる速さ、DIRECT: レバーは舵の角度そのもの、
+## RADIUS: レバーはどれだけきつく曲がるか (いっぱいで、その速さの最小半径)
+enum Ctl { COACH, DIRECT, RADIUS }
+var control := Ctl.COACH
+## DIRECT: レバーを離したら、その瞬間の姿勢を保つ
+var hold_attitude := true
+## 高度を保つ。昇降舵を動かしている間は休み、離した所の高さが新しい目標になる
+var alt_hold := false
+var alt_target := 0.0
+## 着陸灯のスイッチ
+var landing_light := true
 var trim := 0.0
 ## 外から前へ押す加速 [m/s²] (カタパルト)
 var push := 0.0
@@ -77,6 +88,8 @@ var _clw := 0.3
 var _hold_pitch := 0.0
 var _hold_bank := 0.0
 var _hold_on := false
+var _hold_path := NAN      # RADIUS: 保つ上昇角 [rad] (NAN = 高さを保つ)
+var _hold_alt := NAN
 var _int := 0.0
 var _air_t := 0.0
 var _last_vs := 0.0
@@ -196,6 +209,8 @@ func place_in_air(p: Vector3, dir: Vector3, v: float) -> void:
 	_hold_on = true
 	_hold_pitch = a
 	_hold_bank = 0.0
+	_hold_path = NAN
+	_hold_alt = p.y
 	_air_t = 10.0
 	reset_physics_interpolation()
 
@@ -230,6 +245,8 @@ func _reset() -> void:
 	on_ground = false
 	on_deck = false
 	stalled = 0.0
+	alt_hold = false
+	_hold_on = false
 	_int = 0.0
 	_clw = 0.3
 	_air_t = 0.0
@@ -249,6 +266,13 @@ func _physics_process(delta: float) -> void:
 func step(dt: float) -> void:
 	if spec == null:
 		return
+	# とても速いと気流の力が硬いばねになるので、速さに応じて細かく刻む
+	var k := clampi(ceili(ias / 1100.0), 1, 16)
+	for i in k:
+		_step(dt / k)
+
+
+func _step(dt: float) -> void:
 	var v0 := linear_velocity
 	var n := maxi(ceili(dt * HZ - 0.01), 1)
 	var h := dt / n
@@ -350,7 +374,7 @@ func _actuators(dt: float) -> void:
 		e = 0.0
 		a = 0.0
 		r = 0.0
-	elif assist:
+	elif assist or control != Ctl.COACH or alt_hold:
 		var o := _assist(dt)
 		e = o.x
 		a = o.y
@@ -398,7 +422,10 @@ func _assist(dt: float) -> Vector3:
 			up = maxf(up, 0.8)   # 引いて尾輪を押さえる
 		return Vector3(up + trim * 0.6, stick.x - bank * 1.5 - w.z * -0.3, clampf(pedal + w.y * 0.8, -1.0, 1.0))
 	var v := maxf(airspeed, 15.0)
+	if control == Ctl.RADIUS:
+		return _radius(dt, ae, aa, ar, pitch, bank)
 	# 機首
+	var direct := control == Ctl.DIRECT
 	var nmax := 3.5 if spec.span < 14.0 else 2.2
 	var qmax := minf(G * (nmax - 1.0) / v, 0.45 * agile + 0.1)
 	var qw := 0.0
@@ -411,21 +438,29 @@ func _assist(dt: float) -> Vector3:
 			_hold_pitch = pitch
 			_hold_on = true
 		qw = clampf((_hold_pitch - pitch) * 1.6, -qmax, qmax) * cos(bank)
+	if alt_hold and absf(stick.y) > 0.03:
+		alt_target = global_position.y + linear_velocity.y * 0.5
 	# つり合った旋回のあいだ機首が回る分
 	if absf(bank) < 1.3 and absf(pitch) < 1.2:
 		qw += G / v * tan(bank) * sin(bank) * cos(pitch)
+	if alt_hold and absf(stick.y) <= 0.03:
+		qw = _path_q(_level_path(alt_target), v, bank)
+		_hold_pitch = pitch
 	# 失速の手前で止める
-	var wing := spec.wing()
-	var amax := (wing.cl_max + spec.flap_cl * flap_pos * 0.4) / wing.slope() + wing.alpha0 - wing.incidence + deg_to_rad(0.5)
-	qw = minf(qw, (amax - alpha) * 2.5)
+	qw = minf(qw, (_alpha_max() - alpha) * 2.5)
 	# 遅いときは、引き続けても機首を上げすぎない (上がっては落ちるのを繰り返さないように)
 	var vs := lerpf(spec.stall_clean, spec.stall_flap, flap_pos)
 	var slow := clampf((1.3 * vs - ias) / (0.25 * vs), 0.0, 1.0)
 	if slow > 0.0 and absf(bank) < 1.2:
 		qw = minf(qw, lerpf(qmax, (deg_to_rad(3.0) - pitch) * 1.2, slow))
-	var err := qw - w.x
-	_int = clampf(_int + err * dt * minf(4.0 / ae, 6.0), -1.2, 1.2)
-	var e := err * 5.0 / ae + _int
+	var e := 0.0
+	if direct and absf(stick.y) > 0.03:
+		e = stick.y + _int      # 離したときのつり合いの舵は覚えておく
+	elif direct and not hold_attitude and not alt_hold:
+		e = trim
+		_int = trim
+	else:
+		e = _pitch_loop(qw - w.x, ae, dt, 2.5 if alt_hold else 2.5 * clampf(ias / 200.0 - 1.0, 0.0, 1.0))
 	# 傾き
 	var pmax := 1.3 * agile
 	var pw := 0.0
@@ -438,9 +473,126 @@ func _assist(dt: float) -> Vector3:
 		pw = clampf((_hold_bank - bank) * 1.8, -pmax, pmax)
 	# 傾く速さ: 右へ傾く = 機体の -Z まわりに正
 	var a := (pw + w.z) * 5.0 / aa + pw * 0.25 / agile * (spec.stall_clean / maxf(ias, 10.0))
+	if direct and (absf(stick.x) > 0.03 or not hold_attitude):
+		a = stick.x
 	# 横滑りを消す
-	var r := pedal * 0.8 + beta * 2.5 + (w.y + G / v * sin(bank) * cos(pitch)) * 1.5 / ar
+	var r := pedal * 0.8 + beta * minf(2.5, 60.0 / ar) + (w.y + G / v * sin(bank) * cos(pitch)) * 1.5 / ar
 	return Vector3(e, a, clampf(r, -1.0, 1.0))
+
+
+func set_control(m: Ctl) -> void:
+	if m != control:
+		control = m
+		_hold_on = false
+
+
+## quick: つり合いの舵を探す速さの下限 (経路を追うときと、とても速いときは早く合わせる)
+func _pitch_loop(err: float, ae: float, dt: float, quick: float) -> float:
+	_int = clampf(_int + err * dt * clampf(4.0 / ae, quick, 6.0), -1.2, 1.2)
+	return err * 5.0 / ae + _int
+
+
+## 失速の手前の迎え角 [rad]
+func _alpha_max() -> float:
+	var wing := spec.wing()
+	return (wing.cl_max + spec.flap_cl * flap_pos * 0.4) / wing.slope() + wing.alpha0 - wing.incidence + deg_to_rad(0.5)
+
+
+## 今の速さで使える荷重倍数。翼が出せる力の 7 割まで、傾き 85° (11.5 G) で頭打ち
+func load_limit() -> float:
+	var k := ias / maxf(lerpf(spec.stall_clean, spec.stall_flap, flap_pos), 1.0)
+	return clampf(0.7 * k * k, 1.02, 11.47)
+
+
+## 今の速さで、高さを変えずに曲がれる最小の半径 [m]
+func min_radius() -> float:
+	var n := maxf(load_limit() * 0.9, 1.01)
+	return airspeed * airspeed / (G * sqrt(n * n - 1.0))
+
+
+## 高さ h へ向かう上昇角 [rad]。近づくほどゆるめる
+func _level_path(h: float) -> float:
+	var v := maxf(airspeed, 15.0)
+	var top := minf(0.12 * v, 60.0)
+	return asin(clampf((h - global_position.y) * 0.12, -top, top) / v)
+
+
+## 上昇角 path を追うのに要る、機首の回る速さ [rad/s]。傾いている分の持ち上げも足す
+func _path_q(path: float, v: float, bank: float) -> float:
+	var now := asin(clampf(linear_velocity.y / maxf(linear_velocity.length(), 1.0), -1.0, 1.0))
+	var c := cos(bank)
+	if c < 0.05:
+		return 0.0
+	var lim := load_limit()
+	var turn := clampf((path - now) * 0.8, -0.5 * G / v, 1.5 * G / v)
+	var n := clampf((cos(now) + v * turn / G) / c, -0.5 * lim, lim)
+	return _load_q(n, v, cos(now) * c)
+
+
+## 荷重倍数 n にするための機首の回る速さ。つり合ったときの速さに、迎え角のずれを直す分を足す
+func _load_q(n: float, v: float, level: float) -> float:
+	var q := maxf(0.5 * density(global_position.y) * v * v, 100.0)
+	var per_g := minf(spec.mass * G / (q * spec.wing_area() * spec.wing().slope()), 0.12)
+	return G / v * (n - level) + clampf((n - load_factor) * per_g * 2.0, -0.6, 0.6)
+
+
+## 旋回半径の操縦。昇降舵 = 上下に曲がる、補助翼 = 高さを変えずに左右へ曲がる。離すと、まっすぐ飛ぶ
+func _radius(dt: float, ae: float, aa: float, ar: float, pitch: float, bank: float) -> Vector3:
+	var w := global_transform.basis.inverse() * angular_velocity
+	var v := maxf(airspeed, 15.0)
+	var lim := load_limit()
+	var now := asin(clampf(linear_velocity.y / maxf(linear_velocity.length(), 1.0), -1.0, 1.0))
+	var qw := 0.0
+	if absf(stick.y) > 0.03:
+		var lift := 1.0 / maxf(cos(bank), 0.1) - 1.0 if absf(bank) < 1.5 and absf(pitch) < 1.2 else 0.0
+		var n := clampf(1.0 + lift + stick.y * (lim - 1.0 if stick.y > 0.0 else 0.5 * lim + 1.0), -0.5 * lim, lim)
+		qw = _load_q(n, v, cos(now) * cos(bank))
+		_hold_on = false
+	else:
+		if not _hold_on:
+			_hold_on = true
+			_hold_path = now if absf(now) > deg_to_rad(2.0) else NAN
+			_hold_alt = global_position.y
+			if alt_hold:
+				alt_target = global_position.y
+		if alt_hold:
+			_hold_alt = alt_target
+		qw = _path_q(_level_path(_hold_alt) if alt_hold or is_nan(_hold_path) else _hold_path, v, bank)
+	qw = minf(qw, (_alpha_max() - alpha) * 2.5)
+	_hold_pitch = pitch
+	var pmax := 1.3 * clampf(14.0 / spec.span, 0.35, 1.6)
+	var pw := 0.0
+	# 真上・真下を向いているときと、宙返りの間は、傾きを直さない (回るのを止めるだけ)
+	if absf(pitch) < 1.2 and not (absf(stick.y) > 0.03 and absf(bank) > 1.5 and absf(stick.x) <= 0.03):
+		var want := 0.0
+		if absf(stick.x) > 0.03:
+			var n := maxf(lim * 0.9, 1.01)
+			want = atan(stick.x * sqrt(n * n - 1.0))
+		pw = clampf((want - bank) * 2.5, -pmax, pmax)
+	_hold_bank = 0.0
+	var a := (pw + w.z) * 5.0 / aa
+	var r := pedal * 0.8 + beta * minf(2.5, 60.0 / ar) + (w.y + G / v * sin(bank) * cos(pitch)) * 1.5 / ar
+	return Vector3(_pitch_loop(qw - w.x, ae, dt, 2.5), a, clampf(r, -1.0, 1.0))
+
+
+## トリム: 機首を上げる (正)・下げる。姿勢を保っている間は、保つ角度を動かす
+func nudge_trim(d: float) -> void:
+	trim = clampf(trim + d, -1.0, 1.0)
+	_hold_pitch = clampf(_hold_pitch + d * 0.4, -1.45, 1.45)
+	if not is_nan(_hold_path):
+		_hold_path += d * 0.4
+	elif not alt_hold:
+		_hold_alt += d * 100.0
+	if alt_hold:
+		alt_target += d * 100.0
+
+
+## 今の速さと姿勢で、手を離してもつり合うようにトリムを合わせる
+func auto_trim() -> void:
+	trim = clampf(elevator, -1.0, 1.0)
+	_int = trim
+	_hold_pitch = asin(clampf(-global_transform.basis.z.y, -1.0, 1.0))
+	_hold_bank = 0.0
 
 
 ## エンジンのグループ (1〜4) を使っているか。[0] は使わない
