@@ -24,6 +24,7 @@ signal turn_changed(diameter: float)
 ## サイドスラスターの設定を変えた (SideThrusters.setup の cfg)
 signal thrusters_changed(cfg: Dictionary)
 signal bulkheads_changed(cfg: Dictionary)
+signal sub_changed(cfg: Dictionary)
 
 const ACCENT := Color(0.55, 0.85, 1.0)
 
@@ -76,6 +77,11 @@ var _turn_note: Label
 var thruster_cfg := {}
 ## 水密隔壁の設定 (ShipFlooding.cfg)。「損傷・浸水」の画面で変える
 var bulkhead_cfg := {}
+## 潜水艦の設定 (空 = 自動。Ship.sub_cfg)
+var sub_cfg := {}
+var _sub_on: CheckBox
+var _sub_num := {}
+var _sub_note: Label
 var _thr_on := {}
 var _thr_kw := {}
 var _thr_note: Label
@@ -180,8 +186,12 @@ func _ready() -> void:
 		_turn.set_value_no_signal(0.0)
 		thruster_cfg = {}
 		bulkhead_cfg = {}
+		sub_cfg = {}
 		ship_requested.emit(null, null))
 	row.add_child(back)
+	var subb := _button("内蔵の潜水艦")
+	subb.pressed.connect(open_builtin_sub)
+	row.add_child(subb)
 	var newb := _button("新しく作る")
 	newb.pressed.connect(func():
 		_record = VehicleLibrary.new_record()
@@ -282,6 +292,8 @@ func _ready() -> void:
 	_make_thruster_ui(vb)
 	_parts = _note(vb, "モデルを開くと、形から決めたスクリューと舵がここに出ます。\n"
 		+ "（数・位置・大きさをここで変えられるようにする予定です）")
+
+	_make_sub_ui(_tab(tabs, "潜水艦・魚雷"))
 
 	vb = _tab(tabs, "明かり")
 	var lg := GridContainer.new()
@@ -714,6 +726,81 @@ func show_thrusters(s: Ship) -> void:
 	_thr_note.text = txt + "\n船が止まっているときに一番よく効き、7 ノットほどで効かなくなります。名前に「スラスター」「thruster」を含む部品があれば、その場所に付きます。"
 
 
+## 内蔵の潜水艦で走る
+func open_builtin_sub() -> void:
+	var m := SubBuilder.build()
+	var s := SubBuilder.analyze(m)
+	if s == null:
+		m.free()
+		return
+	model = null
+	spec = null
+	_status.text = "内蔵の潜水艦にしました（上の「潜水艦」で潜航・ソナー・魚雷）"
+	_result.text = describe(s)
+	_set_class("power")
+	_turn.set_value_no_signal(0.0)
+	thruster_cfg = {}
+	sub_cfg = {"on": true, "max_depth": 220.0}
+	ship_requested.emit(s, m)
+
+
+## 潜水艦として扱うか・潜れる深さ・発射管の数・潜望鏡の長さ
+func _make_sub_ui(vb: VBoxContainer) -> void:
+	_sub_on = CheckBox.new()
+	_sub_on.text = "潜水艦として潜れるようにする"
+	_sub_on.focus_mode = Control.FOCUS_NONE
+	_sub_on.toggled.connect(func(v): _sub_edit({"on": v}))
+	vb.add_child(_sub_on)
+	var g := GridContainer.new()
+	g.columns = 2
+	vb.add_child(g)
+	_sub_num["max_depth"] = _spin(g, "安全潜航深度 [m] (0 = 300)", 0.0, 1000.0, 10.0)
+	_sub_num["scope_len"] = _spin(g, "潜望鏡の伸びる長さ [m]\n(0 = 自動)", 0.0, 20.0, 0.5)
+	_sub_num["tubes"] = _spin(g, "発射管の数 (0 = 自動)\n(部品があれば部品のとおり)", 0.0, 12.0, 1.0)
+	for k: String in _sub_num:
+		(_sub_num[k] as SpinBox).value_changed.connect(func(v): _sub_edit({k: v}))
+	_sub_note = _note(vb, "")
+
+
+func _sub_edit(change: Dictionary) -> void:
+	var c := {"on": _sub_on.button_pressed}
+	for k: String in _sub_num:
+		c[k] = (_sub_num[k] as SpinBox).value
+	c.merge(change, true)
+	_put_sub(c)
+	if change.has("on") and spec != null and analyzer != null and analyzer.submarine != bool(change.on):
+		var w := _ui_want()
+		w["draft"] = 0.0   # 喫水も自動で決め直す
+		w["mass_t"] = 0.0
+		_want = w
+		_run()   # 船体とみなす範囲 (丸い船体の上まで) が変わる
+
+
+func _put_sub(c: Dictionary) -> void:
+	sub_cfg = c
+	sub_changed.emit(c)
+	_hist_push("sub")
+	if not _settling and int(_record.get("rev", 0)) > 0 and spec and _record.get("sub", {}) != c:
+		_record["sub"] = c
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+
+
+## 今の船の潜水艦の設定と、モデルで見つけた部品を出す
+func show_sub(s: Ship) -> void:
+	_sub_on.set_pressed_no_signal(s.sub.on)
+	for k: String in _sub_num:
+		(_sub_num[k] as SpinBox).set_value_no_signal(float(sub_cfg.get(k, 0.0)))
+	var p := s.sub_parts
+	var txt := "モデルから見つけた部品: 発射管 %d 本、潜望鏡 %d 本、潜舵・横舵 %d 枚" % [p.tubes.size(), p.scopes.size(), p.planes.size()]
+	for t in p.tubes:
+		var a := int(round(rad_to_deg(atan2(t.dir.x, -t.dir.z))))
+		txt += "\n・%s（%s）" % [t.label, "前向き" if absi(a) < 15 else ("後ろ向き" if absi(a) > 165 else "%s %d°" % ["右" if a > 0 else "左", absi(a)])]
+	_sub_note.text = txt + ("\n\n部品の名前で見つけます（宇宙船シミュレーターの砲と同じ決まり）。"
+		+ "発射管は「1番魚雷発射管」「torpedo tube」、潜望鏡は「潜望鏡」「periscope」、舵は「潜舵」「横舵」「bow plane」「stern plane」。"
+		+ "ボーンか Empty なら、その位置が管の口、ボーンの向き (+Y) が撃つ向きです。潜望鏡・潜舵・横舵があるか、名前に「潜水艦」「submarine」があると、自動で潜水艦になります。")
+
+
 func _lights_edited() -> void:
 	if _light_loading:
 		return
@@ -923,7 +1010,7 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": VehicleLibrary.KINDS.keys()[_kind.selected],
-		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "bulkheads": bulkhead_cfg, "parts": _record.get("parts", []), "lights": light_settings(),
+		"ship_class": NavRules.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "sub": sub_cfg, "bulkheads": bulkhead_cfg, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
@@ -1123,6 +1210,7 @@ func _store_record() -> void:
 	_record["turn_diameter"] = _turn.value
 	_record["thrusters"] = thruster_cfg.duplicate()
 	_record["bulkheads"] = bulkhead_cfg.duplicate()
+	_record["sub"] = sub_cfg.duplicate()
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
 	_record["bridge"] = _bridge_record()
@@ -1593,6 +1681,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["turn_diameter"] = v.get("turn_diameter", 0.0)
 		_record["thrusters"] = v.get("thrusters", {})
 		_record["bulkheads"] = v.get("bulkheads", {})
+		_record["sub"] = v.get("sub", {})
 		_name.text = _record["name"]
 		Glyphs.can_show(_name.text)
 		_cfg_pending = _record
@@ -1605,6 +1694,7 @@ func _model_loaded(m: Node3D) -> void:
 		_turn.set_value_no_signal(float(_cfg_pending.get("turn_diameter", 0.0)))
 		thruster_cfg = (_cfg_pending.get("thrusters", {}) as Dictionary).duplicate()
 		bulkhead_cfg = (_cfg_pending.get("bulkheads", {}) as Dictionary).duplicate()
+		sub_cfg = (_cfg_pending.get("sub", {}) as Dictionary).duplicate()
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
 		_set_bridge_from(_cfg_pending)
@@ -1625,6 +1715,7 @@ func _model_loaded(m: Node3D) -> void:
 		_turn.set_value_no_signal(0.0)
 		thruster_cfg = {}
 		bulkhead_cfg = {}
+		sub_cfg = {}
 		funnel_tab.set_funnels([], funnel_tab.mt)
 		bridge_model = null
 		views = []
@@ -1677,6 +1768,7 @@ func _run() -> void:
 	a.draft = w["draft"]
 	a.mass_t = w["mass_t"]
 	a.kg = w["kg"]
+	a.submarine = bool(sub_cfg.get("on", SubParts.model_is_submarine(model)))
 	a.max_speed_kn = w["speed_kn"]
 	_task = WorkerThreadPool.add_task(func():
 		_pending = a.analyze()
@@ -1733,7 +1825,7 @@ func _finished() -> void:
 # ======================================================================
 
 func _snapshot() -> Dictionary:
-	return {"ship": _ship_settings(), "turn": _turn.value, "thrusters": thruster_cfg.duplicate(), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
+	return {"ship": _ship_settings(), "turn": _turn.value, "thrusters": thruster_cfg.duplicate(), "sub": sub_cfg.duplicate(), "lights": light_settings(), "axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels.duplicate(true), "bridge": _bridge_record(), "views": views.duplicate(true)}
 
 
@@ -1791,6 +1883,8 @@ func _hist_go(d: int) -> void:
 		_turn.value = s["turn"]
 	if cur["thrusters"] != s["thrusters"]:
 		_put_thrusters(s["thrusters"].duplicate())
+	if cur["sub"] != s["sub"]:
+		_put_sub(s["sub"].duplicate())
 	if var_to_str(cur["funnels"]) != var_to_str(s["funnels"]):
 		funnel_tab.set_funnels(s["funnels"], funnel_tab.mt)
 		_funnels_edited(true)

@@ -571,6 +571,11 @@ func _emit_spray(k: int, p0: Vector3, p1: Vector3, nh: Vector2, vrel: Vector3, v
 
 func _update_deck(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, dt: float) -> void:
 	var any := false
+	if ship.sub.under():
+		_settle = 0.5
+		_deck_d.fill(0.0)
+		_deck_mesh.visible = false
+		return
 	_settle -= dt
 	for k in _bins:
 		if _deck_ok[k] == 0:

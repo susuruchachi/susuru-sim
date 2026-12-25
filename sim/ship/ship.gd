@@ -74,6 +74,15 @@ var thruster_cfg := {}:
 		thruster_cfg = v
 		if is_node_ready():
 			thrusters.setup(self, _visual, v)
+## 潜水艦としての動き (バラスト・潜舵) と、名前で見つけた部品 (発射管・潜望鏡・潜舵)
+var sub := Submarine.new()
+var sub_parts := SubParts.new()
+## 潜水艦の設定 {on: bool (無ければ部品の名前から自動), max_depth [m], tubes, scope_len [m]} (0 = 自動)
+var sub_cfg := {}:
+	set(v):
+		sub_cfg = v
+		if is_node_ready():
+			_setup_sub()
 var hydro := HullHydrodynamics.new()
 ## 三角形ごとの水の力 (一番重い計算) で、各三角形を何ステップに 1 回計算し直すか。
 ## 三角形を組に分けて 1 ステップに 1 組ずつ計算するので、重さは毎ステップ均等になる。
@@ -170,6 +179,9 @@ func _ready() -> void:
 			_rudder_pos = spec.rudder_center
 	appendages.setup(self, _visual, hull_length, hull_depth)
 	thrusters.setup(self, _visual, thruster_cfg)
+	sub_parts.detect(self, _visual)
+	_base_com_y = center_of_mass.y
+	_setup_sub()
 	_setup_maneuvering(disp[0])
 	_volume = disp[0]
 	# 水線面積 = 喫水線の上下で排水容積が変わる割合
@@ -183,6 +195,19 @@ func _ready() -> void:
 		t.append_array(_box_tris(Vector3(hull_beam * 0.6, 1.6, hull_length * 0.25),
 			Vector3(0.0, hull_freeboard + 0.8, hull_length * 0.1)))
 		wind = WindLoad.from_triangles(t, design_waterline, 0.0)
+
+
+var _base_com_y := 0.0
+
+
+func _setup_sub() -> void:
+	var enabled := bool(sub_cfg.get("on", Submarine.auto_on(sub_parts)))
+	center_of_mass.y = sub.lowered_com(_base_com_y, hull_tris, hull_depth) if enabled else _base_com_y
+	sub.setup(self, enabled, float(sub_cfg.get("max_depth", 0.0)))
+	# 浸水の計算があれば、潜っても甲板から水を入れない
+	var flood: Object = get("flooding")
+	if flood:
+		flood.set("sealed_deck", enabled)
 
 
 ## 船体の寸法・排水量から MMG の係数を推定する (小型船の推定式)
@@ -337,6 +362,8 @@ func _process(delta: float) -> void:
 	# 外輪の水かきは船の速さの 1.3 倍ほど (滑り) で回す
 	var tip := throttle * (spec.design_speed if spec else 5.0) * 1.3
 	appendages.update(delta, _rps, deg_to_rad(max_rudder_deg) * rudder, tip)
+	if sub.on:
+		sub_parts.move_planes(sub.bow_plane, sub.stern_plane)
 	mooring.draw(self)
 
 
@@ -345,7 +372,9 @@ func _physics_process(delta: float) -> void:
 	if ocean == null:
 		return
 	_guard_state()
-	_apply_water_forces()
+	if sub.on:
+		sub.update(self, delta)
+	_apply_water_forces(delta)
 	flooding.step(self, delta)
 	if flooding.sunk and global_position.y < -SUNK_STOP:
 		# 水深の分からない海で沈み続けないように
@@ -391,6 +420,8 @@ func _tear_hull() -> void:
 func repair() -> void:
 	var up := flooding.sunk or global_transform.basis.y.y < 0.5
 	flooding.repair()
+	if up and sub.on:
+		sub.reset()
 	grounding.strain.fill(0.0)
 	freeze = false
 	if not up:
@@ -455,7 +486,7 @@ func _rudder_wet(h: float) -> float:
 ## - 横流れ・回頭による船体の力、プロペラ、舵: ShipManeuvering (MMG)
 ## - 付加質量: 水平面の運動方程式 (m+m_x)u̇ - (m+m_y)vr = X など を、
 ##   剛体 (質量 m) に加える力へ書き換えて加える (加速度を使わないので安定)。
-func _apply_water_forces() -> void:
+func _apply_water_forces(dt: float) -> void:
 	var xf := global_transform
 	var com := xf * center_of_mass
 	var up := Vector3.UP
@@ -482,15 +513,31 @@ func _apply_water_forces() -> void:
 	_r = r
 
 	# 1) 三角形ごとの力 (横流れと回頭の分は除く)
-	var groups := maxi(hydro_every, 1)
-	_hydro_phase = (_hydro_phase + 1) % groups
-	hydro.compute(self, ocean, lv - up * lv.dot(up), w.dot(up), _hydro_phase, groups)
-	var fp := hydro.last_force
-	var tp := hydro.last_torque
+	var fp: Vector3
+	var tp: Vector3
+	var deep := sub.on and sub.deep
+	if deep:
+		# 波の届かない深さの潜水艦: 三角形ごとの計算は要らない (浮力は一定)
+		var hf := sub.hull_forces(self, xf, com, dt)
+		fp = hf[0]
+		tp = hf[1]
+		hydro.set_dry()
+	else:
+		var groups := maxi(hydro_every, 1)
+		_hydro_phase = (_hydro_phase + 1) % groups
+		hydro.compute(self, ocean, lv - up * lv.dot(up), w.dot(up), _hydro_phase, groups)
+		fp = hydro.last_force
+		tp = hydro.last_torque
+	if sub.on:
+		var cf := sub.control_forces(self, xf, com)
+		fp += cf[0]
+		tp += cf[1]
 
 	# 2) MMG: 船体・プロペラ・舵
 	var m := maneuver
 	var hull := m.hull_forces(u, v, r)
+	if deep and m.resistance:
+		hull.x += signf(u) * (m.resistance.total(u) - sub.resistance(m.resistance, u))
 	var prop_world := xf * _prop_pos
 	var rud_world := xf * _rudder_pos
 	var prop_wet := ocean.signed_height(prop_world) < 0.0
@@ -534,7 +581,14 @@ func _apply_water_forces() -> void:
 	var Nz := N * Iz / (Iz + m.J_z())
 
 	# スクワット: 浅い水で速く走ると船体のまわりの流れが速くなって水圧が下がり、沈み込む
-	var force := fwd * Fx + right * Fy + up * (fp.dot(up) - maneuver.RHO * 9.81 * _awp * _squat)
+	var f_up := fp.dot(up) - maneuver.RHO * 9.81 * _awp * _squat
+	if deep:
+		# 推力と抵抗は艦の軸の向き (上り下りの傾きの分だけ上下にも)
+		f_up += (x_p + hull.x) * tan(clampf(sub.pitch, -0.8, 0.8))
+		var am := sub.with_added_mass(self, f_up, tp, right)
+		f_up = am[0]
+		tp = am[1]
+	var force := fwd * Fx + right * Fy + up * f_up
 	var torque := -up * Nz + (tp - up * tp.dot(up))
 	# 力の高さによる横揺れ・縦揺れのモーメント (旋回中に外側へ傾く、推力で船首が上がる)
 	var body_up := xf.basis.y
@@ -562,12 +616,16 @@ func _environment_forces(xf: Transform3D, mid: Vector3, u: float, v: float, m: S
 	var wnd := wind.forces(u - wv.dot(fwd), v - wv.dot(right))
 	if flooding.sunk:
 		wnd = Vector3.ZERO
+	if sub.on and sub.depth > 0.0:
+		wnd *= clampf(1.0 - sub.depth / maxf(2.0 * hull_freeboard, 1.0), 0.0, 1.0)
 	# 水深
 	_depth = waterway.depth_at(mid) if waterway else INF
 	if terrain:
 		var th: float = terrain.height_at(mid)
 		if th < -0.02:
 			_depth = minf(_depth, -th)
+	if sub.on and sub.deep:
+		_depth = INF   # 水面近くの船の浅水影響の式は使わない
 	m.set_water_depth(_depth)
 	_squat = RestrictedWater.squat(_volume, hull_length, sqrt(u * u + v * v), _depth) if is_finite(_depth) else 0.0
 	# 岸壁
@@ -625,6 +683,8 @@ func info() -> Dictionary:
 		"wind_rel_deg": -rad_to_deg(wind.last_gamma) if wind else 0.0,
 		"wind_kN": Vector2(wind.last.x, wind.last.y).length() / 1000.0 if wind else 0.0,
 		"bank_kN": _bank.x / 1000.0,
+		"sub_depth": sub.depth if sub.on else 0.0,
+		"sub_bottom": sub.bottom,
 		"aground": grounding.aground,
 		"ashore": grounding.ashore,
 		"flood_t": flooding.water_total * 1.025,
