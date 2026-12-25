@@ -3,10 +3,11 @@ extends Node3D
 ## 飛行機の見た目に足すもの (前のフライトシムと同じ数字): ロケットとアフターバーナーの炎、
 ## 「飛行画面でも仮の形を出す」にした部品 (翼の板・エンジンの筒・脚)。
 
-const ROCKET := {"len": 9.8, "core": Color("fff6e0"), "halo": Color("ffa33c"), "a": 1.0}
-const BURNER := {"len": 6.6, "core": Color("fff0d0"), "halo": Color("ff7a2a"), "a": 0.6}
+const ROCKET := {"len": 9.8, "core": Color("fff6e0"), "halo": Color("ffa33c"), "a": 1.0, "light": Color(1.0, 0.72, 0.42), "glow": 14.0}
+const BURNER := {"len": 6.6, "core": Color("fff0d0"), "halo": Color("ff7a2a"), "a": 0.6, "light": Color(1.0, 0.56, 0.28), "glow": 7.0}
 
 var _flames: Array = []     # [Motor, 炎の節 [芯, ふち], 見た目の決まり]
+var _light: FlameLight      # 炎が機体や地面を照らす光
 var _legs: Array[Node3D] = []
 var _t := 0.0
 static var _cone: ArrayMesh
@@ -24,6 +25,7 @@ static func nozzle(width: float, thrust: float, size: float) -> float:
 
 func setup(s: AircraftSpec) -> void:
 	var size := maxf(maxf(s.length, s.span), 2.0)
+	var glows := []
 	for e in s.engines:
 		var kind := e.kind if e.kind >= 0 else int(s.power_kind)
 		var look: Dictionary = ROCKET if kind == AircraftSpec.Power.ROCKET else (BURNER if e.ab > 0.0 else {})
@@ -51,6 +53,11 @@ func setup(s: AircraftSpec) -> void:
 			add_child(mi)
 			set.append(mi)
 		_flames.append([e, set, look])
+		glows.append({"pos": e.pos, "dir": -e.dir.normalized(), "len": r * float(look.len) * e.plume_len, "r": r, "glow": look.glow, "color": look.light})
+	if not glows.is_empty():
+		_light = FlameLight.new()
+		add_child(_light)
+		_light.setup(glows, GraphicsQuality.value("lights"))
 	for p: Dictionary in s.proxies:
 		var n := MeshInstance3D.new()
 		n.mesh = p.mesh
@@ -68,11 +75,13 @@ func setup(s: AircraftSpec) -> void:
 func update(dt: float, a: Airplane) -> void:
 	_t = fmod(_t + dt, 10.0)
 	var flick := 1.0 + 0.14 * sin(_t * 17.0 * TAU)
+	var power := PackedFloat32Array()
 	for f: Array in _flames:
 		var e: AircraftSpec.Motor = f[0]
 		var k := a.spool if a.group_on[e.group] and not a.wrecked and not a.reverse else 0.0
 		if f[2] == BURNER:
 			k = clampf((k - 0.9) * 10.0, 0.0, 1.0)
+		power.append(k * flick)
 		for mi: MeshInstance3D in f[1]:
 			mi.visible = k > 0.01
 			if mi.visible:
@@ -80,6 +89,8 @@ func update(dt: float, a: Airplane) -> void:
 				var b := mi.basis.orthonormalized()
 				mi.basis = b * Basis.from_scale(Vector3(r, r, r * float(f[2].len) * e.plume_len * k * flick))
 				mi.material_override.albedo_color.a = float(mi.get_meta("a")) * k
+	if _light:
+		_light.update(power)
 	for l in _legs:
 		l.visible = a.gear_pos > 0.5
 
