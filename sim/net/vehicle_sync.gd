@@ -29,6 +29,8 @@ static func _newer(a: Dictionary, b: Dictionary) -> bool:
 
 
 func sync() -> void:
+	if SupabaseClient.read_only():
+		return
 	if busy:
 		_again = true
 		return

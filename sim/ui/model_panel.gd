@@ -1452,7 +1452,7 @@ func _web_number_input(s: Control, label: String) -> void:
 		_js_prompt_cb = JavaScriptBridge.create_callback(func(args):
 			var idx := int(args[0])
 			var text = args[1]
-			if text == null or idx < 0 or idx >= _web_spins.size():
+			if text == null or idx < 0 or idx >= _web_spins.size() or not is_instance_valid(_web_spins[idx]):
 				return
 			var c := _web_spins[idx]
 			if c is LineEdit:
@@ -1579,6 +1579,7 @@ func _pick_file() -> void:
 	for e in exts:
 		pats.append("*." + e)
 	pats.append("*.skp")  # 読み込んだ .dae の縮尺直し用
+	pats.append("*.json")  # 前のフライトシムの設定
 	filters.append(", ".join(pats) + ";3D モデル")
 	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
 		DisplayServer.file_dialog_show("3D モデルを選ぶ", "", "", false, DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
@@ -1633,7 +1634,7 @@ var _info := ""
 
 
 static func pick_model_file(paths: PackedStringArray) -> String:
-	for e: String in ModelLoader.NATIVE + ["skp"]:
+	for e: String in ModelLoader.NATIVE + ["skp", "json"]:
 		for p in paths:
 			if p.get_extension().to_lower() == e:
 				return p
@@ -1708,6 +1709,9 @@ func _load_path(path: String, display := "") -> void:
 	if path.get_extension().to_lower() == "skp" and display == "":
 		_apply_skp(FileAccess.get_file_as_bytes(path))
 		return
+	if display == "" and path.get_extension().to_lower() in ["zip", ""] and FlightSimPack.is_pack(path):
+		plane_picked.emit(path, PackedByteArray(), path.get_file())
+		return
 	if display == "" and VehicleBundle.is_bundle(path):
 		_import_all(path)
 		return
@@ -1750,6 +1754,10 @@ func _load_bytes(bytes: PackedByteArray, name: String) -> void:
 		if f:
 			f.store_buffer(bytes)
 			f.close()
+			if FlightSimPack.is_pack(tmp):
+				DirAccess.remove_absolute(tmp)
+				plane_picked.emit("", bytes, name)
+				return
 			var bundle := VehicleBundle.is_bundle(tmp)
 			if bundle:
 				bytes = PackedByteArray()

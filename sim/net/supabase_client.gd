@@ -21,6 +21,16 @@ var _expires := 0.0
 var last_error := ""
 
 
+## テストや道具のスクリプト (godot -s ...) で動いているか、テスト用の保存場所を使っているか。
+## このときは保存してあるログインを使わず、覚えもせず、同期先への書き込みを全部断る。
+## (テストの片付けで、本物のアカウントの乗り物を消してしまったことがある)
+static func read_only() -> bool:
+	if VehicleLibrary.dir_override != "":
+		return true
+	var loop := Engine.get_main_loop()
+	return loop != null and loop.get_script() != null
+
+
 func _init() -> void:
 	var cf := ConfigFile.new()
 	cf.load(SETTINGS)
@@ -29,7 +39,8 @@ func _init() -> void:
 	if BUILTIN_URL != "":
 		url = BUILTIN_URL  # 組み込みの接続先を使う (前の版で空のまま保存されていても)
 		key = BUILTIN_KEY
-	refresh_token = cf.get_value("sync", "refresh_token", "")
+	if not read_only():
+		refresh_token = cf.get_value("sync", "refresh_token", "")
 	email = cf.get_value("sync", "email", "")
 
 
@@ -42,6 +53,8 @@ func logged_in() -> bool:
 
 
 func save_settings() -> void:
+	if read_only():
+		return
 	var cf := ConfigFile.new()
 	cf.load(SETTINGS)
 	cf.set_value("sync", "url", url)
@@ -53,6 +66,9 @@ func save_settings() -> void:
 
 ## 戻り値 {code, body (PackedByteArray), json (解析できたとき)}。code 0 = 繋がらなかった
 func request(method: String, path: String, body := PackedByteArray(), headers := {}, auth := true) -> Dictionary:
+	if method != "GET" and not path.begins_with("/auth/") and read_only():
+		last_error = "テスト中は同期先に書き込みません"
+		return {"code": 0, "body": PackedByteArray(), "json": null, "why": last_error}
 	if auth and access_token != "" and Time.get_unix_time_from_system() > _expires - 60.0:
 		await _refresh()
 	var h := {"apikey": key, "Authorization": "Bearer " + (access_token if auth and access_token != "" else key)}

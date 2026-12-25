@@ -23,6 +23,11 @@ class Surface:
 	var cl_max := 1.45
 	var twist := 0.0              # 先のねじり下げ [rad]
 	var cd0 := 0.0085
+	## 部品で決めた翼 (PlaneConfig): 板ごとの短冊。空なら上の台形を左右に置く。
+	## {q0, q1: 付け根側・先側の 1/4 弦の点, c0, c1: 弦, dev: [[種類, 範囲 0〜1 の始め, 終わり, 効き]]}
+	var panels: Array = []
+	var custom := false           # 舵を部品で決めた (無い舵は無いまま)
+	var rud_k := 1.0
 
 	func area() -> float:
 		return (c0 + c1) * half * (0.5 if kind == "fin" else 1.0)
@@ -76,6 +81,13 @@ class Motor:
 	var thrust := 0.0             # 止まっているときの全開の推力 [N]
 	var power := 0.0              # プロペラ: 軸の馬力 × 効率 [W]
 	var prop_r := 1.0
+	var kind := -1                # Power。-1 = 機体と同じ
+	var dir := Vector3.FORWARD    # 推力の向き
+	var fixed := false            # 推力 (thrust) を設定で決めた
+	var ab := 0.0                 # アフターバーナーで増える割合 (出力 90 % から)
+	var reverse := true           # 逆噴射できる
+	var group := 1
+	var group_v := 0.0            # このグループで出せる最高速 [m/s] (0 = 機体と同じ)
 
 
 class Wheel:
@@ -122,6 +134,11 @@ var model_transform := Transform3D.IDENTITY
 var notes := PackedStringArray()
 var trim0 := 0.0                  # 昇降舵の釣り合い (巡航)
 var margin := 0.12                # 静的余裕 (平均翼弦に対する割合)
+var spoiler_k := 1.0              # スポイラーの効き (0 = 無い)
+var prop_reverse := false
+var lights: Array = []            # {pos, color, blink, landing, down, spread, range, basis}
+var bone_axes := {}               # ボーンの名前 → "x" / "y" / "z" (舵の回る軸)
+var gear_bones := {}              # ボーンの名前 → {axis, deg}
 
 
 func wing() -> Surface:
@@ -136,6 +153,15 @@ func tail() -> Surface:
 		if s.kind == "tail":
 			return s
 	return null
+
+
+func groups() -> Array[int]:
+	var l: Array[int] = []
+	for e in engines:
+		if not l.has(e.group):
+			l.append(e.group)
+	l.sort()
+	return l
 
 
 func wing_area() -> float:
@@ -172,6 +198,9 @@ func neutral_z() -> float:
 func shift(d: Vector3) -> void:
 	for s in surfaces:
 		s.root += d
+		for p: Dictionary in s.panels:
+			p.q0 += d
+			p.q1 += d
 	for e in engines:
 		e.pos += d
 	for w in wheels:
@@ -221,6 +250,9 @@ func _size_engines() -> void:
 		e0.pos = Vector3(0.0, 0.0, -length * 0.45)
 		engines.append(e0)
 	var n := float(engines.size())
+	if engines[0].fixed:
+		_fixed_engines()
+		return
 	if kind == Power.PROP:
 		var pm := power_ratio * 1000.0
 		if pm <= 0.0:
@@ -245,18 +277,63 @@ func _size_engines() -> void:
 		var T := tw * mass * G
 		if vmax > 0.0:
 			# 最高速を決めたら、その速さで釣り合う推力。離陸できる大きさは残す
-			T = maxf(drag_at(vmax, 0.0) / ram(vmax / 340.0), 0.18 * mass * G)
+			T = maxf(drag_at(vmax, 0.0) / (1.0 if kind == Power.ROCKET else ram(vmax / 340.0)), 0.18 * mass * G)
 		else:
-			vmax = _solve_vmax(func(v): return T * ram(v / 340.0))
+			vmax = _solve_vmax(func(v): return T * (1.0 if kind == Power.ROCKET else ram(v / 340.0)))
 		power_ratio = T / mass / G
 		for e in engines:
 			e.thrust = T / n
 
 
+## 推力を部品で決めたエンジン。決めた最高速が出るように、胴体の抵抗のほうを合わせる
+func _fixed_engines() -> void:
+	var total := 0.0
+	for e in engines:
+		total += e.thrust * (1.0 + e.ab)
+		var A := PI * e.prop_r * e.prop_r
+		e.power = 0.8 * sqrt(pow(e.thrust / 0.72, 3.0) / (2.0 * RHO0 * A)) if e.kind == Power.PROP else 0.0
+	var want := vmax
+	if want > 0.0 and total > 0.0:
+		# 速い機体の最高速は空の高い所で出すもの: 動圧 18 kPa になる高さで合わせる
+		var h := 0.0
+		while h < 24000.0 and 0.5 * Airplane.density(h) * want * want > 18000.0:
+			h += 250.0
+		var t := 0.0
+		for e in engines:
+			t += motor_thrust(e, want, h, 1.0) * maxf(e.dir.dot(Vector3.FORWARD), 0.0)
+		var q := 0.5 * Airplane.density(h) * want * want
+		cd_body = clampf(cd_body + (t - drag_at(want, h)) / q, 0.35 * cd_body, 4.0 * cd_body)
+	vmax = _solve_vmax(func(v):
+		var t := 0.0
+		for e in engines:
+			t += motor_thrust(e, v, 0.0, 1.0) * maxf(e.dir.dot(Vector3.FORWARD), 0.0)
+		return t)
+	power_ratio = total / mass / G
+	if power_kind == Power.PROP:
+		power_ratio = 0.0
+		for e in engines:
+			power_ratio += e.power / 0.8 / mass / 1000.0
+
+
+## エンジン 1 発の推力 [N]。v: 前へ進む速さ、h: 高さ、lever: 出力 (0〜1、アフターバーナーだけに使う)
+func motor_thrust(e: Motor, v: float, h: float, lever := 0.0) -> float:
+	var s := Airplane.density(h) / RHO0
+	var kind := e.kind if e.kind >= 0 else int(power_kind)
+	var t := e.thrust
+	if kind == Power.PROP:
+		var t0 := e.thrust * pow(s, 0.67)
+		# 馬力 ÷ 速さと、静止推力をなめらかにつなぐ
+		var pv := e.power * s / maxf(v, 0.1)
+		t = t0 * pv / pow(pow(t0, 4.0) + pow(pv, 4.0), 0.25)
+	elif kind == Power.JET:
+		t *= pow(s, 0.8) * ram(v / Airplane.sound(h)) * (1.0 + e.ab * clampf((lever - 0.9) * 10.0, 0.0, 1.0))
+	if e.group_v > 0.0:
+		t *= clampf((1.08 * e.group_v - v) / (0.16 * e.group_v), 0.0, 1.0)
+	return t
+
+
 ## ジェットの推力の、速さ (マッハ数) による変わり方
 func ram(m: float) -> float:
-	if power_kind == Power.ROCKET:
-		return 1.0
 	return maxf(1.0 - 0.55 * m + 0.45 * m * m, 0.6) if m < 1.6 else 1.27
 
 
@@ -310,6 +387,9 @@ func _make_strips() -> void:
 		var a := s.slope()
 		var k := 1.0 / (PI * maxf(ar, 0.8) * 0.8)
 		var behind := s != w and s.ac_z() > w.ac_z() + 0.3 * w.mac()
+		if not s.panels.is_empty():
+			_panel_strips(s, a, k, behind, has_tail)
+			continue
 		for side in ([0.0] if s.kind == "fin" else [1.0, -1.0]):
 			var sp := Vector3.UP if s.kind == "fin" else Vector3(side * cos(s.dihedral), sin(s.dihedral), 0.0)
 			for i in n:
@@ -355,8 +435,63 @@ func _make_strips() -> void:
 						if behind:
 							st.wash = 1.0
 					"fin":
-						st.rud = -0.5
+						st.rud = -0.5 * s.rud_k
 				strips.append(st)
+
+
+## 部品で決めた翼の板を短冊に。舵の効きは、板のうち舵が覆う範囲から
+func _panel_strips(s: Surface, slope: float, k: float, behind: bool, has_tail: bool) -> void:
+	for p: Dictionary in s.panels:
+		var d: Vector3 = p.q1 - p.q0
+		var flat := Vector3(d.x, d.y, 0.0)
+		var ln := flat.length()
+		var sp := flat / maxf(ln, 1.0e-6)
+		var n := clampi(ceili(6.0 * ln / maxf(s.half, 0.1)), 2, 6) if s.kind == "wing" else 2
+		for i in n:
+			var f0 := float(i) / n
+			var f1 := float(i + 1) / n
+			var f := (f0 + f1) * 0.5
+			var st := Strip.new()
+			st.pos = p.q0 + d * f
+			st.span = sp
+			var side := signf(st.pos.x) if absf(st.pos.x) > 0.02 * s.half else 0.0
+			var out := clampf(absf(st.pos.x) / maxf(s.half, 0.1), 0.0, 1.0)
+			var inc := s.incidence - s.twist * out
+			st.fwd = Vector3(0.0, sin(inc), -cos(inc))
+			st.nrm = Vector3(-sp.y, sp.x, 0.0)
+			if st.nrm.y < 0.0:
+				st.nrm = -st.nrm
+			st.nrm = (st.nrm - st.fwd * st.nrm.dot(st.fwd)).normalized()
+			var c := lerpf(p.c0, p.c1, f)
+			st.area = c * ln / n
+			st.chord = c
+			st.slope = slope
+			st.alpha0 = s.alpha0
+			st.cl_max = s.cl_max * (1.0 if s.kind != "wing" else 1.0 - 0.06 * out)
+			st.k = k
+			st.cd0 = s.cd0
+			st.cos_sweep = cos(atan(s.sweep / maxf(s.half, 0.1)))
+			st.tail = behind
+			st.main = s.kind == "wing"
+			if s.kind == "tail" and behind:
+				st.wash = 1.0
+			for dv: Array in p.dev:
+				var cover := maxf(minf(f1, dv[2]) - maxf(f0, dv[1]), 0.0) * n
+				match String(dv[0]):
+					"aileron":
+						st.ail += -side * cover * dv[3] / Airplane.AIL_MAX
+					"elevator":
+						st.ele += (-1.0 if behind or st.main else 1.0) * cover * dv[3] / Airplane.ELE_MAX
+					"flap":
+						st.flap = minf(st.flap + cover * dv[3], 1.6)
+			st.ail = clampf(st.ail, -0.9, 0.9)
+			st.ele = clampf(st.ele, -0.9, 0.9)
+			if not s.custom and st.main:
+				if f0 >= 0.55:
+					st.ail = -side * 0.42
+				if f1 <= 0.6 and has_tail:
+					st.flap = 1.0
+			strips.append(st)
 
 
 ## 主翼の取付角 = 巡航で胴体が水平になる角、尾翼の取付角 = 巡航で昇降舵 0 で釣り合う角

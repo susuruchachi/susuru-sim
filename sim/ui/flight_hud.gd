@@ -18,6 +18,7 @@ var _box: GridContainer
 var _again: Button
 var _t := 0.0
 var _app := {}
+var _rows := 3
 var _app_t := 0.0
 var _scale := 1.0
 ## 下に空ける高さ (キーの説明の行)
@@ -112,6 +113,8 @@ func _ready() -> void:
 	br.button_up.connect(func(): flight.touch_brake = false)
 	_button("spoiler", "スポイラー", func(): flight.toggle_spoiler())
 	_button("reverse", "逆噴射", func(): flight.toggle_reverse())
+	for i in range(1, 5):
+		_button("grp%d" % i, "エンジン %d" % i, func(): flight.toggle_group(i))
 	_again = Button.new()
 	_again.text = "もう一度"
 	_again.focus_mode = Control.FOCUS_NONE
@@ -159,7 +162,7 @@ func fit(c: float) -> void:
 	_scale = c
 	var s := size - Vector2(0.0, foot)
 	_put(_lever, Vector2(20 * c, s.y - 222 * c), Vector2(66, 200) * c)
-	_box.position = Vector2(96 * c, s.y - 160 * c)
+	_box.position = Vector2(96 * c, s.y - (22 + 46 * _rows) * c)
 	for k in _btns:
 		_btns[k].custom_minimum_size = Vector2(84, 40) * c
 		_btns[k].add_theme_font_size_override("font_size", int(14 * c))
@@ -207,6 +210,16 @@ func _process(delta: float) -> void:
 	_state("reverse", "逆噴射", p.reverse)
 	_state("brake", "ブレーキ", p.brake)
 	_btns["gear"].visible = p.spec.retract
+	var gs := p.spec.groups()
+	var rows := 3
+	for i in range(1, 5):
+		_btns["grp%d" % i].visible = gs.size() > 1 and gs.has(i)
+		_state("grp%d" % i, "エンジン %d" % i, p.group_on[i])
+	if gs.size() > 1:
+		rows += ceili(gs.size() * 0.5)
+	if rows != _rows:
+		_rows = rows
+		fit(_scale)
 	_again.visible = p.wrecked or p.in_water
 
 

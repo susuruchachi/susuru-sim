@@ -22,6 +22,7 @@ var parts: Array = []     # {kind, node か (sk, bone), base, m, minv, pivot, ax
 var _discs: Array = []
 var _plane: Airplane
 var _last := []
+var _morphs: Array = []    # 脚の格納・展開のシェイプキー [MeshInstance3D, 番号, 1 = 格納 / 0 = 展開]
 
 
 static func kind_of(name: String) -> String:
@@ -93,6 +94,17 @@ func setup(plane: Airplane, visual: Node3D, spec: AircraftSpec) -> void:
 		var pts := parent * n.transform * ModelLoader.collect_triangles(n)
 		_add(it[1], pts, {"node": n, "base": n.transform, "m": parent, "minv": parent.affine_inverse()}, spec)
 	_bones(visual, plane, spec)
+	for mi: MeshInstance3D in visual.find_children("*", "MeshInstance3D", true, false):
+		if not mi.mesh is ArrayMesh:
+			continue
+		for i in (mi.mesh as ArrayMesh).get_blend_shape_count():
+			var nm := String((mi.mesh as ArrayMesh).get_blend_shape_name(i)).to_lower()
+			for w in ["格納", "収納", "retract"]:
+				if nm.contains(w):
+					_morphs.append([mi, i, 1])
+			for w in ["展開", "extend", "deploy"]:
+				if nm.contains(w):
+					_morphs.append([mi, i, 0])
 
 
 func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
@@ -135,7 +147,33 @@ func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
 				continue
 			var g := sk.get_bone_global_pose(bone)
 			var pts: PackedVector3Array = to_plane * g * mi.skin.get_bind_pose(bind) * clouds[bind]
+			var n0 := parts.size()
 			_add(kind, pts, {"sk": sk, "bone": bone, "base": g, "m": to_plane, "minv": to_plane.affine_inverse()}, spec)
+			if parts.size() > n0:
+				_override(parts[n0], sk.get_bone_name(bone), to_plane * g, spec)
+
+
+## 設定でボーンの回る軸を決めてあれば、それに替える (向きは形から決めた軸にそろえる)
+static func _override(d: Dictionary, bone: String, xf: Transform3D, spec: AircraftSpec) -> void:
+	var set: Variant = null
+	var src: Dictionary = spec.gear_bones if d.kind == "gear" else spec.bone_axes
+	for k: String in src:
+		if k == bone or k.validate_node_name() == bone or k.replace(".", "").replace(" ", "_") == bone.replace(".", "").replace(" ", "_"):
+			set = src[k]
+	if set == null or d.kind == "prop":
+		return
+	var ax := String(set.get("axis", "")) if set is Dictionary else String(set)
+	if ax == "off":
+		d["still"] = true
+	if not ax in ["x", "y", "z"]:
+		return
+	var v := (xf.basis[["x", "y", "z"].find(ax)] as Vector3).normalized()
+	if d.kind == "gear":
+		d["axis"] = v
+		d["pivot"] = xf.origin
+		d["deg"] = PlaneConfig.num(set.get("deg"), 90.0) if set is Dictionary else 90.0
+	else:
+		d["axis"] = v if v.dot(d.axis) >= 0.0 else -v
 
 
 func _add(kind: String, pts: PackedVector3Array, d: Dictionary, spec: AircraftSpec) -> void:
@@ -212,7 +250,13 @@ func update() -> void:
 	_last = key
 	for d in _discs:
 		d.material_override.set_shader_parameter("amount", clampf(a.spool * 3.0, 0.0, 1.0) if not a.wrecked else 0.0)
+	if not same:
+		for m: Array in _morphs:
+			if is_instance_valid(m[0]):
+				m[0].set_blend_shape_value(m[1], 1.0 - a.gear_pos if m[2] == 1 else a.gear_pos)
 	for p: Dictionary in parts:
+		if p.has("still"):
+			continue
 		var ang := 0.0
 		match p.kind:
 			"prop":
@@ -229,7 +273,7 @@ func update() -> void:
 			"spoiler":
 				ang = -a.spoiler_pos * 0.8
 			"gear":
-				ang = (1.0 - a.gear_pos) * 1.5
+				ang = (1.0 - a.gear_pos) * (deg_to_rad(p.deg) if p.has("deg") else 1.5)
 		if same and p.kind != "prop":
 			continue
 		var piv: Vector3 = p.pivot
@@ -238,7 +282,7 @@ func update() -> void:
 		var t: Transform3D = p.minv * x * p.m * p.base
 		if p.has("sk"):
 			if is_instance_valid(p.sk):
-				if p.kind == "gear" and a.gear_pos < 0.02:
+				if p.kind == "gear" and a.gear_pos < 0.02 and not p.has("deg"):
 					t = t.scaled_local(Vector3.ONE * 0.001)
 				p.sk.set_bone_global_pose(p.bone, t)
 		elif is_instance_valid(p.node):
