@@ -458,6 +458,12 @@ func _physics_process(delta: float) -> void:
 
 
 func _update_trail(dt: float) -> void:
+	# 潜航中の潜水艦は水面に航跡を残さない
+	if _wake_ship is Ship and (_wake_ship as Ship).sub.under():
+		if _trail_live:
+			_end_trail()
+		_drop_old_trail([16, 32, 48][quality])
+		return
 	var p := _wake_ship.global_position
 	var spd := 0.0
 	var vel := Vector2.ZERO

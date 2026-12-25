@@ -193,6 +193,6 @@ func _scan(ground: Object, o: Vector3) -> bool:
 			var h: float = ground.height_at(p)
 			if is_nan(h):
 				continue
-			if h > 0.02 or (h < -0.02 and h > -(_keel_depth + 6.0)):
+			if h > 0.02 or (h < -0.02 and h > minf(o.y, 0.0) - (_keel_depth + 6.0)):
 				return true
 	return false

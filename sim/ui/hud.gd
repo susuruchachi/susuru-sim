@@ -59,6 +59,7 @@ var _nav_button: Button
 var _binoc_button: Button
 var _binoc_view: ColorRect
 var _binoc_label: Label
+var _scope_bar: HBoxContainer
 var _help: Label
 ## 舵輪の左の小さなボタン (汽笛・信号)
 var _side: VBoxContainer
@@ -99,7 +100,7 @@ func _ready() -> void:
 	fit_top()
 
 	_help = Label.new()
-	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
+	_help.text = "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  PgUp/PgDn 潜航の深さ  N 潜望鏡  Space 魚雷  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 	_help.add_theme_font_size_override("font_size", 13)
 	_help.add_theme_color_override("font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override("outline_size", 4)
@@ -355,6 +356,7 @@ func _make_binoc_view() -> void:
 	_binoc_view.visible = false
 	var sh := Shader.new()
 	sh.code = """shader_type canvas_item;
+uniform bool u_scope = false;   // 潜望鏡: 丸 1 つと十字の目盛り
 void fragment() {
 	vec2 px = 1.0 / SCREEN_PIXEL_SIZE;
 	vec2 p = (UV - 0.5) * px / px.y;   // 縦 = 1
@@ -364,6 +366,15 @@ void fragment() {
 	float a = smoothstep(r - 0.03, r, d);
 	// 縁を少し暗く (レンズの周辺減光)
 	a = max(a, smoothstep(r - 0.25, r, d) * 0.35);
+	if (u_scope) {
+		float rs = length(p);
+		a = max(smoothstep(r - 0.006, r, rs), smoothstep(r - 0.12, r, rs) * 0.3);
+		float w = 1.0 / px.y;
+		vec2 q = abs(p);
+		float tick = step(abs(fract(q.x / 0.05 + 0.5) - 0.5) * 0.05, w * 0.7) * step(q.y, 0.012) + step(abs(fract(q.y / 0.05 + 0.5) - 0.5) * 0.05, w * 0.7) * step(q.x, 0.012);
+		float line = step(min(q.x, q.y), w * 0.7) * step(0.02, max(q.x, q.y));
+		a = max(a, 0.75 * clamp(line + tick, 0.0, 1.0) * step(rs, r));
+	}
 	COLOR = vec4(0.0, 0.0, 0.0, a);
 }"""
 	var m := ShaderMaterial.new()
@@ -373,15 +384,40 @@ void fragment() {
 	_binoc_label = Label.new()
 	_binoc_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	_binoc_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_binoc_label.position.y -= 110
+	_binoc_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_binoc_label.position.y -= 90
 	_binoc_label.add_theme_font_size_override("font_size", 20)
 	_binoc_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.6))
 	_binoc_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_binoc_view.add_child(_binoc_label)
+	_scope_bar = HBoxContainer.new()
+	_scope_bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_scope_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_scope_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_scope_bar.position.y -= 34
+	_scope_bar.add_theme_constant_override("separation", 8)
+	_scope_bar.visible = false
+	_binoc_view.add_child(_scope_bar)
 
 
-func set_binoc(on: bool, zoom: float) -> void:
+## 潜望鏡を覗いているときに下に出すボタンを足す
+func add_scope_button(text: String, col: Color) -> Button:
+	var b := _top_button(text, col)
+	_scope_bar.add_child(b)
+	return b
+
+
+func set_scope_text(text: String) -> void:
+	_binoc_label.text = text
+
+
+func set_binoc(on: bool, zoom: float, is_scope := false) -> void:
 	_binoc_view.visible = on
+	(_binoc_view.material as ShaderMaterial).set_shader_parameter("u_scope", is_scope)
+	_scope_bar.visible = on and is_scope
+	if is_scope:
+		_binoc_button.text = "双眼鏡"
+		return
 	_binoc_label.text = "%.0f×  (ホイール・2 本指で倍率)" % zoom
 	_binoc_button.text = "双眼鏡 %.0f×" % zoom if on else "双眼鏡"
 
@@ -496,6 +532,8 @@ func _wind_text(i: Dictionary) -> String:
 
 
 func _depth_text(i: Dictionary) -> String:
+	if i.sub_depth > 1.0:
+		return "潜航 %.1f m  水深 %s" % [i.sub_depth, "%.0f m" % i.sub_bottom if is_finite(i.sub_bottom) else "不明"]
 	var t := "深い"
 	if is_finite(i.depth):
 		t = "%.1f m  余裕 %.2f m" % [i.depth, i.ukc]

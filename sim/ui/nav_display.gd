@@ -312,8 +312,8 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float, 
 				var q := a.lerp(b, float(i) / maxf(n, 1))
 				if q.distance_to(sp) < range_m:
 					_blip(c, r, _to_screen(q, c, r, range_m, rot), px * 1.3, ec)
-	# ほかの船・陸など
-	for nd in get_tree().get_nodes_in_group("radar_target"):
+	# ほかの船・陸など (潜っている間はアンテナが水の中で映らない)
+	for nd in get_tree().get_nodes_in_group("radar_target") if not ship.sub.under() else []:
 		if nd == ship or not nd is Node3D:
 			continue
 		var gp: Vector3 = nd.global_position

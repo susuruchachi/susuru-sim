@@ -141,6 +141,13 @@ func compute(body: RigidBody3D, ocean: Ocean, sway_velocity := Vector3.ZERO, yaw
 	last_wetted_ratio = a / maxf(_total_area, 1.0e-6)
 
 
+## 水面をまたいでいない (深く潜っている)。船体まわりの波の見た目が古い水面を使わないように
+func set_dry() -> void:
+	_known.fill(0)
+	_groups = 0   # 水面に戻ったら全部の組を計算し直す
+	last_wetted_ratio = 1.0
+
+
 var _groups := 0
 var _gsum: Array = []
 var _gtris: Array[PackedInt32Array] = []

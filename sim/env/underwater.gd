@@ -119,7 +119,7 @@ func _process(delta: float) -> void:
 ## 船の中 (船倉などに置いた視点) は、水面より低くても水の中ではない
 func _inside_ship(p: Vector3) -> bool:
 	var s: Ship = get_ship.call()
-	if s == null or not cam.bridge or cam.eye_level:
+	if s == null or not cam.bridge or cam.eye_level or cam.scope:
 		return false
 	var q := s.to_local(p)
 	return absf(q.x) < 0.5 * s.hull_beam and absf(q.z) < 0.5 * s.hull_length and q.y > -s.hull_depth
