@@ -3941,7 +3941,10 @@ func test_guns() -> void:
 		time += 0.1
 	check("大きい砲は 90° 回るのに 10 秒以上かかる", time > 10.0 and time < 60.0, "%.0f 秒 (%d mm)" % [time, int(g.rig.mounts[0].cal)])
 	var hits := [0, 0]
-	g.message.connect(func(x: String): hits[0] += 1 if x.contains("命中") else 0)
+	var last := [""]
+	g.hit.connect(func(_n, x: String):
+		hits[0] += 1
+		last[0] = x)
 	for salvo in 6:
 		g.fire()
 		for i in 1200:
@@ -3953,6 +3956,20 @@ func test_guns() -> void:
 	check("連装 2 基で 4 発撃つ", hits[1] == 4, str(hits[1]))
 	check("走っている船の未来位置に撃って当たる (24 発)", hits[0] >= 4, "命中 %d 発" % hits[0])
 	check("当たった船に穴があく", t.damage != null)
+	g._tally.clear()
+	for i in 12:
+		g._strike({"cal": 25.0, "he": 0.0, "v": Vector3.LEFT, "bomb": false}, t, t.to_global(Vector3(0.5 * t.beam, 2.0, 0.0)))
+	check("続けて当たっても 1 行にまとめて数える", String(last[0]).ends_with("に命中 ×12"), last[0])
+	check("同じ所の穴はまとめる", t.damage.holes.size() < 30, str(t.damage.holes.size()))
+	var hud := Hud.new()
+	root.add_child(hud)
+	for i in 40:
+		hud.toast("船に命中 ×%d" % (i + 1), 4.0, "hit1")
+	check("命中のお知らせは 1 行だけ", hud._toasts.size() == 1 and hud._toasts[0].text == "船に命中 ×40")
+	for i in 20:
+		hud.toast("別のお知らせ %d" % i)
+	check("お知らせは 6 段まで", hud._toasts.size() == 6)
+	hud.queue_free()
 	var far := TrafficShip.new()
 	far.setup("tanker", rng)
 	g.add_child(far)
@@ -4021,7 +4038,7 @@ func test_air_group() -> void:
 	g.traffic.ships.append(ts)
 	ts.position = Vector3(5000, 0, -2000)
 	var hit := [0, 0]
-	g.message.connect(func(x: String): hit[0] += 1 if x.contains("命中") else 0)
+	g.hit.connect(func(_n, _x): hit[0] += 1)
 	air.message.connect(func(x: String): hit[1] += 1 if x.contains("着艦しました") else 0)
 	var near := INF
 	for k in 3:
