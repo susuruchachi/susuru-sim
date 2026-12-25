@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4751,6 +4751,41 @@ func test_plane_vtol() -> void:
 		check("%s: 目的地へ飛んで、垂直に降りる" % t, done == [true] and p.dist < 4.0 and a.on_ground and not a.wrecked and not fpm.is_empty() and fpm[0] < 300.0,
 			"%.0f 秒、目的地から %.1f m、接地 %s ft/分" % [time, p.dist, fpm])
 		a.queue_free()
+	await process_frame
+
+
+## 飛行機が空気に残すもの: 高い空の飛行機雲、音速を超えた瞬間、接地のタイヤの煙
+func test_plane_fx() -> void:
+	var r := AircraftBuilder.build("airliner")
+	r[0].free()
+	var a := Airplane.new(r[1])
+	a.terrain = FlatLand.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	var fx := PlaneFx.new()
+	a.add_child(fx)
+	fx.setup(a, 1)
+	var booms := []
+	fx.boom.connect(func(): booms.append(1))
+	var fly := func(h: float, v: float, n: int) -> int:
+		var from := fx.puffs._at
+		a.spool = 0.8
+		for i in n:
+			a.global_position = Vector3(0, h, -v * i / 60.0)
+			a.linear_velocity = Vector3(0, 0, -v)
+			a.airspeed = v
+			fx.update(1.0 / 60.0, a, 0.5, a.global_transform)
+		return fx.puffs._at - from
+	var low: int = fly.call(2000.0, 200.0, 60)
+	var high: int = fly.call(10500.0, 230.0, 60)
+	check("飛行機雲は高い空だけ", low == 0 and high > 5, "低い空 %d 粒、高い空 %d 粒" % [low, high])
+	fly.call(3000.0, 320.0, 10)
+	fly.call(3000.0, 340.0, 10)
+	check("音速を超えた瞬間に 1 回", booms.size() == 1, "%d 回" % booms.size())
+	a.on_ground = true
+	var tyre: int = fly.call(10.0, 70.0, 20)
+	check("接地でタイヤの煙", tyre > 5, "%d 粒" % tyre)
+	a.queue_free()
 	await process_frame
 
 

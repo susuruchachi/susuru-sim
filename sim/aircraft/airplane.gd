@@ -88,8 +88,13 @@ var prop_angle := 0.0
 var parts: PlaneParts
 var lights: PlaneLights
 var extras: PlaneExtras
+var fx: PlaneFx
 ## 上へ押すエンジン・ホバリング (無ければ null)
 var lift: PlaneLift
+## 空気の乱れの強さ (風の速さに対する割合。Flight が天気から決める) と、今の乱れの風
+var rough := 0.0
+var gust := Vector3.ZERO
+var _gust_x := 0.0
 var aero_y := 0.0           # 上向きのエンジンのほかが、機体を持ち上げている力 [N]
 
 var _runways: Array[Airports.Runway] = []
@@ -144,6 +149,9 @@ func set_visual(n: Node3D) -> void:
 		extras = PlaneExtras.new()
 		add_child(extras)
 		extras.setup(spec)
+	fx = PlaneFx.new()
+	add_child(fx)
+	fx.setup(self, GraphicsQuality.value("spray"))
 
 
 # ---------------------------------------------------------------- 置く
@@ -295,6 +303,7 @@ func _step(dt: float) -> void:
 	var v0 := linear_velocity
 	var n := maxi(ceili(dt * HZ - 0.01), 1)
 	var h := dt / n
+	_turbulence(dt)
 	if lift:
 		lift.update(self, dt)
 	_actuators(dt)
@@ -347,11 +356,23 @@ func _integrate(f: Vector3, m: Vector3, h: float, near: bool) -> void:
 	global_transform = xf
 
 
+## 空気の乱れ: 進んだ道のりに沿って変わる風。地面の近くと風の強い日・雲の中で強く、高い空では静か
+func _turbulence(dt: float) -> void:
+	if rough <= 0.0 or ocean == null:
+		gust = Vector3.ZERO
+		return
+	_gust_x = fmod(_gust_x + (airspeed + 6.0) * dt, 1.0e6)
+	var s := (ocean.wind_velocity().length() + 1.5) * rough * clampf(1.2 - agl / 4000.0, 0.15, 1.0) * clampf(agl / 15.0, 0.2, 1.0)
+	var x := _gust_x / 100.0
+	gust = Vector3(sin(x * 0.83) + 0.6 * sin(x * 2.3 + 1.0) + 0.3 * sin(x * 7.1), 0.7 * (sin(x * 1.13 + 2.0) + 0.6 * sin(x * 3.1) + 0.35 * sin(x * 8.7 + 0.5)),
+		sin(x * 0.71 + 4.0) + 0.6 * sin(x * 2.7) + 0.3 * sin(x * 6.3 + 3.0)) * s
+
+
 func wind_at(p: Vector3) -> Vector3:
 	if ocean == null:
 		return Vector3.ZERO
 	# 地表の摩擦の層: 高さの 1/7 乗で 500 m まで強くなる
-	return ocean.wind_velocity() * pow(clampf(p.y, 5.0, 500.0) / 10.0, 0.143)
+	return ocean.wind_velocity() * pow(clampf(p.y, 5.0, 500.0) / 10.0, 0.143) + gust
 
 
 ## 海面の近さで変わらない量 (計器・補助に使う)
