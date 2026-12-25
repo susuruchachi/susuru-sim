@@ -28,6 +28,8 @@ var quality := 1
 var camera: Camera3D
 
 var fetcher: TileFetcher
+## 高さ・写真のタイルを開いて直す計算 (別スレッド)
+var jobs: BgJobs
 ## 海底の深さ (高さのタイルで海 = 0 m の所を埋める)
 var bathy: Bathymetry
 var _shader: Shader
@@ -52,6 +54,8 @@ func _ready() -> void:
 	fetcher.name = "Fetcher"
 	fetcher.offline = DisplayServer.get_name() == "headless" or "--no-terrain" in OS.get_cmdline_user_args()
 	add_child(fetcher)
+	jobs = BgJobs.new()
+	add_child(jobs)
 	bathy = Bathymetry.new()
 	bathy.name = "Bathymetry"
 	add_child(bathy)
@@ -103,12 +107,18 @@ func _process(delta: float) -> void:
 	_timer = 0.15
 	_tick += 1
 	_update(camera.global_position)
-	bathy.prefetch(camera.global_position, 2500.0)
+	if not Flight.rush:   # 速く飛んでいる間は、通り過ぎるだけの海底を取りに行かない
+		bathy.prefetch(camera.global_position, 2500.0)
 
 
 # ---------------------------------------------------------------- 選ぶ
 
 func _update(cam: Vector3) -> void:
+	_k0 = Geo.k0()
+	_cam_mx = Geo.merc_x(Geo.origin_lon) + cam.x / _k0
+	_cam_my = Geo.merc_y(Geo.origin_lat) - cam.z / _k0
+	if _names.size() > 20000:
+		_names.clear()
 	var desired := {}   # "z/x/y" → 細かくするか (true = 子に分ける)
 	var need: Array = []   # [z, 距離, 鍵]
 	var a := Geo.tile_at(ROOT_Z, cam - Vector3(view_range, 0, view_range))
@@ -123,7 +133,8 @@ func _update(cam: Vector3) -> void:
 	# 取るもの: 粗い段から、近い順に
 	need.sort_custom(func(p, q): return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]))
 	for e in need:
-		if fetcher.busy() >= 10:
+		# 保存してあるタイルも、一度に全部は開かない
+		if fetcher.busy() >= 10 or fetcher.reading() + jobs.pending() >= 24:
 			break
 		_request(e[2])
 	# 描くもの
@@ -144,12 +155,31 @@ func _update(cam: Vector3) -> void:
 	_evict()
 
 
+## 選ぶ間のカメラの場所 (メルカトル) と縮尺
+var _cam_mx := 0.0
+var _cam_my := 0.0
+var _k0 := 1.0
+## タイル (x, y, z) → ["z/x/y", 高さの鍵, 写真の鍵]。1 回選ぶのに何百枚も見るので、文字列を毎回は作らない
+var _names := {}
+
+
+func _name_of(z: int, x: int, y: int) -> PackedStringArray:
+	var v := Vector3i(x, y, z)
+	var n = _names.get(v)
+	if n == null:
+		n = PackedStringArray(["%d/%d/%d" % [z, x, y], _hkey(z, x, y), _ikey(z, x, y)])
+		_names[v] = n
+	return n
+
+
 ## タイルの範囲とカメラの距離 [m]
 func _dist(z: int, x: int, y: int, cam: Vector3) -> float:
-	var o := Geo.tile_origin(z, x, y)
-	var s := Geo.tile_size(z)
-	var dx := maxf(maxf(o.x - cam.x, cam.x - (o.x + s)), 0.0)
-	var dz := maxf(maxf(o.z - cam.z, cam.z - (o.z + s)), 0.0)
+	var w := Geo.WORLD / float(1 << z)
+	# カメラから見た、タイルの西の端と北の端 (メルカトル)
+	var e := Geo._wrap_x(-PI * Geo.R + x * w - _cam_mx)
+	var s := _cam_my - (PI * Geo.R - y * w)
+	var dx := maxf(maxf(e, -e - w), 0.0) * _k0
+	var dz := maxf(maxf(s, -s - w), 0.0) * _k0
 	return Vector3(dx, maxf(cam.y, 0.0), dz).length()
 
 
@@ -157,14 +187,15 @@ func _desire(z: int, x: int, y: int, cam: Vector3, desired: Dictionary, need: Ar
 	var d := _dist(z, x, y, cam)
 	if d > view_range:
 		return
-	var key := "%d/%d/%d" % [z, x, y]
-	var split := z < MAX_Z[quality] and d < LOD_K[quality] * Geo.tile_size(z)
-	desired[key] = split
-	for rk in [_hkey(z, x, y), _ikey(z, x, y)]:
-		if not _res.has(rk) or _res[rk].state == 0:
-			need.append([z, d, rk])
-		if _res.has(rk):
-			_res[rk].used = _tick
+	var names := _name_of(z, x, y)
+	var split := z < MAX_Z[quality] and d < LOD_K[quality] * Geo.WORLD / float(1 << z) * _k0
+	desired[names[0]] = split
+	for i in [1, 2]:
+		var r = _res.get(names[i])
+		if r == null or r.state == 0:
+			need.append([z, d, names[i]])
+		if r != null:
+			r.used = _tick
 	if split:
 		for i in 4:
 			_desire(z + 1, x * 2 + (i & 1), y * 2 + (i >> 1), cam, desired, need)
@@ -172,7 +203,7 @@ func _desire(z: int, x: int, y: int, cam: Vector3, desired: Dictionary, need: Ar
 
 ## 描くタイルの一覧 (このタイルの場所を全部埋められなければ null)
 func _collect(z: int, x: int, y: int, desired: Dictionary):
-	var key := "%d/%d/%d" % [z, x, y]
+	var key := _name_of(z, x, y)[0]
 	if not desired.has(key):
 		return []   # 範囲の外: 描かなくてよい
 	var ready := _ready_tile(z, x, y)
@@ -191,8 +222,9 @@ func _collect(z: int, x: int, y: int, desired: Dictionary):
 
 
 func _ready_tile(z: int, x: int, y: int) -> bool:
-	var h: Dictionary = _res.get(_hkey(z, x, y), {})
-	var i: Dictionary = _res.get(_ikey(z, x, y), {})
+	var n := _name_of(z, x, y)
+	var h: Dictionary = _res.get(n[1], {})
+	var i: Dictionary = _res.get(n[2], {})
 	return h.get("state", 0) == 2 and i.get("state", 0) >= 2
 
 
@@ -243,32 +275,82 @@ func _request(rk: String) -> void:
 func _on_height(body: PackedByteArray, src: int, rk: String, gsi_only: bool) -> void:
 	if not _res.has(rk):
 		return
-	var img := Image.new()
+	var r: Dictionary = _res[rk]
 	if body.is_empty() and gsi_only and src == -1:
 		# 地理院の「値なし」(海) だけの画像
-		img = Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
-		img.fill(Color8(128, 0, 0))
 		src = 0
-	elif body.is_empty() or img.load_png_from_buffer(body) != OK:
-		_res[rk].state = 3
+	elif body.is_empty():
+		r.state = 3
 		return
-	img.convert(Image.FORMAT_RGB8)
-	_res[rk].gsi = src == 0
-	_res[rk].enc = src == 0
-	if src == 1 and _relocate_coast(rk, img):
-		return
-	_set_height(rk, img, src)
+	var enc := src == 0
+	var at := _tile_of(rk)
+	jobs.run(func():
+		var img := Image.new()
+		if body.is_empty():
+			img = Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+			img.fill(Color8(128, 0, 0))
+		elif img.load_png_from_buffer(body) != OK:
+			return null
+		img.convert(Image.FORMAT_RGB8)
+		if enc:
+			Airports.flatten(img, at.z, at.x, at.y, true)
+		return img,
+	func(img):
+		if not is_same(_res.get(rk), r):
+			return
+		if img == null:
+			r.state = 3
+			return
+		r.gsi = enc
+		r.enc = enc
+		if src == 1:
+			_relocate_coast(rk, img)
+		else:
+			_set_height(rk, img, src))
 
 
+## 鍵 "h/z/x/y" → (x, y, z)
+static func _tile_of(rk: String) -> Vector3i:
+	var p := rk.split("/")
+	return Vector3i(int(p[2]), int(p[3]), int(p[1]))
+
+
+## img: 滑走路のまわりを平らにしたもの
 func _set_height(rk: String, img: Image, src: int) -> void:
-	_res[rk].img = img
-	_flatten_runways(rk, img)
-	_res[rk].tex = ImageTexture.create_from_image(img)
-	_res[rk].state = 2
+	var r: Dictionary = _res[rk]
+	r.img = img
+	r.tex = ImageTexture.create_from_image(img)
+	r.state = 2
 	if src == 0:
 		_fill_reclaimed(rk)
-	if _res[rk].get("enc", false):
+	if r.get("enc", false):
 		_add_breakwaters(rk)
+
+
+## 高さの画像を直す: 写しを別スレッドで f(写し) -> 変えたか で直し、済んだら入れ替える。
+## 同じタイルの直しは順番に行う (同時だと片方が消える)。済んだら r.wait を 1 減らす
+func _edit_height(rk: String, r: Dictionary, f: Callable) -> void:
+	if r.has("edits"):
+		r.edits.append(f)
+		return
+	r.edits = []
+	_run_edit(rk, r, f)
+
+
+func _run_edit(rk: String, r: Dictionary, f: Callable) -> void:
+	var img: Image = r.img.duplicate()
+	jobs.run(f.bind(img), func(changed):
+		r.wait -= 1
+		if not is_same(_res.get(rk), r):
+			return
+		if changed:
+			r.img = img
+			r.tex.update(img)
+			_hit.clear()
+		if r.edits.is_empty():
+			r.erase("edits")
+		else:
+			_run_edit(rk, r, r.edits.pop_front()))
 
 
 ## 細い防波堤 (高さの格子より細い) を VersaTiles の線から陸として足す (z14 のタイルだけ。より細かい段は z14 の高さを使う)
@@ -276,42 +358,57 @@ func _add_breakwaters(rk: String) -> void:
 	var p := rk.split("/")
 	if int(p[1]) != HEIGHT_MAX_Z:
 		return
-	var img: Image = _res[rk].img
+	var r: Dictionary = _res[rk]
+	var at := _tile_of(rk)
+	r.wait = int(r.get("wait", 0)) + 1
 	var url := Shelter.VT_URL.replace("{x}", p[2]).replace("{y}", p[3])
 	fetcher.fetch([url], ["vt/14/%s/%s.pbf" % [p[2], p[3]]], func(body: PackedByteArray, _i: int):
-		if not _res.has(rk) or _res[rk].img != img:
+		if body.is_empty() or not is_same(_res.get(rk), r):
+			r.wait -= 1
 			return
-		if LandMask.apply_breakwaters(img, body):
-			_flatten_runways(rk, img)
-			_res[rk].tex.update(img))
-
-
-## 滑走路のまわりの地面を平らにする (Airports)
-func _flatten_runways(rk: String, img: Image) -> void:
-	var p := rk.split("/")
-	Airports.flatten(img, int(p[1]), int(p[2]), int(p[3]), _res[rk].get("enc", false))
+		_edit_height(rk, r, func(img: Image) -> bool:
+			if not LandMask.apply_breakwaters(img, body):
+				return false
+			Airports.flatten(img, at.z, at.x, at.y, true)
+			return true))
 
 
 ## 海外 (Terrarium) の細かいタイルは、OpenStreetMap の水域で海岸線を決め直してから使う (LandMask.from_terrarium)。
-## 取りに行ったら true (済んだら _set_height)。水域が取れなければ Terrarium のまま
-func _relocate_coast(rk: String, img: Image) -> bool:
+## 済んだら _set_height。水域が取れなければ Terrarium のまま
+func _relocate_coast(rk: String, img: Image) -> void:
+	var r: Dictionary = _res[rk]
 	var p := rk.split("/")
 	var z := int(p[1])
 	if _of_template.is_empty() or z < MASK_MIN_Z:
-		return false
+		if z < 10:   # 粗い段は平らにする滑走路がない
+			_set_height(rk, img, 1)
+			return
+		jobs.run(func(): return Airports.flatten(img, z, int(p[2]), int(p[3]), false), func(_c):
+			if is_same(_res.get(rk), r):
+				_set_height(rk, img, 1))
+		return
 	var url := _of_template.replace("{z}", p[1]).replace("{x}", p[2]).replace("{y}", p[3])
 	fetcher.fetch([url], ["of/%s/%s/%s.pbf" % [p[1], p[2], p[3]]], func(body: PackedByteArray, _i: int):
-		if not _res.has(rk) or _res[rk].state != 1:
+		if not is_same(_res.get(rk), r):
 			return
 		var tx := int(p[2])
 		var ty := int(p[3])
 		var pools := PanamaCanal.tile_pools(z, tx, ty)
-		if LandMask.from_terrarium(img, body, z, pools):
+		jobs.run(func():
+			var ok := LandMask.from_terrarium(img, body, z, pools)
+			if pools.is_empty():
+				Airports.flatten(img, z, tx, ty, ok)
+			return ok,
+		func(ok):
+			if not is_same(_res.get(rk), r):
+				return
 			if not pools.is_empty():
-				PanamaCanal.stamp_sites(img, z, tx, ty)
-			_res[rk].enc = true
-		_set_height(rk, img, 1))
-	return true
+				# 運河の設備のデータは主スレッドのもの
+				if ok:
+					PanamaCanal.stamp_sites(img, z, tx, ty)
+				Airports.flatten(img, z, tx, ty, ok)
+			r.enc = ok
+			_set_height(rk, img, 1)))
 
 
 ## 地理院の標高に無い新しい埋立地 (羽田 D 滑走路など) を OpenStreetMap の水域から足す
@@ -320,11 +417,12 @@ func _fill_reclaimed(rk: String) -> void:
 	var z := int(p[1])
 	if _of_template.is_empty() or z < MASK_MIN_Z or _res[rk].get("masked", false):
 		return
-	_res[rk].masked = true
-	var img: Image = _res[rk].img
+	var r: Dictionary = _res[rk]
+	r.masked = true
+	r.wait = int(r.get("wait", 0)) + 1
 	# 「値なし」(海) も低い所 (川になりうる、LandMask.RIVER_MAX_H 未満) も無ければ変える所は無い
 	# (R >= 128 は値なしか負の高さ、R = 0 で G < gl は gl × 2.56 m 未満)
-	var data := img.get_data()
+	var data: PackedByteArray = r.img.get_data()
 	var low := false
 	var gl := ceili(LandMask.RIVER_MAX_H * 100.0 / 256.0)
 	for i in range(0, data.size(), 3):
@@ -332,28 +430,44 @@ func _fill_reclaimed(rk: String) -> void:
 			low = true
 			break
 	if not low:
+		r.wait -= 1
 		return
 	var url := _of_template.replace("{z}", p[1]).replace("{x}", p[2]).replace("{y}", p[3])
 	fetcher.fetch([url], ["of/%s/%s/%s.pbf" % [p[1], p[2], p[3]]], func(body: PackedByteArray, _i: int):
-		if body.is_empty() or not _res.has(rk) or _res[rk].img != img:
+		if body.is_empty() or not is_same(_res.get(rk), r):
+			r.wait -= 1
 			return
-		if LandMask.apply(img, body, z):
-			_flatten_runways(rk, img)
-			_res[rk].tex.update(img))
+		_edit_height(rk, r, func(img: Image) -> bool:
+			if not LandMask.apply(img, body, z):
+				return false
+			Airports.flatten(img, z, int(p[2]), int(p[3]), true)
+			return true))
 
 
 func _on_img(body: PackedByteArray, _src: int, rk: String) -> void:
 	if not _res.has(rk):
 		return
-	var img := Image.new()
-	var ok := body.size() > 0 and (img.load_jpg_from_buffer(body) == OK or img.load_png_from_buffer(body) == OK)
-	if not ok:
-		_res[rk].state = 3
+	var r: Dictionary = _res[rk]
+	if body.is_empty():
+		r.state = 3
 		return
-	img.convert(Image.FORMAT_RGB8)
-	img.generate_mipmaps()
-	_res[rk].tex = ImageTexture.create_from_image(img)
-	_res[rk].state = 2
+	jobs.run(func():
+		var img := Image.new()
+		# 地理院は JPEG、EOX は JPEG か PNG
+		var ok := img.load_png_from_buffer(body) if body[0] == 0x89 else img.load_jpg_from_buffer(body)
+		if ok != OK:
+			return null
+		img.convert(Image.FORMAT_RGB8)
+		img.generate_mipmaps()
+		return img,
+	func(img):
+		if not is_same(_res.get(rk), r):
+			return
+		if img == null:
+			r.state = 3
+			return
+		r.tex = ImageTexture.create_from_image(img)
+		r.state = 2)
 
 
 func _evict() -> void:
@@ -651,8 +765,10 @@ static func _hpix(img: Image, p: Vector2i, gsi: bool, dat := 0.0, abs_h := false
 func has_fine_height(p: Vector3, min_z: int) -> bool:
 	for z in range(HEIGHT_MAX_Z, min_z - 1, -1):
 		var t := Geo.tile_at(z, p)
-		if _res.get("h/%d/%d/%d" % [z, posmod(floori(t.x), 1 << z), int(t.y)], {}).get("state", 0) == 2:
-			return true
+		var r: Dictionary = _res.get("h/%d/%d/%d" % [z, posmod(floori(t.x), 1 << z), int(t.y)], {})
+		if r.get("state", 0) == 2:
+			# 埋立地・川・防波堤を直している間は、まだ決まっていない
+			return int(r.get("wait", 0)) <= 0
 	return false
 
 

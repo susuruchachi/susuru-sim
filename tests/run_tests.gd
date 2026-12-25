@@ -7,7 +7,7 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
+	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_bridge_gear", "test_engine_sound",
@@ -5138,3 +5138,55 @@ func test_airports() -> void:
 	check("飛行機: 船が遠くても海面がついてくる", oc._shift_to_target(500.0) > 100.0 and oc._shift_to_target(9000.0) == 0.0 and oc._shift_to_target(1e6) == 0.0)
 	oc.free()
 	await process_frame
+
+
+## 速い飛行機でつかえないための仕組み: 原点の移動をまとめる・タイルの距離・別スレッドの計算の受け取り
+func test_fast_flight() -> void:
+	check("遅いと原点は 4 km ごとに移す", Geo.rebase_dist(80.0) == Geo.REBASE_DIST)
+	check("速いと原点を移す間があく", Geo.rebase_dist(2000.0) == Geo.REBASE_MAX)
+	var lat := Geo.origin_lat
+	var lon := Geo.origin_lon
+	var r := Rect2(12000.0, -8000.0, 500.0, 300.0)
+	var a := Geo.rebase(Vector3(9000.0, 0.0, -21000.0))
+	var both := a.copy()
+	var b := Geo.rebase(Vector3(-3000.0, 0.0, 26000.0))
+	both.then(b)
+	var one := b.rect(a.rect(r))
+	var two := both.rect(r)
+	check("原点の移動 2 回をまとめても同じ", one.position.distance_to(two.position) < 0.05 and one.size.distance_to(two.size) < 0.01, "%s %s" % [one, two])
+	# タイルまでの距離: 速い計算が、角の座標から求めた距離と同じ
+	var t := Terrain.new()
+	var cam := Vector3(1234.0, 900.0, -5678.0)
+	t._k0 = Geo.k0()
+	t._cam_mx = Geo.merc_x(Geo.origin_lon) + cam.x / t._k0
+	t._cam_my = Geo.merc_y(Geo.origin_lat) - cam.z / t._k0
+	var at := Geo.tile_at(12, cam)
+	var worst := 0.0
+	for dy in range(-2, 3):
+		for dx in range(-2, 3):
+			var o := Geo.tile_origin(12, int(at.x) + dx, int(at.y) + dy)
+			var s := Geo.tile_size(12)
+			var want := Vector3(maxf(maxf(o.x - cam.x, cam.x - o.x - s), 0.0), cam.y, maxf(maxf(o.z - cam.z, cam.z - o.z - s), 0.0)).length()
+			worst = maxf(worst, absf(t._dist(12, int(at.x) + dx, int(at.y) + dy, cam) - want))
+	check("地形のタイルまでの距離", worst < 1.0, str(worst))
+	t.free()
+	Geo.origin_lat = lat
+	Geo.origin_lon = lon
+	# 重い受け取りは 1 コマに 1 つずつ
+	var jobs := BgJobs.new()
+	root.add_child(jobs)
+	var got := []
+	for i in 3:
+		jobs.run(func(): return i * 10, func(v):
+			got.append([v, Engine.get_process_frames()])
+			OS.delay_msec(5))
+	for i in 200:
+		if got.size() == 3:
+			break
+		await process_frame
+	var frames := {}
+	for g in got:
+		frames[g[1]] = true
+	check("別スレッドの結果が全部届く", got.map(func(g): return g[0]).reduce(func(x, y): return x + y, 0) == 30, str(got))
+	check("重い受け取りは別のコマに分かれる", frames.size() == 3, str(got))
+	jobs.queue_free()

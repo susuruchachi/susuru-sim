@@ -77,6 +77,7 @@ func set_night(n: float) -> void:
 
 
 func _process(delta: float) -> void:
+	_sample_step()
 	_timer -= delta
 	if _timer > 0.0 or camera == null:
 		return
@@ -147,22 +148,57 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 	var s := Geo.tile_size(Z)
 	if terrain and not terrain.has_fine_height(o + Vector3(s * 0.5, 0, s * 0.5), 12):
 		return
+	t.state = 2
+	_busy += 1
 	var ground := PackedFloat32Array()
 	ground.resize(G * G)
-	for j in G:
-		for i in G:
-			var h := terrain.elev_at(o + Vector3(s * i / (G - 1), 0, s * j / (G - 1))) if terrain else 0.0
-			ground[j * G + i] = 0.0 if is_nan(h) else maxf(h, 0.0)
-	# 橋の高さを決めるための粗い地面 (タイルのまわり 1 枚分ずつ広く)
+	var cg := PackedFloat32Array()
+	cg.resize(CG * CG)
+	_sampling.append({key = key, x = x, y = y, lod = lod, ground = ground, cg = cg, i = 0})
+
+
+## 地面の高さを調べている途中のタイル。1 枚に千点以上あるので、1 コマに SAMPLE_US [μs] ずつ
+var _sampling: Array[Dictionary] = []
+const SAMPLE_US := 1500
+
+
+func _sample_step() -> void:
+	if _sampling.is_empty():
+		return
+	var q := _sampling[0]
+	var o := Geo.tile_origin(Z, q.x, q.y)
+	var s := Geo.tile_size(Z)
+	var ground: PackedFloat32Array = q.ground
+	var cg: PackedFloat32Array = q.cg
+	var n: int = q.i
+	var t0 := Time.get_ticks_usec()
+	while n < G * G + CG * CG and (n % 16 != 0 or Time.get_ticks_usec() - t0 < SAMPLE_US or n == int(q.i)):
+		if n < G * G:
+			var h := terrain.elev_at(o + Vector3(s * (n % G) / (G - 1), 0, s * (n / G) / (G - 1))) if terrain else 0.0
+			ground[n] = 0.0 if is_nan(h) else maxf(h, 0.0)
+		else:
+			# 橋の高さを決めるための粗い地面 (タイルのまわり 1 枚分ずつ広く)
+			var m := n - G * G
+			var h := terrain.elev_at(o + Vector3(s * (3.0 * (m % CG) / (CG - 1) - 1.0), 0, s * (3.0 * (m / CG) / (CG - 1) - 1.0))) if terrain else 0.0
+			cg[m] = 0.0 if is_nan(h) else h
+		n += 1
+	q.ground = ground
+	q.cg = cg
+	q.i = n
+	if n >= G * G + CG * CG:
+		_sampling.pop_front()
+		_start_build(q.key, q.x, q.y, q.lod, ground, cg)
+
+
+func _start_build(key: String, x: int, y: int, lod: int, ground: PackedFloat32Array, cg: PackedFloat32Array) -> void:
+	var t: Dictionary = _tiles[key]
+	var o := Geo.tile_origin(Z, x, y)
+	var s := Geo.tile_size(Z)
 	var gr := Bridges.Ground.new()
 	gr.g = ground
 	gr.n = G
 	gr.cn = CG
-	gr.cg.resize(CG * CG)
-	for j in CG:
-		for i in CG:
-			var h := terrain.elev_at(o + Vector3(s * (3.0 * i / (CG - 1) - 1.0), 0, s * (3.0 * j / (CG - 1) - 1.0))) if terrain else 0.0
-			gr.cg[j * CG + i] = 0.0 if is_nan(h) else h
+	gr.cg = cg
 	gr.real = real_bridges.cells(x, y)
 	gr.tile = Vector2i(x, y)
 	gr.canal = PanamaCanal.bridge_info(Rect2(o.x, o.z, s, s))
@@ -176,8 +212,6 @@ func _want(key: String, x: int, y: int, lod: int) -> void:
 			drop.append(Rect2(c - Vector2(o.x, o.z), Vector2.ZERO).grow(MuseumShips.DROP_R))
 	# 作り込んだ名所の足元の建物も消す
 	var clears := Landmarks.clears_in(Rect2(o.x, o.z, s, s))
-	t.state = 2
-	_busy += 1
 	var data: PackedByteArray = t.data
 	var style := CityStyle.at(o + Vector3(s * 0.5, 0, s * 0.5))
 	WorkerThreadPool.add_task(func():
