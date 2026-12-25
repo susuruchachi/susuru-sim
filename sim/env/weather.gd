@@ -90,6 +90,8 @@ var _horn_seq: Array = []   # 自動の吹鳴: [鳴らす長さ, 間, 鳴らす�
 var _horn_seq_t := 0.0
 ## 霧中信号を自動で鳴らす (「汽笛信号」の画面で切れる)
 var fog_signal := true
+## 目が水中にある (Underwater が決める)。雨粒を描かない
+var submerged := false
 
 
 func _ready() -> void:
@@ -272,7 +274,7 @@ func _build_rain() -> void:
 
 func _update_rain() -> void:
 	var amount: float = rain * [0.35, 0.65, 1.0][clampi(quality, 0, 2)]
-	_rain_mesh.visible = amount > 0.01
+	_rain_mesh.visible = amount > 0.01 and not submerged
 	if not _rain_mesh.visible:
 		return
 	_rain_mat.set_shader_parameter("u_amount", amount)

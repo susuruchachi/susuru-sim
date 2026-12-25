@@ -174,7 +174,7 @@ func _rotate_by(rel: Vector2) -> void:
 		return
 	ortho = false
 	yaw -= rel.x * 0.005
-	pitch = clampf(pitch - rel.y * 0.005, -1.45, 0.3)
+	pitch = clampf(pitch - rel.y * 0.005, -1.45, 1.3)  # 上は水中から見上げる所まで
 
 
 func _process(_delta: float) -> void:

@@ -287,6 +287,13 @@ func set_lighting(sun_dir: Vector3, sun_color: Color) -> void:
 		_param("u_sun_color", Vector3(sun_color.r, sun_color.g, sun_color.b))
 
 
+## 水面の裏側の見え方 (Underwater から。空の辞書 = 目は水の上)
+func set_underwater(p: Dictionary) -> void:
+	_param("u_under", not p.is_empty())
+	for k: String in p:
+		_param(k, p[k])
+
+
 ## 海況 0〜4 (0: 凪, 1: 穏やか, 2: やや波, 3: 波高い, 4: 荒れ)
 ## 有義波高 Hs から、成分波の振幅を「波の分散 σ² = Σa²/2 = (Hs/4)²」になるよう決める。
 ## ピーク周期は Pierson–Moskowitz スペクトルの近似 Tp ≈ 4.0·√Hs [s]。
