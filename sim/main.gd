@@ -391,6 +391,7 @@ func _make_env_panel() -> void:
 	env_panel.waterway = waterway
 	env_panel.get_ship = func(): return ship
 	env_panel.lights_changed.connect(func():
+		GlowMaterials.refresh()
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.refresh())
 	hud.add_panel(env_panel)
@@ -1516,6 +1517,7 @@ func _update_building_night() -> void:
 	if landmarks:
 		landmarks.set_night(night)
 	RenderingServer.global_shader_parameter_set("town_night", night)
+	GlowMaterials.set_sun_elevation(sky.sun_elevation_deg())
 	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
 	Seamarks.set_on(night)
 
