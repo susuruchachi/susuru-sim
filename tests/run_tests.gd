@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_weather_radar", "test_history_weather", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_weather_radar", "test_history_weather", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_underwater", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_turn_setting", "test_side_thrusters", "test_restricted_water", "test_mooring", "test_wind"],
@@ -3203,3 +3203,42 @@ func test_history_weather() -> void:
 	for x in r.sample_line(Vector2.ZERO, Vector2.LEFT, 1500.0, 100):
 		west += x
 	check("記録の雨が東にあれば東で降る", east > 100.0 and west == 0.0, "東の合計 %.0f" % east)
+
+
+## 水中の見え方: 光の弱まり、スネルの窓、海底の網、出入りで空と光が元に戻るか
+func test_underwater() -> void:
+	var t := Underwater.transmission(Underwater.KD_CLEAR, 20.0)
+	check("水深 20 m では赤が一番弱く、青が一番残る", t.x < 0.01 and t.x < t.y and t.y < t.z and t.z > 0.5, str(t))
+	var s := Underwater.refracted_up(Vector3(1.0, 0.0, 0.0))
+	check("水平線の太陽は水中では真上から 48.6 度に見える", absf(rad_to_deg(acos(s.y)) - 48.6) < 0.1 and absf(s.length() - 1.0) < 1e-5, str(s))
+	check("自動の視程: 沖ほど澄み、大きな船は形が見える", Underwater.visibility_for(0, 1.0) > Underwater.visibility_for(0, 0.0)
+		and Underwater.visibility_for(0, 0.0, 269.0) > 800.0 and Underwater.visibility_for(1, 1.0, 269.0) == 10.0)
+	var h := PackedFloat32Array()
+	for j in 3:
+		for i in 3:
+			h.append(-10.0 - i)
+	var arr := Underwater.bed_mesh(h, 2, 10.0).surface_get_arrays(0)
+	var n: Vector3 = arr[Mesh.ARRAY_NORMAL][4]
+	check("海底の網の向き (東へ深くなる坂)", n.y > 0.9 and n.x > 0.05 and absf(n.z) < 1e-3, str(n))
+
+	var main: Node = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	var u: Underwater = main.underwater
+	var env: Environment = main.sky.environment
+	main.sky.set_hour(12.0)
+	var fog := env.fog_density
+	var expo := env.tonemap_exposure
+	var sun: float = main.sky.sun.light_energy
+	main.cam.pitch = 1.0
+	main.cam.distance = 30.0
+	for i in 5:
+		await process_frame
+	check("カメラが海面の下に入ると水中になる", u.active and u.depth > 5.0 and env.fog_density > 10.0 * fog and main.cam.far < 1000.0, "深さ %.1f m" % u.depth)
+	main.cam.pitch = -0.4
+	for i in 3:
+		await process_frame
+	check("水から出ると空と光が元に戻る", not u.active and is_equal_approx(env.fog_density, fog) and is_equal_approx(env.tonemap_exposure, expo)
+		and is_equal_approx(main.sky.sun.light_energy, sun) and main.cam.far > 50000.0, "霧 %.6f 露出 %.2f" % [env.fog_density, env.tonemap_exposure])
+	main.queue_free()
+	await process_frame

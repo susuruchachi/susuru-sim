@@ -42,6 +42,9 @@ var sky_material: ShaderMaterial
 var sun_dir := Vector3.UP
 var sun_color := Color.WHITE
 var horizon_color := Color(0.6, 0.7, 0.8)
+## 真上の空の明るさと、時刻に合わせた露出 (水中の見え方の元)
+var zenith_color := Color(0.3, 0.4, 0.6)
+var exposure := 1.0
 ## 月の向き (満月として太陽の反対側)、夜の度合い (0 = 昼・薄明、1 = 星がよく見える夜)
 var moon_dir := Vector3.DOWN
 var night := 0.0
@@ -190,6 +193,7 @@ func set_hour(h: float) -> void:
 	# 曇り空: 明るさが一様に近い灰色の空 (CIE 曇天空、地平線は天頂の 1/3)
 	var oc := Color(0.92, 0.95, 1.0) * (ghi * cloud_trans / 3.0 * 9.0 / 7.0) + NIGHT_SKY * night * 0.6
 	horizon_color = horizon_color.lerp(oc, cloud)
+	zenith_color = (_sky_radiance(Vector3.UP) + NIGHT_SKY * night).lerp(oc * 3.0, cloud)
 	if environment:
 		environment.fog_light_color = horizon_color.clamp(Color(0, 0, 0), Color(1, 1, 1))
 		# 霧: 視程 V で見え方が 2% になる濃さ (Koschmieder: σ = 3.912 / V)。濃い霧では空も霞む
@@ -201,7 +205,8 @@ func set_hour(h: float) -> void:
 		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
 		lum += light_color.g * maxf(light_dir.y, 0.0) * float(use_moon)
 		# 夜は目が暗さに慣れるぶん、もう少し上げる。ただし月が暗いほど上げない (新月の真夜中は本当に暗い)
-		environment.tonemap_exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 1.5 + 2.0 * night * sqrt(mb))
+		exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 1.5 + 2.0 * night * sqrt(mb))
+		environment.tonemap_exposure = exposure
 		environment.ambient_light_energy = 1.0
 	changed.emit()
 

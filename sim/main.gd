@@ -20,6 +20,7 @@ var vehicle_lights: VehicleLights
 ## 煙突の煙 (無ければ null)
 var funnel_smoke: FunnelSmoke
 var weather: Weather
+var underwater: Underwater
 var autopilot: Autopilot
 var bridge_panel: BridgePanel
 var horn_signals: HornSignals
@@ -203,6 +204,18 @@ func _ready() -> void:
 	rl.canal = canal
 	rl.get_ship = func(): return ship
 	add_child(rl)
+
+	underwater = Underwater.new()
+	underwater.name = "Underwater"
+	underwater.ocean = ocean
+	underwater.sky = sky
+	underwater.terrain = terrain
+	underwater.weather = weather
+	underwater.waterway = waterway
+	underwater.cam = cam
+	underwater.get_ship = func(): return ship
+	underwater.message.connect(func(t): hud.toast(t, 6.0))
+	add_child(underwater)
 
 	apply_graphics()
 	_make_model_panel()
@@ -439,6 +452,7 @@ func apply_graphics() -> void:
 			"ocean":
 				# 海面の格子 (600 m 四方を何分割するか)。波長の短い成分波 (海況「やや波」で約 2 m) を表せる細かさ
 				ocean.set_quality(v, [128, 192, 256][v])
+				underwater.quality = v
 			"spray":
 				water_fx.fx_quality = v
 			"terrain":

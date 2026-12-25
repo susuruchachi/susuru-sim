@@ -21,6 +21,9 @@ uniform vec3 moon_dir = vec3(0.0, -1.0, 0.0);
 uniform float moon_e = 0.045;
 uniform float night = 0.0;
 uniform bool moon_lit = true;
+// 目が水中にある間は、空の代わりに水の明るさを描く (霧とまわりの光の色もここから決まる)
+uniform bool uw_on = false;
+#include "res://sim/env/underwater.gdshaderinc"
 uniform float overcast = 0.0;      // 雲の量 0〜1
 uniform float overcast_e = 0.0;    // 曇り空の水平面の明るさ (晴れの水平面の明るさ × 雲を通る割合)
 // 夜空そのものの明るさ (大気光・星の光の合計。sky_time.gd の NIGHT_SKY と同じ)
@@ -113,5 +116,5 @@ void sky() {
 		// 空の映り込み用の地図 (霧の色にも使われる) では地平線の明るさを保つ。遠くの海は空を映して明るいため
 		col = AT_CUBEMAP_PASS ? hz * mix(1.0, 0.55, t) : mix(hz, sea_color * (sun_ground.g + 0.05) * 3.0 + hz * 0.08, clamp((-dir.y - 0.004) * 8.0, 0.0, 1.0));
 	}
-	COLOR = col * sky_energy;
+	COLOR = uw_on ? out_color(water_radiance(EYEDIR)) : col * sky_energy;
 }

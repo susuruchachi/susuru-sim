@@ -34,6 +34,7 @@ var _depth_b: Button
 var _quay_b: Button
 var _light_b: Button
 var _moon_b: Button
+var _water_b: Button
 var _note: Label
 var _weather_b: Button
 var _auto_b: Button
@@ -78,6 +79,9 @@ func _ready() -> void:
 		_refresh())
 	_moon_b = _button(vb, func():
 		sky.next_moon_phase()
+		_refresh())
+	_water_b = _button(vb, func():
+		Underwater.next_clarity()
 		_refresh())
 	_traffic_b = _button(vb, func():
 		var i := Traffic.COUNTS.find(traffic.count)
@@ -189,6 +193,7 @@ func _refresh() -> void:
 		_depth_b.text = "水深: %.1f m (喫水の %.1f 倍)" % [waterway.depth, r]
 	_light_b.text = "船のライトの明るさ: %d%%" % roundi(VehicleLights.brightness() * 100.0)
 	_moon_b.text = "月齢: %s" % SkyTime.MOON_PHASE_NAMES[sky.moon_phase]
+	_water_b.text = "水の澄み具合: %s" % Underwater.CLARITY_NAMES[Underwater.clarity]
 	if traffic:
 		_traffic_b.text = "ほかの船: なし" if traffic.count == 0 else "ほかの船: %d 隻 (AI が航法どおり避ける)" % traffic.count
 	_quay_b.text = ["岸壁: なし", "岸壁: 右舷側に置く", "岸壁: 左舷側に置く"][quay_i]
