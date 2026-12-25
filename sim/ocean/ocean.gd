@@ -218,7 +218,7 @@ func _build_meshes() -> void:
 	plane.subdivide_width = mesh_subdivisions - 1
 	plane.subdivide_depth = mesh_subdivisions - 1
 	_mesh_instance.mesh = plane
-	_far_instance.mesh = _make_far_ring(mesh_size * 0.5, 260000.0)  # 高い所から見た水平線 (3 km で約 200 km) まで
+	_far_instance.mesh = _make_far_ring(mesh_size * 0.5, 1600000.0)  # 高い所から見た水平線 (3 km で約 200 km、100 km で約 1100 km) まで
 	_param("u_patch_half", mesh_size * 0.5)
 
 
@@ -227,7 +227,7 @@ func _build_meshes() -> void:
 static func _make_far_ring(inner: float, outer: float) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var seg := 16
+	var seg := 32
 	var r0 := inner
 	while r0 < outer:
 		var r1 := minf(r0 * 1.6, outer)

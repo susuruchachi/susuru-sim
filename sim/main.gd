@@ -1451,8 +1451,8 @@ func _process(delta: float) -> void:
 		var alt := cam.global_position.y
 		sky.set_viewer_altitude(alt)
 		# 見える所の遠さ: 海面近くは 60 km (遠くの山が見える)、高い所からは水平線 (√(2Rh)) の先まで
-		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 250000.0)
-		terrain.view_range = cam.far
+		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 1500000.0)
+		terrain.view_range = minf(cam.far, 250000.0)
 	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
 	if ship and cam:
 		_fit_sun_shadow()
