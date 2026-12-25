@@ -19,6 +19,8 @@ var _fmt := "gltf"
 var _props: Array = []      # 三角形のかたまり (モデルの座標)
 var _engines: Array = []
 var raw_count := 0
+## 最後に決めた置き方 (翼が見つからなくても残る)
+var guess := Transform3D.IDENTITY
 
 
 static func default_cfg() -> Dictionary:
@@ -118,6 +120,7 @@ func analyze() -> AircraftSpec:
 	var xf := Transform3D(Basis.from_scale(Vector3.ONE * scale), -c * scale)
 	tris = xf * tris
 	var to_body := xf * Transform3D(basis, Vector3.ZERO)
+	guess = to_body
 	bb = _bounds(tris)
 	var s := AircraftSpec.new()
 	s.span = bb.size.x
@@ -510,9 +513,10 @@ func _place_engines(s: AircraftSpec, to_body: Transform3D, cg: Vector3, w: Aircr
 		for q in pts:   # 同じ所の部品 (羽根とスピナーなど) は 1 つ
 			if (q[0] as Vector3).distance_to(c) < maxf(r, q[1]):
 				q[1] = maxf(q[1], r)
+				q[2] = maxf(q[2], b.end.z)
 				dup = true
 		if not dup:
-			pts.append([c, r])
+			pts.append([c, r, b.end.z])
 	# 左右でつり合わない見つかり方 (片側だけ名前がある など) は使わない
 	var bal := 0.0
 	for q in pts:
@@ -529,5 +533,7 @@ func _place_engines(s: AircraftSpec, to_body: Transform3D, cg: Vector3, w: Aircr
 	for q in pts:
 		var e := AircraftSpec.Motor.new()
 		e.pos = q[0]
+		if q.size() > 2 and s.power_kind != AircraftSpec.Power.PROP:
+			e.pos.z = q[2]   # 炎はここから出る。前後にずらしても力のつり合いは変わらない
 		e.prop_r = q[1]
 		s.engines.append(e)

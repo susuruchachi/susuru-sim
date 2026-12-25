@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4344,6 +4344,34 @@ func test_sync_guard() -> void:
 
 
 ## 前のフライトシムの ZIP を読んで保存し、部品の設定から飛べる機体を作る
+## 飛行機の設定の画面の計算: 重心の決め方、推力合わせ、仮の形と炎
+func test_plane_config() -> void:
+	var built := AircraftBuilder.build("airliner")
+	var c := PlaneConfig.from_spec(built[1], "test")
+	var ana := AircraftAnalyzer.from_model(built[0])
+	c.cg.z = PlaneConfig.num(c.cg.z) + 3.0
+	PlaneConfig.cg_from_wings(c)
+	var s := PlaneConfig.to_spec(c, ana)
+	check("cg from wings is stable", s.margin > 0.02 and s.margin < 0.5, "margin %.2f" % s.margin)
+	for p: Dictionary in c.parts:
+		p.props.proxyInFlight = true
+		if p.type == "engine":
+			p.props.engineKind = "rocket"
+	s = PlaneConfig.to_spec(c, ana)
+	check("proxy shapes for parts", s.proxies.size() > 8, str(s.proxies.size()))
+	var a := Airplane.new(s)
+	a.set_visual(Node3D.new())
+	a.spool = 1.0
+	a.extras.update(0.01, a)
+	var lit: int = a.extras._flames.filter(func(f): return f[1][0].visible).size()
+	check("rocket flames at full power", lit == s.engines.size())
+	a.spool = 0.0
+	a.extras.update(0.01, a)
+	check("no flame when idle", not a.extras._flames[0][1][0].visible)
+	a.free()
+	built[0].free()
+
+
 func test_flight_sim_pack() -> void:
 	VehicleLibrary.dir_override = "user://test_vehicles"
 	for t: String in AircraftBuilder.TYPES:

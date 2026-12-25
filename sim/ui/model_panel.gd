@@ -15,6 +15,10 @@ signal plane_opened(record: Dictionary)
 signal plane_wanted
 ## 保存の一覧から飛行機を消した
 signal plane_deleted(id: String)
+## 種類が飛行機のときに名前を書き換えた
+signal plane_renamed(text: String)
+## 種類を替えた
+signal kind_changed(kind: String)
 ## 計算が終わって船を作り直すとき (model は表示用のモデル、spec が null なら内蔵の船へ戻す)
 signal ship_requested(spec: HullSpec, model: Node3D)
 ## 喫水線と物理の船体の表示を切り替えたとき
@@ -79,8 +83,8 @@ var _src_path := ""
 var _src_bytes := PackedByteArray()
 var _name: LineEdit
 var _kind: OptionButton
-var _plane_box: VBoxContainer
-var _plane_use: Button
+var plane_box: VBoxContainer
+var plane_use: Button
 var _ship_rows: Array[Control] = []
 ## 船の種類 (航法の優先順位。NavRules.CLASSES)
 var _class: OptionButton
@@ -154,7 +158,11 @@ func _ready() -> void:
 	_name.placeholder_text = "名前"
 	_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name.custom_minimum_size = Vector2(0, 36)
-	_name.text_changed.connect(func(t): _record["name"] = t)
+	_name.text_changed.connect(func(t):
+		if current_kind() == "plane":
+			plane_renamed.emit(t)
+		else:
+			_record["name"] = t)
 	_head.add_child(_name)
 	if OS.has_feature("web"):
 		_web_number_input(_name, "名前")
@@ -1518,6 +1526,7 @@ func open_record(r: Dictionary) -> void:
 	if r.get("kind", "ship") == "plane":
 		plane_opened.emit(r)
 		return
+	reset_kind()
 	# _record・名前はモデルを読み終えてから入れ替える (_model_loaded)。
 	# 先に入れ替えると、読み込み・計算の間に前の船の保存が走り、前の船の煙突や設定でこの船を上書きしてしまう
 	var pend := r.duplicate(true)
@@ -1658,36 +1667,32 @@ var _for_plane := false
 
 ## 種類で「飛行機」を選んだときに、船のボタンの代わりに出すもの。作った飛行機は「飛行機」の画面で直して飛ばす
 func _make_plane_box(vb: VBoxContainer) -> void:
-	_plane_box = VBoxContainer.new()
-	_plane_box.visible = false
-	vb.add_child(_plane_box)
-	_note(_plane_box, "飛行機にする 3D モデルを選んでください。選ぶと「飛行機」の画面に移り、向き・翼幅・重さを直して保存したり、空港から飛んだりできます。")
-	var open := _button("飛行機の3Dモデルを開く…")
-	open.pressed.connect(pick_plane)
-	if OS.has_feature("web"):
-		open.button_down.connect(_open_file_web_armed)
-	_plane_box.add_child(open)
-	_plane_use = _button("今開いているモデルを飛行機にする")
-	_plane_use.pressed.connect(func(): plane_picked.emit(_src_path, _src_bytes, _file_name))
-	_plane_box.add_child(_plane_use)
-	var built := _button("内蔵の飛行機に乗る")
-	built.pressed.connect(func(): plane_wanted.emit())
-	_plane_box.add_child(built)
+	plane_box = VBoxContainer.new()   # 中身は PlaneEditor が入れる
+	plane_box.add_theme_constant_override("separation", 8)
+	plane_box.visible = false
+	vb.add_child(plane_box)
 
 
 func _kind_changed() -> void:
 	var on := current_kind() == "plane"
-	_plane_box.visible = on
-	_plane_use.visible = model != null and (_src_path != "" or not _src_bytes.is_empty())
+	plane_box.visible = on
+	if plane_use:
+		plane_use.visible = model != null and (_src_path != "" or not _src_bytes.is_empty())
 	for c in _ship_rows:
 		c.visible = not on
 	_foot.visible = not on
+	_name.editable = true
+	if not on:
+		_name.text = String(_record.get("name", ""))
 	_show_pages()
+	kind_changed.emit(current_kind())
 
 
 ## 種類の選択を船に戻す (この画面で直すのは船)
-func reset_kind() -> void:
-	_kind.select(0)
+func reset_kind(k := "ship") -> void:
+	if current_kind() == k:
+		return
+	_kind.select(VehicleLibrary.KINDS.keys().find(k))
 	_kind_changed()
 
 

@@ -352,7 +352,7 @@ func auto_build() -> Dictionary:
 	busy = false
 	changed.emit()
 	if out[0] == null:
-		message.emit("モデルの形から翼が見つかりませんでした。先に「向き」のボタンで直してください")
+		message.emit("モデルの形から翼が見つかりませんでした。「向き」を直すか、「部品」のページで翼を足してください")
 		return {}
 	return PlaneConfig.from_spec(out[0], String(record.get("name", "")))
 
@@ -745,6 +745,8 @@ func _process(delta: float) -> void:
 		plane.parts.update()
 	if plane.lights:
 		plane.lights.update(delta, plane)
+	if plane.extras:
+		plane.extras.update(delta, plane)
 	_camera(delta)
 	_sound(delta)
 	if _crash_t > 0.0:

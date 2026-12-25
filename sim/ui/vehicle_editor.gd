@@ -8,6 +8,8 @@ extends CanvasLayer
 signal closed
 
 var panel: ModelPanel
+## 種類が飛行機のときの 3D とページ (main が add_plane で足す)
+var plane: PlaneEditor
 var _vp: SubViewport
 var _svc: SubViewportContainer
 var _world: Node3D
@@ -95,15 +97,15 @@ func _ready() -> void:
 	# 元に戻す・やり直し (Ctrl+Z / Ctrl+Y・Ctrl+Shift+Z も)
 	var undo := _btn("戻す", "undo")
 	undo.tooltip_text = "元に戻す (Ctrl+Z)"
-	undo.pressed.connect(func(): panel.undo())
+	undo.pressed.connect(func(): _history().undo())
 	_bar.add_child(undo)
 	var redo := _btn("やり直し", "redo")
 	redo.tooltip_text = "やり直し (Ctrl+Y / Ctrl+Shift+Z)"
-	redo.pressed.connect(func(): panel.redo())
+	redo.pressed.connect(func(): _history().redo())
 	_bar.add_child(redo)
-	var upd := func(): undo.disabled = not panel.can_undo(); redo.disabled = not panel.can_redo()
-	panel.history_changed.connect(upd)
-	upd.call()
+	_update_history = func(): undo.disabled = not _history().can_undo(); redo.disabled = not _history().can_redo()
+	panel.history_changed.connect(_update_history)
+	_update_history.call()
 
 	# 3D の右上: 見る向き・物理の船体
 	_views = HFlowContainer.new()
@@ -173,15 +175,46 @@ func _ready() -> void:
 	_fit()
 
 
+var _update_history: Callable
+
+
+## 飛行機の 3D とページを足す
+func add_plane(p: PlaneEditor) -> void:
+	plane = p
+	_svc.add_sibling(p)
+	p.history_changed.connect(_update_history)
+	panel.kind_changed.connect(func(_k): _switch())
+	_fit()
+
+
+## 元に戻す・やり直しの相手 (船は ModelPanel、飛行機は PlaneEditor)
+func _history() -> Node:
+	return plane if plane and plane.active else panel
+
+
+## 種類に合わせて、船の 3D と飛行機の 3D を入れ替える
+func _switch() -> void:
+	var on := visible and plane != null and panel.current_kind() == "plane"
+	for n: Control in [_svc, _views, _stats, _tools]:
+		n.visible = not on
+	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if visible and not on else SubViewport.UPDATE_DISABLED
+	if plane:
+		if on:
+			plane.activate()
+		else:
+			plane.deactivate()
+	_update_history.call()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if not visible or not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	if not (event.ctrl_pressed or event.meta_pressed):
 		return
 	if event.keycode == KEY_Z and not event.shift_pressed:
-		panel.undo()
+		_history().undo()
 	elif event.keycode == KEY_Y or (event.keycode == KEY_Z and event.shift_pressed):
-		panel.redo()
+		_history().redo()
 	else:
 		return
 	get_viewport().set_input_as_handled()
@@ -235,6 +268,8 @@ func _fit() -> void:
 	_views.size = Vector2(vw, 48)
 	_stats.position = _views.position + Vector2(0, 54)
 	_stats.size = Vector2(vw, 0)
+	if plane:
+		plane.fit(view, _views.position, vw)
 	_tools_at = Vector2(x, view.end.y - 10.0)
 	_tools.size = Vector2(vw, 0)
 	_place_tools()
@@ -363,6 +398,7 @@ func open() -> void:
 	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	if not panel.tabs.tab_changed.is_connected(_on_tab):
 		panel.tabs.tab_changed.connect(_on_tab)
+	_switch()
 	_refresh()
 
 
@@ -371,6 +407,7 @@ func close() -> void:
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	get_viewport().disable_3d = false
 	get_tree().paused = false
+	_switch()
 	closed.emit()
 
 
