@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4675,7 +4675,7 @@ func _runway_at(x: float, z: float, hdg: float, l: float) -> Airports.Runway:
 
 ## 自動操縦: 横風の中で離陸して、別の滑走路に降りて止まる
 func test_plane_pilot() -> void:
-	for t: String in AircraftBuilder.TYPES:
+	for t: String in ["light", "zero", "airliner"]:
 		var r := AircraftBuilder.build(t)
 		r[0].free()
 		var a := WindyPlane.new(r[1])
@@ -4707,6 +4707,49 @@ func test_plane_pilot() -> void:
 			side = absf(q.x * -d.z + q.z * d.x)
 		check("自動操縦 %s: 離陸して、滑走路に降りて止まる" % t, done == [true] and side < 8.0 and not fpm.is_empty() and fpm[-1] < 500.0,
 			"%.0f 秒、接地 %s ft/分、中心線から %.1f m、やり直し %d 回" % [time, fpm, side, p.tries])
+		a.queue_free()
+	await process_frame
+
+
+## 上向きのエンジンとヘリ: その場で浮いて止まる、目的地へ飛んで垂直に降りる
+func test_plane_vtol() -> void:
+	for t in ["ヘリ", "垂直離着陸機"]:
+		var r := AircraftBuilder.build("heli" if t == "ヘリ" else "airliner")
+		var sp: AircraftSpec = r[1]
+		if t != "ヘリ":
+			var c := PlaneConfig.from_spec(sp, "vtol")
+			c.parts.append({"id": "up", "type": "engine", "name": "上向き", "position": c.cg.duplicate(), "rotation": {"x": 0, "y": 0, "z": 0}, "scale": {"x": 1, "y": 1, "z": 1},
+				"props": {"thrustKgf": c.modelWeightKg * 1.4, "spinAxis": "y", "engineKind": "rocket"}})
+			sp = PlaneConfig.to_spec(c, AircraftAnalyzer.from_model(r[0]))
+		r[0].free()
+		var a := WindyPlane.new(sp)
+		a.terrain = FlatLand.new()
+		root.add_child(a)
+		a.set_physics_process(false)
+		a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO)
+		var h0 := a.global_position.y
+		a.lift.start_hover(a)
+		for i in 1500:
+			a.step(1.0 / 60.0)
+		var off := (a.global_position - a.lift.at).length()
+		check("%s: 風の中でその場に浮く" % t, off < 1.5 and a.global_position.y > h0 + 3.0 and a.linear_velocity.length() < 0.6, "ずれ %.2f m、速さ %.2f m/s" % [off, a.linear_velocity.length()])
+		a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO)
+		var p := PlanePilot.new()
+		p.vertical = true
+		var ll := Geo.to_latlon(Vector3(-2500, 0, 9000))
+		p.to_point(ll.x, ll.y)
+		var done: Array = []
+		var fpm: Array = []
+		p.finished.connect(func(ok): done.append(ok))
+		a.touched_down.connect(func(f, _r): fpm.append(f))
+		p.begin(a)
+		var time := 0.0
+		while done.is_empty() and time < 900.0:
+			p.step(a, 1.0 / 60.0)
+			a.step(1.0 / 60.0)
+			time += 1.0 / 60.0
+		check("%s: 目的地へ飛んで、垂直に降りる" % t, done == [true] and p.dist < 4.0 and a.on_ground and not a.wrecked and not fpm.is_empty() and fpm[0] < 300.0,
+			"%.0f 秒、目的地から %.1f m、接地 %s ft/分" % [time, p.dist, fpm])
 		a.queue_free()
 	await process_frame
 
@@ -4749,7 +4792,7 @@ func test_plane_config() -> void:
 
 func test_flight_sim_pack() -> void:
 	VehicleLibrary.dir_override = "user://test_vehicles"
-	for t: String in AircraftBuilder.TYPES:
+	for t: String in ["light", "zero", "airliner"]:
 		var r := AircraftBuilder.build(t)
 		var real: AircraftSpec = r[1]
 		var c := PlaneConfig.from_spec(real, t)
@@ -4800,7 +4843,7 @@ func test_flight_sim_pack() -> void:
 
 ## 前のフライトシムと同じ操縦のしかた: 直接 (離すと姿勢を保つ)・旋回半径・高度維持
 func test_airplane_controls() -> void:
-	for t: String in AircraftBuilder.TYPES:
+	for t: String in ["light", "zero", "airliner"]:
 		var a := _plane_on(t)
 		var v := a.spec.vmax * 0.8
 		a.assist = false
@@ -4922,7 +4965,7 @@ func test_airplane() -> void:
 
 ## 3° の降下から引き起こして着陸し、止まるまで
 func test_airplane_landing() -> void:
-	for t: String in AircraftBuilder.TYPES:
+	for t: String in ["light", "zero", "airliner"]:
 		var a := _plane_on(t)
 		var fpm: Array = []
 		a.touched_down.connect(func(f, _r): fpm.append(f))
@@ -4958,7 +5001,7 @@ func test_airplane_landing() -> void:
 
 ## 内蔵の機体の見た目だけから、翼・尾翼・重心を読み取って、飛べる数字が出るか
 func test_aircraft_analyzer() -> void:
-	for t: String in AircraftBuilder.TYPES:
+	for t: String in ["light", "zero", "airliner"]:
 		var r := AircraftBuilder.build(t)
 		var real: AircraftSpec = r[1]
 		var m := Node3D.new()

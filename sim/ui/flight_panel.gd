@@ -22,6 +22,7 @@ var _touch: CheckBox
 var _radius: Label
 var _dest: Label
 var _auto: Button
+var _vertical: CheckBox
 var _find2: LineEdit
 var _to: HFlowContainer
 
@@ -126,7 +127,8 @@ func _make_auto() -> void:
 	h.value = flight.cruise
 	h.value_changed.connect(func(v): flight.cruise = v)
 	row.add_child(h)
-	_label("地図では、地点を軽く押してから「ここへ自動航行」を押します。空港でない所を選ぶと、その上空で旋回します")
+	_label("地図では、地点を軽く押してから「ここへ自動航行」を押します。空港でない所を選ぶと、その上空で旋回します（垂直に降りられる機体は、そこへ降ります）")
+	_vertical = _check("垂直に離着陸する（上向きのエンジンのある機体）", func(on): flight.vertical = on)
 	_label("目的地の空港（近くの空港か、名前・記号で探す）")
 	_find2 = LineEdit.new()
 	_find2.placeholder_text = "例: 羽田、Heathrow、JFK"
@@ -227,6 +229,8 @@ func refresh() -> void:
 	_dest.text = "目的地: " + (nm if nm != "" else "選んでいません（始めると、近くの空港へ飛びます）")
 	_auto.text = "自動操縦をやめる" if flight.pilot else "自動操縦を始める"
 	_auto.disabled = not flight.active
+	_vertical.visible = sp != null and not sp.lifts.is_empty() and not sp.heli
+	_vertical.set_pressed_no_signal(flight.vertical)
 
 
 func _search() -> void:

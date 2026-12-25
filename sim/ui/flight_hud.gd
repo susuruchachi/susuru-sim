@@ -128,6 +128,11 @@ func _ready() -> void:
 	_button("ctl", "操縦：直接", func(): flight.key(KEY_M))
 	_button("alt", "高度維持", func(): flight.toggle_alt_hold())
 	_button("auto", "自動操縦", func(): flight.toggle_auto())
+	_button("hover", "ホバリング", func(): flight.toggle_hover())
+	for it in [["up", "▲ 上昇", 1.0], ["down", "▼ 下降", -1.0]]:
+		var b := _button(it[0], it[1], func(): pass)
+		b.button_down.connect(func(): flight.touch_climb = it[2])
+		b.button_up.connect(func(): flight.touch_climb = 0.0)
 	_button("more", "ほか", func():
 		_more = not _more
 		fit(_scale))
@@ -151,6 +156,7 @@ func _ready() -> void:
 				p.release()
 			flight.touch_pedal = 0.0
 			flight.touch_reverse = false
+			flight.touch_climb = 0.0
 			flight.touch_brake = false)
 
 
@@ -238,7 +244,7 @@ func _process(delta: float) -> void:
 	var p := flight.plane
 	if _app_t <= 0.0:
 		_app_t = 0.25
-		_app = Airports.approach(p.global_position, -p.global_basis.z) if not p.on_ground else {}
+		_app = Airports.approach(p.global_position, -p.global_basis.z) if not p.on_ground and not p.spec.heli else {}
 	if _t > 0.0:
 		return
 	_t = 1.0 / 30.0
@@ -255,6 +261,7 @@ func _process(delta: float) -> void:
 	_state("ctl", ["操縦：補助", "操縦：直接", "操縦：半径"][flight.control], flight.control == Airplane.Ctl.RADIUS)
 	_state("alt", "高度維持", p.alt_hold)
 	_state("auto", "自動操縦", flight.pilot != null)
+	_state("hover", "ホバリング", p.lift != null and p.lift.hover)
 	_state("park", "駐機", flight.park)
 	_state("light", "着陸灯", p.landing_light)
 	_state("att", "水平器", flight.attitude)
@@ -264,12 +271,18 @@ func _process(delta: float) -> void:
 		show.append(gs.size() > 1 and gs.has(i))
 		_state("grp%d" % i, "E%d" % i, p.group_on[i])
 	show.append(flight.touch_ui)
+	show.append(p.lift != null)
+	show.append(p.spec.heli)
 	if show != _shown:
 		_shown = show
 		_btns["gear"].visible = show[0]
 		_btns["reverse"].visible = show[1]
 		for i in range(1, 5):
 			_btns["grp%d" % i].visible = show[1 + i]
+		for k in ["hover", "up", "down"]:
+			_btns[k].visible = p.lift != null
+		for k in ["spoiler", "flap_dn", "flap_up"]:
+			_btns[k].visible = not p.spec.heli
 		fit(_scale)
 	_again.visible = p.wrecked or p.in_water
 
@@ -353,7 +366,7 @@ func _paint_dial() -> void:
 	if flight.attitude:
 		_paint_ball(c, o, r, float(i.bank_deg), float(i.pitch_deg))
 	# ---- 速度・高度 ----
-	var slow := not p.on_ground and p.ias < lerpf(p.spec.stall_clean, p.spec.stall_flap, p.flap_pos) * 1.12
+	var slow := not p.on_ground and (p.lift == null or p.lift.share < 0.5) and p.ias < lerpf(p.spec.stall_clean, p.spec.stall_flap, p.flap_pos) * 1.12
 	_num(c, f, 0.0, "速度 kt", "%d" % roundi(i.ias_kn), "対地 %d" % roundi(i.gs_kn), big, fs, RED if slow else LINE)
 	_num(c, f, s.x * 0.72, "高度 ft", "%d" % roundi(i.alt_ft), "地上 %d" % roundi(i.agl_ft), big, fs, LINE)
 	var vs := roundi(float(i.vs_fpm) / 10.0) * 10
@@ -379,6 +392,10 @@ func _paint_dial() -> void:
 		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 0.4), _app_text(), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, Color(1.0, 0.75, 1.0))
 	elif not p.on_ground:
 		var st := []
+		if p.lift and p.lift.hover:
+			st.append("ホバリング %d m" % roundi(p.lift.at.y))
+		if p.lift and not p.spec.heli and p.lift.lever > 0.005:
+			st.append("垂直の出力 %d%%（重さの %d%%）" % [roundi(p.lift.lever * 100.0), roundi(p.lift.share * 100.0)])
 		if p.alt_hold:
 			st.append("高度維持 %d m" % roundi(p.alt_target))
 		if flight.control == Airplane.Ctl.RADIUS:
@@ -392,7 +409,7 @@ func _paint_dial() -> void:
 	var warn := ""
 	if p.wrecked:
 		warn = "機体が壊れました"
-	elif p.stalled > 0.35 and not p.on_ground:
+	elif p.stalled > 0.35 and not p.on_ground and not p.spec.heli and (p.lift == null or p.lift.share < 0.5):
 		warn = "失速 機首を下げて出力を上げる"
 	elif slow:
 		warn = "速度が足りません"

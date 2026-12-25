@@ -19,7 +19,7 @@ signal shot_requested
 
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
 const SHIP_HELP := "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  PgUp/PgDn 潜航の深さ  N 照準・潜望鏡  I 捉える  Space 撃て・魚雷  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
-const FLIGHT_HELP := "↓/S 機首上げ  ↑/W 機首下げ  ←→・A/D 傾き  Q/E 方向舵  Shift/Ctrl 出力  V/C フラップ  G 脚  B ブレーキ  K スポイラー  N 逆噴射\nY/H・T トリム  M 操縦のしかた  O 高度維持  I 自動操縦  P 駐機  L 着陸灯  U 水平器  Tab 視点  R 滑走路へ  F 船に戻る"
+const FLIGHT_HELP := "↓/S 機首上げ  ↑/W 機首下げ  ←→・A/D 傾き  Q/E 方向舵  Shift/Ctrl 出力  V/C フラップ  G 脚  B ブレーキ  K スポイラー  N 逆噴射\nY/H・T トリム  M 操縦のしかた  O 高度維持  I 自動操縦  J ホバリング  X/Z 垂直の出力  P 駐機  L 着陸灯  U 水平器  Tab 視点  R 滑走路へ  F 船に戻る"
 const ACCENT := Color(0.0, 1.0, 0.8)
 
 var ship: Ship

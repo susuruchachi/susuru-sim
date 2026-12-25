@@ -7,6 +7,7 @@ const TYPES := {
 	"light": "軽飛行機 (セスナ 172 級)",
 	"zero": "零戦 (二一型)",
 	"airliner": "ジェット旅客機 (737-800 級)",
+	"heli": "ヘリコプター (2.4 トン級)",
 }
 
 
@@ -15,6 +16,7 @@ static func build(type: String) -> Array:
 	match type:
 		"zero": return _zero()
 		"airliner": return _airliner()
+		"heli": return _heli()
 	return _light()
 
 
@@ -252,6 +254,79 @@ static func _airliner() -> Array:
 
 
 # ---------------------------------------------------------------- 形
+
+## 重さ・推力・ローターの直径は、前のフライトシムの内蔵ヘリと同じ
+static func _heli() -> Array:
+	var s := AircraftSpec.new()
+	s.name = TYPES["heli"]
+	s.heli = true
+	s.mass = 2400.0
+	s.length = 11.4
+	s.span = 11.0
+	s.height = 3.3
+	s.body_width = 1.7
+	s.body_height = 1.7
+	s.vmax = 77.0          # 150 ノット
+	s.gear_sink = 0.06
+	s.rotor_r = 5.5
+	var r := AircraftSpec.Motor.new()
+	r.pos = Vector3(0, 1.75, 0)
+	r.thrust = 3300.0 * AircraftSpec.G
+	r.dir = Vector3.UP
+	r.kind = AircraftSpec.Power.PROP
+	r.prop_r = 5.5
+	s.lifts = [r]
+	var w := PlaneConfig._no_wing(s)
+	var t := _surface("tail", Vector3(0, 0.25, 5.2), 1.05, 0.6, 0.6, 0.0, 0.0)
+	var f := _surface("fin", Vector3(0, 0.3, 6.2), 1.3, 1.0, 0.6, 0.6, 0.0)
+	s.surfaces = [w, t, f]
+	for x in [1.1, -1.1]:
+		for z in [-1.3, 1.2]:
+			var q := AircraftSpec.Wheel.new()
+			q.pos = Vector3(x, -1.42 - s.gear_sink, z)
+			q.share = 0.25
+			s.wheels.append(q)
+	s.pilot = Vector3(0.4, 0.35, -1.6)
+	s.hull = PackedVector3Array([Vector3(0, -0.2, -2.7), Vector3(0, -0.5, 6.9), Vector3(0, -0.9, -1.2), Vector3(0, -0.9, 1.0), Vector3(0, 1.8, 0)])
+	var red := Color(0.62, 0.08, 0.07)
+	var white := Color(0.88, 0.89, 0.9)
+	var glass := Color(0.08, 0.12, 0.15)
+	var v := Node3D.new()
+	v.name = "Helicopter"
+	_part(v, "body", func(st):
+		_loft(st, [[-2.7, 0.1, 0.12, -0.25], [-2.45, 0.42, 0.38, -0.22], [-1.9, 0.72, 0.68, -0.08], [-1.1, 0.84, 0.84, 0.02], [0.6, 0.85, 0.86, 0.02], [1.5, 0.62, 0.62, 0.15], [2.3, 0.26, 0.28, 0.38], [6.4, 0.11, 0.13, 0.42], [6.7, 0.03, 0.05, 0.42]], white, red, 0.1)
+		_loft(st, [[-0.9, 0.2, 0.1, 0.9], [-0.5, 0.42, 0.28, 1.0], [0.8, 0.42, 0.3, 1.0], [1.7, 0.15, 0.1, 0.85]], red, red, 0.0))
+	_part(v, "window", func(st):
+		_loft(st, [[-2.5, 0.3, 0.12, 0.0], [-2.0, 0.66, 0.36, 0.2], [-1.35, 0.8, 0.44, 0.28], [-1.2, 0.8, 0.44, 0.28]], glass, glass, 0.0))
+	for sx in [-1.0, 1.0]:
+		_part(v, "door_window", func(st): _slab(st, Vector3(sx * 0.845, 0.3, -0.35), Vector3(0.03, 0.55, 0.9), glass); _slab(st, Vector3(sx * 0.83, 0.3, 0.55), Vector3(0.03, 0.5, 0.6), glass))
+		_part(v, "skid", func(st):
+			_rod(st, Vector3(sx * 1.1, -1.38, -2.1), Vector3(sx * 1.1, -1.38, 1.7), 0.05, Color(0.2, 0.2, 0.22))
+			_rod(st, Vector3(sx * 1.1, -1.38, -2.1), Vector3(sx * 1.1, -1.2, -2.4), 0.05, Color(0.2, 0.2, 0.22))
+			for z in [-1.0, 0.9]:
+				_rod(st, Vector3(sx * 0.5, -0.7, z), Vector3(sx * 1.1, -1.38, z), 0.04, Color(0.2, 0.2, 0.22)))
+	_part(v, "stabilizer", func(st):
+		for sx in [-1.0, 1.0]:
+			_panel(st, t, sx, 0.0, 1.0, 0.0, 1.0, 0.1, red))
+	_part(v, "fin", func(st):
+		_panel(st, f, 1.0, 0.0, 1.0, 0.0, 1.0, 0.1, red)
+		_rod(st, Vector3(0, 0.3, 6.2), Vector3(0, -0.45, 6.75), 0.05, red))
+	_part(v, "mast", func(st): _rod(st, Vector3(0, 1.1, 0), Vector3(0, 1.72, 0), 0.07, Color(0.3, 0.3, 0.32)))
+	_part(v, "rotor_main", func(st):
+		_slab(st, Vector3(0, 1.75, 0), Vector3(0.5, 0.12, 0.5), Color(0.3, 0.3, 0.32))
+		for k in 4:
+			var b := Basis(Vector3.UP, TAU * k / 4.0)
+			var p := []
+			for q in [Vector3(-0.13, 0.02, -0.2), Vector3(-0.13, 0.1, -5.5), Vector3(0.15, 0.06, -5.5), Vector3(0.15, -0.02, -0.2)]:
+				p.append(Vector3(0, 1.75, 0) + b * q)
+			_quad(st, p, Color(0.12, 0.12, 0.13))
+			p.reverse()
+			_quad(st, p, Color(0.12, 0.12, 0.13)))
+	_part(v, "rotor_tail", func(st):
+		for k in 2:
+			_slab(st, Vector3(0.24, 0.45, 6.35), Vector3(0.02, 1.7, 0.16) if k == 0 else Vector3(0.02, 0.16, 1.7), Color(0.12, 0.12, 0.13)))
+	return _finish(s, Vector3(0, -0.1, 0), v)
+
 
 static func _part(parent: Node3D, name: String, draw: Callable) -> void:
 	var st := SurfaceTool.new()

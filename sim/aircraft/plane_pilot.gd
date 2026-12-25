@@ -8,9 +8,9 @@ signal message(text: String)
 ## 終わった (ok = 目的地に着いて止まった)
 signal finished(ok: bool)
 
-enum Phase { TAKEOFF, CLIMB, CRUISE, DESCENT, APPROACH, FLARE, ROLLOUT, HOLD }
+enum Phase { TAKEOFF, CLIMB, CRUISE, DESCENT, APPROACH, FLARE, ROLLOUT, HOLD, UP, OUT, IN, DOWN }
 
-const NAMES := ["離陸", "上昇", "巡航", "降下", "進入", "引き起こし", "着陸滑走", "上空で旋回"]
+const NAMES := ["離陸", "上昇", "巡航", "降下", "進入", "引き起こし", "着陸滑走", "上空で旋回", "垂直に上昇", "前へ加速", "減速して接近", "垂直に着陸"]
 const G := 9.80665
 const SLOPE := 0.0524          # 3° の降り道
 const CLEAR := 300.0           # 地面からこれだけ上を通る [m]
@@ -31,6 +31,8 @@ var tries := 0
 ## 離陸で追う線 (点と向き)
 var line_p := Vector3.ZERO
 var line_d := Vector3.FORWARD
+## 垂直に離着陸する (上向きのエンジンがある機体。ヘリはいつも)
+var vertical := false
 
 var _captured := false
 var _on_glide := false
@@ -72,17 +74,26 @@ func begin(p: Airplane) -> void:
 	p.cmd_on = true
 	p.alt_hold = false
 	p.group_on = [true, true, true, true, true]
+	vertical = p.lift != null and (vertical or p.spec.heli)
 	phase = Phase.TAKEOFF if p.on_ground else Phase.CLIMB
+	if vertical and (p.on_ground or p.spec.heli or p.ias < p.spec.stall_clean * 1.2):
+		phase = Phase.UP
+		_spot = p.global_position
+		_yaw = PlaneLift.heading(p)
+	if p.lift:
+		p.lift.hover = false
 	if not p.on_ground:
 		p.throttle = maxf(p.throttle, 0.3)
 
 
 func stop(p: Airplane) -> void:
 	p.release_cmd()
+	if p.lift:
+		p.lift.cmd = false
 
 
 func status() -> String:
-	var t: String = NAMES[phase]
+	var t: String = NAMES[phase] if phase != Phase.IN or not _wingless or dist < 2500.0 else "巡航"
 	if phase == Phase.HOLD:
 		return "自動操縦　%s の%s" % [name, t]
 	return "自動操縦　%s　%s まで %s" % [t, name, "%.1f km" % (dist / 1000.0) if dist < 20000.0 else "%d km" % roundi(dist / 1000.0)]
@@ -180,7 +191,16 @@ func step(p: Airplane, dt: float) -> void:
 	p.pedal = 0.0
 	p.cmd_yaw = NAN
 	p.cmd_pitch = NAN
+	if p.lift:
+		p.lift.cmd = phase >= Phase.UP
+		p.lift.climb = 0.0
+		if not p.lift.cmd:
+			p.lift.lever = move_toward(p.lift.lever, 0.0, dt)
 	match phase:
+		Phase.UP: _up(p)
+		Phase.OUT: _out(p)
+		Phase.IN: _in(p, dt)
+		Phase.DOWN: _down(p, dt)
 		Phase.TAKEOFF: _takeoff(p, dt)
 		Phase.FLARE: _flare(p, dt)
 		Phase.ROLLOUT: _rollout(p, dt)
@@ -240,7 +260,19 @@ func _fly(p: Airplane, dt: float) -> void:
 	var speed := sp.vmax * 0.93
 	var low := false          # 滑走路へ降りていく線の上にいるので、地形を見ない
 	var gap := dist
-	if runways.is_empty():
+	if vertical:
+		# 真上で止まれる所まで来たら、上向きの推力で支えながら減速する
+		var pad := _pad(p) if dist < NEAR else Vector3(0.0, _runway_h(), 0.0)
+		var d0 := ve * ve / 1.6 + ve * 5.0 + 200.0
+		speed = minf(speed, _tas(p, _speed_for(maxf(dist - d0, 0.0))))
+		h = minf(h, pad.y + 150.0 + maxf(dist - d0, 0.0) * SLOPE)
+		if dist < d0:
+			phase = Phase.IN
+			_in(p, dt)
+			return
+		if phase != Phase.CLIMB:
+			phase = Phase.DESCENT if h < _h_cruise - 30.0 else Phase.CRUISE
+	elif runways.is_empty():
 		# 地点: 上空で旋回して待つ
 		var ro := maxf(turn_r * 1.6, 1500.0)
 		speed = minf(speed, _tas(p, _speed_for(maxf(dist - ro * 2.0, 0.0))))
@@ -453,7 +485,8 @@ func _look(p: Airplane, track: float, far: float, vg: float) -> void:
 		if is_nan(g):
 			continue
 		g = maxf(g, 0.0)
-		var clear := CLEAR if phase != Phase.CLIMB or p.agl > CLEAR else minf(CLEAR, p.agl)
+		var high := 150.0 if _wingless else CLEAR       # ヘリは低く飛んでよい
+		var clear := high if phase != Phase.CLIMB or p.agl > high else minf(high, p.agl)
 		_floor = maxf(_floor, g + clear - maxf(x - v * 30.0, 0.0) * can * 0.5)
 		if y + x * can < g + 80.0 and x > 0.0 and phase != Phase.TAKEOFF and p.agl > 120.0:
 			_blocked = true
@@ -532,5 +565,117 @@ func _rollout(p: Airplane, dt: float) -> void:
 		finished.emit(true)
 
 
+# ---------------------------------------------------------------- 垂直の離着陸・ヘリ
+
+var _spot := Vector3.ZERO
+var _yaw := 0.0
+var _wingless := false
+
+
+## 降りる所: 空港ならいちばん長い滑走路の真ん中、地点ならその地面
+func _pad(p: Airplane) -> Vector3:
+	var w := Geo.to_world(lat, lon)
+	w.y = (runways[0].h1 + runways[0].h2) * 0.5 if not runways.is_empty() else maxf(p._surface(Vector3(w.x, 1.0e5, w.z))[0], 0.0)
+	return w
+
+
+## まっすぐ上へ
+func _up(p: Airplane) -> void:
+	var l := p.lift
+	_wingless = p.spec.heli or p.spec.engines.is_empty()
+	l.vel = PlaneLift.toward(p, _spot, 0.8, 5.0)
+	l.vel.y = clampf(1.0 + p.agl * 0.25, 1.0, 6.0)
+	l.yaw = _yaw if p.agl < 15.0 else _bearing(p)
+	if l.lever > 0.99 and p.on_ground:
+		_stuck += 1.0 / 60.0
+		if _stuck > 8.0:
+			p.release_cmd()
+			l.cmd = false
+			message.emit("上向きの推力が足りなくて、浮き上がれません")
+			finished.emit(false)
+	if p.agl > maxf(40.0, p.spec.length * 1.5):
+		_stuck = 0.0
+		phase = Phase.IN if _wingless or dist < 1500.0 else Phase.OUT
+
+
+## 前へ加速して、翼に重さを渡す
+func _out(p: Airplane) -> void:
+	var l := p.lift
+	var want := _bearing(p)
+	l.yaw = want
+	var off := absf(wrapf(want - PlaneLift.heading(p), -PI, PI))
+	l.vel = Vector3(sin(want), 0.0, -cos(want)) * (_tas(p, p.spec.stall_clean) * 2.0 if off < 0.35 or p.ias > 25.0 else 0.0)
+	l.vel.y = 3.0 if p.agl < 300.0 else 0.0
+	if p.ias > p.spec.stall_clean * 1.3 and (l.spool < 0.02 or l.share < 0.15) or p.ias > p.spec.stall_clean * 1.6:
+		p.gear_down = false
+		p.cmd_path = asin(clampf(p.linear_velocity.y / maxf(p.airspeed, 15.0), -0.1, 0.3))
+		p.cmd_bank = 0.0
+		phase = Phase.CLIMB
+
+
+## 目的地の真上まで。ヘリは、ずっとこれで飛ぶ
+func _in(p: Airplane, dt: float) -> void:
+	var l := p.lift
+	var pad := _pad(p) if dist < NEAR else Vector3.ZERO
+	var y := p.global_position.y
+	var head := _bearing(p)
+	var dir := Vector3(sin(head), 0.0, -cos(head))
+	var top := maxf(minf(p.spec.vmax * 0.85, 70.0), 15.0) if _wingless else INF
+	if dist < NEAR:
+		l.vel = PlaneLift.toward(p, pad, 1.0 if _wingless else 0.8, top)
+	else:
+		l.vel = dir * top
+	if dist > 40.0:
+		l.yaw = head
+	var h := pad.y + (clampf(dist * 0.15, 50.0, 150.0) if not _wingless else 50.0 + maxf(dist - 600.0, 0.0) * 0.1)
+	if _wingless:
+		h = minf(h, maxf(minf(_h_cruise, 600.0 if cruise <= 0.0 else INF), 100.0) + (p.ground_h if cruise <= 0.0 else 0.0))
+	_scan -= dt
+	if _scan <= 0.0:
+		_scan = 0.4
+		_look(p, head, dist, maxf(l.vel.length(), 10.0))
+	h = maxf(h, minf(_floor, pad.y + 50.0 + maxf(dist - 600.0, 0.0) * 0.1))
+	l.vel.y = clampf((h - y) * 0.3, -5.0, 7.0)
+	if _wingless and y < h - 30.0 and _blocked:
+		l.vel.x *= 0.3
+		l.vel.z *= 0.3
+	if dist < 1500.0:
+		p.gear_down = true
+	var vh := Vector2(p.linear_velocity.x, p.linear_velocity.z).length()
+	if dist < 3.0 and vh < 1.5:
+		phase = Phase.DOWN
+		_yaw = PlaneLift.heading(p)
+		_wait = 0.0
+		p.spoiler = false
+
+
+func _down(p: Airplane, dt: float) -> void:
+	var l := p.lift
+	var pad := _pad(p)
+	l.vel = PlaneLift.toward(p, pad, 0.8, 3.0)
+	l.yaw = _yaw
+	l.vel.y = -clampf(p.agl * 0.25, 0.5, 5.0)
+	var sea: bool = p._surface(Vector3(pad.x, p.global_position.y, pad.z))[1] == 1
+	if sea and p.agl < 30.0:
+		p.release_cmd()
+		l.cmd = false
+		l.start_hover(p)
+		message.emit("下が海なので、30 m の高さでホバリングします")
+		finished.emit(true)
+		return
+	_wait = _wait + dt if p.on_ground else 0.0
+	if _wait > 0.3:
+		l.vel = Vector3.ZERO
+		p.brake = true
+	if _wait > 2.5:
+		p.release_cmd()
+		l.cmd = false
+		l.lever = 0.0
+		p.throttle = 0.0
+		message.emit("%s に着きました" % name)
+		finished.emit(true)
+
+
 func geo_rebase(sh: Geo.Shift) -> void:
+	_spot = sh.v3(_spot)
 	line_p = sh.v3(line_p)

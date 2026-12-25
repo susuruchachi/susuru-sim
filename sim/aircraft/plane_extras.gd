@@ -15,7 +15,7 @@ static var _cone: ArrayMesh
 
 ## 何か足すものがあるか
 static func wanted(s: AircraftSpec) -> bool:
-	return not s.proxies.is_empty() or s.engines.any(func(e): return e.kind == AircraftSpec.Power.ROCKET or e.ab > 0.0 or e.kind < 0 and s.power_kind == AircraftSpec.Power.ROCKET)
+	return not s.proxies.is_empty() or (s.engines + s.lifts).any(func(e): return e.kind == AircraftSpec.Power.ROCKET or e.ab > 0.0 or e.kind < 0 and s.power_kind == AircraftSpec.Power.ROCKET)
 
 
 ## ノズルの半径 [m]。0 = 推力から (実在のエンジンの平均)
@@ -26,7 +26,7 @@ static func nozzle(width: float, thrust: float, size: float) -> float:
 func setup(s: AircraftSpec) -> void:
 	var size := maxf(maxf(s.length, s.span), 2.0)
 	var glows := []
-	for e in s.engines:
+	for e: AircraftSpec.Motor in s.engines + s.lifts:
 		var kind := e.kind if e.kind >= 0 else int(s.power_kind)
 		var look: Dictionary = ROCKET if kind == AircraftSpec.Power.ROCKET else (BURNER if e.ab > 0.0 else {})
 		if look.is_empty():
@@ -78,7 +78,8 @@ func update(dt: float, a: Airplane) -> void:
 	var power := PackedFloat32Array()
 	for f: Array in _flames:
 		var e: AircraftSpec.Motor = f[0]
-		var k := a.spool if a.group_on[e.group] and not a.wrecked and not a.reverse else 0.0
+		var out := sqrt(a.lift.spool) if a.lift and e in a.spec.lifts else a.spool
+		var k := out if a.group_on[e.group] and not a.wrecked and not a.reverse else 0.0
 		if f[2] == BURNER:
 			k = clampf((k - 0.9) * 10.0, 0.0, 1.0)
 		power.append(k * flick)

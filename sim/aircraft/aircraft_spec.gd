@@ -115,6 +115,10 @@ var surfaces: Array[Surface] = []
 var strips: Array[Strip] = []
 var engines: Array[Motor] = []
 var wheels: Array[Wheel] = []
+## 上へ押すエンジン (垂直離陸用・ローター)
+var lifts: Array[Motor] = []
+var heli := false                 # ローターで飛ぶ (翼が無くてもよい)
+var rotor_r := 0.0
 ## 地面・水面に当たりうる端の点: 機首・尾・翼端・腹・垂直尾翼の先
 var hull: PackedVector3Array = []
 var body_width := 1.2
@@ -207,7 +211,7 @@ func shift(d: Vector3) -> void:
 		for p: Dictionary in s.panels:
 			p.q0 += d
 			p.q1 += d
-	for e in engines:
+	for e in engines + lifts:
 		e.pos += d
 	for w in wheels:
 		w.pos += d
@@ -219,6 +223,9 @@ func shift(d: Vector3) -> void:
 
 ## 数字をそろえる。翼・エンジン・脚の位置が入ったあとに呼ぶ
 func finish() -> void:
+	if heli:
+		_finish_heli()
+		return
 	var w := wing()
 	var S := wing_area()
 	var jet := power_kind != Power.PROP
@@ -242,6 +249,33 @@ func finish() -> void:
 	v_rotate = 1.12 * lerpf(stall_clean, stall_flap, 0.4)
 	v_approach = 1.3 * stall_flap
 	trim0 = trim_for(minf(1.8 * stall_clean, vmax * 0.8))
+
+
+## ヘリコプター: 速さは、ローターを 20° 前へ倒したときの力と胴体の抵抗がつり合う所。設定の最高速に合わせて抵抗を決める
+func _finish_heli() -> void:
+	_make_strips()
+	if vmax <= 0.0:
+		vmax = 70.0
+	if cd_body <= 0.0:
+		cd_body = mass * G * tan(deg_to_rad(20.0)) / (0.5 * RHO0 * vmax * vmax)
+	power_kind = Power.PROP
+	power_ratio = 0.0
+	for e in engines:
+		var A := PI * e.prop_r * e.prop_r
+		e.power = 0.8 * sqrt(pow(e.thrust / 0.72, 3.0) / (2.0 * RHO0 * A)) if e.kind == Power.PROP else 0.0
+	if inertia.x <= 0.0:
+		inertia = Vector3(mass * pow(0.2 * length, 2.0), mass * pow(0.22 * length, 2.0), mass * pow(0.28 * maxf(body_width, body_height), 2.0) * 1.5)
+	# 翼で飛ばないので、失速も引き起こしの速さも無い
+	stall_clean = 1.0
+	stall_flap = 1.0
+	v_rotate = 1.0
+	v_approach = 1.0
+	trim0 = 0.0
+
+
+## 上向きの推力の合計 [N] (海面、止まっているとき)
+func lift_thrust() -> float:
+	return lifts.reduce(func(t, e): return t + e.thrust, 0.0)
 
 
 func clean_clmax() -> float:
@@ -631,6 +665,12 @@ func _pitch_moment(a: float, e: float) -> float:
 
 func describe() -> String:
 	var kn := 1.943844
+	if heli:
+		var h := PackedStringArray(["全長 %.1f m　ローターの直径 %.1f m" % [length, rotor_r * 2.0], "重さ %.2f t　ローターの推力は重さの %.2f 倍" % [mass / 1000.0, lift_thrust() / mass / G],
+			"最高速 %.0f ノット" % (vmax * kn)])
+		for n in notes:
+			h.append("・" + n)
+		return "\n".join(h)
 	var w := wing()
 	var l := PackedStringArray([
 		"全長 %.1f m　翼幅 %.1f m　翼の面積 %.1f m²　縦横比 %.1f" % [length, span, wing_area(), w.aspect()],
@@ -640,6 +680,8 @@ func describe() -> String:
 		"最高速（低空）%.0f ノット" % (vmax * kn),
 		"失速 %.0f ノット（フラップ全開 %.0f）　引き起こし %.0f　着陸の進入 %.0f ノット" % [stall_clean * kn, stall_flap * kn, v_rotate * kn, v_approach * kn],
 	])
+	if not lifts.is_empty():
+		l.append("上向きの推力は重さの %.2f 倍%s" % [lift_thrust() / mass / G, "（垂直に離着陸できます）" if lift_thrust() > 1.05 * mass * G else "（足りないので、垂直には浮けません）"])
 	for n in notes:
 		l.append("・" + n)
 	return "\n".join(l)

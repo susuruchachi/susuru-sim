@@ -6,7 +6,7 @@ extends Node
 ##
 ## キー (前のフライトシムと同じ): ↓/S 機首上げ  ↑/W 機首下げ  ←→/A・D 傾き  Q/E (, .) 方向舵  Shift/Ctrl 出力
 ##       B・Space ブレーキ  N 逆噴射 (押している間)  G 脚  V/C フラップ下げ・上げ  K スポイラー  Y/H トリム  T 自動トリム
-##       M 操縦のしかた  O 高度維持  I 自動操縦  P 駐機ブレーキ  L 着陸灯  U 水平器  1〜4 エンジンのグループ  Tab 視点  R もう一度  F 船に戻る
+##       M 操縦のしかた  O 高度維持  I 自動操縦  J ホバリング  X/Z 垂直の出力  P 駐機ブレーキ  L 着陸灯  U 水平器  1〜4 エンジンのグループ  Tab 視点  R もう一度  F 船に戻る
 
 signal changed
 signal message(text: String)
@@ -38,6 +38,7 @@ var touch_stick := Vector2.ZERO
 var touch_pedal := 0.0
 var touch_brake := false
 var touch_reverse := false
+var touch_climb := 0.0
 ## 計算の中 (自分のモデル)
 var busy := false
 ## 「乗り物」の画面から飛び始める所
@@ -51,6 +52,8 @@ var pilot: PlanePilot
 ## 自動操縦の目的地 {name, ap (空港の番号)} か {name, lat, lon}。cruise = 巡航の高さ [m] (0 = 自動)
 var dest := {}
 var cruise := 0.0
+## 自動操縦で、垂直に離着陸できる機体は垂直にする
+var vertical := true
 
 var _keys := Vector2.ZERO
 var _key_pedal := 0.0
@@ -187,13 +190,14 @@ func start_auto() -> void:
 		return
 	var pl := PlanePilot.new()
 	pl.cruise = cruise
+	pl.vertical = plane.lift != null and (plane.spec.heli or vertical and plane.spec.lift_thrust() > 1.05 * plane.spec.mass * AircraftSpec.G)
 	if dest.has("ap"):
 		pl.to_airport(int(dest["ap"]))
-		if pl.runways[0].length() < _need_run():
+		if not pl.vertical and pl.runways[0].length() < _need_run():
 			message.emit("%s の滑走路は %d m で、この機体には短いかもしれません" % [dest["name"], roundi(pl.runways[0].length())])
 	else:
 		pl.to_point(dest["lat"], dest["lon"])
-	if plane.on_ground and not plane.on_deck and not _on_line(pl):
+	if plane.on_ground and not plane.on_deck and not pl.vertical and not _on_line(pl):
 		# 滑走路の端にいない: いちばん近い空港の端に置き直す
 		if here.is_empty():
 			message.emit("離陸できる滑走路が近くにありません。「出発」で空港を選んでください")
@@ -262,6 +266,29 @@ func _on_line(pl: PlanePilot) -> bool:
 				pl.line_d = d
 				return true
 	return false
+
+
+## ホバリング: その場で浮いて止まる。地上なら浮き上がる
+func toggle_hover() -> void:
+	if plane == null:
+		return
+	if plane.lift == null:
+		message.emit("この機体には上向きのエンジンがありません（「乗り物」の「部品」で付けられます）")
+		return
+	if plane.spec.lift_thrust() < 1.02 * plane.spec.mass * AircraftSpec.G:
+		message.emit("上向きの推力が重さより小さいので、ホバリングできません")
+		return
+	if pilot:
+		stop_auto()
+	plane.lift.hover = not plane.lift.hover
+	if plane.lift.hover:
+		park = false
+		plane.alt_hold = false
+		plane.lift.start_hover(plane)
+		message.emit("ホバリング：手を離すと止まります。レバーで前後左右、X/Z（上昇・下降のボタン）で高さ")
+	else:
+		message.emit("ホバリングを切りました")
+	changed.emit()
 
 
 func auto_trim() -> void:
@@ -518,7 +545,7 @@ func _analyze() -> void:
 	busy = false
 	_spec = out[0]
 	if _spec == null:
-		message.emit("この設定には主翼がないので、まだ飛べません（ヘリコプターなど、上向きの力で飛ぶ機体は設定だけ引き継いであります）" if not build.is_empty()
+		message.emit("この設定には主翼も上向きのエンジン（ローター）もないので、飛べません" if not build.is_empty()
 			else "モデルの形から翼が見つかりませんでした。「向き」のボタンで直せることがあります")
 		changed.emit()
 		return
@@ -600,6 +627,8 @@ func _make() -> bool:
 	p.message.connect(func(t): message.emit(t))
 	p.crashed.connect(_on_crash)
 	p.touched_down.connect(_on_touch)
+	if p.lift:
+		p.lift.climb = 0.0
 	plane = p
 	if old:
 		old.queue_free()
@@ -657,6 +686,9 @@ func start_airport(ap: int) -> void:
 	plane.place_on_runway(rw, e)
 	_begin()
 	var a := Airports.airport(ap)
+	if plane.spec.heli:
+		message.emit("%s です。出力を上げると浮き上がります。J でホバリング" % a["name"])
+		return
 	message.emit("%s 滑走路 %s。出力を上げて、%d ノットで機首を上げてください" % [a["name"], Airports.runway_name(rw, e), roundi(plane.spec.v_rotate * 1.943844)])
 
 
@@ -876,6 +908,16 @@ func _control(delta: float) -> void:
 		k.y = _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
 		ped = _axis([KEY_Q, KEY_COMMA], [KEY_E, KEY_PERIOD])
 		var t := _axis([KEY_CTRL, KEY_PAGEDOWN], [KEY_SHIFT, KEY_PAGEUP])
+		var up := clampf(_axis([KEY_Z], [KEY_X]) + touch_climb, -1.0, 1.0)
+		if p.lift:
+			if p.spec.heli:
+				up = clampf(up + t, -1.0, 1.0)
+			var busy_up := p.lift.on() or p.spec.heli and p.alt_hold
+			p.lift.climb = up if busy_up else 0.0
+			if p.spec.heli:
+				t = 0.0 if busy_up else up * 0.6
+			elif not busy_up and pilot == null:
+				p.lift.lever = clampf(p.lift.lever + up * delta * 0.35, 0.0, 1.0)
 		if pilot == null:
 			p.throttle = clampf(p.throttle + t * delta * 0.55, 0.0, 1.0)
 		var tr := _axis([KEY_H], [KEY_Y])
@@ -890,7 +932,7 @@ func _control(delta: float) -> void:
 	p.pedal = clampf(_key_pedal + touch_pedal, -1.0, 1.0)
 	var rev := touch_reverse or free and Input.is_key_pressed(KEY_N)
 	p.reverse = rev and (p.on_ground or p.reverse)
-	if brk or rev or p.throttle > 0.02:
+	if brk or rev or p.throttle > 0.02 or p.lift and p.lift.lever > 0.02:
 		park = false
 	p.brake = brk or park
 
@@ -986,7 +1028,7 @@ func _sound(delta: float) -> void:
 	_voice.global_position = plane.global_position
 	_voice.unit_size = 25.0 if prop else 60.0
 	var live := 0.0 if plane.wrecked else 1.0
-	_voice.play("diesel_high" if prop else "gas_turbine", plane.spool * live, 2400.0, plane.throttle * live, live,
+	_voice.play("diesel_high" if prop else "gas_turbine", maxf(plane.spool, plane.lift.spool if plane.lift else 0.0) * live, 2400.0, plane.throttle * live, live,
 		0.0 if plane.wrecked else (0.5 if view == 1 else 0.8), delta)
 
 
@@ -1025,7 +1067,7 @@ func key(k: int) -> bool:
 		KEY_U: set_attitude(not attitude)
 		KEY_R: restart()
 		KEY_F: leave()
-		KEY_X, KEY_Z, KEY_J: message.emit("垂直用のエンジンとホバリングは、まだ動かせません")
+		KEY_J: toggle_hover()
 		KEY_I: toggle_auto()
 		KEY_1, KEY_2, KEY_3, KEY_4: toggle_group(k - KEY_0)
 		KEY_TAB: next_view()
@@ -1035,7 +1077,7 @@ func key(k: int) -> bool:
 			restart()
 		_:
 			return k in [KEY_W, KEY_S, KEY_A, KEY_D, KEY_Q, KEY_E, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_B, KEY_SPACE,
-				KEY_Y, KEY_H, KEY_COMMA, KEY_PERIOD, KEY_PAGEUP, KEY_PAGEDOWN, KEY_SHIFT, KEY_CTRL]
+				KEY_Y, KEY_H, KEY_X, KEY_Z, KEY_COMMA, KEY_PERIOD, KEY_PAGEUP, KEY_PAGEDOWN, KEY_SHIFT, KEY_CTRL]
 	return true
 
 
