@@ -19,7 +19,7 @@ signal shot_requested
 
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
 const SHIP_HELP := "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  PgUp/PgDn 潜航の深さ  N 照準・潜望鏡  I 捉える  Space 撃て・魚雷  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
-const FLIGHT_HELP := "↓/S 機首上げ  ↑/W 機首下げ  ←→・A/D 傾き  Q/E 方向舵  Shift/Ctrl 出力  F/C フラップ  G 脚  B ブレーキ  K スポイラー  N 逆噴射  V 視点  M 海図  H 説明を隠す"
+const FLIGHT_HELP := "↓/S 機首上げ  ↑/W 機首下げ  ←→・A/D 傾き  Q/E 方向舵  Shift/Ctrl 出力  V/C フラップ  G 脚  B ブレーキ  K スポイラー  N 逆噴射\nY/H・T トリム  M 操縦のしかた  O 高度維持  P 駐機  L 着陸灯  U 水平器  Tab 視点  R 滑走路へ  F 船に戻る"
 const ACCENT := Color(0.0, 1.0, 0.8)
 
 var ship: Ship
@@ -148,7 +148,7 @@ func _apply_ui_scale() -> void:
 	_place(tug_pad, Vector2(1, 1), tug_at, TugPad.SIZE)
 	if flight and flight.hud:
 		flight.hud.size = _root.size
-		flight.hud.foot = 24.0 if _help and _help.visible else 0.0
+		flight.hud.foot = 44.0 if _help and _help.visible else 0.0
 		flight.hud.fit(c)
 	if _side:
 		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -184), Vector2(74, 144))
@@ -662,6 +662,7 @@ func set_flying(on: bool) -> void:
 			_values[n].visible = not on
 			_body.get_child(n * 2).visible = not on
 	_help.text = FLIGHT_HELP if on else SHIP_HELP
+	_help.offset_top = -46 if on else -26
 	flight.hud.visible = on
 	if not on:
 		_binoc_button.visible = false

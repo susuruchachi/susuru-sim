@@ -938,7 +938,7 @@ var _sub_btn: Button
 ## 外から → 船橋 → 足した視点 … → 外から
 func _toggle_view() -> void:
 	if flight.active:
-		flight.set_view(flight.view + 1)
+		flight.next_view()
 		return
 	set_view(view_index + 1 if view_index < model_panel.views.size() else -1)
 
@@ -1295,6 +1295,8 @@ func leave_flight() -> void:
 	cam.target = ship
 	cam.distance = _ship_dist
 	cam.bridge = false
+	cam.rigid = false
+	cam.look_top = 0.9
 	view_index = -1
 	_view_changed()
 
