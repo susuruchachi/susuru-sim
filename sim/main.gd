@@ -1251,11 +1251,11 @@ func _make_flight() -> void:
 	plane_editor = PlaneEditor.new(flight, model_panel)
 	vehicle_editor.add_plane(plane_editor)
 	hud.add_menu_button("船", "飛行機", Color(0.6, 1.0, 0.75)).pressed.connect(func(): hud.toggle_panel(p))
-	# 「乗り物」の画面で開いた飛行機は、その画面のまま直す。「飛ぶ」で「飛行機」の画面 (出発する所) へ
-	plane_editor.fly_wanted.connect(func():
+	# 「乗り物」の画面で開いた飛行機は、その画面のまま直す。「この飛行機で飛ぶ」でそのまま飛び始める
+	plane_editor.fly_wanted.connect(func(w):
 		vehicle_editor.close()
-		if not p.visible:
-			hud.toggle_panel(p))
+		hud.close_panels()
+		flight.start_from(w))
 	model_panel.plane_picked.connect(func(path, bytes, fname):
 		if vehicle_editor.visible:
 			model_panel.reset_kind("plane")

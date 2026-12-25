@@ -6,8 +6,8 @@ extends Control
 ## 部品は一覧か 3D の点を押して選び、矢印・輪 (Gizmo3D) か数字で直す。直すたびに性能を計算し直す (Flight.edit_build)。
 
 signal history_changed
-## 「飛ぶ」を押した
-signal fly_wanted
+## 「この飛行機で飛ぶ」を押した。from: Flight.start_from の出発する所
+signal fly_wanted(from: int)
 
 const COLORS := {"wing": Color("3fa9ff"), "control_surface": Color("4fd18b"), "engine": Color("ff9f40"), "landing_gear": Color("d8dce2"),
 	"light": Color("e0e0ff"), "viewpoint": Color("ffd84f"), "cg": Color("ff5577")}
@@ -20,6 +20,8 @@ var c := {}                 # 部品の設定 (PlaneConfig の形)
 var sel := "cg"             # 選んでいる部品の id ("cg" = 重心)
 var corner := ""            # 翼の角を動かすとき
 var active := false
+var _foot: HFlowContainer
+var _from: OptionButton
 var _views: HFlowContainer
 var _svc: SubViewportContainer
 var _vp: SubViewport
@@ -94,9 +96,7 @@ func _ready() -> void:
 		b.toggle_mode = true
 		b.button_group = grp
 		b.button_pressed = mv[1] == Gizmo3D.edit_mode
-	seg = _strip()
-	_btn(seg, "保存", save).theme_type_variation = "PrimaryButton"
-	_btn(seg, "飛ぶ", func(): fly_wanted.emit())
+	_make_foot()
 	_make_model_page()
 	_make_speed_page()
 	_make_parts_page()
@@ -108,6 +108,31 @@ func _ready() -> void:
 			flight.record["name"] = t
 			_dirty = true)
 	panel.tabs.tab_changed.connect(func(_i): _show_live())
+
+
+## 左の欄の下に、どのページでも出る「保存」と「この飛行機で飛ぶ」
+func _make_foot() -> void:
+	_foot = HFlowContainer.new()
+	_foot.visible = false
+	panel._foot.add_sibling(_foot)
+	_btn(_foot, "保存", save)
+	_from = OptionButton.new()
+	_from.focus_mode = Control.FOCUS_NONE
+	_from.tooltip_text = "飛び始める所"
+	_from.item_selected.connect(func(i): flight.set_from(_from.get_item_id(i)))
+	_foot.add_child(_from)
+	var b := _btn(_foot, "この飛行機で飛ぶ", func(): fly_wanted.emit(_from.get_selected_id()))
+	b.theme_type_variation = "PrimaryButton"
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+
+func _fill_from() -> void:
+	_from.clear()
+	_from.add_item("近くの空港から", Flight.From.AIRPORT)
+	_from.add_item("空中から", Flight.From.AIR)
+	if not flight.deck_info().is_empty():
+		_from.add_item("船の甲板から", Flight.From.DECK)
+	_from.select(maxi(_from.get_item_index(flight.from), 0))
 
 
 func _strip() -> HBoxContainer:
@@ -377,6 +402,8 @@ func activate() -> void:
 		return
 	active = true
 	visible = true
+	_foot.visible = true
+	_fill_from()
 	flight.hold = true
 	_dirty = false
 	_edited = false
@@ -390,6 +417,7 @@ func deactivate() -> void:
 		return
 	active = false
 	visible = false
+	_foot.visible = false
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_drop_live()
 	await flush()
