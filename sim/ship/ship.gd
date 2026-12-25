@@ -74,6 +74,17 @@ var thruster_cfg := {}:
 		thruster_cfg = v
 		if is_node_ready():
 			thrusters.setup(self, _visual, v)
+## スクリューの軸ごとの出力と、その設定 (ShipScrews.setup の cfg)
+var screws := ShipScrews.new()
+var screw_cfg := {}:
+	set(v):
+		screw_cfg = v
+		if is_node_ready():
+			var n := screws.total
+			_setup_screws()
+			if screws.total != n:
+				_apply_screws()
+				_tune_turn()
 ## 潜水艦としての動き (バラスト・潜舵) と、名前で見つけた部品 (発射管・潜望鏡・潜舵)
 var sub := Submarine.new()
 var sub_parts := SubParts.new()
@@ -179,6 +190,7 @@ func _ready() -> void:
 			_rudder_pos = spec.rudder_center
 	appendages.setup(self, _visual, hull_length, hull_depth)
 	thrusters.setup(self, _visual, thruster_cfg)
+	_setup_screws()
 	sub_parts.detect(self, _visual)
 	_base_com_y = center_of_mass.y
 	_setup_sub()
@@ -235,17 +247,35 @@ func _setup_maneuvering(volume: float) -> void:
 	if not res.started():
 		res.build(hull_tris, design_waterline, hull_length, hull_beam)
 	maneuver.resistance = res
-	maneuver.D_p = propeller_diameter
-	maneuver.n_props = spec.n_props if spec else 1
 	maneuver.x_P = -_prop_pos.z / hull_length
 	maneuver.A_R = rudder_area
 	maneuver.H_R = rudder_span
-	# 係留推力 T = ρ n² D⁴ K_T(0) から最大回転を決める
-	max_rps = sqrt(max_thrust / (maneuver.RHO * maneuver.k0 * pow(propeller_diameter, 4.0) * maneuver.n_props))
+	_apply_screws()
 	if res.is_ready:
 		_tune_turn()
 	else:
 		res.ready_changed.connect(_tune_turn, CONNECT_ONE_SHOT)
+
+
+func _setup_screws() -> void:
+	var paddles := PackedFloat32Array()
+	for p: Dictionary in appendages.parts:
+		if p.kind == "paddle":
+			paddles.append(p.pivot.x)
+	screws.setup(screw_cfg, spec.prop_positions if spec and spec.prop_from_model else PackedVector3Array(),
+		_prop_pos, propeller_diameter, hull_beam, paddles)
+	for p: Dictionary in appendages.parts:
+		p["shaft"] = screws.nearest(p.pivot.x)
+
+
+## スクリューの数と大きさを操縦運動の計算に渡す
+func _apply_screws() -> void:
+	# 数を設定で変えたときは、羽根の面積の合計が同じになる直径にする (推力と速さの関係は変わらない)
+	var n0 := spec.n_props if spec else 1
+	maneuver.n_props = screws.total
+	maneuver.D_p = propeller_diameter * sqrt(float(n0) / screws.total)
+	# 係留推力 T = ρ n² D⁴ K_T(0) から最大回転を決める
+	max_rps = sqrt(max_thrust / (maneuver.RHO * maneuver.k0 * pow(maneuver.D_p, 4.0) * maneuver.n_props))
 
 
 ## 旋回径の設定に合わせて舵の効きを決める (抵抗の表ができてから)
@@ -360,8 +390,11 @@ func _make_default_visual() -> Node3D:
 
 func _process(delta: float) -> void:
 	# 外輪の水かきは船の速さの 1.3 倍ほど (滑り) で回す
-	var tip := throttle * (spec.design_speed if spec else 5.0) * 1.3
-	appendages.update(delta, _rps, deg_to_rad(max_rudder_deg) * rudder, tip)
+	var tip := (spec.design_speed if spec else 5.0) * 1.3
+	var outs := PackedFloat32Array()
+	for u in screws.units:
+		outs.append(u.out)
+	appendages.update(delta, max_rps, deg_to_rad(max_rudder_deg) * rudder, tip, outs)
 	if sub.on:
 		sub_parts.move_planes(sub.bow_plane, sub.stern_plane)
 	mooring.draw(self)
@@ -467,6 +500,7 @@ func _follow_commands(delta: float) -> void:
 	# 舵取機: 舵輪の指示へ一定の速さで追いつく (ポッドは旋回の速さで)
 	var rate := pod_slew_deg_s / 180.0 if azipod else steering_gear_deg_s / max_rudder_deg
 	rudder = move_toward(rudder, rudder_cmd, rate * delta)
+	screws.follow(throttle, engine_rate * delta)
 	thrusters.follow(delta)
 
 
@@ -538,15 +572,14 @@ func _apply_water_forces(dt: float) -> void:
 	var hull := m.hull_forces(u, v, r)
 	if deep and m.resistance:
 		hull.x += signf(u) * (m.resistance.total(u) - sub.resistance(m.resistance, u))
-	var prop_world := xf * _prop_pos
 	var rud_world := xf * _rudder_pos
-	var prop_wet := ocean.signed_height(prop_world) < 0.0
-	_rps = throttle * max_rps
-	var n := _rps if prop_wet else 0.0
-	var x_p := m.propeller_force(u, v, r, n)
-	_last_thrust = m.last_thrust
-	var delta := deg_to_rad(max_rudder_deg) * rudder
-	var rud := Vector3.ZERO
+	_rps = screws.mean() * max_rps
+	var delta := 0.0 if azipod else deg_to_rad(max_rudder_deg) * rudder
+	var sc := screws.forces(m, xf, ocean, max_rps, u, v, r, delta)
+	var x_p: float = sc.xp
+	_last_thrust = sc.thrust
+	# 左右の軸の推力の差で回る力
+	var n_screw: float = sc.mx
 	# アジポッド: 推力の向きを変える (横の力は船尾で効いて回頭させる)。ポッドの支柱は舵 0° の板として働く
 	var y_pod := 0.0
 	var n_pod := 0.0
@@ -554,11 +587,9 @@ func _apply_water_forces(dt: float) -> void:
 		var th := PI * rudder
 		y_pod = -x_p * sin(th) * minf(m.turn_gain, 2.0)
 		x_p *= cos(th)
+		n_screw *= cos(th)
 		n_pod = -_prop_pos.z * y_pod
-		delta = 0.0
-	var wet := _rudder_wet(ocean.signed_height(rud_world))
-	if wet > 0.0:
-		rud = m.rudder_forces(u, v, r, delta, n) * wet
+	var rud: Vector3 = sc.rudder * _rudder_wet(ocean.signed_height(rud_world))
 	rud += Vector3(0.0, y_pod, n_pod)
 	var side := thrusters.forces(xf, ocean, u)
 
@@ -569,7 +600,7 @@ func _apply_water_forces(dt: float) -> void:
 	var bank: Vector2 = env[1]
 	var X := hull.x + rud.x + x_p + fp.dot(fwd) + wnd.x
 	var Y := hull.y + rud.y + side.x + fp.dot(right) + wnd.y + bank.x
-	var N := hull.z + rud.z + side.y - m.x_G * (hull.y + rud.y + side.x + wnd.y + bank.x) - tp.dot(up) + wnd.z + bank.y
+	var N := hull.z + rud.z + n_screw + side.y - m.x_G * (hull.y + rud.y + side.x + wnd.y + bank.x) - tp.dot(up) + wnd.z + bank.y
 
 	# 3) 付加質量を含めた水平面の運動方程式を剛体の力へ
 	var M := mass
@@ -666,7 +697,7 @@ func info() -> Dictionary:
 		"heading_deg": fposmod(-rad_to_deg(e.y), 360.0),
 		"roll_deg": rad_to_deg(e.z),
 		"pitch_deg": rad_to_deg(e.x),
-		"throttle": throttle,
+		"throttle": screws.mean(),
 		"rudder": rudder,
 		"rudder_deg": rudder_angle_deg(),
 		"throttle_cmd": throttle_cmd,

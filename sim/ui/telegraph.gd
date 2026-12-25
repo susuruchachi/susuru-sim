@@ -81,6 +81,8 @@ func set_order(o: int) -> void:
 	o = clampi(o, FWE, STANDBY)
 	_handle_v = _pos(o)
 	if o == order:
+		if ship and _answer_at < 0.0:
+			ship.screws.follow_all()
 		queue_redraw()
 		return
 	var steps := absi(o - order)
@@ -118,6 +120,7 @@ func _process(delta: float) -> void:
 		_ring(true)
 		if ship:
 			ship.throttle_cmd = THROTTLE[answer]
+			ship.screws.follow_all()
 	var target := _pos(answer)
 	if not is_equal_approx(_answer_v, target):
 		_answer_v = move_toward(_answer_v, target, 8.0 * delta)

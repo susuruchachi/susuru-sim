@@ -118,6 +118,8 @@ func set_mode(m: Mode, msg := "") -> void:
 	_avoid = 0.0
 	_arrived = false
 	var s := ship()
+	if m == Mode.NAV and s:
+		s.screws.follow_all()
 	if m == Mode.HEADING and s:
 		heading = roundf(s.info().heading_deg)
 	if m == Mode.OFF:
@@ -515,6 +517,9 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		o = 1
 	elif dist < 10.0 * L:
 		o = mini(cruise, 2)
+		# 後進で止まれない船は、早めに機関を止めて惰性で近づく
+	if not s.screws.can_astern() and dist < 10.0 * L and kn > 3.0:
+		o = 0
 	if canal:
 		o = mini(o, canal.speed_cap(s))
 	if _slow:
@@ -678,7 +683,8 @@ func _unjam(o: int, kn: float, L: float, delta: float) -> int:
 			_detour_wait = 0.0
 		return astern
 	# 他船のために止まっているときは切り返さない
-	if absf(kn) < JAM_KN and (_stuck or o > 0) and not avoider.active:
+	var s := ship()
+	if absf(kn) < JAM_KN and (s == null or s.screws.can_astern()) and (_stuck or o > 0) and not avoider.active:
 		_jam_t += delta
 	else:
 		_jam_t = maxf(_jam_t - 2.0 * delta, 0.0)

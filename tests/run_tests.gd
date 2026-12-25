@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_sub_parts", "test_submarine", "test_underwater"],
+	["test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -3355,6 +3355,72 @@ func test_side_thrusters() -> void:
 		pad._gui_input(e)
 		got.append(s.thrusters.get_unit("bow").cmd)
 	check("レバーの位置が指示になる", got == [1.0, 0.0, -0.5], str(got))
+	pad.queue_free()
+	w[0].queue_free()
+	await process_frame
+
+
+## スクリューを 1 軸ずつ: 左右逆でその場回頭、後進できない軸、数を変えても同じ速さ、テレグラフでまとめに戻る
+func test_screws() -> void:
+	var w := make_world(0)
+	var hz := Engine.physics_ticks_per_second
+	var s: Ship = w[2]
+	await steps(hz * 3)
+	check("内蔵の船は 1 軸", s.screws.units.size() == 1 and s.screws.can_astern())
+	var v1 := s.maneuver.steady_speed(s.max_rps)
+	s.screw_cfg = {"n": 2.0, "split": true}
+	var v2 := s.maneuver.steady_speed(s.max_rps)
+	check("2 軸にしても最高速力は同じ", s.screws.units.size() == 2 and absf(v2 / v1 - 1.0) < 0.02, "%.2f → %.2f m/s" % [v1, v2])
+	var h0: float = s.info().heading_deg
+	var p0 := s.global_position
+	s.screws.set_cmd(0, 0.3)
+	s.screws.set_cmd(1, -0.5)
+	await steps(hz * 15)
+	var dh := wrapf(s.info().heading_deg - h0, -180.0, 180.0)
+	var d := s.global_position.distance_to(p0)
+	check("左を前進・右を後進: ほぼその場で右へ回る", dh > 20.0 and d < 1.5 * s.hull_length, "15 秒で %.0f°, %.1f m 移動" % [dh, d])
+	# テレグラフで指令すると、またまとめて動く
+	var tg := Telegraph.new()
+	tg.ship = s
+	tg.size = Vector2(196, 216)
+	root.add_child(tg)
+	tg.set_order(2)
+	await steps(hz * 6)
+	check("テレグラフの指令で全部の軸が一緒に戻る", not s.screws.is_split_now()
+		and absf(s.screws.units[0].out - 0.6) < 0.01 and absf(s.screws.units[1].out - 0.6) < 0.01, str(s.screws.units.map(func(u): return u.out)))
+	# 後進できない軸
+	s.screw_cfg = {"n": 3.0, "no_astern": [false, true, false]}
+	tg.set_order(-3)
+	await steps(hz * 9)
+	check("後進できない軸は止まるだけ", s.screws.units.map(func(u): return snappedf(u.out, 0.01)) == [-0.5, 0.0, -0.5]
+		and s.info().thrust_kN < 0.0)
+	s.screw_cfg = {"no_astern": [true]}
+	check("全部の軸が後進できない船", not s.screws.can_astern())
+	tg.queue_free()
+	# モデルの位置: 前後に並ぶ 2 個は 1 軸、左舷から並ぶ
+	var sc := ShipScrews.new()
+	sc.setup({}, PackedVector3Array([Vector3(3, -2, 40), Vector3(-3, -2, 40), Vector3(0, -2, 44), Vector3(0, -2, 45)]), Vector3.ZERO, 3.0, 20.0)
+	check("モデルのスクリューを軸にまとめる", sc.units.map(func(u): return [u.pos.x, u.count]) == [[-3.0, 1], [0.0, 2], [3.0, 1]] and sc.total == 4)
+	# レバー: 1 番上 = 全速前進、下 = 全速後進、見出し = まとめる
+	s.screw_cfg = {"n": 2.0, "split": true, "no_astern": [true, false]}
+	var pad := ScrewPad.new()
+	pad.ship = s
+	pad.size = Vector2(700, ScrewPad.HEIGHT)
+	root.add_child(pad)
+	var got: Array = []
+	for q in [[0, 0.0], [0, 1.0], [1, 1.0], [1, 0.5]]:
+		var t := pad._track(q[0])
+		var e := InputEventScreenTouch.new()
+		e.pressed = true
+		e.position = Vector2(t.get_center().x, lerpf(t.position.y, t.end.y, q[1]))
+		pad._gui_input(e)
+		got.append(s.screws.units[q[0]].cmd)
+	check("レバーの段が軸の指示になる", got == [1.0, 0.0, -0.5, 0.0], str(got))
+	var e2 := InputEventScreenTouch.new()
+	e2.pressed = true
+	e2.position = pad.box().position + Vector2(20, 8)
+	pad._gui_input(e2)
+	check("「まとめる」で戻る", not s.screws.is_split_now())
 	pad.queue_free()
 	w[0].queue_free()
 	await process_frame

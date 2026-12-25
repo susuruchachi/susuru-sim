@@ -339,6 +339,10 @@ func _make_model_panel() -> void:
 		ship.thruster_cfg = c
 		model_panel.show_thrusters(ship))
 	model_panel.show_thrusters(ship)
+	model_panel.screws_changed.connect(func(c):
+		ship.screw_cfg = c
+		model_panel.show_screws(ship))
+	model_panel.show_screws(ship)
 	model_panel.bulkheads_changed.connect(func(c): ship.bulkhead_cfg = c)
 	model_panel.sub_changed.connect(func(c):
 		ship.sub_cfg = c
@@ -410,6 +414,10 @@ func _make_bridge_panel() -> void:
 	bridge_panel.weather = weather
 	bridge_panel.get_ship = func(): return ship
 	bridge_panel.set_thruster = func(k, on): model_panel.set_thruster(k, on)
+	bridge_panel.set_split = func(on): model_panel.set_split(on)
+	hud.screw_pad.touched.connect(func():
+		if autopilot.mode == Autopilot.Mode.NAV:
+			autopilot.set_mode(Autopilot.Mode.OFF, "スクリューを動かしたので自動航行を切りました。「自動航行を再開」で目的地へ向かい直せます"))
 	hud.add_panel(bridge_panel)
 	hud.add_top_button("操船", Color(1.0, 0.8, 0.45)).pressed.connect(func(): hud.toggle_panel(bridge_panel))
 	hud.autopilot = autopilot
@@ -685,6 +693,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.spec = spec
 	s.turn_diameter = model_panel.turn_diameter()
 	s.thruster_cfg = model_panel.thruster_cfg
+	s.screw_cfg = model_panel.screw_cfg
 	s.bulkhead_cfg = model_panel.bulkhead_cfg
 	s.sub_cfg = model_panel.sub_cfg
 	s.turn_tuned.connect(func(): model_panel.show_turn(s))
@@ -706,7 +715,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		funnel_smoke.setup(model_panel.funnel_tab.funnels, spec.model_transform, GraphicsQuality.value("particles"))
 		funnel_smoke.get_wind = func() -> Vector3: return ocean.wind_velocity()
 		funnel_smoke.get_velocity = func() -> Vector3: return s.linear_velocity
-		funnel_smoke.get_power = func() -> float: return 0.0 if s.sub.under() else s.throttle
+		funnel_smoke.get_power = func() -> float: return 0.0 if s.sub.under() else s.screws.power()
 		s.set_visual(vis)
 	var yaw := old.global_rotation.y
 	s.position = Vector3(old.global_position.x, 0.2, old.global_position.z)
@@ -726,6 +735,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 			b.cmd = a.cmd
 	ship = s
 	model_panel.show_thrusters(s)
+	model_panel.show_screws(s)
 	_fit_submarine()
 	shelter.target = s
 	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
@@ -1139,6 +1149,7 @@ func start_at(p: Vector3) -> void:
 	ship.reset_physics_interpolation()
 	ship.throttle_cmd = 0.0
 	ship.throttle = 0.0
+	ship.screws.reset()
 	ocean.track_wake(ship, ship.hull_beam, ship.hull_length)
 	chart.clear_track()
 	hud.nav.clear_track()
