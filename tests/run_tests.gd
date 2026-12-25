@@ -4411,4 +4411,8 @@ func test_airports() -> void:
 	var c := img.get_pixel(int(q.x), int(q.y))
 	var h := (c.r8 * 65536 + c.g8 * 256 + c.b8) * 0.01
 	check("空港: 滑走路の高さになる", absf(h - (rw.h1 + rw.h2) * 0.5) < 0.6, "%.2f m" % h)
+	# 船から遠く離れて飛んでも、海面はカメラのまわりに残る (船の方へ寄せすぎると海が見えなくなった)
+	var oc := Ocean.new()
+	check("飛行機: 船が遠くても海面がついてくる", oc._shift_to_target(500.0) > 100.0 and oc._shift_to_target(9000.0) == 0.0 and oc._shift_to_target(1e6) == 0.0)
+	oc.free()
 	await process_frame
