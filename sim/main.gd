@@ -15,6 +15,7 @@ var clip: ClipRecorder
 var settings_panel: SettingsPanel
 var storage: StorageCare
 var water_fx: HullWaterFx
+var prop_wash: PropWash
 var damage_fx: DamageFx
 var waterway: Waterway
 var env_panel: EnvPanel
@@ -252,6 +253,14 @@ func _ready() -> void:
 	underwater.get_ship = func(): return ship
 	underwater.message.connect(func(t): hud.toast(t, 6.0))
 	add_child(underwater)
+	prop_wash = PropWash.new()
+	prop_wash.name = "PropWash"
+	prop_wash.ocean = ocean
+	prop_wash.terrain = terrain
+	prop_wash.waterway = waterway
+	prop_wash.underwater = underwater
+	add_child(prop_wash)
+	prop_wash.set_ship(ship)
 
 	_make_submarine()
 	apply_graphics()
@@ -326,6 +335,7 @@ func _apply_debug_args() -> void:
 	if "--no-fx" in args:
 		water_fx.process_mode = Node.PROCESS_MODE_DISABLED
 		water_fx.visible = false
+		prop_wash.process_mode = Node.PROCESS_MODE_DISABLED
 	for a in args:
 		if a.begins_with("--physics="):
 			Engine.physics_ticks_per_second = int(a.substr(10))
@@ -686,6 +696,7 @@ func apply_graphics() -> void:
 				underwater.quality = v
 			"spray":
 				water_fx.fx_quality = v
+				prop_wash.quality = v
 			"terrain":
 				if terrain.quality != v:
 					terrain.set_quality(v)
@@ -764,6 +775,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
 	water_fx.set_ship(s)
+	prop_wash.set_ship(s)
 	if damage_fx:
 		_watch_damage(s)
 	cam.target = s

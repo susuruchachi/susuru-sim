@@ -88,6 +88,23 @@ uniform float u_near_cell = 0.5;   // 細かい海面の格子の間隔 [m]
 uniform float u_spin = 0.0;        // 船の回頭の角速度 (上向き軸まわり) [rad/s]
 uniform vec2 u_spin_center = vec2(0.0);   // 回る中心 (重心) の x, z
 
+// スクリューの噴流の沸き立ちと、海底から巻き上がった濁り (prop_wash.gd)
+const int JET_MAX = 6;
+uniform vec4 u_jet_a[JET_MAX];     // (x, z, 向き x, z)
+uniform vec4 u_jet_b[JET_MAX];     // (直径, 長さ, 強さ, 流れた距離)
+uniform int u_jet_n = 0;
+uniform vec4 u_jet_box = vec4(0.0);
+#if QUALITY == 0
+const int MUD_MAX = 12;
+#elif QUALITY == 1
+const int MUD_MAX = 18;
+#else
+const int MUD_MAX = 24;
+#endif
+uniform vec4 u_mud[MUD_MAX];       // (x, z, 半径, 濃さ) 新しい順
+uniform int u_mud_n = 0;
+uniform vec4 u_mud_box = vec4(0.0);
+
 // 目が水中にあるとき: 水面の裏側に見える空の色 (真上と地平線)
 uniform bool u_under = false;
 uniform vec3 u_air_zenith = vec3(0.3);
@@ -447,6 +464,51 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	return res;
 }
 
+bool in_box(vec2 p, vec4 b) {
+	return p.x > b.x && p.y > b.y && p.x < b.z && p.y < b.w;
+}
+
+// 噴流の沸き立ち: スクリューから向きに沿って広がる円すいの中で、流れに乗って動く泡
+float prop_jets(vec2 p) {
+	float f = 0.0;
+	for (int i = 0; i < JET_MAX; i++) {
+		if (i >= u_jet_n) break;
+		vec4 a = u_jet_a[i];
+		vec4 b = u_jet_b[i];
+		vec2 r = p - a.xy;
+		float x = dot(r, a.zw);
+		float y = dot(r, vec2(-a.w, a.z));
+		// 湧き出しのむら。模様は噴流と一緒に流れる
+		float sc = max(b.x, 0.5);
+		float n1 = texture(foam_tex, vec2(x - b.w, y) / (sc * 5.0)).r;
+		float n2 = texture(foam_tex, vec2(x - b.w * 0.6, y) / (sc * 2.1) + 0.37).r;
+		float w = b.x * 0.75 + 0.17 * max(x, 0.0);
+		float side = 1.0 - smoothstep(0.35, 1.15, abs(y) / w + 0.7 * (0.35 - n1));
+		float along = smoothstep(-0.8 * b.x, 0.6 * b.x, x) * (1.0 - smoothstep(0.35, 1.2, x / b.y + 0.5 * (0.3 - n2)));
+		f = max(f, b.z * side * along * (0.55 + 0.9 * smoothstep(0.12, 0.45, n1 * 0.5 + n2 * 0.5)));
+	}
+	return min(f, 1.0);
+}
+
+// 濁りの濃さ: 点をつないだ帯。縁は模様で煙のように崩す
+float mud_at(vec2 p, vec2 pt) {
+	float m = 0.0;
+	for (int i = 0; i < MUD_MAX - 1; i++) {
+		if (i >= u_mud_n - 1) break;
+		vec4 a = u_mud[i];
+		vec4 b = u_mud[i + 1];
+		vec2 ab = b.xy - a.xy;
+		float s = clamp(dot(p - a.xy, ab) / max(dot(ab, ab), 1e-3), 0.0, 1.0);
+		vec2 rs = mix(a.zw, b.zw, s);
+		float d = distance(p, a.xy + ab * s) / max(rs.x, 0.1);
+		m = max(m, rs.y * (1.0 - smoothstep(0.25, 1.25, d)));
+	}
+	if (m <= 0.0) return 0.0;
+	float sz = max(u_ship_size.x, 3.0);
+	float n = texture(foam_tex, pt / (sz * 4.0)).r * 0.6 + texture(foam_tex, pt / (sz * 1.3) + vec2(u_time * 0.004, 0.2)).r * 0.4;
+	return clamp(m * (0.8 + 0.9 * n), 0.0, 1.0);
+}
+
 
 #include "res://sim/canal/canal_water.gdshaderinc"
 
@@ -581,6 +643,14 @@ void fragment() {
 		bubble = clamp(max(wk_trail, hull_foam) * (0.5 + 1.0 * big), 0.0, 1.0);
 		foam = max(foam, wake_foam + wk * 0.04);
 	}
+	// スクリューの噴流: 泡の筋と、その下の白濁
+	if (u_jet_n > 0 && in_box(v_pxz, u_jet_box)) {
+		float jt = prop_jets(v_pxz);
+		float jl = mix(texture(foam_tex, xt / max(0.55 * u_jet_b[0].x, 0.5)).r, 0.3, smoothstep(0.3, 2.5, fp));
+		foam = max(foam, smoothstep(0.75 - 0.75 * jt, 1.2 - 0.65 * jt, jl + 0.25 * jt) * 0.9 * smoothstep(0.0, 0.2, jt));
+		bubble = max(bubble, jt);
+	}
+	float mud = u_mud_n > 1 && in_box(v_pxz, u_mud_box) ? mud_at(v_pxz, xt) : 0.0;
 	foam = clamp(foam, 0.0, 1.0);
 
 	if (!FRONT_FACING) {
@@ -599,15 +669,16 @@ void fragment() {
 	float rough = sqrt(sqrt(rough_var));
 
 	vec3 water = scatter_color + vec3(0.02, 0.10, 0.09) * bubble;
+	water = mix(water, vec3(0.22, 0.18, 0.10), 0.9 * mud);
 	ALBEDO = mix(water, vec3(0.82, 0.86, 0.88), foam);
-	EMISSION = sss * (1.0 - foam);
+	EMISSION = sss * (1.0 - foam) * (1.0 - mud);
 	ROUGHNESS = mix(clamp(rough, 0.05, 0.75), 0.85, foam);
 	// 水の垂直反射率は 2% (F0 = 0.08 × SPECULAR)
 	SPECULAR = mix(0.25, 0.4, foam);
 	METALLIC = 0.0;
 	if (u_under && !FRONT_FACING) {
 		ALBEDO = vec3(0.0);
-		EMISSION = out_color(from_below(-v, n, foam, bubble));
+		EMISSION = out_color(from_below(-v, n, foam, bubble) * mix(vec3(1.0), vec3(0.42, 0.33, 0.2), mud));
 		ROUGHNESS = 1.0;
 		SPECULAR = 0.0;
 	}

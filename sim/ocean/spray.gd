@@ -35,6 +35,11 @@ func set_foam(tex: Texture2D) -> void:
 	_mat.set_shader_parameter("foam_tex", tex)
 
 
+## 粒を飛ぶ向きに伸ばす (0 = 丸いかたまり)
+func set_streak(v: float) -> void:
+	_mat.set_shader_parameter("u_streak", v)
+
+
 func set_capacity(n: int) -> void:
 	capacity = n
 	multimesh.instance_count = n
