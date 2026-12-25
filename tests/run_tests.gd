@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
@@ -233,6 +233,25 @@ func test_night_sky() -> void:
 	sky.set_hour(0.0)
 	check("満月は太陽の反対側", sky.moon_dir.dot(-sky.sun_dir) > 0.9999)
 	sky.queue_free()
+
+
+## 乗り物の画面: 見出しは 1 つだけ選ばれ、種類に合うページだけが出る
+func test_editor_pages() -> void:
+	var p := ModelPanel.new()
+	root.add_child(p)
+	p.add_page("飛行機の試験", "plane", Control.new(), ["plane"])
+	var shown := func(): return p._rail_buttons.filter(func(b): return b.visible).map(func(b): return b.text)
+	var lit := func(): return p._rail_buttons.filter(func(b): return b.button_pressed).map(func(b): return b.text)
+	check("乗り物の画面: 船では飛行機のページを出さない", "煙突" in shown.call() and not "飛行機の試験" in shown.call())
+	for b: Button in p._rail_buttons:
+		if b.text == "煙突":
+			b.pressed.emit()
+	check("乗り物の画面: 押した見出しだけが選ばれる", lit.call() == ["煙突"] and p.tabs.get_current_tab_control().name == "煙突")
+	p._kind.select(VehicleLibrary.KINDS.keys().find("plane"))
+	p._kind_changed()
+	check("乗り物の画面: 飛行機では飛行機のページと共通のページだけ", shown.call() == ["モデル", "保存・一覧", "飛行機の試験"])
+	check("乗り物の画面: 消えたページから先頭へ移る", lit.call() == ["モデル"])
+	p.queue_free()
 
 
 ## 足した視点: 位置と向きがそのまま戻る、名前が重ならない、消せる
