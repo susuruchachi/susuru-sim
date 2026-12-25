@@ -11,6 +11,7 @@ extends Node3D
 ##   geoid = 地形がまだない時に高さから引く値 [m] (省くと日本の 37),
 ##   hi = 画質「高」(スマホ以外) の時に代わりに使う、もっと細かい tileset.json, hi_r = それを出す半径の上限 [m] (重いので狭く),
 ##   i3s = Esri の I3S (I3s が読む)。u は …/SceneServer/layers/0
+##   中身が .srb の 3D Tiles は、測量の高さから作った建物 (Srb、tools/make_uk_roofs.py)
 ##   facade = 写真のない建物の壁に窓を描く
 
 const INDEX_PATH := "res://sim/terrain/plateau_index.json"
@@ -708,8 +709,11 @@ func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
 ## b3dm か glb (3D Tiles 1.1) を解く。xf = タイルの transform。{lat, lon: 網の原点 (anchor) の緯度経度, prims: [{pos, nrm, uv, batch, idx, img}], images: {番号: Image},
 ##  centers: 建物ごとの (中心 x, 一番低い y, 中心 z) (anchor からの相対)}
 static func parse_tile(data: PackedByteArray, tex_max: int, mobile: bool, xf := IDENTITY, keep_bottom := false) -> Dictionary:
+	data = I3s.unzip(data)
 	if data.size() < 28:
 		return {}
+	if Srb.is_srb(data):
+		return Srb.parse(data)
 	var magic := data.slice(0, 4).get_string_from_ascii()
 	if magic != "b3dm" and magic != "glTF":
 		return {}
