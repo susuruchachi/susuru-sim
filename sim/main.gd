@@ -36,6 +36,7 @@ var chart: ChartPanel
 ## 建物 (OpenStreetMap)
 var buildings: Buildings
 var skyline: Skyline
+var landmarks: Landmarks
 ## 初めて起動したとき、動きが重ければ画質を自動で下げる (選んだことがあれば何もしない)
 var _auto_quality := false
 var _fps_wait := 4.0
@@ -186,6 +187,15 @@ func _ready() -> void:
 	museum.get_ship = func(): return ship
 	museum.approached.connect(func(t): hud.toast(t, 8.0))
 	add_child(museum)
+
+	landmarks = Landmarks.new()
+	landmarks.name = "Landmarks"
+	landmarks.terrain = terrain
+	landmarks.sky = sky
+	landmarks.get_ship = func(): return ship
+	landmarks.approached.connect(func(t): hud.toast(t, 8.0))
+	add_child(landmarks)
+	_update_building_night()
 
 	canal = PanamaCanal.new()
 	canal.name = "PanamaCanal"
@@ -971,6 +981,8 @@ func _update_building_night() -> void:
 	var night := 1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg())
 	buildings.set_night(night)
 	skyline.set_night(night)
+	if landmarks:
+		landmarks.set_night(night)
 	RenderingServer.global_shader_parameter_set("town_night", night)
 	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
 	Seamarks.set_on(night)
