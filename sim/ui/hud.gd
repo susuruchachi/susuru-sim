@@ -69,6 +69,7 @@ var _help: Label
 ## 舵輪の左の小さなボタン (汽笛・信号)
 var _side: VBoxContainer
 var _toasts: Array[Label] = []
+const MAX_TOASTS := 6   # お知らせを並べる段の数
 
 
 func _ready() -> void:
@@ -512,9 +513,33 @@ func flash() -> void:
 	tw.tween_callback(r.queue_free)
 
 
-## 画面の上の方に少しのあいだ出すお知らせ
-func toast(text: String, sec := 6.0) -> void:
+## 画面の上の方に少しのあいだ出すお知らせ。
+## 同じ key のお知らせがまだ出ていれば、行を増やさずその文を書き換えて時間を延ばす (key を省くと文が同じもの)
+func toast(text: String, sec := 6.0, key := "") -> void:
+	if key == "":
+		key = text
+	var row := -1
+	for i in _toasts.size():
+		if is_instance_valid(_toasts[i]) and _toasts[i].get_meta("key") == key:
+			var old := _toasts[i]
+			old.text = text
+			old.modulate.a = 1.0
+			_fade_toast(old, sec)
+			return
+		if row < 0 and not is_instance_valid(_toasts[i]):
+			row = i
+	# 前のお知らせがまだ出ていれば、その下の空いた段に出す。段がいっぱいなら一番古いものと入れ替える
+	if row < 0 and _toasts.size() < MAX_TOASTS:
+		row = _toasts.size()
+		_toasts.append(null)
+	elif row < 0:
+		row = 0
+		for i in _toasts.size():
+			if int(_toasts[i].get_meta("at")) < int(_toasts[row].get_meta("at")):
+				row = i
+		_toasts[row].queue_free()
 	var l := Label.new()
+	l.set_meta("key", key)
 	l.text = text
 	l.add_theme_font_size_override("font_size", 16)
 	l.add_theme_color_override("font_color", Color(1.0, 0.92, 0.6))
@@ -523,17 +548,18 @@ func toast(text: String, sec := 6.0) -> void:
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	l.anchor_right = 1.0
-	# 前のお知らせがまだ出ていれば、その下の空いた段に出す
-	var row := 0
-	while row < _toasts.size() and is_instance_valid(_toasts[row]):
-		row += 1
-	if row < _toasts.size():
-		_toasts[row] = l
-	else:
-		_toasts.append(l)
+	_toasts[row] = l
 	l.offset_top = 64 + UiScale.top + 24 * row
 	_root.add_child(l)
+	_fade_toast(l, sec)
+
+
+func _fade_toast(l: Label, sec: float) -> void:
+	l.set_meta("at", Time.get_ticks_usec())
+	if l.has_meta("tween"):
+		(l.get_meta("tween") as Tween).kill()
 	var tw := l.create_tween()
+	l.set_meta("tween", tw)
 	tw.tween_interval(sec)
 	tw.tween_property(l, "modulate:a", 0.0, 0.8)
 	tw.tween_callback(l.queue_free)

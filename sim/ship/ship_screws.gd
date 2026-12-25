@@ -21,7 +21,7 @@ var split := false
 
 
 static func name_of(i: int, n: int) -> String:
-	return _NAMES[n][i] if _NAMES.has(n) else "%d番" % (i + 1)
+	return _NAMES[n][i] if _NAMES.has(n) and i < n else "%d番" % (i + 1)
 
 
 ## cfg: {n: 数 (0 = 自動), split: bool, no_astern: [bool, …] (左舷から)}。

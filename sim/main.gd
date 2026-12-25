@@ -536,6 +536,7 @@ func _make_weapons() -> void:
 	add_child(air)
 	for n in [guns, air]:
 		n.message.connect(func(t): hud.toast(t, 4.0))
+	guns.hit.connect(func(n, t): hud.toast(t, 4.0, "hit%d" % n.get_instance_id()))
 	weapon_panel = WeaponPanel.new()
 	weapon_panel.guns = guns
 	weapon_panel.air = air
