@@ -15,6 +15,7 @@ const PARTS := {
 	"drive": ["推進・舵・スラスター", ["turn_diameter", "thrusters", "screws"], true],
 	"bulkheads": ["水密区画", ["bulkheads"], true],
 	"weapons": ["砲・艦載機", ["weapons"], true],
+	"fittings": ["配置 (灯火・ビットなど)", ["fittings"], true],
 	"sub": ["潜水艦・魚雷", ["sub"], true],
 	"size": ["重さ・寸法・速力", ["ship"], false],
 }
@@ -88,9 +89,13 @@ static func copy_parts(src: Dictionary, dst: Dictionary, parts: Array) -> Array:
 					to[key] = from[key]
 			dst["ship"] = to
 			continue
+		if p == "fittings":
+			# "empty" = モデルの中のランプを動かした記録。モデルごとの部品名なので写さず、相手の分を残す
+			s["fittings"] = (s.get("fittings", []) as Array).filter(func(f): return f.get("kind") != "empty")
 		var has_pos: bool = (p == "views" and (not (s.get("bridge", []) as Array).is_empty() or not (s.get("views", []) as Array).is_empty())) \
 			or (p == "funnels" and not (s.get("funnels", []) as Array).is_empty()) \
-			or (p == "weapons" and not (s.get("weapons", {}).get("extra", []) as Array).is_empty())
+			or (p == "weapons" and not (s.get("weapons", {}).get("extra", []) as Array).is_empty()) \
+			or (p == "fittings" and not (s["fittings"] as Array).is_empty())
 		if has_pos and not framed:
 			missed.append(p)
 			continue
@@ -110,6 +115,20 @@ static func copy_parts(src: Dictionary, dst: Dictionary, parts: Array) -> Array:
 			"weapons":
 				for e: Dictionary in s.get("weapons", {}).get("extra", []):
 					e["pos"] = _move(e.get("pos", []), xf)
+			"fittings":
+				var turn := xf.basis.orthonormalized().get_rotation_quaternion()
+				for f: Dictionary in s["fittings"]:
+					f["pos"] = _move(f.get("pos", []), xf)
+					var q = f.get("quat")
+					if q is Array and q.size() == 4:
+						var r := turn * Quaternion(q[0], q[1], q[2], q[3]).normalized()
+						f["quat"] = [r.x, r.y, r.z, r.w]
+					for key in ["a", "b"]:
+						if f.has(key):
+							f[key] = float(f[key]) * k
+				s["fittings"] += (dst.get("fittings", []) as Array).filter(func(f): return f.get("kind") == "empty")
+				if s["fittings"].is_empty():
+					s.erase("fittings")
 		for key: String in PARTS[p][1]:
 			if s.has(key):
 				dst[key] = s[key]

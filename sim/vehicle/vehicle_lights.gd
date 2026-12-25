@@ -45,6 +45,9 @@ var emit_scale := 1.0
 ## 面光源の候補 [Transform3D, 法線の軸, 短辺, 長辺] (大きい順)
 var _panels: Array = []
 var _made: Array[Light3D] = []
+## 「配置」で足した明かり (Fittings.lights): エリアライト・投光器は本物の光、電球は光る面と同じ計算
+var _own: Array = []
+var _bulbs: Array = []   # [位置, 強さ (光度 / π), 色]
 ## 光る面: 点 (三角形をまとめた小さな箱の重心)・重み (放射の強さ × 面積)・色
 var _ep := PackedVector3Array()
 var _ew := PackedFloat32Array()
@@ -132,7 +135,7 @@ static func _extras_power(n: Node) -> float:
 
 
 ## model を parent (model の親) の中で調べて、光を作る。光が 1 つも無ければ null
-static func attach(model: Node3D, parent: Node3D, quality: int) -> VehicleLights:
+static func attach(model: Node3D, parent: Node3D, quality: int, own: Array = []) -> VehicleLights:
 	var vl := VehicleLights.new()
 	vl.name = "VehicleLights"
 	var found: Array = []  # [Transform3D (parent 基準), Light3D or null, パワー W (0 = 不明)]
@@ -165,12 +168,29 @@ static func attach(model: Node3D, parent: Node3D, quality: int) -> VehicleLights
 			vl._lights.append(l)
 			vl._base_energy.append(GlowMaterials.light_energy_of(l))
 	vl._merge_emit_points()
-	if vl._lights.is_empty() and vl._panels.is_empty() and not vl._has_glow:
+	if vl._lights.is_empty() and vl._panels.is_empty() and not vl._has_glow and own.is_empty():
 		vl.free()
 		return null
+	for o: Dictionary in own:
+		if o.kind == "lamp":
+			# 電球 P [W] の光度は P/4π。Godot の拡散は 1/π を掛けないので、さらに π で割る
+			vl._bulbs.append([(o.xf as Transform3D).origin, float(o.w) / (4.0 * PI * PI), o.color])
+		else:
+			vl._own.append(o)
 	parent.add_child(vl)
 	vl.set_quality(quality)
 	return vl
+
+
+## モデルの中の、明かりになる Empty と、もともと入っている光
+static func find_lamps(model: Node) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	for c in model.get_children():
+		if c is Light3D or (c.get_class() == "Node3D" and c.get_child_count() == 0
+				and NAME_KEYS.any(func(k): return String(c.name).to_lower().contains(k))):
+			out.append(c)
+		out.append_array(find_lamps(c))
+	return out
 
 
 func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
@@ -385,11 +405,35 @@ func _split(idx: PackedInt32Array, k: int, out: Array) -> void:
 	_split(PackedInt32Array(arr.slice(cut)), k - kl, out)
 
 
+## 足した電球を k 個までにまとめる。強さはワット数で決まるので、光る面の自動調整 (norm と倍率) を打ち消しておく
+func _cluster_bulbs(k: int, norm: float) -> Array:
+	if k <= 0:
+		return []
+	var keep := [_ep, _ew, _ec, _en]
+	_ep = PackedVector3Array()
+	_ew = PackedFloat32Array()
+	_ec = PackedColorArray()
+	_en = PackedVector3Array()
+	for b in _bulbs:
+		_ep.append(b[0])
+		_ew.append(maxf(float(b[1]) * PI / (norm * emit_scale), 1.0e-9))
+		_ec.append(b[2])
+		_en.append(Vector3.ZERO)
+	var out := _cluster_emit(k)
+	_ep = keep[0]
+	_ew = keep[1]
+	_ec = keep[2]
+	_en = keep[3]
+	return out
+
+
 ## 光る面の塊を作り直し、足し描きの材質に送る
 func _build_emit() -> void:
-	if _ep.is_empty():
+	if _ep.is_empty() and _bulbs.is_empty():
 		return
-	var cl := _cluster_emit(EMIT_POINTS[clampi(_q, 0, 2)])
+	var cap := EMIT_POINTS[clampi(_q, 0, 2)]
+	var n_bulb := mini(_bulbs.size(), cap if _ep.is_empty() else cap / 2)
+	var cl := _cluster_emit(cap - n_bulb)
 	var pts := PackedVector4Array()
 	var cols := PackedVector4Array()
 	pts.resize(64)
@@ -404,6 +448,7 @@ func _build_emit() -> void:
 		var sp0 := maxf(0.6 * float(c[3]), 0.15)
 		norm = minf(norm, 1.0 * (4.0 + sp0 * sp0) / maxf(c[1] / PI, 1e-6))
 	norm = minf(norm, 1.0)
+	cl.append_array(_cluster_bulbs(n_bulb, norm))
 	for k in cl.size():
 		var c: Array = cl[k]
 		var p: Vector3 = c[0]
@@ -598,7 +643,7 @@ func _calibrate(world: World3D) -> PackedByteArray:
 
 
 func _process(_d: float) -> void:
-	if _overlay_on:
+	if _overlay_on and is_inside_tree():
 		var t := Projection(global_transform.affine_inverse())
 		for o in _overlays:
 			o.set_shader_parameter("to_local", t)
@@ -614,10 +659,21 @@ func _build() -> void:
 		l.queue_free()
 	_made.clear()
 	var budget := maxi(_limit - _lights.size(), 0)
-	_shadow_left = _shadows
+	_shadow_left = 0
 	if _shadows > 0 and is_inside_tree():
 		get_viewport().positional_shadow_atlas_size = 2048
 	# 光る面があれば、上限の半分までをエリアライトの 1 灯ずつに、残りを光る面に回す
+	# 自分で置いた明かりを先に (影は付けない)
+	var old_l := _lights.duplicate()
+	var old_e := _base_energy.duplicate()
+	_lights.clear()
+	_base_energy.clear()
+	for o: Dictionary in _own:
+		if budget <= 0:
+			break
+		budget -= 1
+		_make_own(o)
+	_shadow_left = _shadows
 	var panel_first := mini(_panels.size(), budget)
 	var counts: Array[int] = []
 	for p in _panels:
@@ -631,10 +687,6 @@ func _build() -> void:
 		counts[i] += add
 		left -= add
 	# 本物の光は先頭から使うので、面の光を前に並べる (モデルにもともとある光は後ろ)
-	var old_l := _lights.duplicate()
-	var old_e := _base_energy.duplicate()
-	_lights.clear()
-	_base_energy.clear()
 	for i in _panels.size():
 		if counts[i] > 0:
 			_make_panel(_panels[i][0], _panels[i][1], _panels[i][2], _panels[i][3], counts[i], _panels[i][4])
@@ -643,12 +695,30 @@ func _build() -> void:
 	_base_energy.append_array(old_e)
 
 
-func _make_panel(xf: Transform3D, lo: int, a: float, b: float, n: int, watt: float) -> void:
+## 「配置」のエリアライト (-Y へ) と投光器 (-Z へ)
+func _make_own(o: Dictionary) -> void:
+	var xf: Transform3D = o.xf
+	var energy := float(o.w) / (PI * PI)
+	var n0 := _lights.size()
+	if o.kind == "panel":
+		_make_panel(Transform3D(xf.basis * Basis.from_scale(Vector3(o.a, 0.001, o.b)), xf.origin), 1, minf(o.a, o.b), maxf(o.a, o.b), 1, float(o.w), false)
+	else:
+		var s := SpotLight3D.new()
+		s.spot_angle = float(o.angle)
+		s.spot_angle_attenuation = 0.6
+		s.spot_range = clampf(4.0 * sqrt(float(o.w)), 5.0, 120.0)
+		s.transform = xf
+		_add(s, energy, 0.3)
+	for i in range(n0, _lights.size()):
+		_lights[i].light_color = o.color
+
+
+func _make_panel(xf: Transform3D, lo: int, a: float, b: float, n: int, watt: float, use_all := true) -> void:
 	var s := Vector3(xf.basis.x.length(), xf.basis.y.length(), xf.basis.z.length())
 	var size := sqrt(a * b)
 	# 明るさ: パワー P [W] の面光源は、正面への光度が P/π。Godot の拡散は 1/π を掛けないので、さらに π で割る。
 	# パワーが分からなければ面の大きさから (1 m² あたり同じくらい)。区画に分けたら等分
-	var w := area_w if area_w > 0.0 else watt
+	var w := area_w if area_w > 0.0 and use_all else watt
 	var energy := w / (PI * PI) if w > 0.0 else _auto_energy(a, b)
 	if s[lo] > 0.9 * a:
 		# 3軸ともほぼ同じ大きさ → 電球

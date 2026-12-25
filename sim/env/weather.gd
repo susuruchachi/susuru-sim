@@ -76,8 +76,11 @@ var _time := 0.0
 
 var _rain_snd: AudioStreamPlayer
 var _wind_snd: AudioStreamPlayer
-var _horns: Array[AudioStreamPlayer] = []
-var _horn_strike: AudioStreamPlayer
+var _horns: Array[AudioStreamPlayer3D] = []
+var _horn_strike: AudioStreamPlayer3D
+## 汽笛の場所 (船に付いて動く) と、聞いている所までの距離による小ささ
+var _horn_at := Node3D.new()
+var _horn_gain := 1.0
 ## 蒸気の「シュー」と、その強さ (吹き始めと止めた直後に強く、鳴っている間はかすか)
 var _horn_hiss: AudioStreamPlayer
 var _hiss_vol := 0.0
@@ -97,6 +100,7 @@ var submerged := false
 
 
 func _ready() -> void:
+	add_child(_horn_at)
 	var cfg := ConfigFile.new()
 	cfg.load(GraphicsQuality.SETTINGS_PATH)
 	preset = clampi(int(cfg.get_value("weather", "preset", 0)), 0, PRESETS.size() - 1)
@@ -373,6 +377,27 @@ func _player(stream: AudioStream, bus: String) -> AudioStreamPlayer:
 	return p
 
 
+## 汽笛の音: 場所から聞こえる向きだけを付ける (大きさは _place_horn が決める)
+func _horn_player(stream: AudioStream, bus: String) -> AudioStreamPlayer3D:
+	var p := AudioStreamPlayer3D.new()
+	p.stream = stream
+	p.bus = bus
+	p.volume_db = -80.0
+	p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
+	p.attenuation_filter_cutoff_hz = 20500.0
+	p.panning_strength = 0.6
+	_horn_at.add_child(p)
+	return p
+
+
+## 汽笛の場所を船に合わせる。全長の 1.5 倍までは元の大きさ、その先は距離に反比例
+func _place_horn(ship: Ship) -> void:
+	_horn_at.global_position = ship.global_transform * (ship.place.get("horn", Vector3(0.0, 0.12 * ship.hull_length, 0.0)) as Vector3)
+	var cam := get_viewport().get_camera_3d()
+	var near := maxf(1.5 * ship.hull_length, 60.0)
+	_horn_gain = clampf(near / maxf(cam.global_position.distance_to(_horn_at.global_position), 1.0), 0.0, 1.0) if cam else 1.0
+
+
 ## 汽笛を鳴らす / 止める (押している間だけ鳴る)
 func horn(on: bool) -> void:
 	if on:
@@ -421,6 +446,7 @@ func _update_sound(delta: float) -> void:
 			_horn_seq = []
 	var want := 1.0 if (_horn_on or seq_on) and sound_on else 0.0
 	if ship != null:
+		_place_horn(ship)
 		_update_horn(ship, want, delta)
 
 
@@ -456,13 +482,13 @@ func _update_horn(ship: Ship, want: float, delta: float) -> void:
 			_horn_strike.queue_free()
 			_horn_strike = null
 		if T.get("strike", false):
-			_horn_strike = _player(ShipSounds.strike(BridgeConfig.horn_type, notes[0]), _horn_bus())
+			_horn_strike = _horn_player(ShipSounds.strike(BridgeConfig.horn_type, notes[0]), _horn_bus())
 			_horn_strike.max_polyphony = 4
 			_horn_strike.volume_db = 0.0
 		else:
 			var loop := ShipSounds.horn_loop(BridgeConfig.horn_type)
 			for m in notes:
-				var p := _player(loop, _horn_bus())
+				var p := _horn_player(loop, _horn_bus())
 				p.set_meta("f", ShipSounds.midi_hz(m) / ShipSounds.HORN_BASE)
 				_horns.append(p)
 			var fs := PackedFloat32Array()
@@ -474,6 +500,7 @@ func _update_horn(ship: Ship, want: float, delta: float) -> void:
 		_horn_strike_t -= delta
 		if want > 0.5 and _horn_strike_t <= 0.0:
 			_horn_strike_t = T["period"]
+			_horn_strike.volume_db = linear_to_db(_horn_gain)
 			_horn_strike.play()
 		elif want < 0.5:
 			_horn_strike_t = minf(_horn_strike_t, 0.0)
@@ -487,13 +514,13 @@ func _update_horn(ship: Ship, want: float, delta: float) -> void:
 		_horn_pitch = lerpf(_horn_pitch, 1.0, 1.0 - exp(-delta / maxf(T["attack"] * 1.6, 0.04)))
 	else:
 		_horn_pitch = lerpf(_horn_pitch, T["fall"], 1.0 - exp(-delta / maxf(T["release"], 0.05)))
-	var vol := _horn_vol / sqrt(float(_horns.size()))
+	var vol := _horn_vol / sqrt(float(_horns.size())) * _horn_gain
 	for i in _horns.size():
 		var p := _horns[i]
 		var f: float = p.get_meta("f")
 		# 蒸気・空気の圧のむら (5 Hz・0.2%)。ゆっくり大きく揺らすと、残響と干渉して音量がうねる
 		_set_loop(p, vol, f * _horn_pitch * (1.0 + 0.002 * sin(_time * TAU * (5.0 + 0.3 * i))))
-	echo.feed(_horn_vol, _horn_pitch, delta, ship.global_position)
+	echo.feed(_horn_vol, _horn_pitch, delta, _horn_at.global_position)
 
 
 func _update_hiss(want: float, delta: float, steam: bool) -> void:
@@ -520,7 +547,7 @@ static func _sum(a: Array) -> float:
 	return s
 
 
-static func _set_loop(p: AudioStreamPlayer, vol: float, pitch: float) -> void:
+static func _set_loop(p: Node, vol: float, pitch: float) -> void:
 	if vol < 0.003:
 		if p.playing:
 			p.stop()

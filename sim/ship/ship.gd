@@ -38,6 +38,10 @@ var bulkhead_cfg := {}:
 		flooding.comps.clear()
 		if is_inside_tree():
 			repair()
+## 「配置」で決めた位置 (Fittings.places。船の座標): horn, engine, prop, rudder, thr_bow, thr_stern, rf, scope。無ければ自動
+var place := {}
+## 係留索・タグの索を取る金物 (船の座標)。空なら標準の位置
+var bitts := PackedVector3Array()
 ## 岸壁への係留索
 var mooring := ShipMooring.new()
 ## 風を受ける面積と係数 (_ready で船の形から決める)
@@ -144,7 +148,8 @@ func _ready() -> void:
 	# 重心の前後位置を浮心に合わせる (合わないと船が前後に傾いて浮く = トリム)
 	var cb: Vector3 = disp[1]
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
-	center_of_mass = Vector3(0.0, center_of_mass_y, cb.z)
+	var off := spec.cg_offset if spec else Vector2.ZERO
+	center_of_mass = Vector3(off.x, center_of_mass_y, cb.z + off.y)
 	if spec:
 		inertia = spec.inertia * (mass / spec.mass)
 	else:
@@ -188,6 +193,10 @@ func _ready() -> void:
 			_prop_pos = spec.prop_center
 		if spec.rudder_from_model:
 			_rudder_pos = spec.rudder_center
+		if place.has("prop") and not spec.prop_from_model:
+			_prop_pos = place.prop
+		if place.has("rudder") and not spec.rudder_from_model:
+			_rudder_pos = place.rudder
 	appendages.setup(self, _visual, hull_length, hull_depth)
 	thrusters.setup(self, _visual, thruster_cfg)
 	_setup_screws()
@@ -304,6 +313,20 @@ func _apply_spec() -> void:
 	propeller_diameter = spec.propeller_diameter
 	rudder_area = spec.rudder_area
 	rudder_span = spec.rudder_span
+
+
+## 標準の取り付け点 p にいちばん近い、同じ舷 (side: -1 左, 1 右, 0 どちらでも) の金物。無ければ p
+func bitt_near(p: Vector3, side: float, reach: float) -> Vector3:
+	var best := p
+	var d := reach
+	for b in bitts:
+		if side != 0.0 and b.x * side < -0.05 * hull_beam:
+			continue
+		var e := absf(b.z - p.z)
+		if e < d:
+			d = e
+			best = b
+	return best
 
 
 ## 見た目だけを入れ替える (読み込んだ3Dモデルなど)。物理の船体形状はそのまま。

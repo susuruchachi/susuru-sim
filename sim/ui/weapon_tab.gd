@@ -4,6 +4,8 @@ extends VBoxContainer
 ## cfg (記録の "weapons"): {mounts: {砲塔の名前: {cal, reload, left, right, elev, group}}, extra: [{pos (モデルの座標), yaw, cal, n}], air: {n, type}}
 
 signal changed(cfg: Dictionary)
+## 選んでいる砲が変わった
+signal picked
 
 const GROUPS := ["主砲", "副砲", "高角砲", "機銃"]
 
@@ -163,6 +165,7 @@ func _refresh() -> void:
 	_air_n.set_value_no_signal(float(a.get("n", -1)))
 	_air_type.select(AirGroup.TYPES.keys().find(String(a.get("type", "auto"))) + 1)
 	_loading = false
+	picked.emit()
 
 
 func _edited() -> void:
@@ -207,6 +210,26 @@ func _add() -> void:
 	changed.emit(cfg)
 	_pick.select(_pick.item_count - 1)
 	_refresh()
+
+
+## 足した砲を動かす取っ手 (VehicleEditor が使う)
+func giz_target() -> Dictionary:
+	var x := _extra_index()
+	if x < 0 or x >= cfg.get("extra", []).size() or panel.spec == null:
+		return {}
+	return {"xf": Transform3D(Basis(Vector3.UP, -deg_to_rad(_f.yaw.value)), Vector3(_f.side.value, _f.y.value, -_f.fwd.value)),
+		"move": Vector3i.ONE, "rotate": Vector3i(0, 1, 0), "scale": Vector3i.ZERO, "local": false}
+
+
+func giz_apply(xf: Transform3D, _scale: Vector3, save: bool) -> void:
+	_loading = true
+	_f.fwd.value = -xf.origin.z
+	_f.side.value = xf.origin.x
+	_f.y.value = xf.origin.y
+	_f.yaw.value = rad_to_deg(atan2(-xf.basis.z.x, xf.basis.z.z))
+	_loading = false
+	if save:
+		_edited()
 
 
 func _remove() -> void:

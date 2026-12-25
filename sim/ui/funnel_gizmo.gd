@@ -37,7 +37,7 @@ func _process(_delta: float) -> void:
 	var view_h := cam.size if cam.projection == Camera3D.PROJECTION_ORTHOGONAL \
 		else 2.0 * cam.global_position.distance_to(b) * tan(deg_to_rad(cam.fov) * 0.5)
 	var s := maxf(view_h * 0.08, 0.05)
-	if _parts == null or absf(s - _scale) > 0.02 * _scale or _mode != Gizmo3D.edit_mode:
+	if _parts == null or absf(s - _scale) > 0.02 * _scale or _mode != Gizmo3D.basic_mode():
 		_scale = s
 		_build()
 	_parts.position = b
@@ -50,7 +50,7 @@ func _build() -> void:
 		_parts.free()
 	_parts = Node3D.new()
 	add_child(_parts)
-	_mode = Gizmo3D.edit_mode
+	_mode = Gizmo3D.basic_mode()
 	var s := _scale
 	# 移動と回転は切り替え式 (Gizmo3D.edit_mode)。玉 (高さ) は移動のときだけ
 	for a in (AXES if _mode == "move" else []):

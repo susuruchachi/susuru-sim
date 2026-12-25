@@ -206,6 +206,32 @@ func set_length(m: float) -> void:
 	_put(c)
 
 
+## 選んだ区画の後ろ (一番後ろの区画では前) の隔壁を動かす取っ手: 青 = 前後、緑 = 高さ
+func giz_target() -> Dictionary:
+	if f.rooms.size() < 2 or _ship() == null:
+		return {}
+	var r := f.rooms[sel]
+	return {"xf": Transform3D(Basis.IDENTITY, Vector3(0.0, r.h, r.z1 if sel < f.rooms.size() - 1 else r.z0)),
+		"move": Vector3i(0, 1, 1), "rotate": Vector3i.ZERO, "scale": Vector3i.ZERO, "local": false}
+
+
+func giz_apply(xf: Transform3D, _scale: Vector3, save: bool) -> void:
+	var r := f.rooms[sel]
+	var last := sel == f.rooms.size() - 1
+	var m: float = r.z1 - xf.origin.z if last else xf.origin.z - r.z0
+	var h := clampf((xf.origin.y - f._keel) / _depth(), 0.02, 1.0)
+	_loading = true
+	_len.value = m
+	_h.value = h * _depth()
+	_loading = false
+	if not save:
+		return
+	if absf(m - (r.z1 - r.z0)) > 0.02:
+		set_length(m)
+	if absf(xf.origin.y - r.h) > 0.02:
+		set_room({"h": h})
+
+
 func copy_to_all() -> void:
 	if f.rooms.is_empty():
 		return
