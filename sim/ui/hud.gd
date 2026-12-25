@@ -27,6 +27,7 @@ var telegraph: Telegraph
 var wheel: HelmWheel
 var nav: NavDisplay
 var thruster_pad: ThrusterPad
+var tug_pad: TugPad
 var autopilot: Autopilot
 var waterway: Waterway
 ## UiScale.current() の結果 (表示用)
@@ -83,6 +84,10 @@ func _ready() -> void:
 	thruster_pad = ThrusterPad.new()
 	thruster_pad.ship = ship
 	_root.add_child(thruster_pad)
+	tug_pad = TugPad.new()
+	tug_pad.visible = false
+	tug_pad.message.connect(toast)
+	_root.add_child(tug_pad)
 	nav = NavDisplay.new()
 	nav.ship = ship
 	nav.waterway = waterway
@@ -122,6 +127,11 @@ func _apply_ui_scale() -> void:
 	_place(telegraph, Vector2(0, 1), Vector2(30, -222) * c, Vector2(196, 216) * c)
 	_place(wheel, Vector2(1, 1), Vector2(-218, -280) * c, Vector2(206, 274) * c)
 	_place(thruster_pad, Vector2(0, 1), Vector2(30 + 196 + 14, -ThrusterPad.SIZE.y - 34 / c) * c, ThrusterPad.SIZE * c)
+	# タグの画面は舵輪の左のボタンの、さらに左。スラスターのレバーに重なる幅ならその上
+	var tug_at := Vector2(-218 * c - 92 - TugPad.SIZE.x, -TugPad.SIZE.y - 30)
+	if _root.size.x + tug_at.x < (30 + 196 + 14 + ThrusterPad.SIZE.x) * c:
+		tug_at.y = maxf(tug_at.y - ThrusterPad.SIZE.y * c - 8, 62 + UiScale.top - _root.size.y)
+	_place(tug_pad, Vector2(1, 1), tug_at, TugPad.SIZE)
 	if _side:
 		_place(_side, Vector2(1, 1), Vector2(-218 * c - 82, -136), Vector2(74, 96))
 	_place_nav.call_deferred()

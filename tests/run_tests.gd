@@ -7,14 +7,14 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_model_bulb_and_appendages",
+	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_weather_radar", "test_history_weather", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_turn_setting", "test_side_thrusters", "test_restricted_water", "test_mooring", "test_wind"],
+	["test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 ]
@@ -174,6 +174,59 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 星空: 太陽・月・惑星の位置を、日付の分かっている天文現象と比べる
+func test_night_sky() -> void:
+	var jd := func(y: int, m: int, d: int, h: float) -> float:
+		return Time.get_unix_time_from_datetime_dict({year = y, month = m, day = d}) / 86400.0 + 2440587.5 + h / 24.0
+	var planet := func(j: float, n: String) -> Vector3:
+		for p in Astro.planets(j):
+			if p.name == n:
+				return Astro.precession(j) * p.dir
+		return Vector3.ZERO
+	var j: float = jd.call(2020, 12, 21, 18.0)
+	var sep := rad_to_deg(planet.call(j, "木星").angle_to(planet.call(j, "土星")))
+	check("2020年12月21日の木星と土星の大接近 (0.1度)", sep < 0.4, "%.2f 度" % sep)
+	j = jd.call(2012, 6, 6, 1.5)
+	sep = rad_to_deg(planet.call(j, "金星").angle_to(Astro.ecliptic(Astro.sun_longitude(j), 0.0)))
+	check("2012年6月6日の金星の太陽面通過", sep < 0.35, "%.2f 度" % sep)
+	j = jd.call(2009, 7, 22, 2.6)
+	var m := Astro.moon_ecliptic(j)
+	sep = rad_to_deg(Astro.ecliptic(m.x, m.y).angle_to(Astro.ecliptic(Astro.sun_longitude(j), 0.0)))
+	check("2009年7月22日の皆既日食で月と太陽が重なる", sep < 0.7, "%.2f 度" % sep)
+	# 北極星 (赤経 2h31m49s、赤緯 +89.264) の高さは緯度とほぼ同じで、真北にある
+	var star := func(ra_h: float, dec: float) -> Vector3:
+		var a := deg_to_rad(ra_h * 15.0)
+		var d := deg_to_rad(dec)
+		return Vector3(cos(d) * cos(a), cos(d) * sin(a), sin(d))
+	j = Astro.julian_day(2026, 1, 0.0, 139.76)
+	var b := Astro.sky_basis(j, 35.0, 0.0) * Astro.precession(j)
+	var p: Vector3 = b * star.call(2.5303, 89.264)
+	check("北極星は北の空、高さ = 緯度", absf(rad_to_deg(asin(p.y)) - 35.0) < 1.0 and p.z < -0.8 and absf(p.x) < 0.02, str(p))
+	# シリウスは元日の 0 時ごろに南中する。高さ 90 - 35 - 16.7 = 38.3 度
+	p = b * star.call(6.7525, -16.716)
+	check("元日の真夜中、シリウスは真南の近く", absf(rad_to_deg(asin(p.y)) - 38.3) < 0.7 and p.z > 0.7 and absf(p.x) < 0.1, str(p))
+	check("回転で左右が裏返らない", absf(b.determinant() - 1.0) < 1e-4)
+	check("星表が読める", NightSky.star_count() > 9000, "%d 個" % NightSky.star_count())
+	var tokyo := NightSky.city_glow(35.68, 139.75)[0]
+	var izu := NightSky.city_glow(34.0, 139.0)
+	var ocean_ := NightSky.city_glow(20.0, -160.0)[0]
+	check("都心は自然の夜空の 20〜80 倍、大洋は 0", tokyo > 20.0 and tokyo < 80.0 and ocean_ == 0.0 and izu[0] < 1.5, "%.1f / %.2f / %.2f" % [tokyo, izu[0], ocean_])
+	check("伊豆諸島の沖では、街の光は北から", izu[1] > 3.0 * izu[5], str(izu))
+	check("地磁気の緯度: 日本は低く、トロムソは高い", absf(Astro.magnetic_latitude(35.4, 139.76) - 27.0) < 3.0 and absf(Astro.magnetic_latitude(69.65, 18.95) - 67.0) < 3.0)
+	var sky := SkyTime.new()
+	root.add_child(sky)
+	sky.date_mode = 0
+	sky.apply_date()
+	sky.moon_phase = 4
+	sky.set_place(35.4, 139.76)
+	check("5月の夕日・夜の時刻は今までと同じくらい", absf(sky.preset_hour(4) - 18.25) < 0.1 and absf(sky.preset_hour(6) - 20.5) < 0.1 and absf(sky.preset_hour(0) - 5.4) < 0.1)
+	sky.set_hour(12.0)
+	check("5月の昼の太陽は南に高い", absf(sky.sun_elevation_deg() - 69.4) < 1.0 and sky.sun_dir.z > 0.0, "%.1f" % sky.sun_elevation_deg())
+	sky.set_hour(0.0)
+	check("満月は太陽の反対側", sky.moon_dir.dot(-sky.sun_dir) > 0.9999)
+	sky.queue_free()
 
 
 ## 足した視点: 位置と向きがそのまま戻る、名前が重ならない、消せる
@@ -886,6 +939,82 @@ func test_telemetry_fold() -> void:
 	hud._root.queue_free()
 	hud.nav.free()
 	hud.free()
+
+
+func test_vehicle_bundle() -> void:
+	var a := "user://test_bundle_a"
+	var b := "user://test_bundle_b"
+	for d in [a, b]:
+		ModelLoader._remove_dir(d)
+		DirAccess.make_dir_recursive_absolute(d)
+	var put := func(p: String, t: String):
+		var f := FileAccess.open(p, FileAccess.WRITE)
+		f.store_string(t)
+		f.close()
+	put.call(a + "/ship.obj", "mtllib ship.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n")
+	put.call(a + "/ship.mtl", "newmtl red\nKd 1 0 0\n")
+	VehicleLibrary.dir_override = a
+	var stl := "solid x\nendsolid x\n".to_utf8_buffer()
+	var recs := []
+	for n in ["一号", "二号", "三号", "四号"]:
+		var r := VehicleLibrary.new_record()
+		r["name"] = n
+		r["ship"] = {"length_m": 100.0}
+		r["model"] = {"name": "x.glb", "ext": "glb", "sha256": "ab".repeat(32)} if n == "四号" else \
+			(VehicleLibrary.store_model("ship.obj", a + "/ship.obj", PackedByteArray()) if n == "三号" else VehicleLibrary.store_model("a.stl", "", stl))
+		VehicleLibrary.save_record(r)
+		recs.append(r)
+	var zip := "user://test_bundle.zip"
+	var w := VehicleBundle.new()
+	var ok := w.begin_write(zip, "me", 4)
+	for r in recs:
+		ok = w.write_vehicle(r) and ok
+	check("まとめ書き出し: 4 台、モデルの無いものが分かる", w.end_write() and ok and Array(w.no_model) == ["四号"], str(w.no_model))
+	var zr := ZIPReader.new()
+	zr.open(zip)
+	var models := Array(zr.get_files()).filter(func(f): return f.begins_with("models/"))
+	var text := zr.read_file("vehicles/%s.json" % recs[2]["id"]).get_string_from_utf8()
+	zr.close()
+	check("まとめ書き出し: 同じモデルは 1 つ、端末の場所は入れない", models.size() == 2 and not text.contains("user://"), str(models))
+	check("まとめ書き出し: 見分けられる", VehicleBundle.is_bundle(zip) and not VehicleBundle.is_bundle(a + "/ship.obj"))
+	var load_zip := func(user: String) -> VehicleBundle:
+		var x := VehicleBundle.new()
+		for e in x.begin_read(zip, user):
+			x.read_vehicle(e)
+		x.end_read()
+		return x
+	VehicleLibrary.dir_override = b
+	var x: VehicleBundle = load_zip.call("me")
+	check("まとめ読み込み: 空のデバイスに 4 台", x.added == 4 and x.failed == 0 and Array(x.no_model) == ["四号"], x.summary())
+	var got := VehicleLibrary.load_record(recs[2]["id"])
+	var m := ModelLoader.load_model(VehicleLibrary.model_path(got.get("model", {})))
+	var red: bool = m != null and (m.find_children("*", "MeshInstance3D", true, false)[0] as MeshInstance3D).mesh.surface_get_material(0).albedo_color.is_equal_approx(Color.RED)
+	check("まとめ読み込み: OBJ は色 (.mtl) ごと戻る", red and got["name"] == "三号" and got["ship"]["length_m"] == 100.0)
+	if m:
+		m.free()
+	# 新しい方を残す / 消したものは戻る / モデルだけ無ければ補う
+	var one := VehicleLibrary.load_record(recs[0]["id"])
+	one["name"] = "一号改"
+	VehicleLibrary.save_record(one)
+	VehicleLibrary.delete_record(recs[2]["id"])
+	DirAccess.remove_absolute(VehicleLibrary.model_path(VehicleLibrary.load_record(recs[1]["id"])["model"]))
+	x = load_zip.call("me")
+	var back := VehicleLibrary.load_record(recs[2]["id"])
+	check("まとめ読み込み: 新しい方は残し、消したものは戻す", x.added == 1 and x.kept == 3 and x.updated == 0
+		and VehicleLibrary.load_record(recs[0]["id"])["name"] == "一号改" and not back.get("deleted", false)
+		and int(back["rev"]) == 3, x.summary() + str(back.get("rev")))
+	check("まとめ読み込み: 無くなったモデルを補う", VehicleLibrary.model_path(VehicleLibrary.load_record(recs[1]["id"])["model"]) != "")
+	# 別の人が読む: id は新しく、2 度読んでも増えない
+	ModelLoader._remove_dir(b)
+	x = load_zip.call("other")
+	var ids := VehicleLibrary.list().map(func(r): return r["id"])
+	var x2: VehicleBundle = load_zip.call("other")
+	check("まとめ読み込み: 別の人の乗り物は新しい id で、2 度目は増えない", x.added == 4 and not recs[0]["id"] in ids
+		and x2.added == 0 and x2.kept == 4 and VehicleLibrary.list().size() == 4, x2.summary())
+	VehicleLibrary.dir_override = ""
+	for d in [a, b]:
+		ModelLoader._remove_dir(d)
+	DirAccess.remove_absolute(zip)
 
 
 func test_vehicle_library() -> void:
@@ -2729,6 +2858,81 @@ func test_tugs() -> void:
 	world.queue_free()
 
 
+## 自分で呼ぶタグ: 押す・引く・船首を引く、岸のある側には入れない、速いと効かない、画面のタップ
+func test_tug_crew() -> void:
+	var world := Node3D.new()
+	root.add_child(world)
+	var ocean := Ocean.new()
+	ocean.set_sea_state(0)
+	ocean.wind_override = 0.0
+	world.add_child(ocean)
+	var ship := Ship.new()
+	ship.hull_length = 80.0
+	ship.hull_beam = 14.0
+	ship.hull_depth = 7.0
+	ship.hull_freeboard = 4.0
+	ship.design_waterline = -2.0
+	ship.center_of_mass_y = -2.5
+	ship.hull_tris = HullBuilder.build(80.0, 14.0, 7.0, 4.0)
+	ship.ocean = ocean
+	ship.position = Vector3(0, 1.0, 0)
+	world.add_child(ship)
+	var g := FakeGround.new()
+	g.f = func(_p: Vector3) -> float: return -20.0
+	var crew := TugCrew.new()
+	crew.ship = ship
+	crew.terrain = g
+	world.add_child(crew)
+	var pad := TugPad.new()
+	pad.crew = crew
+	root.add_child(pad)
+	await steps(120 * 3)
+	var e := InputEventMouseButton.new()
+	e.button_index = MOUSE_BUTTON_LEFT
+	e.pressed = true
+	e.position = pad.spot("pf")
+	pad._view_input(e)
+	pad.pick("pa")
+	pad._pair.button_pressed = true
+	pad._set_dir(1)
+	pad._set_power(1.0)
+	check("タグ: 画面で左舷の 2 隻を呼び、まとめて指示する", crew.count() == 2 and crew.get_tug("pf").power == 1.0 and crew.get_tug("pa").power == 1.0)
+	var t := 0
+	while t < 120 * 90 and not crew.tugs.all(func(x): return x.state == TugCrew.State.ON):
+		await physics_frame
+		t += 1
+	var p0 := ship.global_position
+	var h0: float = ship.info().heading_deg
+	var right := ship.global_transform.basis.x
+	await steps(120 * 40)
+	var moved := (ship.global_position - p0).dot(right)
+	var dh := wrapf(ship.info().heading_deg - h0, -180.0, 180.0)
+	check("タグ: 左舷から 2 隻で押すと、右へほぼ平行に動く", moved > 3.0 and absf(dh) < 15.0 and absf(ship.info().roll_deg) < 5.0,
+		"到着 %.0f 秒, 横 %.1f m, 向き %+.1f°, 傾き %.1f°" % [t / 120.0, moved, dh, ship.info().roll_deg])
+	pad._set_dir(-1)
+	var v0 := ship.linear_velocity.dot(right)
+	await steps(120 * 60)
+	check("タグ: 引くに変えると右への動きが止まって左へ", ship.linear_velocity.dot(right) < minf(v0 - 0.1, 0.0), "%.2f → %.2f m/s" % [v0, ship.linear_velocity.dot(right)])
+	pad._each(func(k): crew.release(k))
+	check("タグ: 放すと力が無くなる", crew.count() == 0 and pad.sel == "")
+	check("タグ: 船首に呼べる", crew.call_tug("bow") == "")
+	crew.order("bow", 1, 1.0)
+	h0 = ship.info().heading_deg
+	await steps(120 * 100)
+	dh = wrapf(ship.info().heading_deg - h0, -180.0, 180.0)
+	check("タグ: 船首を右へ引くと右へ回る", dh > 10.0, "%+.0f°, %s" % [dh, crew.status("bow")])
+	# 右舷のすぐ横が岸壁
+	var fwd := ship.global_transform
+	g.f = func(p: Vector3) -> float: return 3.0 if (fwd.affine_inverse() * p).x > 12.0 else -20.0
+	check("タグ: 岸壁のある側には入れない", crew.call_tug("sf") != "" and crew.call_tug("pf") == "")
+	check("タグ: 走ると効かなくなる", TugCrew.speed_factor(2.0) == 1.0 and TugCrew.speed_factor(10.0) == 0.0)
+	crew.busy = func(): return true
+	await steps(2)
+	check("タグ: 自動の離着岸が始まると放す", crew.count() == 0 and crew.call_tug("pa") != "")
+	pad.queue_free()
+	world.queue_free()
+
+
 ## 浮動原点: 原点を移しても緯度経度・波・速さが変わらず、パナマ (東京から 1.4 万 km) でも舵で進む向きが変わる
 func test_floating_origin() -> void:
 	var lat0 := Geo.origin_lat
@@ -3211,7 +3415,8 @@ func test_history_weather() -> void:
 	var t := float(Time.get_unix_time_from_datetime_dict({year = 1912, month = 4, day = 15, hour = 3}))
 	var d := Time.get_datetime_dict_from_unix_time(int(t))
 	check("1970 年より前の日付", d.year == 1912 and d.month == 4 and d.day == 15 and d.hour == 3 and WxArchive.year_of(-4197000000.0) == 1837)
-	check("タイタニック号の夜は新月に近い", HistoryWeather.moon_phase(t) <= 1)
+	var tj := t / 86400.0 + 2440587.5
+	check("タイタニック号の夜は新月に近い", absf(wrapf(Astro.moon_ecliptic(tj).x - Astro.sun_longitude(tj), -180.0, 180.0)) < 40.0)
 	var a := WxArchive.new()
 	a.begin(t)
 	check("1912 年は 20 世紀再解析、3 時間ごと", a.kind == WxArchive.Kind.CR20 and a.step() == 10800.0)
