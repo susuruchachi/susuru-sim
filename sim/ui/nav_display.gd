@@ -42,7 +42,7 @@ const GREEN := Color(0.35, 1.0, 0.45)
 const AMBER := Color(1.0, 0.75, 0.25)
 
 var mode := Mode.RADAR
-var ship: Ship
+var ship: Node3D      # 船か飛行機 (info() と linear_velocity を持つもの)
 var waterway: Waterway
 ## 海図表示の地図タイル (ChartPanel の画像を共用) と航路標識
 var chart: ChartPanel
@@ -89,7 +89,7 @@ func _ready() -> void:
 	add_child(_corner)
 
 
-func set_ship(s: Ship) -> void:
+func set_ship(s: Node3D) -> void:
 	ship = s
 
 
@@ -244,12 +244,12 @@ func _draw_corners() -> void:
 	var c := size * 0.5
 	var fs := maxi(9, int(r * 0.085))
 	var nm := WeatherRadar.RANGES_NM[wx.range_idx] if mode == Mode.WEATHER else RANGES_NM[range_idx]
-	var info := ship.info()
+	var info: Dictionary = ship.info()
 	var w := r * 0.7
 	_corner_text(font, Vector2(c.x - r, c.y - r + fs), "%s NM" % _fmt_nm(nm), HORIZONTAL_ALIGNMENT_LEFT, w, fs)
 	_corner_text(font, Vector2(c.x + r - w, c.y - r + fs), "HDG %03d" % int(info.heading_deg), HORIZONTAL_ALIGNMENT_RIGHT, w, fs)
 	_corner_text(font, Vector2(c.x - r, c.y + r - 2), ["RADAR", "GPS", "CHART", "R+CHART", "WX"][mode], HORIZONTAL_ALIGNMENT_LEFT, w, fs)
-	_corner_text(font, Vector2(c.x + r - w, c.y + r - 2), "%.1f kn" % info.speed_kn, HORIZONTAL_ALIGNMENT_RIGHT, w, fs)
+	_corner_text(font, Vector2(c.x + r - w, c.y + r - 2), "%.1f kn" % info.get("speed_kn", info.get("gs_kn", 0.0)), HORIZONTAL_ALIGNMENT_RIGHT, w, fs)
 
 
 func _corner_text(font: Font, p: Vector2, t: String, al: HorizontalAlignment, w: float, fs: int) -> void:
@@ -313,7 +313,7 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float, 
 				if q.distance_to(sp) < range_m:
 					_blip(c, r, _to_screen(q, c, r, range_m, rot), px * 1.3, ec)
 	# ほかの船・陸など (潜っている間はアンテナが水の中で映らない)
-	for nd in get_tree().get_nodes_in_group("radar_target") if not ship.sub.under() else []:
+	for nd in get_tree().get_nodes_in_group("radar_target") if not (ship is Ship and ship.sub.under()) else []:
 		if nd == ship or not nd is Node3D:
 			continue
 		var gp: Vector3 = nd.global_position
@@ -347,7 +347,7 @@ func _draw_weather(font: Font, c: Vector2, r: float, rot: float, fs: int) -> voi
 
 func _rain_text() -> String:
 	var p := ship.global_position
-	var v := ship.linear_velocity
+	var v: Vector3 = ship.linear_velocity
 	if weather.rate >= 0.5:
 		return "雨の中 %.0f mm/h" % maxf(weather.rate, 1.0)
 	var m := weather.field.minutes_to_rain(Vector2(p.x, p.z), Vector2(v.x, v.z), maxf(p.y, 0.0))
@@ -420,7 +420,7 @@ func _draw_gps(font: Font, c: Vector2, r: float, range_m: float, fs: int, rot: f
 	if pts.size() >= 2:
 		draw_polyline(pts, Color(1.0, 0.4, 0.8, 0.8), 1.5)
 	# 自船 (針路の向きの三角) と 6 分後の位置 (対地速力のベクトル)
-	var v := ship.linear_velocity
+	var v: Vector3 = ship.linear_velocity
 	var vel := Vector2(v.x, v.z).rotated(-rot) * 360.0 * r / range_m
 	if vel.length() > r:
 		vel = vel.normalized() * r

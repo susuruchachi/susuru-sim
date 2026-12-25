@@ -22,6 +22,9 @@ var vehicle_lights: VehicleLights
 ## 煙突の煙 (無ければ null)
 var funnel_smoke: FunnelSmoke
 var weather: Weather
+## 飛行機 (乗っている間は flight.active)
+var flight: Flight
+var airports: Airports
 var underwater: Underwater
 var autopilot: Autopilot
 var tug_crew: TugCrew
@@ -34,6 +37,7 @@ var air: AirGroup
 var blast_fx: BlastFx
 var weapon_panel: WeaponPanel
 var _weapon_btn: Button
+var _helm_btn: Button
 ## ほかの船 (AI 船)
 var traffic: Traffic
 ## 実在の地形 (地図タイル)
@@ -149,6 +153,11 @@ func _ready() -> void:
 	skyline.camera = cam
 	add_child(skyline)
 	buildings.plateau.skyline = skyline
+	airports = Airports.new()
+	airports.name = "Airports"
+	airports.terrain = terrain
+	airports.camera = cam
+	add_child(airports)
 	seamarks = Seamarks.new()
 	seamarks.name = "Seamarks"
 	seamarks.terrain = terrain
@@ -178,6 +187,7 @@ func _ready() -> void:
 	weather.ocean = ocean
 	weather.sky = sky
 	weather.get_ship = func(): return ship
+	weather.get_viewer = vehicle
 	weather.message.connect(func(t): hud.toast(t))
 	seamarks.weather = weather
 	add_child(weather)
@@ -191,6 +201,7 @@ func _ready() -> void:
 	traffic.seamarks = seamarks
 	traffic.sky = sky
 	traffic.get_ship = func(): return ship
+	traffic.get_viewer = vehicle
 	traffic.collided.connect(func(n, kn): hud.toast("%sと衝突しました（%.1f ノット）" % [n, kn]))
 	add_child(traffic)
 
@@ -205,7 +216,7 @@ func _ready() -> void:
 	landmarks.name = "Landmarks"
 	landmarks.terrain = terrain
 	landmarks.sky = sky
-	landmarks.get_ship = func(): return ship
+	landmarks.get_ship = vehicle
 	landmarks.approached.connect(func(t): hud.toast(t, 8.0))
 	add_child(landmarks)
 	_update_building_night()
@@ -247,12 +258,13 @@ func _ready() -> void:
 	_make_weapons()
 	_make_damage_panel()
 	_make_settings_panel()
+	_make_flight()
 	var chart_layer := CanvasLayer.new()
 	chart_layer.layer = 20
 	add_child(chart_layer)
 	chart = ChartPanel.new()
 	chart.name = "Chart"
-	chart.get_ship = func(): return ship
+	chart.get_ship = vehicle
 	chart.bathy = terrain.bathy
 	chart_layer.add_child(chart)
 	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
@@ -273,6 +285,9 @@ func _ready() -> void:
 	chart.get_route = func(): return autopilot.remaining_route()
 	chart.start_requested.connect(start_at)
 	chart.autopilot_requested.connect(func(p):
+		if flight.active:
+			hud.toast("自動航行は船で使えます。「飛行機」の「船に戻る」を押してください")
+			return
 		autopilot.go_to(p)
 		hud.toast("自動航行を始めます: " + autopilot.status))
 	hud.nav.chart = chart
@@ -384,7 +399,7 @@ func _make_history() -> void:
 	h.weather = weather
 	h.ocean = ocean
 	h.sky = sky
-	h.get_ship = func(): return ship
+	h.get_ship = vehicle
 	h.message.connect(func(t): hud.toast(t))
 	h.sea_wanted.connect(_set_sea_state)
 	h.changed.connect(func(): env_panel.refresh())
@@ -419,7 +434,8 @@ func _make_bridge_panel() -> void:
 		if autopilot.mode == Autopilot.Mode.NAV:
 			autopilot.set_mode(Autopilot.Mode.OFF, "スクリューを動かしたので自動航行を切りました。「自動航行を再開」で目的地へ向かい直せます"))
 	hud.add_panel(bridge_panel)
-	hud.add_top_button("操船", Color(1.0, 0.8, 0.45)).pressed.connect(func(): hud.toggle_panel(bridge_panel))
+	_helm_btn = hud.add_top_button("操船", Color(1.0, 0.8, 0.45))
+	_helm_btn.pressed.connect(func(): hud.toggle_panel(bridge_panel))
 	hud.autopilot = autopilot
 	tug_crew = TugCrew.new()
 	tug_crew.name = "TugCrew"
@@ -613,10 +629,10 @@ var _follow_dist := 60.0
 
 
 func stop_follow() -> void:
-	if _followed != null or cam.target != ship:
+	if _followed != null or cam.target != vehicle():
 		cam.distance = _follow_dist
 	_followed = null
-	cam.target = ship
+	cam.target = vehicle()
 
 
 ## 画質・画面・音・操作の設定
@@ -684,6 +700,8 @@ func apply_graphics() -> void:
 
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
 func replace_ship(spec: HullSpec, model: Node3D) -> void:
+	if flight and flight.active:
+		flight.leave()   # 乗り物の画面で船を選んだ・直した
 	var old := ship
 	vehicle_lights = null
 	funnel_smoke = null
@@ -914,10 +932,15 @@ var _sub_btn: Button
 
 ## 外から → 船橋 → 足した視点 … → 外から
 func _toggle_view() -> void:
+	if flight.active:
+		flight.set_view(flight.view + 1)
+		return
 	set_view(view_index + 1 if view_index < model_panel.views.size() else -1)
 
 
 func set_view(i: int) -> void:
+	if flight and flight.active:
+		return
 	if periscope.raised:
 		periscope.raised = false
 	view_index = clampi(i, -1, model_panel.views.size())
@@ -963,6 +986,8 @@ func _is_off_ship(e: Vector3) -> bool:
 
 ## 視点が足された・消された・動いた、船が替わった
 func _sync_view() -> void:
+	if flight and flight.active:
+		return
 	if view_index > model_panel.views.size():
 		set_view(0)
 		return
@@ -1069,7 +1094,7 @@ func _next_time() -> void:
 func _fit_sun_shadow() -> void:
 	var sun := sky.sun
 	var base := GraphicsQuality.shadow_base
-	var l := ship.hull_length
+	var l := ship.hull_length if not flight.active else maxf(flight.plane.spec.length, flight.plane.spec.span)
 	var d := cam.distance
 	var mx := clampf(d + 0.7 * l, base, 3000.0)
 	var near := d - 0.5 * l < 0.25 * base
@@ -1130,6 +1155,10 @@ func toggle_mooring() -> void:
 
 ## 海図で選んだ地点 (世界の点) から出発する。向きはそのまま、止まった状態から
 func start_at(p: Vector3) -> void:
+	if flight.active:
+		var fw := -flight.plane.global_basis.z
+		flight.start_air(p, 1000.0, Vector3(fw.x, 0.0, fw.z).normalized() if Vector2(fw.x, fw.z).length() > 0.1 else Vector3.FORWARD)
+		return
 	var h := terrain.height_at(p)
 	if not is_nan(h) and h > 0.0:
 		hud.toast("そこは陸です。海の上を選んでください")
@@ -1166,9 +1195,81 @@ func start_at(p: Vector3) -> void:
 func _physics_process(_delta: float) -> void:
 	if ship == null:
 		return
-	var p := ship.global_position
+	var p: Vector3 = vehicle().global_position
 	if p.is_finite() and Vector2(p.x, p.z).length() > Geo.REBASE_DIST:
 		rebase_world(p)
+
+
+## 今乗っているもの (飛んでいれば飛行機、ふだんは船)
+func vehicle() -> Node3D:
+	return flight.plane if flight and flight.active and is_instance_valid(flight.plane) else ship
+
+
+## 飛行機: 「メニュー」→「飛行機」の画面、計器、ほかの画面とのつなぎ
+func _make_flight() -> void:
+	flight = Flight.new()
+	flight.name = "Flight"
+	flight.main = self
+	add_child(flight)
+	flight.message.connect(func(t): hud.toast(t))
+	var fh := FlightHud.new()
+	fh.name = "FlightHud"
+	fh.flight = flight
+	hud._root.add_child(fh)
+	hud._root.move_child(fh, 0)
+	flight.hud = fh
+	hud.flight = flight
+	var p := FlightPanel.new()
+	p.flight = flight
+	p.panel = model_panel
+	hud.add_panel(p)
+	hud.add_menu_button("船", "飛行機", Color(0.6, 1.0, 0.75)).pressed.connect(func(): hud.toggle_panel(p))
+	model_panel.plane_picked.connect(func(path, bytes, fname): flight.open_model(path, bytes, fname))
+	model_panel.plane_opened.connect(func(r):
+		vehicle_editor.close()
+		flight.choose_record(r)
+		if not p.visible:
+			hud.toggle_panel(p))
+
+
+## 飛行機に乗った (first: 船から乗り換えた)
+func enter_flight(first: bool) -> void:
+	if first:
+		if periscope.raised:
+			periscope.raised = false
+		if guns.aiming:
+			guns.stop_aim()
+		autopilot.set_mode(Autopilot.Mode.OFF)
+		if view_index >= 0:
+			view_index = -1
+			cam.bridge = false
+		_ship_dist = cam.distance
+	_followed = null
+	cam.target = flight.plane
+	hud.nav.set_ship(flight.plane)
+	hud.nav.clear_track()
+	chart.clear_track()
+	hud.set_flying(true)
+	_helm_btn.visible = false
+	_sub_btn.visible = false
+
+
+var _ship_dist := 60.0
+
+
+## 船に戻った
+func leave_flight() -> void:
+	hud.set_flying(false)
+	_helm_btn.visible = true
+	_sub_btn.visible = ship.sub.on or not torpedoes.tubes.is_empty()
+	hud.nav.set_ship(ship)
+	hud.nav.clear_track()
+	chart.clear_track()
+	cam.target = ship
+	cam.distance = _ship_dist
+	cam.bridge = false
+	view_index = -1
+	_view_changed()
 
 
 func rebase_world(p: Vector3) -> void:
@@ -1181,7 +1282,7 @@ func rebase_world(p: Vector3) -> void:
 
 ## 地形が読めたら、船が陸の上にいないか調べて、いれば近くの海へ移す
 func _check_start(delta: float) -> void:
-	if _start_check <= 0.0:
+	if _start_check <= 0.0 or flight.active:
 		return
 	_start_check -= delta
 	var o := ship.global_position
@@ -1206,6 +1307,8 @@ func _check_start(delta: float) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if flight and flight.active:
+		return   # 飛行機のキーは Hud から Flight へ
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_K:
 		toggle_mooring()
 		get_viewport().set_input_as_handled()
@@ -1268,6 +1371,9 @@ func _save_last() -> void:
 		return
 	var ll := Geo.to_latlon(p)
 	var v := {"lat": ll.x, "lon": ll.y, "yaw": ship.global_rotation.y}
+	var far = flight.sleeping_ship() if flight else null
+	if far != null:   # 飛行機で遠くにいる: 眠っている船の場所
+		v = {"lat": far.x, "lon": far.y, "yaw": far.z}
 	if autopilot.resume_target.is_finite():
 		var d := Geo.to_latlon(autopilot.resume_target)
 		v["dest_lat"] = d.x
@@ -1378,6 +1484,8 @@ func _update_building_night() -> void:
 	var night := 1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg())
 	buildings.set_night(night)
 	skyline.set_night(night)
+	if airports:
+		airports.set_night(night)
 	if landmarks:
 		landmarks.set_night(night)
 	RenderingServer.global_shader_parameter_set("town_night", night)

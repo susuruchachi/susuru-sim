@@ -17,6 +17,8 @@ var ocean: Ocean
 var sky: SkyTime
 ## 今の船 (船を読み込み直すと変わるので関数で)
 var get_ship: Callable
+## 雨・視程を決める場所 (飛行機に乗っていれば飛行機。無ければ自船)
+var get_viewer: Callable
 var quality := 1
 
 ## 雨雲の分布。自分の所の雨は、ここから取る
@@ -197,7 +199,7 @@ func _process(delta: float) -> void:
 
 ## 船の真上の雨雲から、雨と視程を決める
 func _update_local_rain(delta: float) -> void:
-	var ship: Ship = get_ship.call() if get_ship.is_valid() else null
+	var ship: Node3D = get_viewer.call() if get_viewer.is_valid() else get_ship.call() if get_ship.is_valid() else null
 	var p := ship.global_position if ship != null and ship.is_inside_tree() else Vector3.ZERO
 	field.update(delta, Vector2(p.x, p.z), ocean.wind_velocity())
 	_local_t -= delta
