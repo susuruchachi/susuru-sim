@@ -105,6 +105,7 @@ func covered(p: Vector2) -> bool:
 		var s: Dictionary = _sets[code]
 		if s.state != 1 or not (s.bounds as Rect2).has_point(p):
 			continue
+		_settle(s)
 		for r in s.covers:
 			if (r as Rect2).has_point(p):
 				return true
@@ -118,6 +119,7 @@ func covers_in(rect: Rect2) -> Array:
 		var s: Dictionary = _sets[code]
 		if s.state != 1 or not (s.bounds as Rect2).intersects(rect):
 			continue
+		_settle(s)
 		for r in s.covers:
 			if (r as Rect2).intersects(rect):
 				out.append(r)
@@ -142,15 +144,16 @@ func _process(delta: float) -> void:
 		_update_sets(cam)
 	var shown := {}
 	var r: float = NEAR_R[q]
-	# 高い所からは箱の建物だけ
-	if cam.y > r * 1.5:
+	# 高い所からと、速く通り過ぎる間 (読み込みが追いつかない) は箱の建物だけ
+	if cam.y > r * 1.5 or Flight.rush:
 		r = 0.0
 	RenderingServer.global_shader_parameter_set("plateau_r", r)
 	_update_focus()
 	for code in _sets:
 		var s: Dictionary = _sets[code]
-		if s.state != 1 or s.nodes.is_empty():
+		if s.state != 1 or s.nodes.is_empty() or (r <= 0.0 and focus_r <= 0.0):
 			continue
+		_settle(s)
 		if r > 0.0:
 			_visit(code, s, 0, cam, minf(r, s.r_max), shown)
 		if focus_r > 0.0:
@@ -211,6 +214,7 @@ func _update_marks(cam: Vector3, q: int, shown: Dictionary) -> void:
 		for code in _sets:
 			var s: Dictionary = _sets[code]
 			if s.state == 1 and not s.nodes.is_empty() and (s.bounds as Rect2).grow(lr).has_point(p):
+				_settle(s)
 				# 近くの建物より後に取る
 				_visit(code, s, 0, Vector3(p.x, 0.0, p.y), lr, ms, p.distance_to(Vector2(cam.x, cam.z)) * 0.5)
 		for key in ms:
@@ -259,6 +263,7 @@ func _paint_mask(img: Image, tex: ImageTexture, xf_name: String, c: Vector2, siz
 		var s: Dictionary = _sets.get(parts[0], {})
 		if s.is_empty():
 			continue
+		_settle(s)
 		var node: Dictionary = s.nodes[int(parts[1])]
 		var rect: Rect2 = node.get("cov", node.rect)
 		var a := ((rect.position - o) * k).floor()
@@ -391,22 +396,29 @@ func _cache_name(url: String) -> String:
 ## tileset.json を取って節の表に加える。parent >= 0 なら外部タイルセットとしてその子にする
 func _fetch_tileset(code: String, s: Dictionary, url: String, parent: int) -> void:
 	buildings.fetcher.fetch([url], [_cache_name(url)], func(body: PackedByteArray, _i: int):
-		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
-		if not (j is Dictionary) or not j.has("root"):
-			if parent < 0:
-				s.state = -1
-			else:
-				s.nodes[parent].ext = -1
-			return
-		var base := url.get_base_dir()
-		var first: int = s.nodes.size()
-		_add_node(s, j.root, base, "REPLACE", s.nodes[parent].xf if parent >= 0 else IDENTITY)
-		if parent >= 0:
-			s.nodes[parent].ch = PackedInt32Array([first])
-			s.nodes[parent].ext = 2
+		buildings.fetcher.jobs.run(func(): return JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null, func(j):
+			_got_tileset(code, s, url, parent, j)))
+
+
+func _got_tileset(code: String, s: Dictionary, url: String, parent: int, j) -> void:
+	if not is_same(_sets.get(code), s):
+		return
+	if not (j is Dictionary) or not j.has("root"):
+		if parent < 0:
+			s.state = -1
 		else:
-			s.state = 1
-		_update_covers(s))
+			s.nodes[parent].ext = -1
+		return
+	_settle(s)
+	var base := url.get_base_dir()
+	var first: int = s.nodes.size()
+	_add_node(s, j.root, base, "REPLACE", s.nodes[parent].xf if parent >= 0 else IDENTITY)
+	if parent >= 0:
+		s.nodes[parent].ch = PackedInt32Array([first])
+		s.nodes[parent].ext = 2
+	else:
+		s.state = 1
+	_update_covers(s)
 
 
 ## I3S の節を取る。子があれば子の節を足し、なければ形を持つタイルにする
@@ -419,6 +431,7 @@ func _fetch_i3s(s: Dictionary, url: String, parent: int) -> void:
 			else:
 				s.nodes[parent].ext = -1
 			return
+		_settle(s)
 		if parent < 0:
 			s.nodes.append(_i3s_node(url, j.mbs))
 			parent = 0
@@ -489,6 +502,7 @@ func _add_node(s: Dictionary, n: Dictionary, base: String, refine: String, xf: P
 
 ## 覆い = 中身を持つ一番細かい節の範囲 (そこに PLATEAU の建物がある)
 func _update_covers(s: Dictionary) -> void:
+	_settle(s)
 	var covers: Array = []
 	for n in s.nodes:
 		var rect: Rect2 = n.get("cov", n.rect)
@@ -700,6 +714,7 @@ func _built(key: String, res: Dictionary, arrs: Array, id: int) -> void:
 		# I3S の節の範囲は大きな球なので、建物の本当の範囲を覆いにする
 		var s: Dictionary = _sets[key.get_slice("/", 0)]
 		var bb := mesh.get_aabb()
+		_settle(s)
 		s.nodes[int(key.get_slice("/", 1))].cov = Rect2(mi.position.x + bb.position.x, mi.position.z + bb.position.z, bb.size.x, bb.size.z)
 		s.dirty = true
 	_schedule()
@@ -1106,10 +1121,23 @@ func geo_rebase(sh: Geo.Shift) -> void:
 			sh.tile(t.mi)
 	for s in _sets.values():
 		s.bounds = sh.rect(s.bounds)
-		for n in s.nodes:
-			n.rect = sh.rect(n.rect)
-			if n.has("cov"):
-				n.cov = sh.rect(n.cov)
-		for i in s.covers.size():
-			s.covers[i] = sh.rect(s.covers[i])
+		# 節は 1 組に何千もあるので、次に使うときにまとめて直す (_settle)
+		if s.has("moved"):
+			(s.moved as Geo.Shift).then(sh)
+		else:
+			s.moved = sh.copy()
 	_timer = 0.0   # 印の画像の位置もすぐに直す
+
+
+## 原点が移った分を、組の節の範囲に反映する (使う前に呼ぶ)
+func _settle(s: Dictionary) -> void:
+	if not s.has("moved"):
+		return
+	var sh: Geo.Shift = s.moved
+	s.erase("moved")
+	for n in s.nodes:
+		n.rect = sh.rect(n.rect)
+		if n.has("cov"):
+			n.cov = sh.rect(n.cov)
+	for i in s.covers.size():
+		s.covers[i] = sh.rect(s.covers[i])

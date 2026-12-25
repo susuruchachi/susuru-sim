@@ -93,7 +93,7 @@ func _process(delta: float) -> void:
 	# 足りない分を出す (1 コマに 1 隻まで)。最初は見えるところにも散らばせる
 	_spawn_cool -= delta
 	if ships.size() < count:
-		if _spawn_cool <= 0.0:
+		if _spawn_cool <= 0.0 and not Flight.rush:
 			_spawn(center, _scatter)
 	else:
 		_scatter = false

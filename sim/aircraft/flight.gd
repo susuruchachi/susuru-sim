@@ -19,6 +19,9 @@ const SETTINGS := "user://flight.cfg"
 var main: Node3D
 var plane: Airplane
 var active := false
+## 音速近くより速く飛んでいる。そばの細かい物は読み込む前に通り過ぎるので、読まない・出さない (画面がつかえるもと)
+static var rush := false
+const RUSH_V := 300.0
 ## 内蔵の機体の名前 (AircraftBuilder.TYPES)。自分のモデルなら ""
 var type := "light"
 ## 自分のモデルの記録 (VehicleLibrary, kind = plane)。"plane" に設定
@@ -94,6 +97,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	rush = false
 	if is_instance_valid(_model):
 		_model.free()
 
@@ -771,6 +775,7 @@ func leave() -> void:
 		return
 	stop_auto()
 	active = false
+	rush = false
 	_voice.stop()
 	if _asleep:
 		_go_near(Geo.to_world(_ship_ll.x, _ship_ll.y))   # 先に世界の原点を船の所へ
@@ -865,6 +870,7 @@ func _deck_at(p: Vector3) -> Dictionary:
 func _physics_process(delta: float) -> void:
 	if not active or plane == null:
 		return
+	rush = plane.linear_velocity.length() > (RUSH_V if not rush else RUSH_V * 0.9)
 	_control(delta)
 	if pilot:
 		if plane.stick.length() > 0.35 or plane.pedal != 0.0 and not plane.on_ground and absf(plane.pedal) > 0.5:
