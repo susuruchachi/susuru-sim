@@ -64,6 +64,8 @@ var _want := {}
 var _rerun := false
 ## いま設定している乗り物の記録 (VehicleLibrary の形)。rev > 0 なら保存済みで、計算のたびに上書きする
 var _record := VehicleLibrary.new_record()
+## 開いたとき・最後に保存したときの記録 (姉妹船へ、変えた項目だけを写すため)
+var _saved := {}
 ## 保存した乗り物を開いたとき、モデルを読み込んだあとに使う設定
 var _cfg_pending := {}
 ## モデルを読んでから形の計算が終わるまで true
@@ -114,6 +116,7 @@ var room_page: Control
 var weapon_tab: WeaponTab
 ## 汽笛・テレグラフ・舵輪 (BridgeConfig を乗り物ごとに保存)
 var gear_tab: BridgeTab
+var sister_tab: SisterTab
 var get_ship_length := Callable()
 var _light_loading := false
 var _list: VBoxContainer
@@ -414,6 +417,9 @@ func _ready() -> void:
 		+ "右の 3D の水色の玉と矢印 (ギズモ) を引いても動かせます (三角が向き)。乗り物と一緒に保存されます。"
 		+ "シミュレーターの「視点」の右の「▼」からは、今見えているままの視点を足せます。")
 	_load_default_views()
+
+	sister_tab = SisterTab.new(self)
+	_tab(tabs, "姉妹船").add_child(sister_tab)
 
 	vb = _tab(tabs, "保存")
 	var srow := HBoxContainer.new()
@@ -1336,10 +1342,52 @@ func _store_record() -> void:
 		{"type": "propeller", "auto": true, "diameter_m": spec.propeller_diameter},
 		{"type": "rudder", "auto": true, "area_m2": spec.rudder_area},
 	]
+	_record["frame"] = current_frame()
 	if VehicleLibrary.save_record(_record):
 		_set_setting("last", _record["id"])
+		if _saved.get("id", "") == _record["id"]:
+			SisterShips.push(_saved, _record)
+		_saved = SisterShips.norm(_record)
 		if sync:
 			sync.sync()
+
+
+## 開いている船の、モデル → 船の座標と大きさ (姉妹船で位置を合わせるため)
+func current_frame() -> Dictionary:
+	return SisterShips.make_frame(spec.model_transform, spec.length_overall, spec.draft)
+
+
+## 開いていない記録の frame。モデルを読んで形を計算する。できなければ {}
+func frame_of(r: Dictionary) -> Dictionary:
+	var m: Dictionary = r.get("model", {})
+	var p := VehicleLibrary.model_path(m)
+	if p == "":
+		p = await sync.download_model(m)
+	if p == "":
+		return {}
+	await get_tree().process_frame
+	ColladaLoader.scale_fix = r.get("dae_scale_fix", [])
+	var node := ModelLoader.load_model(p)
+	ModelLoader.last_vehicle = {}
+	if node == null:
+		return {}
+	remove_sea_planes(node)
+	var a := HullAnalyzer.from_model(node)
+	_set_analyzer(a, want_from_record(r))
+	a.submarine = bool(r.get("sub", {}).get("on", SubParts.model_is_submarine(node)))
+	var s: HullSpec = await sync.threaded(func(): return a.analyze())
+	node.free()
+	return SisterShips.make_frame(s.model_transform, s.length_overall, s.draft) if s else {}
+
+
+static func _set_analyzer(a: HullAnalyzer, w: Dictionary) -> void:
+	a.extra_rotation = w["rot"]
+	a.flip_bow = w.get("flip", false)
+	a.length_overall = w["length"]
+	a.draft = w["draft"]
+	a.mass_t = w["mass_t"]
+	a.kg = w["kg"]
+	a.max_speed_kn = w["speed_kn"]
 
 
 func _set_setting(key: String, v) -> void:
@@ -1434,7 +1482,7 @@ func open_record(r: Dictionary) -> void:
 		_status.text = _save_status.text
 		return
 	_save_status.text = "「%s」を開いています…" % r.get("name", "")
-	_load_path(p, String(m.get("name", p.get_file())))
+	await _load_path(p, String(m.get("name", p.get_file())))
 
 
 ## 起動時: 前回の乗り物を開く設定なら開く
@@ -1904,6 +1952,7 @@ func _model_loaded(m: Node3D) -> void:
 		_cfg_pending = _record
 	if not _cfg_pending.is_empty():
 		_record = _cfg_pending
+		_saved = SisterShips.norm(_record)
 		_name.text = String(_record.get("name", ""))
 		_want = want_from_record(_cfg_pending)
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
@@ -1983,14 +2032,8 @@ func _run() -> void:
 	_status.text = "%s の形を計算中…" % _file_name
 	var a := analyzer
 	var w := _want if not _want.is_empty() else _auto_want()
-	a.extra_rotation = w["rot"]
-	a.flip_bow = w.get("flip", false)
-	a.length_overall = w["length"]
-	a.draft = w["draft"]
-	a.mass_t = w["mass_t"]
-	a.kg = w["kg"]
+	_set_analyzer(a, w)
 	a.submarine = bool(sub_cfg.get("on", SubParts.model_is_submarine(model)))
-	a.max_speed_kn = w["speed_kn"]
 	_task = WorkerThreadPool.add_task(func():
 		_pending = a.analyze()
 		_finished.call_deferred(), false, "船体の形の計算")
@@ -2037,6 +2080,10 @@ func _finished() -> void:
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 		_refresh_list()
+	elif int(_record.get("rev", 0)) > 0 and _record.has("frame") and not SisterShips.same_frame(_record["frame"], current_frame()):
+		# 向きを変えた計算の途中で保存された記録など。設定は変えていないので rev / updated は進めない
+		_record["frame"] = current_frame()
+		VehicleLibrary.write_raw(_record)
 	_hist_push("")
 	ship_requested.emit(s, model)
 
