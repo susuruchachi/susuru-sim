@@ -1382,8 +1382,8 @@ func test_model_import() -> void:
 	an.extra_rotation = Basis(Vector3.UP, PI * 0.5)
 	an.length_overall = 12.0
 	an.draft = 1.0
-	var rs := an.analyze()
-	check("90°回した船も、決めた全長になる", rs != null and absf(rs.length_overall - 12.0) < 0.01, "%.2f m" % (rs.length_overall if rs else 0.0))
+	var turned := an.analyze()
+	check("90°回した船も、決めた全長になる", turned != null and absf(turned.length_overall - 12.0) < 0.01, "%.2f m" % (turned.length_overall if turned else 0.0))
 
 	# 穴あき (甲板と船尾板が無い) + 船内の箱 + 船室 + マスト でも同じ船体になる
 	var messy := PackedVector3Array()
