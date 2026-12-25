@@ -14,6 +14,7 @@ var clip: ClipRecorder
 var settings_panel: SettingsPanel
 var storage: StorageCare
 var water_fx: HullWaterFx
+var damage_fx: DamageFx
 var waterway: Waterway
 var env_panel: EnvPanel
 ## 読み込んだモデルの明かり (無ければ null)
@@ -224,6 +225,7 @@ func _ready() -> void:
 	_make_model_panel()
 	_make_env_panel()
 	_make_bridge_panel()
+	_make_damage_panel()
 	_make_settings_panel()
 	var chart_layer := CanvasLayer.new()
 	chart_layer.layer = 20
@@ -317,6 +319,7 @@ func _make_model_panel() -> void:
 		ship.thruster_cfg = c
 		model_panel.show_thrusters(ship))
 	model_panel.show_thrusters(ship)
+	model_panel.bulkheads_changed.connect(func(c): ship.bulkhead_cfg = c)
 	model_panel.sub_changed.connect(func(c):
 		ship.sub_cfg = c
 		_fit_submarine())
@@ -402,6 +405,33 @@ func _make_bridge_panel() -> void:
 	bridge_panel.tugs_requested.connect(_open_tug_pad)
 	hud.add_menu_button("船", "タグボート", Color(1.0, 0.8, 0.45)).pressed.connect(_open_tug_pad)
 	_make_horn_signals()
+
+
+## 損傷・浸水の画面と、破孔・煙・音
+func _make_damage_panel() -> void:
+	damage_fx = DamageFx.new()
+	damage_fx.name = "DamageFx"
+	damage_fx.spray = water_fx.spray
+	add_child(damage_fx)
+	_watch_damage(ship)
+	var p := DamagePanel.new()
+	p.get_ship = func(): return ship
+	p.cfg_changed = model_panel.set_bulkheads
+	hud.add_panel(p)
+	hud.add_menu_button("船", "損傷・浸水", Color(1.0, 0.6, 0.5)).pressed.connect(func(): hud.toggle_panel(p))
+
+
+func _watch_damage(s: Ship) -> void:
+	damage_fx.set_ship(s)
+	s.flooding.message.connect(func(t): hud.toast(t))
+	s.flooding.sank.connect(func():
+		autopilot.set_mode(Autopilot.Mode.OFF)
+		if is_instance_valid(vehicle_lights):
+			vehicle_lights.visible = false
+		hud.toast("船は沈没しました。「メニュー」→「損傷・浸水」→「修理する」で引き揚げられます", 12.0))
+	s.flooding.repaired.connect(func():
+		if is_instance_valid(vehicle_lights):
+			vehicle_lights.visible = true)
 
 
 ## タグボートの画面を出す。操船の画面は閉じる (重なるので)
@@ -511,6 +541,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.spec = spec
 	s.turn_diameter = model_panel.turn_diameter()
 	s.thruster_cfg = model_panel.thruster_cfg
+	s.bulkhead_cfg = model_panel.bulkhead_cfg
 	s.sub_cfg = model_panel.sub_cfg
 	s.turn_tuned.connect(func(): model_panel.show_turn(s))
 	s.waterway = waterway
@@ -556,6 +587,8 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
 	water_fx.set_ship(s)
+	if damage_fx:
+		_watch_damage(s)
 	cam.target = s
 	cam.distance = maxf(32.0, 1.7 * (spec.length_overall if spec else s.hull_length))
 	hud.set_ship(s)
@@ -939,6 +972,8 @@ func start_at(p: Vector3) -> void:
 		hud.toast("そこは陸です。海の上を選んでください")
 		return
 	ship.mooring.release()
+	if ship.flooding.sunk:
+		ship.repair()
 	_moor_btn.text = "係留"
 	ship.sub.reset()
 	var xf := ship.global_transform

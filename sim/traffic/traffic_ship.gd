@@ -42,6 +42,9 @@ var avoid := 0.0
 var sep := {}
 ## 狭い水路で、相手のどちら側を通るか (右 = 1、左 = -1、まだ = 0)
 var pass_side := 0
+## 損傷と浸水 (無傷なら null)
+var damage: TrafficDamage
+var freeboard := 5.0
 ## 衝突のあと、機関を止めている残り時間 [秒]
 var stopped := 0.0
 
@@ -62,6 +65,7 @@ func setup(t: String, rng: RandomNumberGenerator) -> void:
 	length = d["L"] * s
 	beam = d["B"] * s
 	draft = d["T"] * s
+	freeboard = d["F"] * s
 	mass = 1025.0 * d["cb"] * length * beam * draft
 	service_speed = d["kn"] * rng.randf_range(0.85, 1.05) * 0.514444
 	radar_radius = maxf(0.5 * length, 10.0)
@@ -100,6 +104,46 @@ func step(dt: float) -> void:
 	psi = wrapf(psi + r * dt, -PI, PI)
 	drift *= exp(-dt / 25.0)
 	pos += velocity() * dt
+	if damage:
+		damage.step(dt)
+		if damage.water_total() > 0.05 * mass / 1025.0:
+			stopped = maxf(stopped, 1.0)
+		if damage.gone:
+			arrived = true
+
+
+## 魚雷・砲弾・衝突 (Ship の同じ名前の関数と同じ引数)
+func apply_blast(world_pos: Vector3, tnt_kg: float) -> void:
+	var r := ShipFlooding.blast_radius(tnt_kg)
+	_hit(world_pos, 0.5 * PI * r * r, Vector2(r, 0.8 * r), "blast", tnt_kg)
+
+
+func apply_shell(world_pos: Vector3, _dir: Vector3, calibre_m: float, he_kg: float) -> void:
+	var r := maxf(0.6 * calibre_m, 0.35 * pow(maxf(he_kg, 0.0), 1.0 / 3.0))
+	_hit(world_pos, PI * pow(0.6 * calibre_m, 2.0) + 0.25 * PI * r * r, Vector2(r, r), "shell", he_kg)
+
+
+func apply_collision(world_pos: Vector3, energy: float) -> void:
+	var over := energy - ShipFlooding.tear_energy(length)
+	if over <= 0.0:
+		return
+	var p := to_local(world_pos)
+	p.y = -0.25 * draft
+	var a := minf(0.25e-6 * over, 0.5 * draft * draft) * (0.3 if p.z < -0.44 * length else 1.0)
+	var h := clampf(sqrt(a), 0.1, 0.5 * draft)
+	_hit(to_global(p), a, Vector2(maxf(0.5 * a / h, 0.1), h), "gash", 0.0)
+
+
+func _hit(world_pos: Vector3, area: float, half: Vector2, kind: String, he: float) -> void:
+	if not GameSettings.damage_on():
+		return
+	if damage == null:
+		damage = TrafficDamage.new(self)
+	var p := to_local(world_pos)
+	damage.breach(p, area, half)
+	DamageFx.add_mark(self, p, Vector3(signf(p.x) if p.x != 0.0 else 1.0, 0.0, 0.0), half, kind)
+	if kind != "gash" and p.y > -0.3 * draft:
+		DamageFx.add_fire(self, p, he, func() -> Vector3: return Vector3(velocity().x, 0.0, velocity().y))
 
 
 ## 見た目を置く。ocean があれば波に乗せる (wave_every 回に 1 回だけ海面を測る)
@@ -122,6 +166,10 @@ func place(ocean: Ocean, dt: float, sample: bool) -> void:
 	_roll = lerpf(_roll, _roll_target + clampf(u * r * 0.6, -0.15, 0.15), a)
 	position = Vector3(pos.x, _heave, pos.y)
 	rotation = Vector3(_pitch, -psi, _roll)
+	if damage:
+		position.y -= damage.sinkage
+		rotation.x += damage.trim
+		rotation.z += damage.heel
 
 
 var _pitch_target := 0.0
