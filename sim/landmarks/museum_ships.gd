@@ -567,4 +567,5 @@ func geo_rebase(sh: Geo.Shift) -> void:
 			if n != null:
 				sh.move(n)
 		e.pos2 = sh.v2(e.pos2)
-	_place()
+	# 木をたどっている途中 (propagate_call) は子を足せないので、あとで
+	_place.call_deferred()

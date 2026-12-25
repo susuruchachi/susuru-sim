@@ -6,6 +6,10 @@ extends PanelContainer
 ## 形から計算した値 (排水量、方形係数、GM、横揺れの周期、機関の大きさ) をここに出す。
 ## PC はファイル選択の窓、Android は OS のファイル選択、iPad/iPhone はファイル App の選択画面、Web はブラウザのファイル選択。
 
+## 飛行機としてモデルのファイルが選ばれた (FlightPanel の「3Dモデルを開く」)
+signal plane_picked(path: String, bytes: PackedByteArray, fname: String)
+## 一覧で飛行機の記録が選ばれた
+signal plane_opened(record: Dictionary)
 ## 計算が終わって船を作り直すとき (model は表示用のモデル、spec が null なら内蔵の船へ戻す)
 signal ship_requested(spec: HullSpec, model: Node3D)
 ## 喫水線と物理の船体の表示を切り替えたとき
@@ -159,7 +163,7 @@ func _ready() -> void:
 	_kind.focus_mode = Control.FOCUS_NONE
 	for k in VehicleLibrary.KINDS:
 		_kind.add_item(VehicleLibrary.KINDS[k])
-		_kind.set_item_disabled(_kind.item_count - 1, k != "ship")  # 船以外は準備中
+		_kind.set_item_disabled(_kind.item_count - 1, k != "ship")  # 飛行機は「メニュー」の「飛行機」で作る。ほかは準備中
 	nrow.add_child(_kind)
 	var crow := HBoxContainer.new()
 	vb.add_child(crow)
@@ -1357,6 +1361,9 @@ func _refresh_list() -> void:
 
 ## 保存した乗り物を開く (モデルが見つからなければ、同じファイルを開いてもらう)
 func open_record(r: Dictionary) -> void:
+	if r.get("kind", "ship") == "plane":
+		plane_opened.emit(r)
+		return
 	# _record・名前はモデルを読み終えてから入れ替える (_model_loaded)。
 	# 先に入れ替えると、読み込み・計算の間に前の船の保存が走り、前の船の煙突や設定でこの船を上書きしてしまう
 	var pend := r.duplicate(true)
@@ -1487,7 +1494,29 @@ func _set_dirty() -> void:
 # ファイル選択
 # ======================================================================
 
+## 次に選ばれるファイルを船ではなく飛行機として渡す
+var _for_plane := false
+
+
+func pick_plane() -> void:
+	_for_plane = true
+	_pick_file()
+
+
+func _take_plane(path: String, bytes: PackedByteArray, fname: String) -> bool:
+	if not _for_plane:
+		return false
+	_for_plane = false
+	plane_picked.emit(path, bytes, fname)
+	return true
+
+
 func _open_file() -> void:
+	_for_plane = false
+	_pick_file()
+
+
+func _pick_file() -> void:
 	if OS.has_feature("web"):
 		_open_file_web()
 		return
@@ -1623,6 +1652,8 @@ func _open_file_web() -> void:
 
 
 func _load_path(path: String, display := "") -> void:
+	if display == "" and _take_plane(path, PackedByteArray(), path.get_file()):
+		return
 	if path.get_extension().to_lower() == "skp" and display == "":
 		_apply_skp(FileAccess.get_file_as_bytes(path))
 		return
@@ -1656,6 +1687,8 @@ func _load_path(path: String, display := "") -> void:
 
 
 func _load_bytes(bytes: PackedByteArray, name: String) -> void:
+	if _take_plane("", bytes, name):
+		return
 	if name.get_extension().to_lower() == "skp":
 		_apply_skp(bytes)
 		return

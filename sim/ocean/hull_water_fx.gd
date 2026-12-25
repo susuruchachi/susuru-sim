@@ -70,6 +70,12 @@ func set_ship(s: Ship) -> void:
 		ocean.set_near_target(s, maxf(s.hull_length, s.hull_beam) * 0.75 + 6.0)
 
 
+## 原点が移った: 覚えている喫水線の点も移す (残すと、遠い点に掛かる浮力のてこで船が跳ねる)
+func geo_rebase(sh: Geo.Shift) -> void:
+	for i in _pos.size():
+		_pos[i] = sh.v3(_pos[i])
+
+
 func _setup() -> void:
 	var q := fx_quality
 	_setup_q = q

@@ -1,0 +1,439 @@
+class_name AircraftSpec
+extends RefCounted
+## 飛行機 1 機の、物理に使う数字。座標は機体の座標 (機首 = -Z、右 = +X、上 = +Y、原点 = 重心)。
+## 翼 (Surface) を並べて finish() を呼ぶと、短冊 (Strip) に分け、足りない数字 (抵抗・エンジンの大きさ・脚) を決める。
+
+enum Power { PROP, JET, ROCKET }
+
+const RHO0 := 1.225
+const G := 9.80665
+
+
+## 翼 1 組 (主翼・水平尾翼は左右で 1 つ、垂直尾翼は 1 枚で 1 つ)
+class Surface:
+	var kind := "wing"            # wing / tail / fin
+	var root := Vector3.ZERO      # 付け根の、前縁から 1/4 の点 (右側)
+	var half := 5.0               # 片側の長さ (fin は高さ)
+	var c0 := 1.5                 # 付け根・先の弦長
+	var c1 := 1.0
+	var sweep := 0.0              # 先の 1/4 弦の点が後ろへずれる長さ [m]
+	var dihedral := 0.0           # [rad]
+	var incidence := 0.0          # 取付角 [rad]
+	var alpha0 := 0.0             # 揚力 0 の迎角 [rad] (反った翼は負)
+	var cl_max := 1.45
+	var twist := 0.0              # 先のねじり下げ [rad]
+	var cd0 := 0.0085
+
+	func area() -> float:
+		return (c0 + c1) * half * (0.5 if kind == "fin" else 1.0)
+
+	func aspect() -> float:
+		if kind == "fin":
+			return 1.55 * half * half / maxf((c0 + c1) * 0.5 * half, 0.01)
+		return 4.0 * half * half / maxf(area(), 0.01)
+
+	func mac() -> float:
+		var t := c1 / maxf(c0, 0.01)
+		return 2.0 / 3.0 * c0 * (1.0 + t + t * t) / (1.0 + t)
+
+	## 平均の弦の 1/4 の点の前後の位置
+	func ac_z() -> float:
+		var t := c1 / maxf(c0, 0.01)
+		return root.z + sweep * (1.0 + 2.0 * t) / (3.0 * (1.0 + t))
+
+	## 揚力の傾き [1/rad] (翼の縦横比と後退角)
+	func slope() -> float:
+		var ar := aspect()
+		var tn := sweep / maxf(half, 0.1)
+		return TAU * ar / (2.0 + sqrt(4.0 + ar * ar * (1.0 + tn * tn)))
+
+
+## 翼を翼幅の方向に切った短冊
+class Strip:
+	var pos := Vector3.ZERO
+	var fwd := Vector3.FORWARD
+	var nrm := Vector3.UP
+	var span := Vector3.RIGHT
+	var area := 1.0
+	var chord := 1.0
+	var slope := 5.0
+	var alpha0 := 0.0
+	var cl_max := 1.4
+	var k := 0.05                 # 誘導抗力 CD = k CL²
+	var cd0 := 0.009
+	var ail := 0.0                # 舵 1 rad あたりの迎角の変化 (補助翼・昇降舵・方向舵・フラップ)
+	var ele := 0.0
+	var rud := 0.0
+	var flap := 0.0
+	var tail := false             # 主翼の吹き下ろし・プロペラの後流を受ける
+	var wash := 0.0
+	var main := false
+	var cos_sweep := 1.0
+
+
+class Motor:
+	var pos := Vector3.ZERO
+	var thrust := 0.0             # 止まっているときの全開の推力 [N]
+	var power := 0.0              # プロペラ: 軸の馬力 × 効率 [W]
+	var prop_r := 1.0
+
+
+class Wheel:
+	var pos := Vector3.ZERO       # 荷重の無いときの接地点
+	var share := 0.5              # 静止のときに受ける重さの割合
+	var steer := false
+	var brake := true
+
+
+var name := "飛行機"
+var mass := 1000.0
+var inertia := Vector3(1000, 2000, 1500)   # ピッチ・ヨー・ロール
+var length := 8.0
+var span := 11.0
+var height := 2.7
+var power_kind := Power.PROP
+var vmax := 0.0                   # 海面の最高速 [m/s] (0 = エンジンから)
+var power_ratio := 0.0            # 推力重量比 (ジェット) か kW/kg (プロペラ)。0 = 自動
+var surfaces: Array[Surface] = []
+var strips: Array[Strip] = []
+var engines: Array[Motor] = []
+var wheels: Array[Wheel] = []
+## 地面・水面に当たりうる端の点: 機首・尾・翼端・腹・垂直尾翼の先
+var hull: PackedVector3Array = []
+var body_width := 1.2
+var body_height := 1.4
+var cd_body := 0.0                # 胴体などの抗力面積 [m²]
+var cd_gear := 0.0
+var retract := false
+var flap_cl := 0.8                # フラップ全開で増える CLmax
+var flap_ratio := 0.55            # フラップの付く翼幅の割合
+var gear_sink := 0.15             # 脚の沈み [m] (静止のとき)
+var stall_flap := 0.0             # 失速速度 [m/s] (海面。フラップ全開 / 上げ)
+var stall_clean := 0.0
+var v_rotate := 0.0
+var v_approach := 0.0
+var ceiling_hint := 0.0
+var pilot := Vector3.ZERO         # 操縦席の目の位置
+var tail_dragger := false
+var auto_rig := true
+## 読み込んだモデル → 機体の座標
+var model_transform := Transform3D.IDENTITY
+## 重心を、どこからどこへ決めたか (画面の説明)
+var notes := PackedStringArray()
+var trim0 := 0.0                  # 昇降舵の釣り合い (巡航)
+var margin := 0.12                # 静的余裕 (平均翼弦に対する割合)
+
+
+func wing() -> Surface:
+	for s in surfaces:
+		if s.kind == "wing":
+			return s
+	return null
+
+
+func tail() -> Surface:
+	for s in surfaces:
+		if s.kind == "tail":
+			return s
+	return null
+
+
+func wing_area() -> float:
+	var a := 0.0
+	for s in surfaces:
+		if s.kind == "wing":
+			a += s.area()
+	return maxf(a, 0.1)
+
+
+func wing_loading() -> float:
+	return mass / wing_area()
+
+
+## 主翼と尾翼の揚力の中心 (中立点) の前後の位置
+func neutral_z() -> float:
+	var w := wing()
+	var eps := 2.0 * w.slope() / (PI * maxf(w.aspect(), 1.0))
+	var sa := 0.0
+	var sz := 0.0
+	for s in surfaces:
+		if s.kind == "fin":
+			continue
+		var a := s.slope() * s.area()
+		if s.kind == "tail" and s.ac_z() > w.ac_z():
+			a *= 0.9 * (1.0 - eps)
+		sa += a
+		sz += a * s.ac_z()
+	# 胴体は中立点を少し前へ動かす
+	return sz / maxf(sa, 0.01) - 0.04 * w.mac()
+
+
+## 重心を原点に: 位置を持つものを全部ずらす
+func shift(d: Vector3) -> void:
+	for s in surfaces:
+		s.root += d
+	for e in engines:
+		e.pos += d
+	for w in wheels:
+		w.pos += d
+	for i in hull.size():
+		hull[i] += d
+	pilot += d
+	model_transform.origin += d
+
+
+## 数字をそろえる。翼・エンジン・脚の位置が入ったあとに呼ぶ
+func finish() -> void:
+	var w := wing()
+	var S := wing_area()
+	var jet := power_kind != Power.PROP
+	# 抵抗: 翼の分は短冊が持つので、残りを胴体にまとめる
+	if cd_body <= 0.0:
+		var total := 0.0185 if jet else (0.024 if retract else 0.030)
+		var wings := 0.0
+		for s in surfaces:
+			wings += s.area() * s.cd0
+		cd_body = maxf(total * S * (1.0 + 0.25 * clampf(length / maxf(span, 1.0) - 1.0, 0.0, 2.0)) - wings, 0.004 * S)
+	if cd_gear <= 0.0 and retract:
+		cd_gear = 0.018 * S
+	_size_engines()
+	_make_strips()
+	_rig()
+	if inertia.x <= 0.0:
+		inertia = Vector3(mass * pow(0.18 * length, 2.0) * 1.15, mass * pow(0.22 * (length + span) * 0.5, 2.0), mass * pow(0.125 * span, 2.0))
+	stall_clean = sqrt(2.0 * mass * G / (RHO0 * S * clean_clmax()))
+	stall_flap = sqrt(2.0 * mass * G / (RHO0 * S * (clean_clmax() + flap_cl * flap_ratio * 1.15)))
+	v_rotate = 1.12 * lerpf(stall_clean, stall_flap, 0.4)
+	v_approach = 1.3 * stall_flap
+	trim0 = trim_for(minf(1.8 * stall_clean, vmax * 0.8))
+
+
+func clean_clmax() -> float:
+	return wing().cl_max * 0.92
+
+
+func _size_engines() -> void:
+	var S := wing_area()
+	var ws := mass / S
+	var kind := power_kind
+	if engines.is_empty():
+		var e0 := Motor.new()
+		e0.pos = Vector3(0.0, 0.0, -length * 0.45)
+		engines.append(e0)
+	var n := float(engines.size())
+	if kind == Power.PROP:
+		var pm := power_ratio * 1000.0
+		if pm <= 0.0:
+			# 軽飛行機 120 W/kg、単発の戦闘機 300 W/kg、双発・四発の大きな機体 160 W/kg ほど
+			pm = clampf(120.0 + (ws - 68.0) * 6.0, 90.0, 160.0 if span > 16.0 else 320.0)
+		var P := pm * mass
+		if vmax > 0.0:
+			P = drag_at(vmax, 0.0) * vmax / 0.8
+		else:
+			vmax = _solve_vmax(func(v): return P * 0.8 / v)
+		power_ratio = P / mass / 1000.0
+		for e in engines:
+			e.power = P * 0.8 / n
+			e.prop_r = maxf(e.prop_r, 0.25)
+			var A := PI * e.prop_r * e.prop_r
+			# 運動量理論の静止推力 × 0.72 (実際のプロペラ)
+			e.thrust = 0.72 * pow(2.0 * RHO0 * A * pow(P / n, 2.0), 1.0 / 3.0)
+	else:
+		var tw := power_ratio
+		if tw <= 0.0:
+			tw = 0.29 if span > 24.0 else (0.38 if span > 14.0 else 0.6)
+		var T := tw * mass * G
+		if vmax > 0.0:
+			# 最高速を決めたら、その速さで釣り合う推力。離陸できる大きさは残す
+			T = maxf(drag_at(vmax, 0.0) / ram(vmax / 340.0), 0.18 * mass * G)
+		else:
+			vmax = _solve_vmax(func(v): return T * ram(v / 340.0))
+		power_ratio = T / mass / G
+		for e in engines:
+			e.thrust = T / n
+
+
+## ジェットの推力の、速さ (マッハ数) による変わり方
+func ram(m: float) -> float:
+	if power_kind == Power.ROCKET:
+		return 1.0
+	return maxf(1.0 - 0.55 * m + 0.45 * m * m, 0.6) if m < 1.6 else 1.27
+
+
+func _solve_vmax(thrust: Callable) -> float:
+	var v := stall_guess() * 1.2
+	while v < 900.0 and float(thrust.call(v)) > drag_at(v, 0.0):
+		v += 1.0
+	return v
+
+
+func stall_guess() -> float:
+	return sqrt(2.0 * mass * G / (RHO0 * wing_area() * clean_clmax()))
+
+
+## 水平に飛ぶときの抵抗 [N] (高さ h の空気)
+func drag_at(v: float, h: float) -> float:
+	var rho := Airplane.density(h)
+	var S := wing_area()
+	var q := 0.5 * rho * v * v
+	var cl := mass * G / (q * S)
+	var w := wing()
+	var cd := cl * cl / (PI * maxf(w.aspect(), 0.8) * 0.8) + wave_drag(v / Airplane.sound(h))
+	var f := cd_body
+	for s in surfaces:
+		f += s.area() * s.cd0
+	return q * (cd * S + f)
+
+
+## 音速に近づくと増える抵抗 (翼の面積に対する係数)。後退角が大きいほど遅れて始まり、小さい
+func wave_drag(m: float) -> float:
+	var w := wing()
+	var c := cos(atan(w.sweep / maxf(w.half, 0.1)))
+	var slim := clampf(length / maxf(body_width, 0.3) / 12.0, 0.6, 1.4)
+	var mc := clampf(0.74 / pow(c, 0.6), 0.7, 0.95)
+	if m <= mc:
+		return 0.0
+	var peak := 0.035 * c / slim
+	var x := (m - mc) / 0.22
+	if m < 1.1:
+		return peak * minf(x * x, 1.0)
+	return peak / sqrt(maxf(m * m - 0.21, 1.0))
+
+
+func _make_strips() -> void:
+	strips.clear()
+	var w := wing()
+	var has_tail := tail() != null
+	for s in surfaces:
+		var n := 6 if s.kind == "wing" else (2 if s.kind == "tail" else 3)
+		var ar := s.aspect()
+		var a := s.slope()
+		var k := 1.0 / (PI * maxf(ar, 0.8) * 0.8)
+		var behind := s != w and s.ac_z() > w.ac_z() + 0.3 * w.mac()
+		for side in ([0.0] if s.kind == "fin" else [1.0, -1.0]):
+			var sp := Vector3.UP if s.kind == "fin" else Vector3(side * cos(s.dihedral), sin(s.dihedral), 0.0)
+			for i in n:
+				var f0 := float(i) / n
+				var f1 := float(i + 1) / n
+				var f := (f0 + f1) * 0.5
+				var c := lerpf(s.c0, s.c1, f)
+				var st := Strip.new()
+				var r := s.root
+				if side < 0.0:
+					r.x = -r.x
+				st.pos = r + sp * (s.half * f) + Vector3(0.0, 0.0, s.sweep * f)
+				st.span = sp
+				var inc := s.incidence - s.twist * f
+				st.fwd = Vector3(0.0, sin(inc), -cos(inc)) if s.kind != "fin" else Vector3.FORWARD
+				if s.kind == "fin":
+					st.nrm = Vector3.RIGHT
+				else:
+					st.nrm = Vector3(-side * sin(s.dihedral), cos(s.dihedral), 0.0)
+					st.nrm = (st.nrm - st.fwd * st.nrm.dot(st.fwd)).normalized()
+				st.area = c * s.half / n
+				st.chord = c
+				st.slope = a
+				st.alpha0 = s.alpha0
+				st.cl_max = s.cl_max * (1.0 if s.kind != "wing" else 1.0 - 0.06 * f)
+				st.k = k
+				st.cd0 = s.cd0
+				st.cos_sweep = cos(atan(s.sweep / maxf(s.half, 0.1)))
+				st.tail = behind
+				st.main = s.kind == "wing"
+				match s.kind:
+					"wing":
+						if f0 >= 0.55:
+							st.ail = -side * 0.42
+						if f1 <= flap_ratio + 0.05:
+							st.flap = 1.0
+						if not has_tail:
+							# 尾翼の無い機体 (デルタ翼など): 後ろの方の翼の舵が昇降舵を兼ねる (エレボン)
+							st.ele = -0.38
+							st.flap = 0.0
+					"tail":
+						st.ele = -0.55 if behind else 0.55
+						if behind:
+							st.wash = 1.0
+					"fin":
+						st.rud = -0.5
+				strips.append(st)
+
+
+## 主翼の取付角 = 巡航で胴体が水平になる角、尾翼の取付角 = 巡航で昇降舵 0 で釣り合う角
+func _rig() -> void:
+	if not auto_rig:
+		return
+	var v := maxf(0.65 * vmax if power_kind == Power.PROP else 0.55 * vmax, 1.5 * stall_guess())
+	var cl := 2.0 * mass * G / (RHO0 * v * v * wing_area())
+	var w := wing()
+	for s in surfaces:
+		if s.kind == "wing":
+			s.incidence = clampf(cl / w.slope() + w.alpha0, 0.0, deg_to_rad(4.0))
+	var t := tail()
+	if t == null:
+		_make_strips()
+		return
+	var lo := deg_to_rad(-9.0)
+	var hi := deg_to_rad(6.0)
+	var a := cl / w.slope() + w.alpha0 - w.incidence
+	var sgn := 1.0 if t.ac_z() > w.ac_z() else -1.0
+	for i in 16:
+		t.incidence = (lo + hi) * 0.5
+		_make_strips()
+		if _pitch_moment(a, 0.0) * sgn > 0.0:
+			lo = t.incidence
+		else:
+			hi = t.incidence
+
+
+## 水平に速さ v で飛ぶときの釣り合いの昇降舵 (-1〜1)。主翼の取付角の影響も含めて、モーメントが 0 になる所を探す
+func trim_for(v: float) -> float:
+	var S := wing_area()
+	var cl := clampf(2.0 * mass * G / (RHO0 * v * v * S), 0.1, 1.2)
+	var w := wing()
+	var best := 0.0
+	var lo := -1.0
+	var hi := 1.0
+	for i in 24:
+		best = (lo + hi) * 0.5
+		if _pitch_moment(cl / w.slope() + w.alpha0 - w.incidence, best) > 0.0:
+			hi = best
+		else:
+			lo = best
+	return best
+
+
+## 迎角 a (胴体)、昇降舵 e のピッチのモーメント (上向きが正、比べるだけの値)
+func _pitch_moment(a: float, e: float) -> float:
+	var w := wing()
+	var clw := w.slope() * (a + w.incidence - w.alpha0)
+	var eps := 2.0 * clw / (PI * maxf(w.aspect(), 1.0))
+	var m := 0.0
+	for s in strips:
+		if absf(s.nrm.x) > 0.8:
+			continue
+		var al := a + asin(clampf(s.fwd.y, -1.0, 1.0)) - s.alpha0 - (eps * 0.9 if s.wash > 0.0 else 0.0) + s.ele * e * Airplane.ELE_MAX
+		var l := s.slope * al * s.area
+		var arm := -s.pos.z
+		if s.ele != 0.0 and s.main:
+			# エレボンで増えた揚力は翼の後ろの方にかかる
+			var le := s.slope * s.ele * e * Airplane.ELE_MAX * s.area
+			m += le * -(0.3 * s.chord)
+		m += l * arm
+	return m
+
+
+func describe() -> String:
+	var kn := 1.943844
+	var w := wing()
+	var l := PackedStringArray([
+		"全長 %.1f m　翼幅 %.1f m　翼の面積 %.1f m²　縦横比 %.1f" % [length, span, wing_area(), w.aspect()],
+		"重さ %.2f t　翼面荷重 %.0f kg/m²" % [mass / 1000.0, wing_loading()],
+		("プロペラ %d 発、合わせて %.0f kW" % [engines.size(), power_ratio * mass]) if power_kind == Power.PROP
+			else ("%s %d 発、推力 %.0f kN（推力重量比 %.2f）" % ["ジェット" if power_kind == Power.JET else "ロケット", engines.size(), power_ratio * mass * G / 1000.0, power_ratio]),
+		"最高速（低空）%.0f ノット" % (vmax * kn),
+		"失速 %.0f ノット（フラップ全開 %.0f）　引き起こし %.0f　着陸の進入 %.0f ノット" % [stall_clean * kn, stall_flap * kn, v_rotate * kn, v_approach * kn],
+	])
+	for n in notes:
+		l.append("・" + n)
+	return "\n".join(l)

@@ -1,0 +1,674 @@
+class_name Flight
+extends Node
+## 飛行機で飛ぶ: 機体を出す・離陸する場所へ置く・操縦の入力・カメラ・音・墜落、そして船に戻るまで。
+## 船は同じ世界にそのまま残る。遠く離れたら眠らせて (計算も描画も止めて) 緯度経度で場所を覚え、近づくか
+## 「船に戻る」を押すと起こす。だから自分の空母から発艦して、戻って着艦することもできる。
+##
+## キー: ↓/S 機首上げ  ↑/W 機首下げ  ←→/A・D 傾き  Q/E 方向舵  Shift/Ctrl 出力  B・Space ブレーキ
+##       G 脚  F/C フラップ下げ・上げ  K スポイラー  N 逆噴射  V 視点
+
+signal changed
+signal message(text: String)
+
+const SLEEP_R := 9000.0
+const WAKE_R := 7500.0
+## 画面の設定 (種類と自分の機体) の置き場所
+const SETTINGS := "user://flight.cfg"
+
+var main: Node3D
+var plane: Airplane
+var active := false
+## 内蔵の機体の名前 (AircraftBuilder.TYPES)。自分のモデルなら ""
+var type := "light"
+## 自分のモデルの記録 (VehicleLibrary, kind = plane)。"plane" に設定
+var record := {}
+var assist := true
+var view := 0              # 0 後ろから 1 操縦席 2 自由
+var hud: FlightHud
+## 画面のスティック・ペダル (指)。触っていなければ 0
+var touch_stick := Vector2.ZERO
+var touch_pedal := 0.0
+var touch_brake := false
+## 計算の中 (自分のモデル)
+var busy := false
+
+var _keys := Vector2.ZERO
+var _key_pedal := 0.0
+var _voice := EngineVoice.new()
+var _model: Node3D          # 読み込んだモデル (画面には写しを出す)
+var _ana: AircraftAnalyzer
+var _file := {}             # {"name", "path", "bytes"}
+var _spec: AircraftSpec
+var _again := Callable()
+var _heading := NAN
+var _ship_ll := Vector3.ZERO
+var _asleep := false
+var _slept: Array = []
+var _rw_t := 0.0
+var _crash_t := -1.0
+var _launch := false
+var _job := 0
+
+
+func _ready() -> void:
+	add_child(_voice)
+	var cf := ConfigFile.new()
+	if cf.load(SETTINGS) == OK:
+		type = String(cf.get_value("flight", "type", type))
+		assist = bool(cf.get_value("flight", "assist", true))
+		if type != "" and not AircraftBuilder.TYPES.has(type):
+			type = "light"
+		if type == "":
+			record = VehicleLibrary.load_record(String(cf.get_value("flight", "record", "")))
+			if record.is_empty() or record.get("deleted", false):
+				record = {}
+				type = "light"
+
+
+func _exit_tree() -> void:
+	if is_instance_valid(_model):
+		_model.free()
+
+
+func _remember() -> void:
+	var cf := ConfigFile.new()
+	cf.set_value("flight", "type", type)
+	cf.set_value("flight", "assist", assist)
+	cf.set_value("flight", "record", String(record.get("id", "")))
+	cf.save(SETTINGS)
+
+
+func set_assist(on: bool) -> void:
+	assist = on
+	if plane:
+		plane.assist = on
+	_remember()
+
+
+func craft_name() -> String:
+	if type != "":
+		return AircraftBuilder.TYPES[type]
+	return String(record.get("name", "自分の機体"))
+
+
+# ---------------------------------------------------------------- 機体
+
+## 内蔵の機体に替える
+func choose(t: String) -> void:
+	_job += 1
+	type = t
+	record = {}
+	_spec = null
+	_remember()
+	_swap()
+
+
+## 保存した自分の機体に替える
+func choose_record(r: Dictionary) -> void:
+	var m: Dictionary = r.get("model", {})
+	_job += 1
+	var job := _job
+	var p := VehicleLibrary.model_path(m)
+	var sync: VehicleSync = main.model_panel.sync
+	if p == "" and sync:
+		message.emit("モデルをダウンロードしています…")
+		p = await sync.download_model(m)
+		if job != _job:
+			return
+	if p == "":
+		message.emit("「%s」のモデルがこのデバイスに見つかりません。「3Dモデルを開く」で同じファイルを開いてください" % r.get("name", ""))
+		return
+	open_model(p, PackedByteArray(), String(m.get("name", p.get_file())), r)
+
+
+## モデルのファイルを開いて、形から性能を決める
+func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) -> void:
+	_job += 1
+	var job := _job
+	busy = true
+	changed.emit()
+	message.emit("読み込み中… " + fname)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if job != _job:
+		return
+	ColladaLoader.scale_fix = []
+	var m: Node3D
+	if bytes.is_empty():
+		m = ModelLoader.load_model(path)
+		if m == null and not ModelLoader.last_error.contains("Blender"):
+			bytes = FileAccess.get_file_as_bytes(path)
+	if m == null and not bytes.is_empty():
+		m = ModelLoader.load_from_buffer(bytes, fname, path.get_base_dir())
+	ModelLoader.last_vehicle = {}
+	if m == null:
+		busy = false
+		message.emit("読み込めませんでした: " + ModelLoader.last_error)
+		changed.emit()
+		return
+	ModelLoader.add_auto_normal_maps(m, 512 if OS.has_feature("mobile") or OS.has_feature("web") else 1024)
+	if is_instance_valid(_model):
+		_model.free()
+	_model = m
+	_ana = AircraftAnalyzer.from_model(m)
+	_file = {"name": fname, "path": path, "bytes": bytes}
+	if rec.is_empty():
+		rec = VehicleLibrary.new_record("plane")
+		rec["name"] = fname.get_basename()
+		rec["plane"] = {}
+	record = rec
+	type = ""
+	Glyphs.can_show(String(record["name"]))
+	await _analyze()
+
+
+static func cfg_from(d: Dictionary) -> Dictionary:
+	var c := AircraftAnalyzer.default_cfg()
+	for k in ["span_m", "mass_t", "vmax_kn", "margin", "cg_shift"]:
+		c[k] = float(d.get(k, 0.0))
+	c["power"] = String(d.get("power", "auto"))
+	c["rotation"] = ModelPanel._array_to_basis(d.get("rotation", []))
+	return c
+
+
+## 自分の機体の設定を変えて計算し直す (span_m, mass_t, vmax_kn, power, rotation)
+func edit(change: Dictionary) -> void:
+	if type != "" or _ana == null:
+		return
+	var d: Dictionary = record.get("plane", {})
+	for k in change:
+		d[k] = change[k]
+	record["plane"] = d
+	await _analyze()
+
+
+## 今の置き方に、機体の座標で r を足して回す
+func turn_model(r: Basis) -> void:
+	var c := cfg_from(record.get("plane", {}))
+	edit({"rotation": ModelPanel._basis_to_array(r * (c["rotation"] as Basis))})
+
+
+func spec() -> AircraftSpec:
+	return plane.spec if plane else _spec
+
+
+func _analyze() -> void:
+	_job += 1
+	var job := _job
+	busy = true
+	changed.emit()
+	var a := _ana
+	a.cfg = cfg_from(record.get("plane", {}))
+	var out := []
+	var id := WorkerThreadPool.add_task(func(): out.append(a.analyze()))
+	while not WorkerThreadPool.is_task_completed(id):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(id)
+	if job != _job:
+		return
+	busy = false
+	_spec = out[0]
+	if _spec == null:
+		message.emit("モデルの形から翼が見つかりませんでした。「向き」のボタンで直せることがあります")
+		changed.emit()
+		return
+	_spec.name = String(record.get("name", ""))
+	_remember()
+	_swap()
+
+
+## 自分の機体を保存する (「乗り物」の一覧・同期にも入る)
+func save_model(nm: String) -> bool:
+	if type != "" or _file.is_empty():
+		return false
+	record["name"] = nm if nm.strip_edges() != "" else String(record.get("name", "飛行機"))
+	record["kind"] = "plane"
+	var f := _file
+	var sync: VehicleSync = main.model_panel.sync
+	if String(record.get("model", {}).get("sha256", "")) == "":
+		var work := func(): return VehicleLibrary.store_model(f["name"], f["path"], f["bytes"])
+		record["model"] = await sync.threaded(work) if sync else work.call()
+	var ok := VehicleLibrary.save_record(record)
+	if ok:
+		_remember()
+		if sync:
+			sync.sync()
+	changed.emit()
+	return ok
+
+
+func _build() -> Array:
+	if type != "":
+		return AircraftBuilder.build(type)
+	if _spec == null or _model == null:
+		return []
+	var vis := Node3D.new()
+	var m: Node3D = _model.duplicate()
+	m.transform = _spec.model_transform
+	vis.add_child(m)
+	return [vis, _spec]
+
+
+## 飛んでいれば、同じ場所で機体を入れ替える
+func _swap() -> void:
+	if active and _again.is_valid():
+		_again.call()
+	changed.emit()
+
+
+## 機体を作って世界に置く (場所はこのあと決める)
+func _make() -> bool:
+	if type == "" and _spec == null:
+		if busy:
+			return false
+		if not record.is_empty() and String(record.get("model", {}).get("sha256", "")) != "":
+			choose_record(record)
+			return false
+		type = "light"
+	var r := _build()
+	if r.is_empty():
+		return false
+	var old := plane
+	var p := Airplane.new(r[1])
+	p.name = "Airplane"
+	p.ocean = main.ocean
+	p.terrain = main.terrain
+	p.get_deck = _deck_at
+	p.assist = assist
+	main.add_child(p)
+	p.set_visual(r[0])
+	p.message.connect(func(t): message.emit(t))
+	p.crashed.connect(_on_crash)
+	p.touched_down.connect(_on_touch)
+	plane = p
+	if old:
+		old.queue_free()
+	return true
+
+
+# ---------------------------------------------------------------- 出発
+
+## 空港 (Airports の番号) の、向かい風になる滑走路の端から。長さが足りるいちばん長い滑走路
+func start_airport(ap: int) -> void:
+	_again = start_airport.bind(ap)
+	if not _make():
+		return
+	var rws := Airports.runways_of(ap)
+	if rws.is_empty():
+		return
+	var rw: Airports.Runway = rws[0]
+	_go_near(rw.end(0))
+	var w: Vector3 = main.ocean.wind_velocity()
+	var e := 0 if rw.dir(0).dot(w) <= rw.dir(1).dot(w) else 1
+	plane.set_runways(Airports.near(rw.end(0), 6000.0))
+	plane.place_on_runway(rw, e)
+	_begin()
+	var a := Airports.airport(ap)
+	message.emit("%s 滑走路 %s。出力を上げて、%d ノットで機首を上げてください" % [a["name"], Airports.runway_name(rw, e), roundi(plane.spec.v_rotate * 1.943844)])
+
+
+## p の上空 h [m] から、向き dir へ水平に
+func start_air(p: Vector3, h := 1000.0, dir := Vector3(0, 0, -1)) -> void:
+	_again = start_air.bind(p, h, dir)
+	if not _make():
+		return
+	_go_near(p)
+	# 遠い所なら原点ごと移った。geo_rebase が _again の場所を直しているので、それを使う
+	p = _again.get_bound_arguments()[0]
+	var g: float = main.terrain.height_at(p)
+	var y := maxf(h, (0.0 if is_nan(g) else g) + 500.0)
+	plane.place_in_air(Vector3(p.x, y, p.z), dir, maxf(plane.spec.stall_clean * 1.7, 0.55 * plane.spec.vmax))
+	_begin()
+
+
+## 自分の船の飛行甲板の後ろの端から、艦首へ
+func start_deck() -> void:
+	var d := deck_info()
+	if d.is_empty():
+		message.emit("この船には飛行甲板が見つかりません")
+		return
+	_again = start_deck
+	if not _make():
+		return
+	_wake()
+	var s: Ship = main.ship
+	var sp := plane.spec
+	var z := minf(float(d["z1"]) - 0.6 * sp.length, float(d["z0"]) + maxf(sp.length * 2.0, 0.9 * (float(d["z1"]) - float(d["z0"]))))
+	var p: Vector3 = s.global_transform * Vector3(0.0, d["y"], z)
+	if Vector2(p.x, p.z).length() > Geo.REBASE_DIST:
+		main.rebase_world(p)
+		p = s.global_transform * Vector3(0.0, d["y"], z)
+	plane.place_on_ground(p, -s.global_basis.z, s.linear_velocity, p.y)
+	plane.on_deck = true
+	_launch = true
+	_begin()
+	message.emit("飛行甲板です。出力を全開にすると、カタパルトで押し出します")
+
+
+## 自分の船の飛行甲板 {y, z0, z1, half} (無い・短すぎるなら空)
+func deck_info() -> Dictionary:
+	var d: Dictionary = main.guns.deck.flight_deck if main.guns and main.guns.deck else {}
+	return d if not d.is_empty() and float(d["z1"]) - float(d["z0"]) > 60.0 and float(d["half"]) > 5.0 else {}
+
+
+func _go_near(p: Vector3) -> void:
+	if Vector2(p.x, p.z).length() > Geo.REBASE_DIST:
+		main.rebase_world(p)
+
+
+func _begin() -> void:
+	var first := not active
+	active = true
+	_crash_t = -1.0
+	_heading = NAN
+	_rw_t = 0.0
+	_keys = Vector2.ZERO
+	_key_pedal = 0.0
+	if plane.spec.power_kind == AircraftSpec.Power.PROP and not plane.on_ground:
+		plane.throttle = maxf(plane.throttle, 0.3)
+	main.enter_flight(first)
+	set_view(view if not first else 0, true)
+	_remember()
+	changed.emit()
+
+
+## 今の出発をもう一度
+func restart() -> void:
+	if _again.is_valid():
+		_again.call()
+
+
+## 船に戻る
+func leave() -> void:
+	if not active:
+		return
+	active = false
+	_voice.stop()
+	if _asleep:
+		_go_near(Geo.to_world(_ship_ll.x, _ship_ll.y))   # 先に世界の原点を船の所へ
+	_wake()
+	if plane:
+		plane.queue_free()
+		plane = null
+	_go_near(main.ship.global_position)
+	main.leave_flight()
+	changed.emit()
+
+
+# ---------------------------------------------------------------- 船を眠らせる・起こす
+
+func _sleepers() -> Array:
+	return [main.autopilot, main.tug_crew, main.water_fx, main.damage_fx, main.guns, main.air,
+		main.sonar, main.torpedoes, main.horn_signals]
+
+
+func _sleep() -> void:
+	if _asleep:
+		return
+	_asleep = true
+	var s: Ship = main.ship
+	var ll := Geo.to_latlon(s.global_position)
+	_ship_ll = Vector3(ll.x, ll.y, s.global_rotation.y)
+	_slept.clear()
+	# 船の剛体は、止める (freeze) だけにする。木から外すように止めると、起こしたときに回転が跳ねる
+	s.freeze = true
+	s.set_physics_process(false)
+	s.set_process(false)
+	s.visible = false
+	for n in _sleepers():
+		if n:
+			_slept.append([n, n.process_mode])
+			n.process_mode = Node.PROCESS_MODE_DISABLED
+			if n is Node3D:
+				n.visible = false
+
+
+func _wake() -> void:
+	if not _asleep:
+		return
+	_asleep = false
+	for e in _slept:
+		if is_instance_valid(e[0]):
+			e[0].process_mode = e[1]
+			if e[0] is Node3D:
+				e[0].visible = true
+	_slept.clear()
+	# 遠くにいる間は座標の誤差がたまるので、覚えた緯度経度に置き直す
+	var s: Ship = main.ship
+	var p := Geo.to_world(_ship_ll.x, _ship_ll.y)
+	var xf := Transform3D(Basis(Vector3.UP, _ship_ll.z), Vector3(p.x, s.global_position.y, p.z))
+	s.freeze = false
+	s.set_physics_process(true)
+	s.set_process(true)
+	s.visible = true
+	s.global_transform = xf
+	PhysicsServer3D.body_set_state(s.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+	s.linear_velocity = Vector3.ZERO
+	s.angular_velocity = Vector3.ZERO
+	s.reset_physics_interpolation()
+	main.water_fx.set_ship(s)   # 船のまわりの波は、遠くにいた間の座標を忘れて作り直す
+	main.ocean.track_wake(s, s.hull_beam, s.hull_length)
+
+
+## 眠っている船の場所 (緯度, 経度, 向き)。起きていれば空
+func sleeping_ship() -> Variant:
+	return _ship_ll if _asleep else null
+
+
+## 点 p の真下が自分の船の飛行甲板なら、その高さと速さ (Airplane.get_deck)
+func _deck_at(p: Vector3) -> Dictionary:
+	if _asleep:
+		return {}
+	var d := deck_info()
+	if d.is_empty():
+		return {}
+	var s: Ship = main.ship
+	var q := s.global_transform.affine_inverse() * p
+	if absf(q.x) > float(d["half"]) or q.z < float(d["z0"]) or q.z > float(d["z1"]):
+		return {}
+	var on := s.global_transform * Vector3(q.x, d["y"], q.z)
+	var span := float(d["z1"]) - float(d["z0"])
+	return {"y": on.y, "vel": s.linear_velocity + s.angular_velocity.cross(on - s.global_position),
+		"wire": not _launch and q.z > float(d["z0"]) + 0.45 * span}
+
+
+# ---------------------------------------------------------------- 毎コマ
+
+func _physics_process(delta: float) -> void:
+	if not active or plane == null:
+		return
+	_control(delta)
+	_rw_t -= delta
+	if _rw_t <= 0.0:
+		_rw_t = 2.0
+		plane.set_runways(Airports.near(plane.global_position, 6000.0))
+	var s: Ship = main.ship
+	if not _asleep and s.global_position.distance_to(plane.global_position) > SLEEP_R:
+		_sleep()
+	elif _asleep:
+		var p := Geo.to_world(_ship_ll.x, _ship_ll.y)
+		if Vector2(p.x - plane.global_position.x, p.z - plane.global_position.z).length() < WAKE_R:
+			_wake()
+	# カタパルト: 残りの甲板で、離陸に足りる速さ (甲板に対して) まで押す
+	plane.push = 0.0
+	if _launch:
+		if plane.on_deck and plane.throttle > 0.9:
+			var fw := -plane.global_basis.z
+			var rel := (plane.linear_velocity - s.linear_velocity).dot(fw)
+			var want := plane.spec.v_rotate * 1.35
+			var d := deck_info()
+			var run := maxf((float(d["z1"]) - float(d["z0"])) * 0.6, 40.0)
+			if rel < want:
+				plane.push = want * want / (2.0 * run)
+		elif not plane.on_ground and plane.agl > 8.0:
+			_launch = false
+
+
+func _control(delta: float) -> void:
+	var p := plane
+	var free := not (get_viewport().gui_get_focus_owner() is LineEdit)
+	var k := Vector2.ZERO
+	var ped := 0.0
+	var brk := touch_brake
+	if free:
+		k.x = _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT])
+		k.y = _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
+		ped = _axis([KEY_Q], [KEY_E])
+		var t := _axis([KEY_CTRL, KEY_PAGEDOWN], [KEY_SHIFT, KEY_PAGEUP])
+		p.throttle = clampf(p.throttle + t * delta * 0.5, 0.0, 1.0)
+		brk = brk or Input.is_key_pressed(KEY_B) or Input.is_key_pressed(KEY_SPACE)
+	# キーは入 / 切なので、少しずつ倒す
+	_keys.x = move_toward(_keys.x, k.x, delta * (3.0 if k.x != 0.0 else 6.0))
+	_keys.y = move_toward(_keys.y, k.y, delta * (2.2 if k.y != 0.0 else 6.0))
+	_key_pedal = move_toward(_key_pedal, ped, delta * (2.0 if ped != 0.0 else 5.0))
+	p.stick = (_keys + touch_stick).clamp(-Vector2.ONE, Vector2.ONE)
+	p.pedal = clampf(_key_pedal + touch_pedal, -1.0, 1.0)
+	p.brake = brk
+
+
+static func _axis(neg: Array, pos: Array) -> float:
+	var v := 0.0
+	for k in neg:
+		if Input.is_key_pressed(k):
+			v = -1.0
+	for k in pos:
+		if Input.is_key_pressed(k):
+			return v + 1.0
+	return v
+
+
+func _process(delta: float) -> void:
+	if not active or plane == null:
+		return
+	if plane.parts:
+		plane.parts.update()
+	_camera(delta)
+	_sound(delta)
+	if _crash_t > 0.0:
+		_crash_t -= delta
+
+
+func _camera(_delta: float) -> void:
+	var cam: OrbitCamera = main.cam
+	# 後ろからの視点: 機首の向きの変化だけカメラも回す (指で回した分はそのまま残る)
+	var f := -plane.get_global_transform_interpolated().basis.z
+	if Vector2(f.x, f.z).length() < 0.2 or plane.wrecked:
+		return
+	var h := atan2(f.x, -f.z)
+	if is_nan(_heading):
+		_heading = h
+	if view == 0:
+		var d := wrapf(h - _heading, -PI, PI) * minf(_delta * 4.0, 1.0)
+		_heading = wrapf(_heading + d, -PI, PI)
+		cam.yaw -= d
+	else:
+		_heading = h
+
+
+## 視点を替える (0 後ろから 1 操縦席 2 自由)
+func set_view(i: int, reset := false) -> void:
+	view = i % 3
+	var cam: OrbitCamera = main.cam
+	cam.target = plane
+	cam.set_binoc(false)
+	cam.bridge = view == 1
+	# 胴体の内側で前が見えなくなるので、操縦席からは機体を消す
+	for c in plane.get_children():
+		if c is Node3D:
+			c.visible = view != 1
+	if view == 1:
+		cam.eye_level = false
+		cam.eye_min = -20.0
+		cam.eye_max = 20.0
+		cam.bridge_eye = plane.spec.pilot
+		cam.look_yaw = 0.0
+		cam.look_pitch = -0.04
+	elif reset or view == 0:
+		var f := -plane.global_basis.z
+		_heading = atan2(f.x, -f.z)
+		cam.yaw = -_heading
+		cam.pitch = -0.2
+		if reset:
+			cam.distance = maxf(plane.spec.length, plane.spec.span) * 1.5 + 4.0
+	main.hud.set_view_name(["後ろ", "操縦席", "自由"][view], view == 1)
+
+
+func _sound(delta: float) -> void:
+	if ShipSounds.muted:
+		_voice.stop()
+		return
+	var sp := plane.spec
+	var prop := sp.power_kind == AircraftSpec.Power.PROP
+	_voice.global_position = plane.global_position
+	_voice.unit_size = 25.0 if prop else 60.0
+	var live := 0.0 if plane.wrecked else 1.0
+	_voice.play("diesel_high" if prop else "gas_turbine", plane.spool * live, 2400.0, plane.throttle * live, live,
+		0.0 if plane.wrecked else (0.5 if view == 1 else 0.8), delta)
+
+
+func _on_crash(pos: Vector3, speed: float) -> void:
+	_crash_t = 3.0
+	if main.blast_fx:
+		if pos.y < 1.0 and is_nan(main.terrain.height_at(pos)) or plane.in_water:
+			main.blast_fx.splash(pos, 0.4)
+		if speed > 15.0:
+			main.blast_fx.explosion(pos, clampf(plane.spec.mass * 0.01, 5.0, 300.0))
+	changed.emit()
+
+
+func _on_touch(fpm: float, on_runway: bool) -> void:
+	var how := "とても静かな" if fpm < 120.0 else "良い" if fpm < 300.0 else "少し強い" if fpm < 600.0 else "激しい"
+	message.emit("%s着%s（毎分 %d フィート）" % [how, "陸" if on_runway else "艦", roundi(fpm)])
+
+
+# ---------------------------------------------------------------- キー・ボタン
+
+## 飛んでいる間のキー。使ったら true
+func key(k: int) -> bool:
+	match k:
+		KEY_G: toggle_gear()
+		KEY_F: set_flaps(plane.flaps + 0.25)
+		KEY_C: set_flaps(plane.flaps - 0.25)
+		KEY_K: toggle_spoiler()
+		KEY_N: toggle_reverse()
+		KEY_X: plane.throttle = 0.0
+		KEY_V: set_view(view + 1)
+		KEY_ENTER:
+			if not plane.wrecked:
+				return false
+			restart()
+		_:
+			return k in [KEY_W, KEY_S, KEY_A, KEY_D, KEY_Q, KEY_E, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_B, KEY_SPACE,
+				KEY_P, KEY_COMMA, KEY_PERIOD, KEY_I, KEY_J, KEY_L, KEY_U, KEY_O, KEY_PAGEUP, KEY_PAGEDOWN, KEY_SHIFT, KEY_CTRL]
+	return true
+
+
+func set_flaps(v: float) -> void:
+	plane.flaps = clampf(snappedf(v, 0.25), 0.0, 1.0)
+
+
+func toggle_gear() -> void:
+	if not plane.spec.retract:
+		message.emit("この機体の脚は固定です")
+	elif plane.on_ground:
+		message.emit("地上では脚を上げられません")
+	else:
+		plane.gear_down = not plane.gear_down
+
+
+func toggle_spoiler() -> void:
+	plane.spoiler = not plane.spoiler
+
+
+func toggle_reverse() -> void:
+	if not plane.on_ground and not plane.reverse:
+		message.emit("逆噴射は接地してから使えます")
+		return
+	plane.reverse = not plane.reverse
+
+
+func geo_rebase(sh: Geo.Shift) -> void:
+	# やり直しの場所 (世界の座標で覚えているもの)
+	if _again.is_valid() and _again.get_method() == &"start_air":
+		var a := _again.get_bound_arguments()
+		_again = start_air.bind(sh.v3(a[0]), a[1], a[2])
