@@ -175,6 +175,32 @@ func set_hull_sources(a: PackedVector4Array, b: PackedVector4Array, n: int, flow
 	_near_material.set_shader_parameter("u_flow", flow)
 
 
+## スクリューの噴流が水面で沸き立つ所 (PropWash から)。
+## a[i] = (スクリューの x, z と噴流の向き x, z), b[i] = (直径 [m], 長さ [m], 強さ 0〜1, 流れた距離 [m])
+func set_prop_jets(a: PackedVector4Array, b: PackedVector4Array, n: int, box: Vector4) -> void:
+	if _material == null:
+		return
+	_param("u_jet_a", a)
+	_param("u_jet_b", b)
+	_param("u_jet_n", n)
+	_param("u_jet_box", box)
+
+
+## 海底から巻き上がって水面まで届いた濁りの跡 (PropWash から)。p[i] = (x, z, 半径 [m], 濃さ 0〜1)、新しい順
+func set_mud(p: PackedVector4Array, n: int, box: Vector4) -> void:
+	if _material == null:
+		return
+	if n > 0:
+		_param("u_mud", p)
+	_param("u_mud_n", n)
+	_param("u_mud_box", box)
+
+
+## 画質ごとの濁りの点の数 (シェーダーの MUD_MAX と同じ)
+func mud_capacity() -> int:
+	return [12, 18, 24][quality]
+
+
 ## 泡の模様 (甲板の水などでも使う)
 func foam_texture() -> Texture2D:
 	return _foam_tex

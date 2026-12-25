@@ -304,6 +304,11 @@ func _send_sky(pr: Dictionary) -> void:
 	sky.sky_material.set_shader_parameter("uw_on", true)
 
 
+## 水中の光の値 (uw_*) を使うほかの材質 (スクリューの泡など) にも、毎コマ同じ値を入れる
+func add_material(m: ShaderMaterial) -> void:
+	_mats.append(m)
+
+
 func _mat(path: String) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = load(path)

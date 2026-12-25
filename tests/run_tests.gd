@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
+	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -4426,6 +4426,41 @@ func _sub_world() -> Array:
 
 
 ## 部品の名前で発射管・潜望鏡・潜舵を見分ける。エンプティとボーンは +Y が前、番号などの飾りは無視
+func test_prop_wash() -> void:
+	check("噴流の速さ: 直径 5 m で 1 MN なら約 10 m/s", absf(PropWash.jet_speed(1.0e6, 5.0) - 9.97) < 0.1)
+	check("海底の流れ: 深いほど弱く、浅ければ泥が動く", PropWash.stir_of(PropWash.bed_speed(8.0, 5.0, 8.0)) > 0.9
+		and PropWash.stir_of(PropWash.bed_speed(8.0, 5.0, 100.0)) < 0.01)
+	check("泡: 速い羽根ほど、浅いほど出る", PropWash.cavitation(30.0, 5.0) > 0.8 and PropWash.cavitation(8.0, 5.0) == 0.0
+		and PropWash.cavitation(30.0, 200.0) < PropWash.cavitation(30.0, 5.0))
+	check("羽根が水面から出る割合", PropWash.exposed(3.0, 4.0) == 0.0 and PropWash.exposed(0.0, 4.0) == 0.5 and PropWash.exposed(-3.0, 4.0) == 1.0)
+
+	var w := make_world(0)
+	var world: Node3D = w[0]
+	var ship: Ship = w[2]
+	var ww := Waterway.new()
+	ww.depth = 40.0
+	world.add_child(ww)
+	var pw := PropWash.new()
+	pw.ocean = w[1]
+	pw.waterway = ww
+	world.add_child(pw)
+	pw.set_ship(ship)
+	await steps(60)
+	check("止まっていれば何も出ない", pw._jets[0].s < 0.02 and pw._next == 0 and pw._mud.is_empty())
+	ship.screws.units[0].cmd = 1.0
+	await steps(240)
+	check("深い海で回すと泡だけ出る", pw._jets[0].s > 0.3 and pw._next > 0 and pw._mud.is_empty(),
+		"s=%.2f mud=%d" % [pw._jets[0].s, pw._mud.size()])
+	ww.depth = 3.0
+	await steps(360)
+	check("浅いと海底を巻き上げ、水面まで濁る", pw.stir > 0.5 and pw._mud_top > 0.1 and pw._mud.size() >= 2, "stir=%.2f top=%.2f" % [pw.stir, pw._mud_top])
+	ship.screws.units[0].pos.y = ship.design_waterline
+	await steps(60)
+	check("羽根が水面から出ると水面を叩く", pw._jets[0].vent > 0.5 and pw.slap.visible)
+	world.queue_free()
+	await process_frame
+
+
 func test_sub_parts() -> void:
 	check("潜水艦: 名前で種類が分かる", SubParts.kind_of("1番魚雷発射管") == "tube" and SubParts.kind_of("Torpedo_Tube.003") == "tube"
 		and SubParts.kind_of("潜望鏡_2") == "scope" and SubParts.kind_of("潜舵") == "plane" and SubParts.kind_of("主砲") == "")

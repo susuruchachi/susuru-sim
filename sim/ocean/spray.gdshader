@@ -11,6 +11,9 @@ const float GRAVITY = 9.81;
 uniform float u_time = 0.0;
 uniform vec3 u_tint = vec3(0.94, 0.96, 0.98);
 
+// 0 = 丸いかたまり、大きいほど飛ぶ向きに伸びた細い筋 (スクリューが叩いた水)
+uniform float u_streak = 0.0;
+
 uniform sampler2D foam_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
 
 varying float v_alpha;
@@ -37,6 +40,13 @@ void vertex() {
 	// カメラの方を向いた板 (ビルボード)
 	vec3 right = INV_VIEW_MATRIX[0].xyz;
 	vec3 up = INV_VIEW_MATRIX[1].xyz;
+	if (u_streak > 0.0) {
+		vec3 vel = vec3(v0.x * e, vy, v0.z * e);
+		vec3 along = normalize(vel + vec3(0.0, 1e-3, 0.0));
+		vec3 across = cross(along, normalize(pos - INV_VIEW_MATRIX[3].xyz));
+		right = across / max(length(across), 0.05) / (1.0 + 0.35 * u_streak);
+		up = along * (1.0 + u_streak * min(length(vel) / 8.0, 1.0));
+	}
 	vec3 world = pos + (right * VERTEX.x + up * VERTEX.y) * s;
 	VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
 	NORMAL = vec3(0.0, 0.0, 1.0);
