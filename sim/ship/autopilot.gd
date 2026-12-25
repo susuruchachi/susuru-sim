@@ -146,8 +146,14 @@ func nudge(d: float) -> void:
 	changed.emit()
 
 
+## 岸壁に着ける側: 0 = おまかせ (来る向きに近い方)、1 = 右舷付け、-1 = 左舷付け
+var berth_side := 0
+## 陸 (埠頭の上) を選んだら、この距離 [m] までの一番近い水を行き先にする (その岸壁に着ける)
+const QUAY_PICK := 400.0
+
+
 func go_to(p: Vector3) -> void:
-	target = Vector3(p.x, 0.0, p.z)
+	target = _water_near(Vector3(p.x, 0.0, p.z))
 	resume_target = target
 	set_mode(Mode.NAV)
 	_last_o = 99
@@ -224,6 +230,29 @@ func _tugs_done(ok: bool) -> void:
 
 
 ## 目的地のまわり 200 m に岸 (陸) があれば、岸壁に着ける。止まる点は岸壁から船幅の 2.5 倍沖
+## p が陸なら、QUAY_PICK までの一番近い水の点 (岸から 5 m 水の側)。無ければ p のまま
+func _water_near(p: Vector3) -> Vector3:
+	if terrain == null:
+		return p
+	var h: float = terrain.height_at(p)
+	if is_nan(h) or h <= 0.0:
+		return p
+	var d := 10.0
+	while d <= QUAY_PICK:
+		var best := Vector3.INF
+		for k in 48:
+			var a := TAU * k / 48.0
+			var q := p + Vector3(sin(a), 0.0, -cos(a)) * d
+			var hq: float = terrain.height_at(q)
+			if not is_nan(hq) and hq <= 0.0:
+				best = q + (q - p).normalized() * 5.0
+				break
+		if best.is_finite():
+			return best
+		d += 10.0
+	return p
+
+
 func _find_berth(sh: Ship) -> void:
 	_quay_n = Vector2.ZERO
 	if terrain == null:
@@ -254,10 +283,13 @@ func _find_berth(sh: Ship) -> void:
 	var q := t + _quay_n * best
 	var stop := q - _quay_n * off
 	target = Vector3(stop.x, 0.0, stop.y)
-	# 岸壁に沿う向きのうち、来る向きに近い方
+	# 岸壁に沿う向きのうち、来る向きに近い方。右舷付け・左舷付けを選んでいれば、その舷が岸壁を向く向き
+	# (右舷の向き = 船首の向き (x, z) を右へ 90°: (-z, x))
 	var tan := Vector2(-_quay_n.y, _quay_n.x)
 	var from := Vector2(sh.global_position.x, sh.global_position.z)
-	if tan.dot(stop - from) < 0.0:
+	if berth_side != 0:
+		tan = Vector2(_quay_n.y, -_quay_n.x) * float(berth_side)
+	elif tan.dot(stop - from) < 0.0:
 		tan = -tan
 	_berth_dir = tan
 

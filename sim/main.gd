@@ -302,6 +302,7 @@ func _ready() -> void:
 			flight.set_dest_point(p)
 			flight.start_auto()
 			return
+		autopilot.berth_side = chart.berth_side
 		autopilot.go_to(p)
 		hud.toast("自動航行を始めます: " + autopilot.status))
 	hud.nav.chart = chart

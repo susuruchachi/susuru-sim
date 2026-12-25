@@ -10,7 +10,7 @@ const GROUPS := [
 	["test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
-		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_bridge_gear", "test_engine_sound",
+		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
@@ -3775,6 +3775,27 @@ func test_autopilot_turn_room() -> void:
 	var big: bool = a._clear_turn(Vector3.ZERO, 0.0, 90.0, 5000.0, 6000.0, 3.0, 40.0)
 	var ray: bool = a._clear(Vector3.ZERO, 90.0, 6000.0, 3.0)
 	check("大きな船は旋回半径で回る道で陸を見る (小さな船・まっすぐは抜けられる)", small and ray and not big, "%s %s %s" % [small, ray, big])
+
+
+## 埠頭の上 (陸) を選ぶとその岸壁の前の水へ。右舷付け・左舷付けを選ぶと、その舷が岸壁を向く向きで着ける
+func test_autopilot_berth_side() -> void:
+	var a := Autopilot.new()
+	a.terrain = FakeLand.new()
+	var sh := Ship.new()
+	root.add_child(sh)
+	sh.global_position = Vector3(-2000.0, 0.0, -3000.0)
+	var w := a._water_near(Vector3(0.0, 0.0, -4100.0))
+	var got := []
+	for side in [1, -1, 0]:
+		a.berth_side = side
+		a.target = w
+		a._find_berth(sh)
+		# 右舷の向き = 船首の向き (x, z) を右へ 90°
+		var stbd := Vector2(-a._berth_dir.y, a._berth_dir.x)
+		got.append(stbd.dot(a._quay_n))
+	sh.queue_free()
+	var ok: bool = w.z > -4000.0 and w.z < -3900.0 and got[0] > 0.99 and got[1] < -0.99 and absf(got[2]) > 0.99
+	check("埠頭の上を選ぶと岸壁の前へ、右舷付け・左舷付けを選ぶとその舷を岸壁に向ける", ok, "%s %s" % [w, got])
 
 
 ## 前進なのに岸に引っかかって行き足が付かないと、後進で切り返し、終わったら道を引き直して前進に戻る。
