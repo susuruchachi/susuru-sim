@@ -1863,7 +1863,26 @@ func _open_file() -> void:
 	_pick_file()
 
 
-func _pick_file() -> void:
+## 画像を選んでもらい、cb(中身, 名前) を呼ぶ (旗の画像)
+func pick_image(cb: Callable) -> void:
+	_pick_file(cb)
+
+
+var _image_cb := Callable()
+
+
+## 画像を待っているなら渡す。渡したら true
+func _take_image(path: String, bytes: PackedByteArray, fname: String) -> bool:
+	if not _image_cb.is_valid():
+		return false
+	var cb := _image_cb
+	_image_cb = Callable()
+	cb.call(bytes if path == "" else FileAccess.get_file_as_bytes(path), fname)
+	return true
+
+
+func _pick_file(image := Callable()) -> void:
+	_image_cb = image
 	if OS.has_feature("web"):
 		_open_file_web()
 		return
@@ -1877,8 +1896,12 @@ func _pick_file() -> void:
 	pats.append("*.skp")  # 読み込んだ .dae の縮尺直し用
 	pats.append("*.json")  # 前のお船シム・フライトシムの設定
 	filters.append(", ".join(pats) + ";3D モデル")
+	var title := "3D モデルを選ぶ"
+	if image.is_valid():
+		title = "旗にする画像を選ぶ"
+		filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp;画像"])
 	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
-		DisplayServer.file_dialog_show("3D モデルを選ぶ", "", "", false, DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
+		DisplayServer.file_dialog_show(title, "", "", false, DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
 			filters if not OS.has_feature("mobile") else PackedStringArray(),
 			func(ok: bool, paths: PackedStringArray, _f: int):
 				if ok and paths.size() > 0:
@@ -1889,16 +1912,18 @@ func _pick_file() -> void:
 	fd.access = FileDialog.ACCESS_FILESYSTEM
 	fd.filters = filters
 	fd.use_native_dialog = false
-	fd.title = "3D モデルを選ぶ"
+	fd.title = title
 	if OS.get_name() == "iOS":
 		# アプリの中身のフォルダではなく、ファイル App の「このiPad内 › SusuruSim」から始める
 		fd.current_dir = OS.get_user_data_dir()
-		_status.text = "ファイル App の「このiPad内 › SusuruSim」に入れたモデルがここに出ます。"
+		_status.text = "ファイル App の「このiPad内 › SusuruSim」に入れたファイルがここに出ます。"
 	fd.file_selected.connect(func(p):
 		fd.queue_free()
 		_load_path(p))
 	fd.canceled.connect(fd.queue_free)
 	add_child(fd)
+	if image.is_valid() and not is_visible_in_tree():
+		fd.reparent(get_tree().root)   # 走っている画面から開いたとき
 	fd.popup_centered_ratio(0.8)
 
 
@@ -1918,6 +1943,8 @@ func _open_file_ios() -> bool:
 
 
 func _on_ios_files_picked(paths: PackedStringArray) -> void:
+	if not paths.is_empty() and _take_image(paths[0], PackedByteArray(), paths[0].get_file()):
+		return
 	var path := pick_model_file(paths)
 	if path == "":
 		_status.text = "3D モデルのファイルが選ばれていません (glb / gltf / fbx / dae / zip / obj / stl / ply)"
@@ -2000,6 +2027,8 @@ func _open_file_web() -> void:
 
 
 func _load_path(path: String, display := "") -> void:
+	if display == "" and _take_image(path, PackedByteArray(), path.get_file()):
+		return
 	if display == "" and carry_tab.take(path, PackedByteArray(), path.get_file()):
 		return
 	if display == "" and _take_plane(path, PackedByteArray(), path.get_file()):
@@ -2040,6 +2069,8 @@ func _load_path(path: String, display := "") -> void:
 
 
 func _load_bytes(bytes: PackedByteArray, name: String) -> void:
+	if _take_image("", bytes, name):
+		return
 	if carry_tab.take("", bytes, name):
 		return
 	if _take_plane("", bytes, name):

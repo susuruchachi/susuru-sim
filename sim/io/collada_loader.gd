@@ -468,11 +468,11 @@ class _Lib:
 		return {}
 
 	## 部品の木をたどる (コンポーネントの使い回し instance_node も展開する)
-	## tag: 舵・スクリュー・砲塔の名前の節の下なら、その部品の名前 (別の MeshInstance3D にして動かせるように)
+	## tag: 舵・スクリュー・砲塔・旗の名前の節の下なら、その部品の名前 (別の MeshInstance3D にして動かせるように)
 	func walk(n: Dictionary, parent: Transform3D, out: Array, depth: int, tag := "") -> void:
 		if tag == "":
 			var nm: String = n.a.get("name", n.a.get("id", ""))
-			if nm != "" and (ShipAppendages.classify(nm) != "" or WeaponRig.is_turret_name(nm)):
+			if nm != "" and (ShipAppendages.classify(nm) != "" or WeaponRig.is_turret_name(nm) or ModelFlags.is_flag_name(nm)):
 				tag_count += 1
 				tag = "%s#%d" % [nm, tag_count]
 		if depth > 64:

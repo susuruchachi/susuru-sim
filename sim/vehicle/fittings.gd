@@ -3,6 +3,7 @@ extends Node3D
 ## 乗り物に足した物: 航海灯・甲板の照明・投光器・エリアライト、係船金物 (ビットなど)、
 ## 汽笛・機関・スクリュー・舵・スラスター・測距儀・潜望鏡・重心の位置。前のお船シミュレーターでギズモで置けたもの。
 ## 記録の "fittings" は {kind, pos (モデルの座標 [x,y,z]), quat (モデルから見た回転 [x,y,z,w]), …} の一覧。
+## 旗のワイヤー (halyard) は上端 pos と下端 pos2 を持つ。モデルに入っていた旗は kind "mflag" (ModelFlags)。旗は FlagRig が描く。
 ## 位置をモデルの座標で持つので、大きさや前後を変えてもモデルに付いてくる。
 ## このノードは、船の上に見える物 (灯火の光の点・電球・金物) を作る。照明は VehicleLights が受け持つ。
 
@@ -17,6 +18,7 @@ const KINDS := {
 	"bitt": {"name": "ビット (柱が 2 本)", "rot": Vector3i(0, 1, 0), "scale": Vector3i.ONE, "sym": true, "col": Color(0.6, 0.8, 1.0)},
 	"bollard": {"name": "ボラード (柱が 1 本)", "rot": Vector3i(0, 1, 0), "scale": Vector3i.ONE, "sym": true, "col": Color(0.6, 0.8, 1.0)},
 	"cleat": {"name": "クリート", "rot": Vector3i(0, 1, 0), "scale": Vector3i.ONE, "sym": true, "col": Color(0.6, 0.8, 1.0)},
+	"halyard": {"name": "旗のワイヤー", "rot": Vector3i.ZERO, "scale": Vector3i.ONE, "sym": false, "col": Color(1.0, 0.9, 0.35)},
 	"horn": {"name": "汽笛の位置", "one": true, "rot": Vector3i.ZERO, "col": Color(1.0, 0.6, 0.9)},
 	"engine": {"name": "機関室の位置 (機関音)", "one": true, "rot": Vector3i.ZERO, "col": Color(1.0, 0.45, 0.3)},
 	"prop": {"name": "スクリューの位置", "one": true, "rot": Vector3i.ZERO, "col": Color(0.95, 0.7, 0.3)},

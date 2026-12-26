@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1398,6 +1398,141 @@ func test_rudder_prop_parts() -> void:
 
 ## ギズモ: 矢印を掴んで動かすとその向きだけに動き、輪を掴んで回すとその軸のまわりに回る
 ## 「配置」: 置いた物の位置・向き・左右対称、明かり、船への付け方、重心、モデルの向き
+func test_signal_flags() -> void:
+	check("信号旗: 同じ文字は代表旗", FlagCode.hoist("AAB") == "A!B" and FlagCode.hoist("1100") == "1!0#" and FlagCode.hoist("L2330") == "L23@0", FlagCode.hoist("1100"))
+	check("信号旗: 文字の直し", FlagCode.clean("ｕｗ１　jd!x") == "UW1 JDX", FlagCode.clean("ｕｗ１　jd!x"))
+	var ok := true
+	for g in FlagCode.MEANINGS:
+		for m in g[1]:
+			ok = ok and (m[0] == "=" or FlagCode.clean(m[0]) == m[0]) and Glyphs.can_show(m[1])
+	check("信号旗: 一覧の信号と文字が使える", ok)
+	check("信号旗: 自動 (出港前・水先人・浸水・夜)", FlagSignals.choose({"moored": true, "standby": true})[0] == "P"
+		and FlagSignals.choose({"pilot": true, "moored": true})[0] == "H" and FlagSignals.choose({"leak": true, "pilot": true})[0] == "JW"
+		and FlagSignals.choose({"doomed": true, "night": true})[0] == "" and FlagSignals.choose({})[0] == "")
+	# 手で選んだ旗が自動より先。自動を切ると降りる
+	var f := FlagSignals.new()
+	f.auto = true
+	f.auto_code = "H"
+	check("信号旗: 自動の旗", f.now_code() == "H")
+	f.manual = "UW"
+	check("信号旗: 手で選んだ旗が先", f.now_code() == "UW")
+	f.manual = ""
+	f.auto = false
+	check("信号旗: 自動を切る", f.now_code() == "")
+	f.free()
+
+
+func test_flag_wires() -> void:
+	# 燕尾の旗 (透明な切り込みと、まわりの余白) を記録に入れて戻す
+	var img := Image.create(900, 500, false, Image.FORMAT_RGBA8)
+	img.fill_rect(Rect2i(100, 50, 700, 400), Color.RED)
+	img.fill_rect(Rect2i(600, 200, 200, 100), Color(0, 0, 0, 0))
+	var s := FlagImage.pack(FlagImage.decode(img.save_png_to_buffer()))
+	var back := FlagImage.decode(Marshalls.base64_to_raw(s))
+	check("画像の旗: 余白を切り、縮めて、透明を残す", back.get_width() == FlagImage.MAX_SIDE and absf(float(back.get_width()) / back.get_height() - 1.75) < 0.02
+		and back.get_pixel(back.get_width() - 20, back.get_height() / 2).a < 0.1 and back.get_pixel(10, 10).a > 0.9, "%s %d 文字" % [back.get_size(), s.length()])
+	check("画像の旗: 画像でないファイル・全部透明は断る", FlagImage.decode("hello world, hello".to_utf8_buffer()) == null
+		and FlagImage.pack(Image.create(64, 64, false, Image.FORMAT_RGBA8)) == "")
+	var mt := Transform3D(Basis(Vector3.UP, PI).scaled(Vector3.ONE * 0.5), Vector3(0, -2, 1))
+	var inv := mt.affine_inverse()
+	var wire := {"kind": "halyard", "pos": Fittings.arr(inv * Vector3(1, 20, 0)), "pos2": Fittings.arr(inv * Vector3(3, 5, 2)), "size": 1.0}
+	var house := {"kind": "halyard", "pos": Fittings.arr(inv * Vector3(-1, 20, 0)), "pos2": Fittings.arr(inv * Vector3(-3, 5, 2)), "size": 2.0, "img": s, "up": true}
+	var items: Array = JSON.parse_string(JSON.stringify([wire, house]))
+	var rig := FlagRig.new()
+	root.add_child(rig)
+	rig.get_wind = func() -> Vector3: return Vector3(12, 0, 0)
+	rig.setup(items, mt, 100.0)
+	rig.set_code("AAB NC", true)
+	rig._update(0.1)
+	var l: Dictionary = rig.lines[0]
+	var top: MeshInstance3D = l.flags[0].mi
+	var h := rig.flag_height(l)
+	check("旗: いちばん上の旗がワイヤーの上端に付く", l.flags.size() == 5 and (top.transform * Vector3(0, 1, 0)).distance_to(Vector3(1, 20, 0)) < 0.01)
+	check("旗: 風下へ流れる", top.transform.basis.x.normalized().x > 0.95 and absf(top.transform.basis.x.length() - 1.25 * h) < 0.01)
+	check("旗: 下端からはみ出さない", (l.flags[4].mi.transform.origin as Vector3).y > 5.0)
+	check("画像の旗: 揚がっていて、縦横の比が絵と同じ", rig.lines[1].r == 1.0 and absf(rig.lines[1].flags[0].mi.transform.basis.x.length() / rig.lines[1].flags[0].mi.transform.basis.y.length() - 1.75) < 0.02)
+	rig.set_code("")
+	for i in 100:
+		rig._update(0.1)
+	check("旗: 降ろすと消える", l.flags.is_empty())
+	rig.get_wind = func() -> Vector3: return Vector3(0.5, 0, 0)
+	for i in 60:
+		rig._update(0.1)
+	check("旗: 弱い風では垂れる", rig.lines[1].flags[0].mi.transform.basis.x.normalized().y < -0.9)
+	# ワイヤーを決めていない船
+	rig.setup([], mt, 100.0, func(): return [Vector3(0, 10, 0), Vector3(0, 2, 0)])
+	check("旗: 揚げるまでは自動のワイヤーを作らない", rig.lines.is_empty())
+	rig.set_code("H")
+	check("旗: 自動のワイヤーに揚げる", rig.lines.size() == 1)
+	rig.queue_free()
+	var a := {"id": "a", "frame": SisterShips.make_frame(mt, 100.0, 5.0), "fittings": items + [{"kind": "mflag", "id": "x", "turn": 1}]}
+	var b := {"id": "b", "frame": SisterShips.make_frame(Transform3D.IDENTITY, 200.0, 5.0), "fittings": []}
+	SisterShips.copy_parts(a, b, ["fittings"])
+	var got: Dictionary = b.fittings[1]
+	check("姉妹船: ワイヤーの両端と画像を写す。モデルの旗は写さない", b.fittings.size() == 2 and got.img == s
+		and Fittings.v3(got.pos2).distance_to(Vector3(-6, 15, 4)) < 0.01, str(got.pos2))
+
+
+func test_model_flags() -> void:
+	# 船体と、船尾の旗竿 (+Z 側が船尾)。旗は竿から船尾へ。名前のある旗と、船体と同じメッシュに入った名前の無い旗
+	var m := Node3D.new()
+	_mesh_part(m, _box_tris(Vector3(-5, 0, -40), Vector3(5, 8, 40)))
+	_mesh_part(m, _box_tris(Vector3(-0.05, 8, 39.9), Vector3(0.05, 14, 40)))
+	var quad := func(z0: float, z1: float, y0: float, y1: float, x: float) -> PackedVector3Array:
+		return PackedVector3Array([Vector3(x, y0, z0), Vector3(x, y1, z0), Vector3(x, y1, z1), Vector3(x, y0, z0), Vector3(x, y1, z1), Vector3(x, y0, z1)])
+	_mesh_part(m, quad.call(40.0, 43.0, 12.0, 14.0, 0.0))
+	(m.get_child(2) as Node3D).name = "Ensign_旗"
+	var both: PackedVector3Array = _box_tris(Vector3(-1, 8, -20), Vector3(1, 12, -16))
+	both.append_array(_box_tris(Vector3(-0.05, 12, -16.1), Vector3(0.05, 20, -16.0)))
+	both.append_array(quad.call(-19.0, -16.1, 17.5, 19.5, 0.01))
+	_mesh_part(m, both)
+	m.get_child(3).name = "house"
+	var box_flag := _box_tris(Vector3(2, 8, 0), Vector3(3, 9, 1))
+	_mesh_part(m, box_flag)
+	m.get_child(4).name = "flag box"
+	var mt := Transform3D.IDENTITY
+	var found := ModelFlags.find(m, mt)
+	check("モデルの旗: 名前で見つける (箱は除く)", found.size() == 1 and String(found[0].id).contains("Ensign"), str(found.map(func(f): return f.id)))
+	var pk := ModelFlags.pick(m, mt, Vector3(30, 18.5, -17.5), Vector3.LEFT, 80.0)
+	check("モデルの旗: 押して選ぶ", pk.has("item"), str(pk.get("error", "")))
+	check("モデルの旗: 船体は選べない", ModelFlags.pick(m, mt, Vector3(30, 4, 0), Vector3.LEFT, 80.0).has("error"))
+	var n0 := ModelLoader.collect_triangles(m).size()
+	var items: Array = JSON.parse_string(JSON.stringify([pk.item]))
+	var out := ModelFlags.build(m, mt, items)
+	check("モデルの旗: 元の面を抜く", out.size() == 2 and ModelLoader.collect_triangles(m).size() == n0 - 12, "%d → %d" % [n0, ModelLoader.collect_triangles(m).size()])
+	var f: Dictionary = out[0].frame
+	check("モデルの旗: 竿は船首側の辺", (f.o as Vector3).distance_to(Vector3(0, 12, 40)) < 0.01 and f.x.z > 0.99 and absf(f.w - 3.0) < 0.01 and absf(f.h - 2.0) < 0.01, str(f))
+	var g: Dictionary = out[1].frame
+	check("モデルの旗: 近くの竿から、つながる辺を決める", (g.o + g.y * g.h * 0.5 as Vector3).distance_to(Vector3(0.01, 18.5, -16.1)) < 0.02, str(g))
+	var bb: AABB = out[0].mesh.get_aabb()
+	check("モデルの旗: 布は 0〜1 の座標で細かく割れている", bb.position.length() < 0.01 and absf(bb.size.x - 1.0) < 0.01 and absf(bb.size.y - 1.0) < 0.01 and ModelLoader.collect_triangles(_wrap(out[0].mesh)).size() > 150)
+	items.append({"kind": "mflag", "id": found[0].id, "off": true})
+	check("モデルの旗: 動かさない設定", ModelFlags.build(m, mt, items).size() == 1)
+	ModelFlags.restore(m)
+	check("モデルの旗: 元に戻る", ModelLoader.collect_triangles(m).size() == n0)
+	# 上半分と下半分が別の部品の旗は 1 枚にまとめる。離れた旗はまとめない
+	var h := Node3D.new()
+	_mesh_part(h, quad.call(0.0, 3.0, 11.0, 12.0, 0.0))
+	_mesh_part(h, quad.call(0.0, 3.0, 10.0, 11.0, 0.0))
+	_mesh_part(h, quad.call(0.0, 3.0, 7.0, 9.0, 0.0))
+	for i in 3:
+		h.get_child(i).name = "flag%d" % i
+	var hb := ModelFlags.build(h, mt, [])
+	check("モデルの旗: 分かれた旗を 1 枚にまとめる", hb.size() == 2 and absf(hb[0].frame.h - 2.0) < 0.01 and hb[0].mesh.get_surface_count() == 2, str(hb.map(func(x): return x.frame)))
+	h.free()
+	# 傾いた旗竿 (20°)
+	var tilt := Basis(Vector3.RIGHT, deg_to_rad(20.0))
+	var tf := ModelFlags.frame(Transform3D(tilt, Vector3.ZERO) * (quad.call(0.0, 3.0, 0.0, 2.0, 0.0) as PackedVector3Array))
+	check("モデルの旗: 傾いた旗竿の辺に沿う", absf(tf.w - 3.0) < 0.1 and absf(tf.h - 2.0) < 0.1 and (tf.y as Vector3).dot(tilt.y) > 0.998, str(tf))
+	m.free()
+
+
+func _wrap(mesh: Mesh) -> Node3D:
+	var n := MeshInstance3D.new()
+	n.mesh = mesh
+	return n
+
+
 func test_fittings() -> void:
 	var mt := Transform3D(Basis(Vector3.UP, PI).scaled(Vector3.ONE * 0.5), Vector3(0, -2, 1))
 	var it := {"kind": "flood", "sym": true, "w": 500.0}

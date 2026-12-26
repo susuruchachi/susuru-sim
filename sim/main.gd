@@ -33,6 +33,8 @@ var tug_crew: TugCrew
 var bridge_panel: BridgePanel
 var horn_signals: HornSignals
 var horn_panel: HornPanel
+var flags: FlagSignals
+var flag_panel: FlagPanel
 ## 砲・艦載機
 var guns: NavalGuns
 var air: AirGroup
@@ -360,6 +362,11 @@ func _make_model_panel() -> void:
 			load_late_ship())
 	vehicle_editor.closed.connect(func(): hud.visible = true)
 	model_panel.ship_requested.connect(replace_ship)
+	model_panel.place_tab.changed.connect(func(_save):
+		# 走っている画面 (旗の画面) から旗を変えた: 船は作り直さず、旗だけ付け直す
+		if not vehicle_editor.visible and is_instance_valid(ship) and ship.spec and flags and is_instance_valid(flags.rig):
+			model_panel.places_dirty = false
+			flags.rig.set_lines(model_panel.place_tab.items, ship.spec.model_transform))
 	model_panel.lights_changed.connect(func(w, e):
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.set_strength(w, e))
@@ -500,6 +507,18 @@ func _watch_damage(s: Ship) -> void:
 			vehicle_lights.visible = true)
 
 
+## 船の旗: ワイヤー・信号旗・画像の旗・モデルに入っている旗。parent = 船の座標の節
+func _make_flags(s: Ship, parent: Node3D, items: Array, model: Node3D) -> void:
+	var rig := FlagRig.new()
+	rig.get_wind = func() -> Vector3: return ocean.wind_velocity()
+	rig.get_velocity = func() -> Vector3: return s.linear_velocity
+	rig.get_hidden = func() -> bool: return s.flooding.sunk or (s.sub.on and s.sub.under())
+	parent.add_child(rig)
+	var auto := func(): return model_panel.place_tab.auto_wire() if s.spec else [Vector3(0.5, 4.4, 0.6), Vector3(1.1, 1.5, 1.4)]   # 内蔵の船
+	rig.setup(items, s.spec.model_transform if s.spec else Transform3D.IDENTITY, s.spec.length_overall if s.spec else s.hull_length, auto, model)
+	flags.set_rig(rig)
+
+
 ## タグボートの画面を出す。操船の画面は閉じる (重なるので)
 func _open_tug_pad() -> void:
 	hud.close_panels()
@@ -532,6 +551,23 @@ func _make_horn_signals() -> void:
 	h.button_down.connect(func(): weather.horn(true))
 	h.button_up.connect(func(): weather.horn(false))
 	hud.add_side_button("信号", col).pressed.connect(func(): hud.toggle_panel(horn_panel))
+	flags = FlagSignals.new()
+	flags.name = "FlagSignals"
+	flags.get_ship = func(): return ship if is_instance_valid(ship) else null
+	flags.telegraph = hud.telegraph
+	flags.autopilot = autopilot
+	flags.traffic = traffic
+	flags.sky = sky
+	flags.get_tugs = func(): return tug_crew
+	flags.get_guns = func(): return guns
+	flags.message.connect(func(t): hud.toast(t))
+	add_child(flags)
+	flag_panel = FlagPanel.new()
+	flag_panel.signals = flags
+	flag_panel.get_tab = func(): return model_panel.place_tab if model_panel and model_panel.spec and model_panel.current_kind() == "ship" else null
+	hud.add_panel(flag_panel)
+	_make_flags(ship, ship, [], null)
+	hud.add_menu_button("船", "旗…", Color(1.0, 0.9, 0.45)).pressed.connect(func(): hud.toggle_panel(flag_panel))
 
 
 ## 砲と艦載機: 舵輪の左の「兵装」ボタン (砲か飛行甲板のある船だけ) と、照準の画面
@@ -756,6 +792,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		model.transform = spec.model_transform
 		var vis := Node3D.new()
 		vis.add_child(model)
+		_make_flags(s, vis, fit, model)
 		vehicle_lights = VehicleLights.attach(model, vis, GraphicsQuality.value("lights"), Fittings.lights(fit, spec.model_transform))
 		if vehicle_lights:
 			var ls: Dictionary = model_panel.light_settings()
@@ -771,6 +808,8 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		funnel_smoke.get_velocity = func() -> Vector3: return s.linear_velocity
 		funnel_smoke.get_power = func() -> float: return 0.0 if s.sub.under() else s.screws.power()
 		s.set_visual(vis)
+	else:
+		_make_flags(s, s, [], null)
 	var yaw := old.global_rotation.y
 	s.position = Vector3(old.global_position.x, 0.2, old.global_position.z)
 	s.rotation = Vector3(0.0, yaw, 0.0)
