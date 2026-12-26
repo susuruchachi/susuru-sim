@@ -136,8 +136,12 @@ func _make_slow_table(p: Airplane) -> void:
 		_slow_x.append(x)
 
 
-## 残り x [m] で落としきれる、いちばん速い速さ
-func _speed_for(x: float) -> float:
+## 残り x [m] で落としきれる、いちばん速い速さ (真対気速度)。ve = 落とした後の速さ
+func _speed_for(x: float, ve: float) -> float:
+	return maxf(_slow_lookup(x), ve)
+
+
+func _slow_lookup(x: float) -> float:
 	var i := _slow_x.bsearch(x)
 	if i <= 0:
 		return _slow_v[0]
@@ -278,7 +282,7 @@ func _fly(p: Airplane, dt: float) -> void:
 		# 真上で止まれる所まで来たら、上向きの推力で支えながら減速する
 		var pad := _pad(p) if dist < NEAR else Vector3(0.0, _runway_h(), 0.0)
 		var d0 := ve * ve / 1.6 + ve * 5.0 + 200.0
-		speed = minf(speed, _tas(p, _speed_for(maxf(dist - d0, 0.0))))
+		speed = minf(speed, _speed_for(maxf(dist - d0, 0.0), ve))
 		h = minf(h, pad.y + 150.0 + maxf(dist - d0, 0.0) * SLOPE)
 		if dist < d0:
 			phase = Phase.IN
@@ -299,7 +303,7 @@ func _fly(p: Airplane, dt: float) -> void:
 					rw = null
 		# 地点: 上空で旋回して待つ
 		var ro := maxf(turn_r * 1.6, 1500.0)
-		speed = minf(speed, _tas(p, _speed_for(maxf(dist - ro * 2.0, 0.0))))
+		speed = minf(speed, _speed_for(maxf(dist - ro * 2.0, 0.0), ve))
 		if dist < ro * 3.0:
 			want = _around(want, dist, ro)
 			phase = Phase.HOLD
@@ -329,8 +333,8 @@ func _fly(p: Airplane, dt: float) -> void:
 			gap = Vector2(q.x, q.z).length()
 			var h_gate := aim.y + far * SLOPE
 			want = _to(p, to)
-			h = minf(h, h_gate + gap * SLOPE)
-			speed = minf(speed, _tas(p, _speed_for(gap)))
+			h = minf(h, maxf(h_gate + gap * SLOPE if phase == Phase.CLIMB or y < h_gate else minf(h_gate + gap * SLOPE, y), h_gate))      # 降り始めたら、遠回りになっても昇り直さない
+			speed = minf(speed, minf(_speed_for(gap - v * 4.0, ve), maxf(sqrt(G * gap * 0.5), ve)))   # 入口へ回り込める速さまで
 			var room := s > fin + turn_r * 1.5 and absf(c) < maxf(turn_r * 2.6, (s - fin) * 0.5)
 			var high := y - glide > maxf(s - fin, 0.0) * 0.05 + 60.0 or v > ve * 1.35
 			if room and not high and (y > aim.y + fin * SLOPE * 0.8 or y > _h_cruise - 50.0):
@@ -346,7 +350,10 @@ func _fly(p: Airplane, dt: float) -> void:
 		if _captured:
 			phase = Phase.APPROACH
 			low = true
-			want = dir - clampf(atan(c / maxf(v * v / (G * 0.47) * 0.75, 220.0)), -0.8, 0.8)
+			# 遠いうちは大きく回り込み、線に近づいたら早めに寄せる (速い機体が、滑走路の端までにずれを消しきれるように)
+			var wide := maxf(v * v / (G * 0.47) * 0.75, 220.0)
+			wide = lerpf(minf(wide, maxf(v * 11.0, 220.0)), wide, smoothstep(0.03, 0.15, absf(c) / wide))
+			want = dir - clampf(atan(c / wide), -0.8, 0.8)
 			# 降り道に下から当たるまでは、今の高さで待つ
 			if y > glide - 15.0 and not _on_glide:
 				_on_glide = true
@@ -377,7 +384,7 @@ func _fly(p: Airplane, dt: float) -> void:
 		rw = null
 		_captured = false
 		h = minf(h, _runway_h() + (dist - 20000.0) * SLOPE)
-		speed = minf(speed, _tas(p, _speed_for(dist - 30000.0)))
+		speed = minf(speed, _speed_for(dist - 30000.0 - v * 4.0, ve))
 		phase = phase if phase == Phase.CLIMB else (Phase.DESCENT if h < _h_cruise - 30.0 else Phase.CRUISE)
 	# ---- 地形 ----
 	_scan -= dt
@@ -410,7 +417,7 @@ func _fly(p: Airplane, dt: float) -> void:
 	var v_climb := _tas(p, sp.stall_clean * 1.5)
 	can *= clampf((v - 1.2 * vs0) / maxf(v_climb - 1.2 * vs0, 1.0), 0.0, 1.0)
 	can = maxf(can, 0.02 if v > 1.25 * vs0 else -0.03)
-	var room_v := maxf(minf(0.12 * v, 60.0), 4.0)
+	var room_v := maxf(minf(0.12 * v, maxf(60.0, 0.07 * v)), 4.0)
 	var path := asin(clampf((slope * vg + clampf((h - y) * 0.12, -room_v, room_v)) / v, -0.12, 0.35))
 	# 急に変えると機首が大きく振れるので、少しずつ
 	p.cmd_path = move_toward(p.cmd_path, minf(path, can), dt * 0.04)
@@ -440,7 +447,7 @@ func _throttle(p: Airplane, speed: float, v: float, drag: float, most: float, dt
 	var m := p.spec.mass
 	var e := speed - v
 	_int = clampf(_int + clampf(e, -5.0, 5.0) * 0.01 * dt, -0.3, 0.3)
-	var need := drag + m * clampf(e * 0.3, -3.0, 5.0) + m * G * sin(p.cmd_path)
+	var need := drag + m * clampf(e * 0.3, -8.0, 5.0) + m * G * sin(p.cmd_path)
 	_lever(p, clampf(need / most + _int, 0.0, 1.0), dt)
 
 
@@ -532,9 +539,10 @@ func _go_around(p: Airplane) -> void:
 
 # ---------------------------------------------------------------- 着陸
 
-static func _flare_h(p: Airplane) -> float:
+## 引き起こしを始める高さ。進入の速い機体は、滑走路の上で浮いたまま進みすぎないよう、低い所から短く起こす
+func _flare_h(p: Airplane) -> float:
 	var v := p.spec.v_approach
-	return maxf(0.0085 * v * v, 7.0)
+	return maxf(minf(0.0085 * v * v, 0.3 * SLOPE * (rw.length() if rw else 3000.0)), 7.0)
 
 
 func _flare(p: Airplane, dt: float) -> void:

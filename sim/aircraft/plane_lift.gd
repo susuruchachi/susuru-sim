@@ -2,11 +2,12 @@ class_name PlaneLift
 extends RefCounted
 ## 上へ押すエンジン (垂直離陸用のノズル・ヘリのローター) と、それで浮いているときの姿勢の制御・ホバリング。
 ## 前のフライトシムと同じ考え方: 桿は姿勢の指示 (放すと水平)、効きは「上向きの推力が重さのどれだけを支えているか」に比例し、
-## 速くなると翼の舵へ引き継ぐ (ヘリは最後までローターで操縦する)。
+## 速くなると翼の舵へ引き継ぐ (ヘリは最後までローターで操縦する)。引き継ぎは失速速度に合わせる: 翼の小さい重い機体
+## (サンダーバード 2 号は失速 165 m/s) では、60 m/s で引き継ぐとどちらの舵も効かない速さができて、傾いて落ちる。
 ## 重心から外れたノズルの偏りは、姿勢の制御が打ち消しているものとする。
 
 const G := 9.80665
-const FADE := 60.0            # この速さで、ノズルの姿勢の制御が効かなくなる [m/s]
+const FADE := 60.0            # ノズルの姿勢の制御が効かなくなる速さの、いちばん低い値 [m/s]
 const ETL := 0.18             # ローター: 前へ進むと増える揚力
 const GROUND := 0.12          # ローター: 地面すれすれで増える揚力
 
@@ -200,7 +201,7 @@ func _support(a: Airplane, dt: float, vs: float) -> void:
 func torque(a: Airplane, b: Basis, w: Vector3, f: float) -> Vector3:
 	share = f / (a.spec.mass * G)
 	var heli := a.spec.heli
-	var k := clampf(share * 1.5, 0.0, 1.0) if heli else minf(share, 1.5) * clampf(1.0 - a.ias / FADE, 0.0, 1.0)
+	var k := clampf(share * 1.5, 0.0, 1.0) if heli else minf(share, 1.5) * clampf(1.0 - a.ias / maxf(FADE, a.spec.stall_clean * 1.2), 0.0, 1.0)
 	if k < 1.0e-3:
 		return Vector3.ZERO
 	var pitch := asin(clampf(-b.z.y, -1.0, 1.0))

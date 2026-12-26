@@ -5207,11 +5207,17 @@ func test_float_fit() -> void:
 
 ## 上向きのエンジンとヘリ: その場で浮いて止まる、目的地へ飛んで垂直に降りる
 func test_plane_vtol() -> void:
-	for t in ["ヘリ", "垂直離着陸機"]:
+	for t in ["ヘリ", "垂直離着陸機", "失速の速い垂直離着陸機"]:
 		var r := AircraftBuilder.build("heli" if t == "ヘリ" else "airliner")
 		var sp: AircraftSpec = r[1]
 		if t != "ヘリ":
 			var c := PlaneConfig.from_spec(sp, "vtol")
+			if t.begins_with("失速"):
+				# 翼に対して重い機体。翼が効かない速さが広いので、その間は噴射で姿勢を保てないと落ちる
+				c.modelWeightKg *= 5.0
+				for e in c.parts:
+					if e.type == "engine":
+						e.props.thrustKgf *= 8.0
 			c.parts.append({"id": "up", "type": "engine", "name": "上向き", "position": c.cg.duplicate(), "rotation": {"x": 0, "y": 0, "z": 0}, "scale": {"x": 1, "y": 1, "z": 1},
 				"props": {"thrustKgf": c.modelWeightKg * 1.4, "spinAxis": "y", "engineKind": "rocket"}})
 			sp = PlaneConfig.to_spec(c, AircraftAnalyzer.from_model(r[0]))
@@ -5245,7 +5251,7 @@ func test_plane_vtol() -> void:
 			time += 1.0 / 60.0
 		check("%s: 目的地へ飛んで、垂直に降りる" % t, done == [true] and p.dist < 4.0 and a.on_ground and not a.wrecked and not fpm.is_empty() and fpm[0] < 300.0,
 			"%.0f 秒、目的地から %.1f m、接地 %s ft/分" % [time, p.dist, fpm])
-		if t != "ヘリ":
+		if t == "垂直離着陸機":
 			# 離陸だけ滑走路 / 垂直を選ぶ
 			for up in [false, true]:
 				a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO)
