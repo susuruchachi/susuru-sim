@@ -50,7 +50,9 @@ func _ready() -> void:
 	_types = _flow(_vb)
 	var row := _flow(_vb)
 	var open := _btn("3Dモデルを開く…", Color(0.55, 0.85, 1.0))
-	open.pressed.connect(func(): panel.pick_plane())
+	open.pressed.connect(func():
+		flight.keep_settings = false
+		panel.pick_plane())
 	if OS.has_feature("web"):
 		open.button_down.connect(panel._open_file_web_armed)
 	row.add_child(open)

@@ -391,6 +391,10 @@ func choose_record(r: Dictionary) -> void:
 	await open_model(p, PackedByteArray(), String(m.get("name", p.get_file())), r)
 
 
+## 次に開くモデルは、今の機体の設定をそのままにしてモデルだけ替える
+var keep_settings := false
+
+
 ## モデルのファイルを開いて、形から性能を決める
 func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) -> void:
 	_job += 1
@@ -402,6 +406,11 @@ func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) 
 	await get_tree().process_frame
 	if job != _job:
 		return
+	var kept := keep_settings and rec.is_empty() and type == "" and not record.is_empty()
+	if kept:
+		rec = record.duplicate(true)
+		rec["model"] = {}   # 保存するときに、新しいファイルを記録する
+	keep_settings = false
 	if rec.is_empty() and _flight_sim_file(path, bytes, fname):
 		return
 	ColladaLoader.scale_fix = []
@@ -433,6 +442,8 @@ func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) 
 	type = ""
 	Glyphs.can_show(String(record["name"]))
 	await _analyze()
+	if kept and _spec:
+		message.emit("モデルを「%s」に替えました。設定はそのままです。「保存」を押すと残ります" % fname)
 
 
 static func cfg_from(d: Dictionary) -> Dictionary:

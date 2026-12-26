@@ -166,11 +166,22 @@ func _make_model_page() -> void:
 	var card := panel._card(vb, "飛行機のモデル")
 	var row := HFlowContainer.new()
 	card.add_child(row)
-	var open := _btn(row, "3Dモデルを開く…", panel.pick_plane)
+	var open := _btn(row, "3Dモデルを開く…", func():
+		flight.keep_settings = false
+		panel.pick_plane())
 	open.theme_type_variation = "PrimaryButton"
 	if OS.has_feature("web"):
 		open.button_down.connect(panel._open_file_web_armed)
-	panel.plane_use = _btn(row, "今開いているモデルを使う", func(): panel.plane_picked.emit(panel._src_path, panel._src_bytes, panel._file_name))
+	var other := _btn(row, "モデルだけ差し替える…", func():
+		flight.keep_settings = true
+		panel.pick_plane())
+	other.tooltip_text = "部品・重さ・速さなどの設定は残して、3D モデルのファイルだけを替えます"
+	if OS.has_feature("web"):
+		other.button_down.connect(panel._open_file_web_armed)
+	_own.append(other)
+	panel.plane_use = _btn(row, "今開いているモデルを使う", func():
+		flight.keep_settings = false
+		panel.plane_picked.emit(panel._src_path, panel._src_bytes, panel._file_name))
 	panel._note(card, "前のフライトシムの ZIP と設定 (.json) も開けます。保存した飛行機は「保存・一覧」から開けます")
 	row = HFlowContainer.new()
 	card.add_child(row)
