@@ -463,6 +463,7 @@ func _make_bridge_panel() -> void:
 	autopilot.terrain = terrain
 	autopilot.seamarks = seamarks
 	autopilot.canal = canal
+	autopilot.sky = sky
 	autopilot.traffic = traffic
 	autopilot.note.connect(func(t): hud.toast(t))
 	add_child(autopilot)

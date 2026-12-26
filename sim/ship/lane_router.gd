@@ -30,6 +30,8 @@ const CORRIDOR := 150.0
 const END_FREE := 1500.0
 
 var terrain: Object
+## スエズ運河の近くの道探し (水域の地図に無い運河の水路を水として扱う)
+var suez := false
 ## 水域の地図 (WaterMap)。あれば陸・水はこちらで調べる (地形が読み込まれていない遠くの川も分かる)
 var water: WaterMap
 var draft := 5.0
@@ -645,6 +647,8 @@ static func _length(a: Vector2, path: PackedVector2Array) -> float:
 func _blocked(q: Vector2) -> bool:
 	if canal and PanamaCanal.on_channel(q):
 		return false   # 運河の航路・閘室
+	if suez and SuezCanal.on_channel(q):
+		return false   # スエズ運河 (地図の水域に運河の面が無い)
 	# 細い防波堤 (水域の地図にも地形の格子にも入らない) のそばは通らない
 	if water != null and water.wall_near(q, 0.3 if tight else 1.0):
 		var far := true

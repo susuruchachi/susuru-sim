@@ -24,6 +24,14 @@ var seamarks: Seamarks
 var traffic: Traffic
 ## パナマ運河 (閘門を通る間は、こちらが船を引く)
 var canal: PanamaCanal
+## 日付 (北極海の海氷を見るのに使う)
+var sky: SkyTime
+## 大洋を渡る旅の大まかな道 (GlobalRoute、緯度経度)。先から順に区間の終わりにして細かい道を引く
+var _via: Array[Vector2] = []
+var _leg_k := -1
+## 一度に細かく引く区間の長さ [m] と、区間の終わりにこれだけ近づいたら次の区間を引く [m]
+const LEG := 2500000.0
+const LEG_NEXT := 30000.0
 
 var mode := Mode.OFF
 ## 保つ針路 [度、真方位]
@@ -156,8 +164,44 @@ const QUAY_PICK := 400.0
 const REPLANS := 8
 
 
+## 遠い旅は大洋の道を選ぶ (運河・喜望峰回り・北極海など)。選んだ理由を知らせる
+func _choose_ocean(sh: Ship) -> void:
+	_via = []
+	_leg_k = -1
+	var a := Geo.to_latlon(sh.global_position)
+	var b := Geo.to_latlon(target)
+	if GlobalRoute.dist(a, b) < GlobalRoute.FAR:
+		return
+	var draft := sh.hull_depth + sh.design_waterline
+	var r := GlobalRoute.choose(a, b, sh.hull_length, sh.hull_beam, draft, float(sky.day_of_year) if sky else 120.0)
+	if not r.ok:
+		return
+	_via = r.pts.slice(1, r.pts.size() - 1)
+	note.emit(r.reason)
+
+
+## 今の区間の終わり (世界の x,z): 大洋の道の点のうち、船から LEG までで一番先の点
+func _leg_to(from: Vector2) -> Vector2:
+	var here := Geo.to_latlon(Vector3(from.x, 0.0, from.y))
+	var cum := 0.0
+	var prev := here
+	_leg_k = 0
+	for k in _via.size():
+		cum += GlobalRoute.dist(prev, _via[k])
+		prev = _via[k]
+		var w := Geo.to_world(_via[k].x, _via[k].y)
+		# 平面の切れ目 (原点の経度 ±180°) の向こうの点は平面の上で遠くに出るので使わない
+		if cum > LEG or Vector2(w.x, w.z).distance_to(from) > cum * 1.3 + 50000.0:
+			break
+		_leg_k = k
+	var e := Geo.to_world(_via[_leg_k].x, _via[_leg_k].y)
+	return Vector2(e.x, e.z)
+
+
 ## 航路の線と標識の数 (増えたら道順を決め直す)
 func _marks_n() -> int:
+	if seamarks == null:
+		return 0
 	var am := seamarks.all_marks()
 	return am[0].size() * 100000 + am[1].size()
 
@@ -173,6 +217,7 @@ func go_to(p: Vector3) -> void:
 	if sh == null:
 		return
 	_find_berth(sh)
+	_choose_ocean(sh)
 	_replans = 0
 	router.water = null
 	# 目的地を変えたら前の道はすぐ捨てる (新しい道が見つかるまで今の針路のまま)
@@ -306,7 +351,7 @@ func _find_berth(sh: Ship) -> void:
 
 func _plan(sh: Ship) -> void:
 	var from := Vector2(sh.global_position.x, sh.global_position.z)
-	var to := Vector2(target.x, target.z)
+	var to := _leg_to(from) if not _via.is_empty() else Vector2(target.x, target.z)
 	# 探すのは毎回新しい LaneRouter で (探し物は何フレームにも分かれるので、前の探しが残っていても混ざらない)。
 	# 見つかるまでは今の router (前の道の陸よけ・見通し) を使い続ける
 	var pr := LaneRouter.new()
@@ -315,6 +360,7 @@ func _plan(sh: Ship) -> void:
 	pr.draft = sh.hull_depth + sh.design_waterline
 	var cp := []
 	pr.canal = PanamaCanal.crosses(from, to) or PanamaCanal.near
+	pr.suez = SuezCanal.near(from, to)
 	if pr.canal:
 		PanamaCanal.sync()
 		cp = PanamaCanal.paths_for(sh.hull_length, sh.hull_beam, pr.draft)
@@ -354,7 +400,7 @@ func _plan(sh: Ship) -> void:
 	if pr.water != null and pr.water.pad_scale <= 1.0 and _crosses_land(pr, from, got):
 		_load_water(sh, 3.0)
 	# 岸壁に着けるときは、手前で岸壁と平行に入る点を足す
-	if _quay_n != Vector2.ZERO:
+	if _quay_n != Vector2.ZERO and _via.is_empty():
 		var pre := to - _berth_dir * maxf(3.0 * sh.hull_length, 150.0)
 		var hp: float = terrain.height_at(Vector3(pre.x, 0.0, pre.y))
 		if (is_nan(hp) or hp <= 0.0) and (route.size() == 1 or route[-2].distance_to(to) > pre.distance_to(to)):
@@ -476,6 +522,10 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		router.water = null
 		_plan(s)
 		_load_water(s)
+	# 大洋の道の区間の終わりに近づいた: 次の区間を引く
+	if not _via.is_empty() and not _planning and not route.is_empty() and Vector2(flat.x, flat.z).distance_to(route[-1]) < LEG_NEXT:
+		_via = _via.slice(_leg_k + 1)
+		_plan(s)
 	var L := maxf(s.hull_length, 10.0)
 	var kn := s.speed_knots()
 	# 行き先のまわりの航路標識も読む (海図を閉じると、行き先の港のブイが読まれず、ブイを無視した道になっていた)

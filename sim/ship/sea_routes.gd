@@ -153,6 +153,14 @@ static func routes_for(from: Vector2, to: Vector2, canal: Array = []) -> Array:
 			b = b.expand(q)
 		if box.intersects(b):
 			out.append({"type": "canal", "pts": pts, "one_way": c[1], "builtin": true, "net": true, "step": 400.0})
+	# スエズ運河の中心線 (航路網の線は粗く陸にかかる)
+	if SuezCanal.near(from, to):
+		var sp := SuezCanal.path_points()
+		var sb := Rect2(sp[0], Vector2.ZERO)
+		for q in sp:
+			sb = sb.expand(q)
+		if box.intersects(sb):
+			out.append({"type": "canal", "pts": sp, "one_way": false, "builtin": true, "net": true, "step": 400.0})
 	# 遠いほど粗く分ける (A* の点を増やしすぎない)
 	var step := clampf(d / 60.0, 5000.0, 50000.0)
 	for n in _net:
