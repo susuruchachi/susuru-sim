@@ -167,8 +167,8 @@ func _process(delta: float) -> void:
 static func hits_per_minute(storms: Array, p: Vector3) -> float:
 	var k := 0.0
 	for s in storms:
-		var d: float = Vector2(p.x, p.z).distance_to(s[0]) / (1.3 * s[1] + 1500.0)
-		k = maxf(k, 0.4 * per_minute(s[2]) * exp(-d * d))
+		var d: float = Vector2(p.x, p.z).distance_to(s[0]) / (1.3 * s[1] + 4500.0)
+		k = maxf(k, 0.6 * per_minute(s[2]) * exp(-d * d))
 	k = minf(k, 1.5) * (1.0 - smoothstep(11000.0, 14000.0, p.y))
 	return k if k > 0.03 else 0.0
 

@@ -3212,8 +3212,8 @@ func test_lightning() -> void:
 func test_lightning_hits_plane() -> void:
 	var storm := [[Vector2.ZERO, 4000.0, 60.0]]
 	var mid := Lightning.hits_per_minute(storm, Vector3(0, 3000, 0))
-	check("落雷: 雷雲の真ん中ほど落ちやすい", mid > 0.8 and mid > Lightning.hits_per_minute(storm, Vector3(5000, 3000, 0)), "1 分に %.2f 回" % mid)
-	check("落雷: 雲から離れた所、雲の頂より上、弱い雨では落ちない", Lightning.hits_per_minute(storm, Vector3(20000, 3000, 0)) == 0.0
+	check("落雷: 雷雲の真ん中ほど落ちやすい", mid > 0.8 and mid > Lightning.hits_per_minute(storm, Vector3(13000, 3000, 0)), "1 分に %.2f 回" % mid)
+	check("落雷: 雲から離れた所、雲の頂より上、弱い雨では落ちない", Lightning.hits_per_minute(storm, Vector3(30000, 3000, 0)) == 0.0
 		and Lightning.hits_per_minute(storm, Vector3(0, 15000, 0)) == 0.0 and Lightning.hits_per_minute([[Vector2.ZERO, 4000.0, 15.0]], Vector3.ZERO) == 0.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 2
