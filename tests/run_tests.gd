@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
@@ -5331,3 +5331,40 @@ func test_fast_flight() -> void:
 	check("別スレッドの結果が全部届く", got.map(func(g): return g[0]).reduce(func(x, y): return x + y, 0) == 30, str(got))
 	check("重い受け取りは別のコマに分かれる", frames.size() == 3, str(got))
 	jobs.queue_free()
+
+
+## 海図を世界全体まで縮小できる (世界地図が画面に収まり、点の変換が往復で合い、船も画面の中)
+func test_chart_world() -> void:
+	var lat0 := Geo.origin_lat
+	var lon0 := Geo.origin_lon
+	var c := ChartPanel.new()
+	root.add_child(c)
+	c.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	c.size = Vector2(1152, 648)
+	for o: Vector2 in [Vector2(35.4, 139.76), Vector2(40.7, -74.0), Vector2(-45.0, 179.9)]:
+		Geo.origin_lat = o.x
+		Geo.origin_lon = o.y
+		c.zoom = 13.0
+		c.center = Vector3.ZERO
+		c.follow = true
+		for i in 60:
+			c._zoom_at(Vector2(300, 200), -0.25)
+		var w := 256.0 * pow(2.0, c.zoom)
+		check("海図: 世界地図が画面に収まる", absf(w - 648.0) < 1.0, "%.1f px" % w)
+		var inside := true
+		var worst := 0.0
+		for lat: float in [-80.0, -30.0, 0.0, 60.0, 80.0]:
+			for lon: float in [-179.0, -90.0, 0.0, 100.0, 179.0]:
+				var q := c._to_screen(Geo.to_world(lat, lon))
+				inside = inside and Rect2(Vector2.ZERO, c.size).has_point(q) and c._on_map(q)
+				var ll := Geo.to_latlon(c._to_world(q))
+				worst = maxf(worst, maxf(absf(ll.x - lat), absf(wrapf(ll.y - lon, -180.0, 180.0))))
+		check("海図: 世界中の点が画面の中", inside)
+		check("海図: 画面の点 → 緯度経度が合う", worst < 0.05, "%.4f°" % worst)
+		check("海図: 地図の外の余白は選べない", not c._on_map(Vector2(20, 300)))
+		c._pan(Vector2(900, 900))
+		var ll2 := Geo.to_latlon(c.center)
+		check("海図: 動かしても南北は地図の端で止まる", absf(ll2.x) < 0.5, "%.2f°" % ll2.x)
+	c.queue_free()
+	Geo.origin_lat = lat0
+	Geo.origin_lon = lon0

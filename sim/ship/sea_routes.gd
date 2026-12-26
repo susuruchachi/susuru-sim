@@ -46,8 +46,7 @@ static func _load() -> void:
 				b = b.expand(q)
 			_lanes.append({"type": l.t, "pts": pts, "one_way": l.o, "builtin": true, "name": l.n, "box": b, "w": PORT_LANE})
 	for p in _data.get("net", []):
-		# 航路網のパナマ運河の線は粗く陸を通るので使わない (PanamaCanal の道を使う)
-		if p.size() > 6 and absf(p[0] + 80.0) < 0.001 and absf(p[1] - 9.75) < 0.001 and absf(p[2] + 79.901) < 0.001:
+		if _is_net_panama(p):
 			continue
 		for pts in _conv(p):
 			var box := Rect2(pts[0], Vector2.ZERO)
@@ -68,6 +67,37 @@ static func rebase(sh: Geo.Shift) -> void:
 	for n in _net:
 		n.pts = sh.arr(n.pts)
 		n.box = sh.rect(n.box)
+
+
+## 航路網のパナマ運河の線は粗く陸を通るので使わない (PanamaCanal の道を使う)
+static func _is_net_panama(p: Array) -> bool:
+	return p.size() > 6 and absf(p[0] + 80.0) < 0.001 and absf(p[1] - 9.75) < 0.001 and absf(p[2] + 79.901) < 0.001
+
+
+## 世界の航路網を 1 つにまとめた線のメッシュ (海図の広域用)。座標は世界地図の一辺を 1 とした位置 (段 0 のタイルの番号) なので、
+## 原点が移っても作り直さなくてよい。日付変更線をまたぐ線は 0〜1 の外へはみ出す
+static func net_mesh() -> ArrayMesh:
+	_load()
+	var v := PackedVector2Array()
+	for p in _data.get("net", []):
+		if _is_net_panama(p):
+			continue
+		var last := Vector2.ZERO
+		for i in range(0, p.size() - 1, 2):
+			var q := Vector2(Geo.merc_x(p[i]) / Geo.WORLD + 0.5, 0.5 - Geo.merc_y(p[i + 1]) / Geo.WORLD)
+			if i > 0:
+				q.x = last.x + wrapf(q.x - last.x, -0.5, 0.5)
+				v.append(last)
+				v.append(q)
+			last = q
+	var m := ArrayMesh.new()
+	if v.is_empty():
+		return m
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arr)
+	return m
 
 
 ## [lon, lat, ...] → 世界の (x, z) の線。経度は原点の ±180° に直し、その境目をまたぐ所で線を切る
