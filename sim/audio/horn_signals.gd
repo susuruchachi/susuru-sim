@@ -418,8 +418,9 @@ func blow(s: TrafficShip, pattern: String, why := "") -> bool:
 		p.stream = _loop
 		p.bus = "Horn" if AudioServer.get_bus_index("Horn") >= 0 else "Master"
 		# 大きな船の汽笛ほど遠くまで聞こえる (付属書 III: 200 m 以上 2 海里、20 m 未満 0.5 海里)
-		p.unit_size = clampf(1.5 * s.length, 60.0, 350.0)
-		p.max_distance = HEAR
+		# 弱まり方は _update_voices で決める (自分の船の汽笛と同じ)
+		p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
+		p.attenuation_filter_cutoff_hz = 20500.0
 		p.position = Vector3(0, 0.12 * s.length, 0)
 		# 船ごとに少し音程を変える
 		var f := ShipSounds.midi_hz(m + shift) / ShipSounds.HORN_BASE * (1.0 + 0.06 * sin(float(s.get_instance_id() % 1000)))
@@ -427,7 +428,7 @@ func blow(s: TrafficShip, pattern: String, why := "") -> bool:
 		s.add_child(p)
 		players.append(p)
 	# 音は 340 m/s で届く
-	_voices.append({"id": s.get_instance_id(), "players": players, "seq": sequence(pattern), "t": -dist / 340.0, "vol": 0.0})
+	_voices.append({"id": s.get_instance_id(), "players": players, "len": s.length, "seq": sequence(pattern), "t": -dist / 340.0, "vol": 0.0})
 	if why != "":
 		_do_later(dist / 340.0, func(): message.emit("%s: %s（%s）" % [s.type_name if is_instance_valid(s) else "他船", NAMES[pattern], why]))
 	return true
@@ -455,12 +456,18 @@ func _update_voices(delta: float) -> void:
 				left = INF
 		var want := 1.0 if on and weather.sound_on else 0.0
 		v["vol"] = lerpf(v["vol"], want, 1.0 - exp(-delta / (T["attack"] if on else T["release"])))
+		var far := 1.0
+		var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+		if cam and not v["players"].is_empty() and v["players"][0].is_inside_tree():
+			var d := cam.global_position.distance_to(v["players"][0].global_position)
+			far = ShipSounds.horn_gain(d, v["len"]) * (1.0 - smoothstep(0.8 * HEAR, HEAR, d))
 		var done: bool = left == INF and v["vol"] < 0.003
 		for p: AudioStreamPlayer3D in v["players"]:
 			if done:
 				p.queue_free()
 				continue
-			p.volume_db = linear_to_db(maxf(v["vol"], 0.0001))
+			# + 3 dB: 近くで聞いたときの大きさを、弱まり方を変える前とそろえる
+			p.volume_db = linear_to_db(maxf(v["vol"] * far, 0.0001)) + 3.0
 			p.pitch_scale = p.get_meta("f") * lerpf(T["rise"], 1.0, v["vol"])
 			if t >= 0.0 and not p.playing and p.is_inside_tree():
 				p.play()

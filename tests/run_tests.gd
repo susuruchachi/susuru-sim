@@ -3255,6 +3255,8 @@ func test_lightning_hits_plane() -> void:
 func test_horn_signals() -> void:
 	check("汽笛信号: 長音 5 秒・短音 1 秒の並びになる", HornSignals.sequence("LLS") == [5.0, 2.0, 5.0, 2.0, 1.0]
 		and HornSignals.sequence("SS") == [1.0, 1.0, 1.0], str(HornSignals.sequence("LLS")))
+	check("汽笛: 近くは元の大きさのまま、大型船なら 3 km 先でも聞こえる", ShipSounds.horn_gain(100.0, 200.0) == 1.0
+		and ShipSounds.horn_gain(3000.0, 200.0) > 0.3 and ShipSounds.horn_gain(3000.0, 20.0) < 0.2)
 	var w := make_world(0)
 	var world: Node3D = w[0]
 	var ship: Ship = w[2]

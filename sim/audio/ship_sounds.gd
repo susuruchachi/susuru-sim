@@ -363,6 +363,13 @@ static func _normalize(d: PackedFloat32Array, to: float) -> void:
 		d[i] *= g
 
 
+## 全長 length [m] の船の汽笛を d [m] 離れて聞く大きさ (0..1)。全長の 1.5 倍 (60 m 以上) までは元の大きさ。
+## 実際の音圧は距離に反比例するが、耳は 10 dB の差を半分の大きさに感じるうえ、スピーカーでは何 km も先まで届く
+## 本物の汽笛の音量差を出せない。そのまま使うと遠くで消えてしまうので、距離の平方根に反比例させる (2 倍で -3 dB)
+static func horn_gain(d: float, length: float) -> float:
+	return minf(1.0, sqrt(maxf(1.5 * length, 60.0) / maxf(d, 1.0)))
+
+
 static func _wav(d: PackedFloat32Array, loop: bool, crossfade := true) -> AudioStreamWAV:
 	var n := d.size()
 	var fade := mini(2000, n / 4) if loop and crossfade else 0
