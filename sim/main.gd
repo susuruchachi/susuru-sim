@@ -1273,6 +1273,9 @@ func _make_flight() -> void:
 	model_panel.plane_deleted.connect(func(id):
 		if flight.record.get("id") == id:
 			flight.record["rev"] = 0)  # 消した飛行機を、次の自動保存で戻さない
+	model_panel.plane_updated.connect(func(r):
+		if flight.type == "" and flight.record.get("id") == r.id:
+			flight.choose_record(r))
 
 
 ## 「乗り物」の画面を、飛行機の設定で開く

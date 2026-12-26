@@ -17,6 +17,8 @@ signal plane_wanted
 signal plane_deleted(id: String)
 ## 種類が飛行機のときに名前を書き換えた
 signal plane_renamed(text: String)
+## 保存した飛行機の設定が画面の外で変わった (引き継ぎ)
+signal plane_updated(record: Dictionary)
 ## 種類を替えた
 signal kind_changed(kind: String)
 ## 計算が終わって船を作り直すとき (model は表示用のモデル、spec が null なら内蔵の船へ戻す)
@@ -125,6 +127,7 @@ var weapon_tab: WeaponTab
 ## 汽笛・テレグラフ・舵輪 (BridgeConfig を乗り物ごとに保存)
 var gear_tab: BridgeTab
 var sister_tab: SisterTab
+var carry_tab: CarryTab
 var get_ship_length := Callable()
 var _light_loading := false
 var _list: VBoxContainer
@@ -419,6 +422,8 @@ func _ready() -> void:
 
 	sister_tab = SisterTab.new(self)
 	_page("姉妹船", "sister").add_child(sister_tab)
+	carry_tab = CarryTab.new(self)
+	_page("引き継ぎ", "carry", []).add_child(carry_tab)
 
 	vb = _page("保存・一覧", "save", [])
 	var save := _button("保存")
@@ -1470,6 +1475,25 @@ static func _same_settings(a: Dictionary, b: Dictionary) -> bool:
 	return true
 
 
+## 保存した記録を画面の外から書き換えた (引き継ぎ)。開いている乗り物なら開き直す:
+## そのままだと、次の自動保存が古い画面の内容で上書きする
+func records_changed(ids: Array) -> void:
+	var cur := String((_cfg_pending if not _cfg_pending.is_empty() else _record).get("id", ""))
+	if cur in ids:
+		var r := VehicleLibrary.load_record(cur)
+		if r.get("deleted", false):
+			_record["rev"] = 0
+		elif String(r.get("kind", "ship")) == "ship":
+			open_record(r)
+	for id: String in ids:
+		var r := VehicleLibrary.load_record(id)
+		if r.get("kind", "") == "plane":
+			if r.get("deleted", false):
+				plane_deleted.emit(id)
+			else:
+				plane_updated.emit(r)
+
+
 func _save(as_new: bool) -> void:
 	if model == null or spec == null:
 		_save_status.text = "先にモデルを開いて浮かべてください。"
@@ -1846,7 +1870,7 @@ func _pick_file() -> void:
 	for e in exts:
 		pats.append("*." + e)
 	pats.append("*.skp")  # 読み込んだ .dae の縮尺直し用
-	pats.append("*.json")  # 前のフライトシムの設定
+	pats.append("*.json")  # 前のお船シム・フライトシムの設定
 	filters.append(", ".join(pats) + ";3D モデル")
 	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
 		DisplayServer.file_dialog_show("3D モデルを選ぶ", "", "", false, DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
@@ -1971,6 +1995,8 @@ func _open_file_web() -> void:
 
 
 func _load_path(path: String, display := "") -> void:
+	if display == "" and carry_tab.take(path, PackedByteArray(), path.get_file()):
+		return
 	if display == "" and _take_plane(path, PackedByteArray(), path.get_file()):
 		return
 	if path.get_extension().to_lower() == "skp" and display == "":
@@ -2009,6 +2035,8 @@ func _load_path(path: String, display := "") -> void:
 
 
 func _load_bytes(bytes: PackedByteArray, name: String) -> void:
+	if carry_tab.take("", bytes, name):
+		return
 	if _take_plane("", bytes, name):
 		return
 	if name.get_extension().to_lower() == "skp":
