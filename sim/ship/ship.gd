@@ -439,6 +439,9 @@ func _physics_process(delta: float) -> void:
 		freeze = true
 	if terrain:
 		grounding.apply(self, terrain, delta)
+	if IceField.active:
+		IceField.active.apply(self, delta)
+	if terrain or IceField.active:
 		_tear_hull()
 	mooring.apply(self, terrain, delta)
 

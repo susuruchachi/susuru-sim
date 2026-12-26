@@ -30,7 +30,7 @@ class Vessel:
 	var length := 0.0
 	var beam := 10.0
 	var gt := 0.0
-	var cls := "power"
+	var cls := "power"      # CLASSES のどれか。氷山は "ice"
 
 
 ## 規則の結果
@@ -81,6 +81,8 @@ static func of_traffic(s: TrafficShip) -> Vessel:
 
 ## me は o を避ける側か
 static func duty(me: Vessel, o: Vessel) -> Duty:
+	if o.cls == "ice":
+		return Duty.new(true, "氷山は動かない", Geometry.OVERTAKING)
 	var geo := geometry(me, o)
 	# 1. 航路
 	var ma := along_route(me)

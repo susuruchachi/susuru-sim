@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
-	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
+	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -6129,3 +6129,156 @@ func test_sea_ice() -> void:
 	check("海氷: 日付変更線でつながっている", absf(SeaIce.cover(72.0, 179.99, 74) - SeaIce.cover(72.0, -179.99, 74)) < 0.01)
 	check("氷山: イルリサットに多く、4 月はタイタニックの海域まで来て、10 月は来ない", SeaIce.bergs(69.2, -51.5, 200) > 30.0
 		and SeaIce.bergs(41.73, -49.95, 105) > 0.05 and SeaIce.bergs(41.73, -49.95, 290) == 0.0 and SeaIce.bergs(35.0, 140.0, 105) == 0.0)
+
+
+## 流氷・氷山と船
+func test_ice_ship() -> void:
+	var hz := Engine.physics_ticks_per_second
+	# 抵抗: 27 m 幅の船が 1 m の氷を割る力は数 MN、砕氷船の船首ではずっと小さい。開いた氷では小さい
+	var a := IceResistance.total(2.0, 1.0, 1.0, 200.0, 27.0, 9.0, 0.5, "none")
+	var b := IceResistance.total(2.0, 1.0, 1.0, 200.0, 27.0, 9.0, 0.5, "pc3")
+	var c := IceResistance.total(2.0, 1.0, 0.3, 200.0, 27.0, 9.0, 0.5, "none")
+	check("氷の抵抗: 1 m の氷で数 MN、砕氷船は半分以下、まばらなら 1/10 以下", a > 1.0e6 and a < 1.2e7 and b < 0.5 * a and c < 0.1 * a, "%.1f / %.1f / %.2f MN" % [a / 1e6, b / 1e6, c / 1e6])
+	var w := make_world(0)
+	var ocean: Ocean = w[1]
+	var s: Ship = w[2]
+	var sky := SkyTime.new()
+	w[0].add_child(sky)
+	var ice := IceField.new()
+	ice.ocean = ocean
+	ice.sky = sky
+	ice.get_ship = func(): return s
+	ice.get_viewer = func(): return s
+	w[0].add_child(ice)
+	SeaIce.mode = 1
+	SeaIce.own_class = "ia"
+	s.throttle_cmd = 1.0
+	await steps(hz * 20)
+	var v0 := s.speed_knots()
+	check("氷を切っておくと何も働かない", IceField.active == null and ice.floes.floes.is_empty())
+	SeaIce.mode = 3
+	ice._t = 0.0
+	await steps(hz * 20)
+	var moved := ice.floes.floes.filter(func(f): return f.moved).size()
+	check("密な流氷: 船が氷を押しのけ、遅くなる", moved > 0 and s.speed_knots() < 0.6 * v0, "%.1f → %.1f kn, 動いた氷盤 %d" % [v0, s.speed_knots(), moved])
+	check("氷の下で波が弱まる", ocean._ice_calm.x < 0.2)
+	var inside := 0
+	var xf := IceFloes.pose2(s)
+	var line := ice.floes.line_of(s)
+	for f in ice.floes.floes:
+		for p in xf.affine_inverse() * Transform2D(f.rot, f.pos) * f.pts:
+			if p.y > line.z0 + 1.0 and p.y < line.z1 - 1.0 and absf(p.x) < line.at(p.y) - 1.2:
+				inside += 1
+	check("氷盤が船体の中へ入り込まない", inside <= 2, "%d 点" % inside)
+	# 原点が移っても、模様と立体の氷の位置関係が変わらない
+	var f0: IceFloes.Floe = ice.floes.floes[0]
+	var q0 := Vector2(f0.pos.x + ice.floes._ox, f0.pos.y + ice.floes._oz)
+	var sh := Geo.Shift.new()
+	sh.cx = 500.0
+	sh.cz = -300.0
+	ice.propagate_call("geo_rebase", [sh])
+	check("原点の移動で氷がずれない", q0.distance_to(Vector2(f0.pos.x + ice.floes._ox, f0.pos.y + ice.floes._oz)) < 0.01)
+	SeaIce.mode = 1
+	ice._t = 0.0
+	await steps(hz * 3)
+	check("切ると消える", ice.floes.floes.is_empty() and ocean._ice_calm == Vector2.ONE)
+	# 氷山にぶつかる
+	SeaIce.own_class = "none"
+	Iceberg.build_shapes()
+	var arr := Iceberg.shapes[5].mesh.surface_get_arrays(0)
+	var out := 0
+	for i in arr[Mesh.ARRAY_VERTEX].size():
+		out += int(arr[Mesh.ARRAY_NORMAL][i].dot(arr[Mesh.ARRAY_VERTEX][i]) > 0.0)
+	check("氷山の面が外を向いている", out > 0.95 * arr[Mesh.ARRAY_VERTEX].size())
+	var fwd := -s.global_transform.basis.z
+	var at := s.global_position + fwd * 120.0
+	var berg := Iceberg.new()
+	berg.setup(4, 80.0, 20.0, 55.0, Vector2(at.x, at.z), 0.3, 0.8)
+	ice.bergs.add_child(berg)
+	ice.bergs.bergs.append(berg)
+	ice.bergs._day = sky.day_of_year + 1000.0
+	berg.key = Vector3i(-1, -1, 0)
+	check("氷山の重さは水の下の大きさに合う", absf(berg.mass / (1025.0 * Iceberg.shapes[4].volume * 0.5 * 55.0 * 1600.0 * 0.8) - 1.2) < 0.5, "%.0f t" % (berg.mass / 1000.0))
+	var list := ice.vessels(Vector2(s.global_position.x, s.global_position.z))
+	check("自動操船は氷山を必ず避ける相手とみなす", list.size() == 1 and NavRules.duty(NavRules.of_ship(s), list[0]).give_way)
+	var msg := [""]
+	ice.message.connect(func(t): msg[0] = t)
+	ice.bergs._scan_t = 1000.0
+	s.linear_velocity = fwd * 7.0
+	for i in hz * 25:
+		await physics_frame
+		if msg[0] != "":
+			break
+	await steps(hz * 3)
+	check("氷山に衝突して止まり、穴があく", msg[0].begins_with("氷山に衝突") and s.speed_knots() < 6.0 and s.flooding.holes.size() > 0, "%s %.1f kn 穴 %d" % [msg[0], s.speed_knots(), s.flooding.holes.size()])
+	SeaIce.mode = 0
+	w[0].queue_free()
+	await steps(2)
+	check("片付けると残らない", IceField.active == null)
+
+
+## 自動操船が、行く手の氷山をよけて通る
+func test_autopilot_iceberg() -> void:
+	var hz := Engine.physics_ticks_per_second
+	var lat := Geo.origin_lat
+	var lon := Geo.origin_lon
+	Geo.origin_lat = 30.0
+	Geo.origin_lon = 150.0
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	var tg := Telegraph.new()
+	tg.ship = ship
+	tg.visible = false
+	var wh := HelmWheel.new()
+	wh.ship = ship
+	wh.visible = false
+	var sky := SkyTime.new()
+	w[0].add_child(sky)
+	var ice := IceField.new()
+	ice.ocean = w[1]
+	ice.sky = sky
+	ice.get_ship = func(): return ship
+	ice.get_viewer = ice.get_ship
+	w[0].add_child(ice)
+	SeaIce.mode = 0
+	var tr := Traffic.new()
+	tr.count = 0
+	tr.get_ship = ice.get_ship
+	tr.ice = ice
+	var ap := Autopilot.new()
+	ap.get_ship = ice.get_ship
+	ap.telegraph = tg
+	ap.wheel = wh
+	ap.traffic = tr
+	for n in [tg, wh, tr, ap]:
+		w[0].add_child(n)
+	tr.set_process(false)
+	await steps(hz)
+	ap.set_mode(Autopilot.Mode.HEADING)
+	tg.set_order(3)
+	await steps(hz * 15)
+	var f := -ship.global_transform.basis.z
+	var fwd := Vector2(f.x, f.z).normalized()
+	Iceberg.build_shapes()
+	var berg := Iceberg.new()
+	berg.setup(3, 120.0, 25.0, 70.0, Vector2(ship.global_position.x, ship.global_position.z) + fwd * 550.0, 0.0, 0.8)
+	ice.bergs.add_child(berg)
+	ice.bergs.bergs.append(berg)
+	ice.bergs._day = sky.day_of_year
+	ice.bergs._scan_t = 1.0e6
+	var mn := INF
+	var note := ""
+	for i in hz * 160:
+		await physics_frame
+		var d := Vector2(ship.global_position.x, ship.global_position.z) - berg.pos
+		mn = minf(mn, d.length())
+		if ap.avoider.active:
+			note = ap.avoider.note
+		if d.dot(fwd) > 150.0:
+			break
+	var past := (Vector2(ship.global_position.x, ship.global_position.z) - berg.pos).dot(fwd)
+	check("自動操船が氷山をよけて通り過ぎる", mn > 100.0 and past > 100.0 and ship.flooding.holes.is_empty(), "最接近 %.0f m, %.0f m 先, %s" % [mn, past, note])
+	Geo.origin_lat = lat
+	Geo.origin_lon = lon
+	w[0].queue_free()
+	await steps(2)

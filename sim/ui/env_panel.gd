@@ -12,6 +12,7 @@ var get_ship: Callable
 var sky: SkyTime
 var weather: Weather
 var traffic: Traffic
+var ice: IceField
 
 const COMPASS: Array[String] = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"]
 ## 風速 [m/s]。-1 = 海況なり
@@ -45,6 +46,7 @@ var _swell_dir_b: Button
 var _sound_b: Button
 var _thunder_b: Button
 var _traffic_b: Button
+var _ice_b: Button
 
 
 func _ready() -> void:
@@ -96,6 +98,9 @@ func _ready() -> void:
 		var i := Traffic.COUNTS.find(traffic.count)
 		traffic.set_count(Traffic.COUNTS[(i + 1) % Traffic.COUNTS.size()])
 		_refresh())
+	_ice_b = _button(vb, func():
+		ice.next_mode()
+		_refresh())
 	_sound_b = _button(vb, func():
 		weather.set_sound(not weather.sound_on)
 		_refresh())
@@ -111,7 +116,7 @@ func _ready() -> void:
 	_note.add_theme_color_override("font_color", Color(0.75, 0.85, 0.9))
 	_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_note.custom_minimum_size = Vector2(300, 0)
-	_note.text = "霧で視程が 2 km より悪いと、霧中信号として 2 分ごとに汽笛を自動で鳴らします。浅いと舵が効きにくく、旋回が大きくなり、速く走ると船体が沈み込みます。岸壁の近くでは船尾が岸壁へ吸い寄せられ、船首は離れます。ほかの船は海上衝突予防法に沿って右へ避けます（夜は航海灯が点きます）。\n星: Yale Bright Star Catalogue、天の川: NASA/Goddard SVS (ESA/Gaia/DPAC)、街明かり: NASA Earth Observatory"
+	_note.text = "霧で視程が 2 km より悪いと、霧中信号として 2 分ごとに汽笛を自動で鳴らします。浅いと舵が効きにくく、旋回が大きくなり、速く走ると船体が沈み込みます。岸壁の近くでは船尾が岸壁へ吸い寄せられ、船首は離れます。ほかの船は海上衝突予防法に沿って右へ避けます（夜は航海灯が点きます）。\n星: Yale Bright Star Catalogue、天の川: NASA/Goddard SVS (ESA/Gaia/DPAC)、街明かり: NASA Earth Observatory、海氷: NOAA OISST (1991-2020 年の平年値)"
 	outer.add_child(_note)
 	ocean.wind_dir_deg = _dir_deg(wind_from)
 	_refresh()
@@ -211,6 +216,7 @@ func _refresh() -> void:
 	_aurora_b.text = "オーロラ: %s" % SkyTime.AURORA_NAMES[sky.aurora_mode]
 	if traffic:
 		_traffic_b.text = "ほかの船: なし" if traffic.count == 0 else "ほかの船: %d 隻 (AI が航法どおり避ける)" % traffic.count
+	_ice_b.text = "流氷・氷山: %s" % SeaIce.MODES[SeaIce.mode]
 	_quay_b.text = ["岸壁: なし", "岸壁: 右舷側に置く", "岸壁: 左舷側に置く"][quay_i]
 
 

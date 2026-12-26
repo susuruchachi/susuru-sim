@@ -418,7 +418,7 @@ func _avoid_ships(s: Ship, hdg: float, path: PackedVector2Array, order: int, del
 		return
 	_avoid_t = 1.0
 	# 止まっている・後進している間は、相手に避けてもらう
-	if traffic == null or traffic.ships.is_empty() or (order <= 0 and s.speed_knots() < 1.0):
+	if traffic == null or traffic.vessels().is_empty() or (order <= 0 and s.speed_knots() < 1.0):
 		avoider.reset()
 		return
 	var p := s.global_position
