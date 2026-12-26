@@ -73,7 +73,8 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 ## 水域 (海と、低い川・湖・運河・ドック。池やプールは陸のまま) の画素は「値なし」(= 海、深さは Bathymetry)、それ以外は陸 (0 m 以下なら FILL_H)。
 ## pbf が空 (取れなかった) なら何もしない。書き換えたら true
 ## pools: パナマ運河のそばなら、画素ごとの水面の番号 (PanamaCanal.tile_pools)。湖の画素は NA + 水面の高さ [cm] にする
-static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := PackedByteArray()) -> bool:
+## canal: SuezCanal.tile_mask (1 = 運河の水。地図の水域に運河の面が無いので中心線から描いたもの)
+static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := PackedByteArray(), canal := PackedByteArray()) -> bool:
 	if pbf.is_empty():
 		return false
 	var wl := Mvt.read_polygons(pbf, "water")
@@ -130,6 +131,8 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 			v = int(round((lv if river[i] else maxf(h, lv + 0.6)) * 100.0)) + (NA if river[i] else 0)
 		elif pool == 255:
 			v = int(round(maxf(h, 1.0) * 100.0))
+		elif not canal.is_empty() and canal[i] != 0:
+			v = NA
 		elif pier[i] == 0 and (sea[i] or low[i]):
 			# 高い川・湖は NA + 水面の高さ [cm]
 			v = NA if sea[i] or lvt.is_empty() or lvt[i] < SEA_H else NA + mini(roundi(lvt[i] * 100.0), LAKE_END - NA - 1)

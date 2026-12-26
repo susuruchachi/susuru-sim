@@ -10,7 +10,7 @@ const GROUPS := [
 	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_bridge", "test_nav_rules",
-		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_bridge_gear", "test_engine_sound",
+		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
@@ -4188,6 +4188,43 @@ func test_autopilot_berth_side() -> void:
 	sh.queue_free()
 	var ok: bool = w.z > -4000.0 and w.z < -3900.0 and got[0] > 0.99 and got[1] < -0.99 and absf(got[2]) > 0.99
 	check("埠頭の上を選ぶと岸壁の前へ、右舷付け・左舷付けを選ぶとその舷を岸壁に向ける", ok, "%s %s" % [w, got])
+
+
+## 大洋の道: 運河は船の大きさ、北極海は海氷で選ぶ。スエズ運河は地形に水路を描く
+func test_global_route() -> void:
+	var tokyo := Vector2(35.4, 139.8)
+	var rot := Vector2(51.95, 4.0)
+	var m0 := SeaIce.mode
+	SeaIce.mode = 0
+	var small := GlobalRoute.choose(tokyo, rot, 200.0, 30.0, 10.0, 30.0)
+	var big := GlobalRoute.choose(tokyo, rot, 400.0, 80.0, 22.0, 30.0)
+	var summer := GlobalRoute.choose(tokyo, rot, 200.0, 30.0, 10.0, 250.0)
+	var ny := GlobalRoute.choose(tokyo, Vector2(40.6, -74.0), 200.0, 30.0, 10.0, 30.0)
+	var ny_big := GlobalRoute.choose(tokyo, Vector2(40.6, -74.0), 400.0, 60.0, 16.0, 30.0)
+	SeaIce.mode = m0
+	check("大洋の道: 東京→ロッテルダムは冬はスエズ運河、大きすぎる船は喜望峰回り、夏は北極海",
+		small.via == [GlobalRoute.Pass.SUEZ] and big.via == [GlobalRoute.Pass.CAPE] and summer.via == [GlobalRoute.Pass.ARCTIC]
+		and small.reason.contains("海氷") and big.reason.contains("スエズ"), "%s / %s / %s" % [small.reason, big.reason, summer.reason])
+	check("大洋の道: 東京→ニューヨークはパナマ運河、入れない船は別の道", ny.via == [GlobalRoute.Pass.PANAMA] and not GlobalRoute.Pass.PANAMA in ny_big.via,
+		"%s / %s" % [ny.reason, ny_big.reason])
+	# スエズ運河: イスマイリアの北の運河の上のタイル (z14) に水路の水、離れたタイルには無い
+	var t := Vector2i(int((32.331 + 180.0) / 360.0 * 16384.0), int((1.0 - asinh(tan(deg_to_rad(30.75))) / PI) / 2.0 * 16384.0))
+	var mk := SuezCanal.tile_mask(14, t.x, t.y)
+	var n := 0
+	for v in mk:
+		n += v
+	Geo.origin_lat = 30.75
+	Geo.origin_lon = 32.3
+	Geo.epoch += 1
+	SuezCanal._load()
+	var cm: Vector2 = SuezCanal._main[50]
+	var c3 := Geo.to_world(cm.x, cm.y)
+	var on := SuezCanal.on_channel(Vector2(c3.x, c3.z))
+	var off := SuezCanal.on_channel(Vector2(c3.x - 5000.0, c3.z))
+	Geo.origin_lat = 35.40
+	Geo.origin_lon = 139.76
+	Geo.epoch += 1
+	check("スエズ運河: 中心線のまわりを水路にする", n > 500 and SuezCanal.tile_mask(14, t.x + 40, t.y).is_empty() and on and not off, "%d 画素, 上 %s, 5 km 西 %s" % [n, on, off])
 
 
 ## 前進なのに岸に引っかかって行き足が付かないと、後進で切り返し、終わったら道を引き直して前進に戻る。
