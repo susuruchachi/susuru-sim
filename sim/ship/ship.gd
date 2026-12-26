@@ -103,6 +103,8 @@ var hydro := HullHydrodynamics.new()
 ## 三角形を組に分けて 1 ステップに 1 組ずつ計算するので、重さは毎ステップ均等になる。
 ## ブラウザ版は計算が PC の約 3 倍遅いので 3 (= 各三角形 1 秒 20 回。20 回でも全テストが合格)。
 static var hydro_every := 1
+## 遠くにいる (飛行中): 水の力を 3 ステップに分けて計算する
+var lite := false
 var _hydro_phase := 0
 ## 水平面の操縦運動 (MMG)。_ready で船体の寸法から係数を推定する。
 var maneuver: ShipManeuvering
@@ -580,7 +582,7 @@ func _apply_water_forces(dt: float) -> void:
 		tp = hf[1]
 		hydro.set_dry()
 	else:
-		var groups := maxi(hydro_every, 1)
+		var groups := maxi(hydro_every, 3 if lite else 1)
 		_hydro_phase = (_hydro_phase + 1) % groups
 		hydro.compute(self, ocean, lv - up * lv.dot(up), w.dot(up), _hydro_phase, groups)
 		fp = hydro.last_force

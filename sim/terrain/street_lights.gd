@@ -195,7 +195,7 @@ func _want(key: String, x: int, y: int) -> void:
 	t.state = 2
 	_busy += 1
 	var data: PackedByteArray = t.data
-	WorkerThreadPool.add_task(func():
+	BgJobs.fire(func():
 		var arr := build(data, s, ground, g, true)
 		_built.call_deferred(key, x, y, arr))
 

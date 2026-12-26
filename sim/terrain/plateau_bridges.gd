@@ -173,7 +173,7 @@ func _advance(i: int) -> void:
 			var tex_max := (TEX_MAX_MOBILE if mobile else TEX_MAX)[buildings.quality]
 			var geoid: float = t.g
 			var drop: Array = t.drop
-			WorkerThreadPool.add_task(func():
+			BgJobs.fire(func():
 				var res := Plateau.parse_tile(data, tex_max, mobile, Plateau.IDENTITY, true)
 				var arrs := [] if res.is_empty() else make_arrays(res, geoid, drop)
 				_built.call_deferred(i, res, arrs))

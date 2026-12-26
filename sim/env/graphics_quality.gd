@@ -201,8 +201,8 @@ static func apply(viewport: Viewport, sky: SkyTime) -> void:
 	Engine.physics_ticks_per_second = 120 if fast else 60
 	Engine.max_physics_steps_per_frame = 6 if fast else 4
 	# ブラウザ (WebAssembly) では船体の水の力の計算が PC の約 3 倍遅い (1 回約 5 ms、iPad では約 10 ms) ので、
-	# 三角形を 3 組に分けて 1 ステップに 1 組ずつ計算する
-	Ship.hydro_every = 3 if (OS.has_feature("web") or "--web" in OS.get_cmdline_user_args()) else 1
+	# 三角形を 3 組に分けて 1 ステップに 1 組ずつ計算する。スマホ・タブレットのアプリも、熱と電池のため 2 組に分ける
+	Ship.hydro_every = 3 if (OS.has_feature("web") or "--web" in OS.get_cmdline_user_args()) else (2 if is_mobile() else 1)
 	apply_resolution(viewport)
 
 

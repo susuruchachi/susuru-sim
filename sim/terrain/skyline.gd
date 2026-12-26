@@ -118,7 +118,7 @@ func _fetch(tx: int, ty: int, key: String) -> void:
 			_retry[key] = Time.get_ticks_msec() + 60000
 			return
 		_tiles[key].state = 1
-		WorkerThreadPool.add_task(func():
+		BgJobs.fire(func():
 			# 計算の途中で原点が移ったら、やり直す
 			var ep := Geo.epoch
 			var items = parse(body, Geo.tile_origin(Z, tx, ty), tx, ty)
@@ -175,7 +175,7 @@ func _ground_step() -> void:
 		if t.gi >= items.size():
 			t.state = 3
 			var ground: PackedFloat32Array = t.ground
-			WorkerThreadPool.add_task(func():
+			BgJobs.fire(func():
 				var arr := build_arrays(items, ground)
 				_built.call_deferred(k, arr))
 		if budget <= 0:

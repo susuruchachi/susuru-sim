@@ -214,7 +214,7 @@ func _start_build(key: String, x: int, y: int, lod: int, ground: PackedFloat32Ar
 	var clears := Landmarks.clears_in(Rect2(o.x, o.z, s, s))
 	var data: PackedByteArray = t.data
 	var style := CityStyle.at(o + Vector3(s * 0.5, 0, s * 0.5))
-	WorkerThreadPool.add_task(func():
+	BgJobs.fire(func():
 		var arr := build_arrays(data, s, ground, 0.0 if lod == 0 else FAR_MIN_H, skip, drop, style, clears)
 		var br := Bridges.build(data, s, gr)
 		var lt := StreetLights.build(data, s, ground, G, lod != 0)

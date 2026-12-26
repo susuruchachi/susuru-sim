@@ -24,6 +24,29 @@ func run(work: Callable, done: Callable) -> void:
 	_running.append({id = id, out = out, done = done})
 
 
+## fire で始めて、まだ片付けていない計算
+static var _fired := PackedInt64Array()
+
+
+## work() を別スレッドで計算するだけ (結果は work が call_deferred で返す)。
+## WorkerThreadPool.add_task は、終わったあと wait_for_task_completion を呼ぶまで work が抱えたデータ (タイルの中身・画像) を
+## 放さない。呼び忘れると飛んだ分だけメモリが増え続けて OS に止められるので、add_task を直に使わずこれを使う
+static func fire(work: Callable) -> void:
+	_fired.append(WorkerThreadPool.add_task(work))
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree and not tree.process_frame.is_connected(reap):
+		tree.process_frame.connect(reap)
+
+
+## 終わった計算を片付ける。残りの数を返す
+static func reap() -> int:
+	for i in range(_fired.size() - 1, -1, -1):
+		if WorkerThreadPool.is_task_completed(_fired[i]):
+			WorkerThreadPool.wait_for_task_completion(_fired[i])
+			_fired.remove_at(i)
+	return _fired.size()
+
+
 ## 主スレッドで f() を呼ぶ順番に並べる
 func later(f: Callable) -> void:
 	_ready_q.append(f)
