@@ -205,6 +205,30 @@ func neutral_z() -> float:
 
 
 ## 重心を原点に: 位置を持つものを全部ずらす
+## 主脚を軸に機首を上げて、尾が地面に着く角度 [rad]
+func tail_angle() -> float:
+	var out := 0.6
+	for w in wheels:
+		if w.steer:
+			continue
+		for h in hull:
+			if h.z > w.pos.z + 0.1 * length:
+				out = minf(out, atan2(h.y - w.pos.y - gear_sink, h.z - w.pos.z))
+	return maxf(out, 0.03)
+
+
+## 着陸の進入の速さ。失速の 1.3 倍に加えて、尾を打たない機首の角度で重さを支えられること。
+## 三角翼は、大きな迎角でやっと失速の手前の揚力になるので、失速の速さだけで決めると尾から落ちる
+func set_approach() -> void:
+	v_approach = 1.3 * stall_flap
+	if tail_dragger or wheels.is_empty():
+		return
+	var w := wing()
+	var a := clampf(tail_angle() + 0.02, 0.14, 0.24)
+	var cl := w.slope() * (a + w.incidence - w.alpha0) + flap_cl * flap_ratio * Airplane.FLAP_SHIFT
+	v_approach = maxf(v_approach, sqrt(2.0 * mass * G / (RHO0 * wing_area() * maxf(cl, 0.15))))
+
+
 func shift(d: Vector3) -> void:
 	for s in surfaces:
 		s.root += d
@@ -247,7 +271,7 @@ func finish() -> void:
 	stall_clean = sqrt(2.0 * mass * G / (RHO0 * S * clean_clmax()))
 	stall_flap = sqrt(2.0 * mass * G / (RHO0 * S * (clean_clmax() + flap_cl * flap_ratio * 1.15)))
 	v_rotate = 1.12 * lerpf(stall_clean, stall_flap, 0.4)
-	v_approach = 1.3 * stall_flap
+	set_approach()
 	trim0 = trim_for(minf(1.8 * stall_clean, vmax * 0.8))
 
 
