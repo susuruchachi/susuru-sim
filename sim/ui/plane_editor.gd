@@ -42,6 +42,8 @@ var _builtin: Label
 var _uniform: CheckBox
 var _axis: OptionButton
 var _size_note: Label
+var _len_key := []
+var _len_unit := 0.0
 var _speed_note: Label
 var _fleet: VBoxContainer
 var _bones: VBoxContainer
@@ -207,6 +209,10 @@ func _make_model_page() -> void:
 			r[i] = deg_to_rad(v)
 			t["rotation"] = PlaneConfig.d3(r))
 	card = _card(vb, "大きさと原点")
+	g = _grid(card)
+	_all["len0"] = panel._spin(g, "全長 m", 0.1, 3000.0, 0.01)
+	_all.len0.value_changed.connect(_set_length)
+	_note(card, "縦横の比はそのままで大きさを変えます。翼・エンジン・脚などの部品と重心も一緒に付いてきます。重さと推力は変わりません")
 	_uniform = CheckBox.new()
 	_uniform.text = "XYZ を同じ割合で変える"
 	_uniform.button_pressed = true
@@ -242,6 +248,8 @@ func _make_speed_page() -> void:
 	var card := _card(vb, "重さ・大きさ・最高速")
 	var g := _grid(card)
 	_all["mass"] = _all_spin(g, "重さ kg", 1.0, 100000000.0, 1.0, func(v): c["modelWeightKg"] = v)
+	_all["len1"] = panel._spin(g, "全長 m", 0.1, 3000.0, 0.01)
+	_all.len1.value_changed.connect(_set_length)
 	_all["span"] = panel._spin(g, "翼幅 m", 0.1, 3000.0, 0.01)
 	_all.span.value_changed.connect(_set_span)
 	_all["v"] = _all_spin(g, "最高速", 1.0, 100000.0, 0.01, func(v): c["modelMaxSpeedValue"] = v)
@@ -709,9 +717,34 @@ func _process(dt: float) -> void:
 
 
 func _set_span(v: float) -> void:
-	if _busy or c.is_empty() or _reach() < 0.001:
-		return
-	var k := v / _reach()
+	if not _busy and not c.is_empty() and _reach() > 0.001:
+		_resize(v / _reach())
+
+
+func _set_length(v: float) -> void:
+	if not _busy and not c.is_empty() and _length() > 0.001:
+		_resize(v / _length())
+
+
+## モデルを機体の向きに置いたときの、機首から尾まで [m]
+func _length() -> float:
+	if flight._ana == null or flight._ana._tris.is_empty():
+		return 0.0
+	var m := _mb()
+	var k := maxf(m.x.length(), 1.0e-9)
+	var key := [flight._ana.get_instance_id(), (m * (1.0 / k)).x.snappedf(1.0e-5), (m * (1.0 / k)).y.snappedf(1.0e-5), (m * (1.0 / k)).z.snappedf(1.0e-5)]
+	if key != _len_key:   # 三角形が多いので、向きか縦横の比が変わったときだけ測る
+		_len_key = key
+		_len_unit = AircraftAnalyzer._bounds(Transform3D(m * (1.0 / k), Vector3.ZERO) * flight._ana._tris).size.z
+	return _len_unit * k
+
+
+## 縦横の比はそのままで k 倍にする。部品と重心はモデルの座標で決めてあるので、一緒に付いてくる
+func _resize(k: float) -> void:
+	for p: Dictionary in c.get("parts", []):   # ノズルの直径だけは m で決めてある
+		var pr := PlaneConfig.props(p)
+		if PlaneConfig.num(pr.get("plumeWidth")) > 0.0:
+			pr["plumeWidth"] = PlaneConfig.num(pr.plumeWidth) * k
 	var t := _xform()
 	t["scale"] = PlaneConfig.v3(t.get("scale"), Vector3.ONE) * k
 	t["scale"] = {"x": t.scale.x, "y": t.scale.y, "z": t.scale.z}
@@ -872,6 +905,8 @@ func _refresh_all() -> void:
 	_all.v.value = PlaneConfig.num(c.get("modelMaxSpeedValue"), 200.0)
 	_all.unit.select(1 if c.get("modelMaxSpeedUnit") == "mach" else 0)
 	_all.span.value = _reach()
+	_all.len0.value = _length()
+	_all.len1.value = _length()
 	var t := _xform()
 	var r := PlaneConfig.v3(t.get("rotation")) * (180.0 / PI)
 	var sc := PlaneConfig.v3(t.get("scale"), Vector3.ONE)
