@@ -9,7 +9,7 @@ extends SceneTree
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
-		"test_auto_normal_map", "test_traffic", "test_bridge", "test_nav_rules",
+		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
@@ -1809,6 +1809,56 @@ func test_model_import() -> void:
 		s3.queue_free()
 	world.queue_free()
 	await steps(2)
+
+
+## 大きすぎる画像の入った glb は、読むときに縮めて縮小版も付ける (2 号で iPad が落ちた)
+func test_model_images() -> void:
+	var img := Image.create(6000, 1200, false, Image.FORMAT_RGB8)
+	img.fill(Color(0.8, 0.2, 0.1))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	var mi := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.material = mat
+	mi.mesh = box
+	var root3 := Node3D.new()
+	root3.add_child(mi)
+	mi.owner = root3
+	var doc := GLTFDocument.new()
+	var st := GLTFState.new()
+	doc.append_from_scene(root3, st)
+	var glb := doc.generate_buffer(st)
+	root3.free()
+	var m := ModelLoader.load_from_buffer(glb, "big.glb")
+	var got: Image = null
+	for n: MeshInstance3D in m.find_children("*", "MeshInstance3D", true, false):
+		got = (n.mesh.surface_get_material(0) as BaseMaterial3D).albedo_texture.get_image()
+	check("big glb image is shrunk", got != null and got.get_size() == Vector2i(4096, 819), str(got.get_size() if got else null))
+	check("shrunk image has mipmaps and its colour", got.has_mipmaps() and absf(got.get_pixel(2000, 400).r - 0.8) < 0.02)
+	m.free()
+	var small := Image.create(300, 200, false, Image.FORMAT_RGBA8)
+	check("small image is left alone", not ModelImages.fit(small) and small.get_size() == Vector2i(300, 200))
+	var huge := Image.create(9000, 30, false, Image.FORMAT_RGBA8)
+	check("very big image", ModelImages.fit(huge) and huge.get_width() == 4096 and huge.get_height() >= 13, str(huge.get_size()))
+
+
+## 途中で落ちたときだけ、次の起動で様子が分かる
+func test_crash_note() -> void:
+	var p := "user://test_session.json"
+	var n := CrashNote.new()
+	n.path = p
+	n.info = func(): return {"craft": "2号", "scene": "飛行中"}
+	n._notification(Node.NOTIFICATION_OS_MEMORY_WARNING)
+	var t := CrashNote.text(CrashNote.take(p))
+	check("crash note is kept", t.contains("2号・飛行中") and t.contains("警告 1 回"), t)
+	check("crash note is read once", CrashNote.take(p).is_empty() and CrashNote.text({}) == "")
+	n.write()
+	n._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	check("no note after a normal end", CrashNote.take(p).is_empty())
+	n._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	n._process(6.0)
+	check("notes again after coming back", not CrashNote.take(p).is_empty())
+	n.free()
 
 
 func test_auto_normal_map() -> void:

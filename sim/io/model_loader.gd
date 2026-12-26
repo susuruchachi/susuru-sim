@@ -197,6 +197,7 @@ static func _remove_dir(p: String) -> void:
 
 
 static func _gltf(doc: GLTFDocument, state: GLTFState, path: String, bytes: PackedByteArray, base_dir := "") -> Node3D:
+	ModelImages.use()
 	var err: Error
 	if path != "":
 		err = doc.append_from_file(path, state)
@@ -238,7 +239,7 @@ static func _ensure_mipmaps(scene: Node) -> void:
 				if t is ImageTexture and not done.has(t):
 					done[t] = true
 					var img := (t as ImageTexture).get_image()
-					if img and not img.has_mipmaps() and not img.is_compressed():
+					if img and not img.is_compressed() and (ModelImages.fit(img) or not img.has_mipmaps()):
 						img.generate_mipmaps()
 						(t as ImageTexture).set_image(img)
 				if t:

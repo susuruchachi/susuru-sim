@@ -870,6 +870,7 @@ class _Lib:
 		var img := ColladaLoader.image_from_bytes(bytes)
 		if img == null:
 			return null
+		ModelImages.fit(img)
 		img.generate_mipmaps()
 		var t := ImageTexture.create_from_image(img)
 		tex_cache[image_id] = t
