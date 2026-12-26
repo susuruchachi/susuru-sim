@@ -388,7 +388,7 @@ func choose_record(r: Dictionary) -> void:
 	if p == "":
 		message.emit("「%s」のモデルがこのデバイスに見つかりません。「3Dモデルを開く」で同じファイルを開いてください" % r.get("name", ""))
 		return
-	open_model(p, PackedByteArray(), String(m.get("name", p.get_file())), r)
+	await open_model(p, PackedByteArray(), String(m.get("name", p.get_file())), r)
 
 
 ## モデルのファイルを開いて、形から性能を決める
@@ -908,6 +908,8 @@ func _go_near(p: Vector3) -> void:
 
 func _begin() -> void:
 	pilot = null
+	_tries = 1 if resuming else 0
+	_steady = 0.0
 	var first := not active
 	active = true
 	_crash_t = -1.0
@@ -936,6 +938,8 @@ func leave() -> void:
 		return
 	stop_auto()
 	active = false
+	kept = {}
+	FlightMemory.clear()
 	_track(false)
 	rush = false
 	_voice.stop()
@@ -948,7 +952,165 @@ func leave() -> void:
 		plane = null
 	_go_near(main.ship.global_position)
 	main.leave_flight()
+	main.load_late_ship.call_deferred()
 	changed.emit()
+
+
+# ---------------------------------------------------------------- 前回の続き
+
+## 前に閉じた (落ちた) ときの飛行で、まだ続きを始めていないもの
+var kept := {}
+## 続きを始める用意をしている間は、覚え書きを上書きしない
+var resuming := false
+var _tries := 0
+var _steady := 0.0
+
+
+## 今の様子を覚える (main が 5 秒ごとと、閉じる・裏に回るときに呼ぶ)。ending: ふつうに閉じる
+func remember_now(ending := false) -> void:
+	if resuming:
+		if ending and not kept.is_empty():
+			kept["tries"] = 0
+			FlightMemory.write(kept)
+		return
+	if not active or not is_instance_valid(plane) or not plane.is_inside_tree() or not plane.global_position.is_finite():
+		return
+	var d := FlightMemory.capture(plane)
+	d["tries"] = 0 if ending else _tries
+	d["type"] = type
+	d["id"] = String(record.get("id", ""))
+	if type == "" and int(record.get("rev", 0)) <= 0:   # まだ保存していない機体: 設定ごと。モデルは元のファイルから
+		d["record"] = record
+		d["file"] = [_file.get("name", ""), _file.get("path", "")]
+	d["name"] = craft_name()
+	d["park"] = park
+	d["view"] = view
+	d["dest"] = dest
+	d["cruise"] = cruise
+	d["auto"] = pilot != null and pilot.phase != PlanePilot.Phase.ROLLOUT
+	FlightMemory.write(d)
+
+
+## 起動したとき: 前回の飛行があれば返す (無い・前に続けてすぐ落ちたなら空)
+func take_last() -> Dictionary:
+	kept = FlightMemory.read()
+	var n := int(kept.get("tries", 0))
+	if kept.is_empty() or n == 0:
+		return kept
+	if n == 1:
+		message.emit("前回は飛行の続きを始めてすぐ落ちたようなので、船から始めます。「飛行機」の「前回の続きから飛ぶ」で続けられます")
+		kept["tries"] = 2   # このお知らせは 1 回だけ
+		FlightMemory.write(kept)
+	return {}
+
+
+## 前回の続きから飛ぶ
+func resume_last() -> void:
+	if kept.is_empty() or resuming:
+		return
+	resuming = true
+	var d := kept
+	d["tries"] = 1
+	FlightMemory.write(d)
+	message.emit("「%s」で、前回の続きを用意しています…" % d.get("name", "飛行機"))
+	changed.emit()
+	var ok: bool = await _load_kept(d)
+	if ok and not active:
+		ok = await _place_kept(d)
+	resuming = false
+	if active:
+		kept = {}
+	elif not ok:
+		d["tries"] = 2   # 起動のたびに同じ失敗をしない。ボタンからはまた試せる
+		FlightMemory.write(d)
+	changed.emit()
+
+
+func _load_kept(d: Dictionary) -> bool:
+	var t := String(d.get("type", ""))
+	if t != "":
+		if not AircraftBuilder.TYPES.has(t):
+			return false
+		choose(t)
+		return true
+	var id := String(d.get("id", ""))
+	var r := VehicleLibrary.load_record(id)
+	if not r.is_empty() and not r.get("deleted", false):
+		await choose_record(r)
+	else:
+		var f: Array = d.get("file", ["", ""])
+		if not d.get("record") is Dictionary or not FileAccess.file_exists(f[1]):
+			message.emit("前回の機体「%s」が見つからないので、続きから飛べません" % d.get("name", ""))
+			return false
+		await open_model(f[1], PackedByteArray(), f[0], d.record)
+	return type == "" and String(record.get("id", "")) == id and _spec != null and not busy
+
+
+func _place_kept(d: Dictionary) -> bool:
+	var at := String(d.get("where", "air"))
+	if at == "deck":
+		start_deck()
+		if active:
+			return true
+	if not _make():
+		return false
+	_go_near(Geo.to_world(d.lat, d.lon))
+	var p := Geo.to_world(d.lat, d.lon)
+	p.y = d.alt
+	var b: Basis = d.basis
+	var fw := _flat(-b.z)
+	if fw == Vector3.ZERO:
+		fw = Vector3.FORWARD
+	if at == "wreck" or at == "deck" or at == "water" and plane.floats == null:
+		start_air(p, 1000.0, fw)   # 壊れた・降りていた船がもう無い: 同じ所の上空から
+		return true
+	_again = start_air.bind(p, maxf(p.y, 1000.0), fw)
+	if at == "water":
+		_again = start_water.bind(p, 6000.0)
+	elif at == "ground":
+		var l := Airports.nearest_airports(p, 6000.0, 1)
+		if not l.is_empty():
+			_again = start_airport.bind(int(l[0]["id"]))
+	var a := plane
+	a.set_runways(Airports.near(p, 6000.0))
+	FlightMemory.apply_air(a, d, p)
+	a.on_ground = at != "air"
+	a.set_physics_process(false)
+	_begin()
+	dest = d.get("dest", {})
+	cruise = float(d.get("cruise", 0.0))
+	set_view(int(d.get("view", 0)), true)
+	# 地面が近ければ、地形が届くまでその場で止めておく (滑走路の高さは初めから分かっている)
+	if at == "water" or is_nan(a._runway_height(p)) and (at == "ground" or float(d.get("agl", 0.0)) < 600.0):
+		var t := 0.0
+		while t < 12.0 and is_nan(main.terrain.height_at(a.global_position)):
+			await get_tree().create_timer(0.25).timeout
+			t += 0.25
+			if a != plane or not active:
+				return true
+	p = a.global_position   # 待つ間に世界の原点が動いていることがある
+	var v: Vector3 = d.vel
+	if at == "ground":
+		# 姿勢はそのまま、地面からの高さを合わせる (脚の無い機体もあるので、置き直さない)
+		a.global_position.y = a._surface(Vector3(p.x, p.y + 5.0, p.z))[0] + float(d.get("height", 0.0))
+		a.reset_physics_interpolation()
+	elif at == "water":
+		a.place_on_water(p, fw)
+		if v.length() < 5.0:
+			a.linear_velocity = Vector3(v.x, 0.0, v.z)
+	if at != "air":
+		FlightMemory.apply_controls(a, d)
+		if at == "water" and v.length() >= 5.0:
+			a.throttle = 0.0   # 滑走の途中の姿勢は作り直せないので、止まった所から
+			a.spool = 0.0
+	else:
+		FlightMemory.apply_controls(a, d)   # _begin が出力を変えることがある
+	park = bool(d.get("park", false)) or at == "water" and a.throttle < 0.02
+	a.set_physics_process(true)
+	if d.get("auto", false):
+		start_auto()
+	message.emit("前回の続きから飛びます")
+	return true
 
 
 # ---------------------------------------------------------------- 船を眠らせる・起こす
@@ -1006,11 +1168,7 @@ func _sleep() -> void:
 	var ll := Geo.to_latlon(s.global_position)
 	_ship_ll = Vector3(ll.x, ll.y, s.global_rotation.y)
 	_slept.clear()
-	# 船の剛体は、止める (freeze) だけにする。木から外すように止めると、起こしたときに回転が跳ねる
-	s.freeze = true
-	s.set_physics_process(false)
-	s.set_process(false)
-	s.visible = false
+	_still(s)
 	for n in _sleepers():
 		if n:
 			_slept.append([n, n.process_mode])
@@ -1019,11 +1177,26 @@ func _sleep() -> void:
 				n.visible = false
 
 
+## 船の剛体は、止める (freeze) だけにする。木から外すように止めると、起こしたときに回転が跳ねる
+func _still(s: Ship) -> void:
+	s.freeze = true
+	s.set_physics_process(false)
+	s.set_process(false)
+	s.visible = false
+
+
+## 飛んでいる間に船が入れ替わった
+func ship_replaced() -> void:
+	if _asleep:
+		_still(main.ship)
+
+
 func _wake() -> void:
 	_undoze()
 	if not _asleep:
 		return
 	_asleep = false
+	main.load_late_ship.call_deferred()
 	for e in _slept:
 		if is_instance_valid(e[0]):
 			e[0].process_mode = e[1]
@@ -1080,6 +1253,10 @@ func _physics_process(delta: float) -> void:
 			plane.drop_anchor(park and plane.on_water)
 		_dry_t = 0.0 if plane.on_water else _dry_t + delta
 		_track(plane.on_water or _wake_mine and _dry_t < 15.0)
+	if _tries > 0:
+		_steady += delta
+		if _steady > FlightMemory.STABLE:
+			_tries = 0
 	plane.rough = 0.1 + 0.1 * main.weather.cloud + 0.12 * main.weather.rain if main.weather else 0.0
 	rush = plane.linear_velocity.length() > (RUSH_V if not rush else RUSH_V * 0.9)
 	_control(delta)

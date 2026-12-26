@@ -16,8 +16,8 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight"],
+	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4784,6 +4784,50 @@ func _runway_at(x: float, z: float, hdg: float, l: float) -> Airports.Runway:
 
 
 ## 自動操縦: 横風の中で離陸して、別の滑走路に降りて止まる
+## 前回の飛行の続き: 書いて読んで別の機体に写すと、同じ所を同じ速さで飛び続ける
+func test_flight_memory() -> void:
+	var path := "user://test_last_flight.cfg"
+	FlightMemory.clear(path)
+	check("覚え書きが無ければ空", FlightMemory.read(path).is_empty())
+	var make := func() -> Airplane:
+		var r := AircraftBuilder.build("airliner")
+		r[0].free()
+		var a := Airplane.new(r[1])
+		a.terrain = FlatSea.new()
+		root.add_child(a)
+		a.set_physics_process(false)
+		return a
+	var a: Airplane = make.call()
+	a.place_in_air(Vector3(1200, 3000, -800), Vector3(1, 0, -1), 180.0)
+	a.gear_down = true
+	a.stick.x = 0.5
+	for i in 120:
+		a.step(1.0 / 60.0)
+	a.stick.x = 0.0
+	var d := FlightMemory.capture(a)
+	FlightMemory.write(d, path)
+	var e := FlightMemory.read(path)
+	check("飛行の様子を書いて読める", e.get("where") == "air" and e.has("plane") and not FileAccess.file_exists(path + ".tmp"), str(e.get("where")))
+	var b: Airplane = make.call()
+	var p := Geo.to_world(e.lat, e.lon)
+	p.y = e.alt
+	FlightMemory.apply_air(b, e, p)
+	check("同じ場所・速さ・脚", b.global_position.distance_to(a.global_position) < 3.0 and b.linear_velocity.distance_to(a.linear_velocity) < 0.01 and b.gear_down == a.gear_down and absf(b.throttle - a.throttle) < 0.001)
+	for i in 600:
+		a.step(1.0 / 60.0)
+		b.step(1.0 / 60.0)
+	check("そのあとも同じように飛ぶ", b.global_position.distance_to(a.global_position) < 60.0 and absf(b.load_factor - a.load_factor) < 0.1,
+		"%.1f m ずれ、荷重 %.2f / %.2f" % [b.global_position.distance_to(a.global_position), a.load_factor, b.load_factor])
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string("[flight]\nlat=35.0\nlon=")
+	f.close()
+	check("途中で切れた覚え書きは使わない", FlightMemory.read(path).is_empty())
+	FlightMemory.clear(path)
+	a.queue_free()
+	b.queue_free()
+	await process_frame
+
+
 func test_plane_pilot() -> void:
 	for t: String in ["light", "zero", "airliner"]:
 		var r := AircraftBuilder.build(t)

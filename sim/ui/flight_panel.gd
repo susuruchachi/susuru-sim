@@ -15,6 +15,7 @@ var _find: LineEdit
 var _deck: Button
 var _water: Button
 var _back: Button
+var _resume: Button
 var _ctl: OptionButton
 var _hold: CheckBox
 var _alt: CheckBox
@@ -62,6 +63,11 @@ func _ready() -> void:
 	var set := _btn("機体の設定（重さ・最高速・翼・舵・エンジン・脚・重心）", Color(1.0, 0.85, 0.5))
 	set.pressed.connect(func(): flight.main.open_plane_editor())
 	_vb.add_child(set)
+	_resume = _btn("", Color(0.6, 1.0, 0.75))
+	_resume.pressed.connect(func():
+		flight.main.hud.close_panels()
+		flight.resume_last())
+	_vb.add_child(_resume)
 	_head("出発（押すと、その場所から飛びます）")
 	var r2 := _flow(_vb)
 	var air := _btn("空中から", Color(0.7, 0.9, 1.0))
@@ -234,6 +240,8 @@ func refresh() -> void:
 	_water.visible = AircraftBuilder.floats(flight.type) if flight.type != "" else sp != null and not sp.floats.is_empty()
 	_deck.visible = not flight.deck_info().is_empty()
 	_back.visible = flight.active
+	_resume.visible = not flight.active and not flight.resuming and not flight.kept.is_empty()
+	_resume.text = "前回の続きから飛ぶ（%s）" % flight.kept.get("name", "")
 	_ctl.select(_ctl.get_item_index(flight.control))
 	_hold.set_pressed_no_signal(flight.hold_attitude)
 	_hold.visible = flight.control == Airplane.Ctl.DIRECT
