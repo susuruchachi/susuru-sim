@@ -4782,6 +4782,14 @@ func test_plane_fx() -> void:
 	fly.call(3000.0, 320.0, 10)
 	fly.call(3000.0, 340.0, 10)
 	check("音速を超えた瞬間に 1 回", booms.size() == 1, "%d 回" % booms.size())
+	# とても速いとき: 帯が前の帯とつながっていて、数も増えすぎない (丸い粒だと横から見えない)
+	fly.call(10500.0, 6400.0, 1)
+	var fast: int = fly.call(10500.0, 6400.0, 30)
+	var ends := []
+	for i in 3:
+		fx._along("x", Vector3(0, 0, -100.0 * i), Vector3(0, 0, -6000), 100.0, 1.0 / 60.0, 8.0, 5.0, func(p, _age, seg): ends.append([p - seg * 0.5, p + seg * 0.5]))
+	var joined: bool = ends.size() == 2 and (ends[0][1] as Vector3).distance_to(ends[1][0]) < 0.01
+	check("速くても飛行機雲が途切れない", joined and fast >= 30 and fast <= 60, "%d 粒" % fast)
 	a.on_ground = true
 	var tyre: int = fly.call(10.0, 70.0, 20)
 	check("接地でタイヤの煙", tyre > 5, "%d 粒" % tyre)
