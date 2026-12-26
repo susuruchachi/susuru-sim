@@ -121,6 +121,7 @@ func setup(plane: Airplane, visual: Node3D, spec: AircraftSpec) -> void:
 		var pts := parent * n.transform * ModelLoader.collect_triangles(n)
 		n.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF   # 毎コマ動かすので、間を補うと軸から外れて見える
 		_add(it[1], pts, {"node": n, "base": n.transform, "m": parent, "minv": parent.affine_inverse()}, spec)
+	_fix_wells()
 	_bones(visual, plane, spec)
 	for mi: MeshInstance3D in visual.find_children("*", "MeshInstance3D", true, false):
 		if not mi.mesh is ArrayMesh:
@@ -133,6 +134,19 @@ func setup(plane: Airplane, visual: Node3D, spec: AircraftSpec) -> void:
 			for w in ["展開", "extend", "deploy"]:
 				if nm.contains(w):
 					_morphs.append([mi, i, 0])
+
+
+## 脚と名付けてあっても、左右にまたがる平たい物が車輪よりずっと上にあれば、脚をしまう部屋の内側。動かさない
+func _fix_wells() -> void:
+	var lo := INF
+	var hi := -INF
+	for p in parts:
+		if p.kind == "gear":
+			lo = minf(lo, p.box.position.y)
+			hi = maxf(hi, p.box.end.y)
+	parts = parts.filter(func(p: Dictionary) -> bool:
+		return p.kind != "gear" or p.side != 0.0 or p.box.position.y < lerpf(lo, hi, 0.5) \
+			or p.box.size.y > 0.3 * maxf(p.box.size.x, p.box.size.z))
 
 
 func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
@@ -403,6 +417,7 @@ func _add(kind: String, pts: PackedVector3Array, d: Dictionary, spec: AircraftSp
 		bb = bb.expand(p)
 	var c := bb.get_center()
 	d["kind"] = kind
+	d["box"] = bb
 	d["side"] = signf(c.x) if absf(c.x) > 0.03 * spec.span else 0.0
 	match kind:
 		"prop":
@@ -418,9 +433,17 @@ func _add(kind: String, pts: PackedVector3Array, d: Dictionary, spec: AircraftSp
 			d["pivot"] = c
 			_disc(c, d["axis"], 0.5 * maxf(s.z, s.x if main else s.y))
 		"gear":
-			d["pivot"] = Vector3(c.x, bb.end.y, c.z)
-			# 主脚は内側へ、前脚・尾輪は前へ畳む
-			d["axis"] = Vector3(0, 0, -d["side"]) if d["side"] != 0.0 else Vector3(1, 0, 0)
+			var top := Vector3.ZERO   # 支柱の付け根 = いちばん上のあたりの真ん中
+			var n := 0
+			for p in pts:
+				if p.y > bb.end.y - 0.08 * bb.size.y:
+					top += p
+					n += 1
+			d["pivot"] = Vector3(top.x / n, bb.end.y, top.z / n)
+			# 主脚は内側へ、前脚・尾輪は前へ畳む。747 の胴体の脚のように、内側へ倒すと反対側の脚に
+			# ぶつかる (真ん中を大きく越える) 脚も前へ
+			var inward: bool = d["side"] != 0.0 and bb.size.y < 1.6 * absf(c.x)
+			d["axis"] = Vector3(0, 0, -d["side"]) if inward else Vector3(1, 0, 0)
 		_:
 			var up := kind == "rudder" or bb.size.y > 1.6 * bb.size.x
 			if up and kind == "elevator":
