@@ -37,6 +37,7 @@ var gear_down := true
 var brake := false
 var spoiler := false
 var reverse := false
+var _reversed := false      # 逆噴射の板がまだ閉じている。力のある機体は、戻した瞬間に前へ押されるので、回転が落ちるまで開けない
 ## 操縦の補助: 手を離すと姿勢を保ち、失速の手前で止め、旋回をつり合わせる
 var assist := true
 ## 操縦のしかた。COACH: スティックは向きの変わる速さ、DIRECT: レバーは舵の角度そのもの、
@@ -443,8 +444,11 @@ func _actuators(dt: float) -> void:
 	var want := throttle
 	if reverse:
 		want = 0.7 if on_ground and (jet or spec.prop_reverse) and (on_water or -(global_transform.basis.inverse() * linear_velocity).z > 12.0) else 0.0
+	elif _reversed:
+		want = 0.0
 	if wrecked:
 		want = 0.0
+	_reversed = on_ground and (reverse or _reversed and spool > 0.05)
 	if not spec.heli:
 		spool = lerpf(spool, want, 1.0 - exp(-dt / (1.8 if jet and spec.span > 14.0 else (0.9 if jet else 0.35))))
 	flap_pos = move_toward(flap_pos, flaps, dt / 6.0)
@@ -771,7 +775,7 @@ func _air_forces(b: Basis) -> Array:
 	var slip := 0.0
 	for e in spec.engines:
 		var t := _thrust(e, fwdv, p.y) * spool
-		if reverse and on_ground:
+		if _reversed and on_ground:
 			t *= -0.45 if e.reverse else 0.0
 		if not group_on[clampi(e.group, 0, 4)]:
 			continue
