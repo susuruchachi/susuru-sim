@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -5379,6 +5379,49 @@ func test_ship_sim_carry() -> void:
 
 ## 「右上」のように位置しか名前にないボーンの尾翼: 上下の左右 4 枚は昇降舵、左右の上下 4 枚は方向舵 (サンダーバード 1 号の形)。
 ## 骨組みの名前はどちらも「エレベーター」で、当てにならない
+## 細かく分かれた脚のモデル (747): 256 面を超えても部品が消えない・部屋の内側は動かない・真ん中寄りの脚は前へ畳む
+func test_gear_model() -> void:
+	var im := ImporterMesh.new()
+	var mats := [StandardMaterial3D.new(), StandardMaterial3D.new()]
+	for i in 300:
+		var a := []
+		a.resize(Mesh.ARRAY_MAX)
+		a[Mesh.ARRAY_VERTEX] = PackedVector3Array([Vector3(i, 0, 0), Vector3(i, 1, 0), Vector3(i, 0, 1)])
+		a[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2])
+		im.add_surface(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, mats[i % 2])
+	ModelLoader._join_surfaces(im)
+	var tri: PackedVector3Array = im.get_mesh().get_faces()
+	var last := false
+	for p in tri:
+		last = last or p.x == 299.0
+	check("no part lost over 256 surfaces", im.get_surface_count() == 2 and tri.size() == 900 and last and im.get_surface_material(1) == mats[1],
+		"%d surfaces, %d points" % [im.get_surface_count(), tri.size()])
+	var vis := Node3D.new()
+	for g: Array in [["gear_wing", Vector3(3.9, -2, 0), Vector3(1, 4.6, 2)], ["gear_body", Vector3(2.1, -2, 3), Vector3(1, 4.6, 2)], ["gear_well", Vector3(0, -0.5, 0), Vector3(6.8, 1, 3)],
+			["hull", Vector3(0, 2, 0), Vector3(5, 5, 60)]]:
+		var mi := MeshInstance3D.new()
+		mi.name = g[0]
+		var bx := BoxMesh.new()
+		bx.size = g[2]
+		if g[0] == "hull":
+			bx.subdivide_depth = 20
+		mi.mesh = ArrayMesh.new()
+		mi.mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, bx.get_mesh_arrays())
+		mi.position = g[1]
+		vis.add_child(mi)
+	var plane := Airplane.new()
+	plane.add_child(vis)
+	var spec := AircraftSpec.new()
+	spec.span = 60.0
+	var pp := PlaneParts.new()
+	pp.setup(plane, vis, spec)
+	var ax := {}
+	for p: Dictionary in pp.parts:
+		ax[String(p.node.name)] = p.axis
+	check("gear folds clear of the other side, well stays", ax == {"gear_wing": Vector3(0, 0, -1), "gear_body": Vector3(1, 0, 0)}, str(ax))
+	plane.free()
+
+
 func test_plane_bones() -> void:
 	var vis := Node3D.new()
 	for side in [0, 1]:   # 0: 胴体の上と下に横向きの板、1: 胴体の右と左に縦向きの板
