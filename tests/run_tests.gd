@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -5097,6 +5097,79 @@ func test_ship_sim_carry() -> void:
 	DirAccess.remove_absolute(path)
 	p.queue_free()
 	VehicleLibrary.dir_override = ""
+	await process_frame
+
+
+## 「右上」のように位置しか名前にないボーンの尾翼: 上下の左右 4 枚は昇降舵、左右の上下 4 枚は方向舵 (サンダーバード 1 号の形)。
+## 骨組みの名前はどちらも「エレベーター」で、当てにならない
+func test_plane_bones() -> void:
+	var vis := Node3D.new()
+	for side in [0, 1]:   # 0: 胴体の上と下に横向きの板、1: 胴体の右と左に縦向きの板
+		var arm := Node3D.new()
+		arm.name = "エレベーター_%d" % side
+		vis.add_child(arm)
+		var sk := Skeleton3D.new()
+		arm.add_child(sk)
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var skin := Skin.new()
+		for nm: String in ["右上", "右下", "左上", "左下"]:
+			var r := 1.0 if nm.contains("右") else -1.0
+			var u := 1.0 if nm.contains("上") else -1.0
+			var at := Vector3(0, 6.0 * u, 6) if side == 0 else Vector3(6.0 * r, 0, 6)
+			var out := (Vector3(r, 0, 0.6) if side == 0 else Vector3(0, u, 0.6)).normalized()   # 後退した蝶番 = ボーンの Y
+			var thin := Vector3.UP if side == 0 else Vector3.RIGHT
+			var xf := Transform3D(Basis(out.cross(thin), out, thin), at)
+			if xf.basis.determinant() < 0.0:
+				xf.basis.x = -xf.basis.x
+			var b := sk.add_bone(nm)
+			sk.set_bone_rest(b, xf)
+			skin.add_bind(b, xf.affine_inverse())
+			var back := Vector3(0, 0, 1)
+			for i in 6:
+				for v: Vector2 in [Vector2(0, i), Vector2(1, i), Vector2(1, i + 1), Vector2(0, i), Vector2(1, i + 1), Vector2(0, i + 1)]:
+					st.set_bones(PackedInt32Array([b, 0, 0, 0]))
+					st.set_weights(PackedFloat32Array([1, 0, 0, 0]))
+					st.set_normal(thin)
+					st.add_vertex(at + out * v.y * 0.5 + back * v.x)
+		sk.reset_bone_poses()
+		var mi := MeshInstance3D.new()
+		mi.name = "エレベーター"
+		mi.mesh = st.commit()
+		mi.skin = skin
+		sk.add_child(mi)
+		mi.skeleton = NodePath("..")
+	var s := AircraftSpec.new()
+	for k: String in ["右上", "右下", "左上", "左下"]:
+		s.bone_axes[k] = "y"
+		s.bone_axes[k + "_1"] = "y" if k != "左下" else "off"
+	var a := Airplane.new(s)
+	a.add_child(vis)
+	root.add_child(a)
+	a.process_mode = Node.PROCESS_MODE_DISABLED
+	var pp := PlaneParts.new()
+	pp.setup(a, vis, s)
+	var kinds := {}
+	for p: Dictionary in pp.parts:
+		kinds[p.key] = p.kind
+	check("位置だけの名前のボーンを、形と動きから昇降舵と方向舵に分ける", kinds == {"右上": "elevator", "右下": "elevator", "左上": "elevator", "左下": "elevator",
+		"右上_1": "rudder", "右下_1": "rudder", "左上_1": "rudder", "左下_1": "rudder"}, str(kinds))
+	for t in [["elevator", Vector3.UP, "機首上げで昇降舵の後ろの縁が 4 枚とも上がる"], ["rudder", Vector3.RIGHT, "右ペダルで方向舵の後ろの縁が右へ振れる"]]:
+		a.elevator = 1.0 if t[0] == "elevator" else 0.0
+		a.rudder = 1.0 if t[0] == "rudder" else 0.0
+		pp.update()
+		var ok := true
+		var note := ""
+		for p: Dictionary in pp.parts:
+			var x: Transform3D = p.m * p.sk.get_bone_global_pose(p.bone) * (p.base as Transform3D).affine_inverse() * p.minv
+			var d: Vector3 = x * p.center - p.center
+			note += "%s %s  " % [p.key, d.snappedf(0.01)]
+			if p.kind != t[0] or p.has("still"):
+				ok = ok and d.length() < 0.001
+			else:
+				ok = ok and d.dot(t[1]) > 0.15 and (x * p.pivot).distance_to(p.pivot) < 0.001
+		check(t[2], ok, note)
+	a.queue_free()
 	await process_frame
 
 
