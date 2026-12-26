@@ -3,14 +3,14 @@ extends Node3D
 ## 飛行機の見た目に足すもの (前のフライトシムと同じ数字): ロケットとアフターバーナーの炎、
 ## 「飛行画面でも仮の形を出す」にした部品 (翼の板・エンジンの筒・脚)。
 
-const ROCKET := {"len": 9.8, "core": Color("fff6e0"), "halo": Color("ffa33c"), "a": 1.0, "light": Color(1.0, 0.72, 0.42), "glow": 14.0}
-const BURNER := {"len": 6.6, "core": Color("fff0d0"), "halo": Color("ff7a2a"), "a": 0.6, "light": Color(1.0, 0.56, 0.28), "glow": 7.0}
+const ROCKET := {"len": 9.8, "core": Color("fff6e0"), "halo": Color("ffa33c"), "a": 1.0, "beads": 0.35, "light": Color(1.0, 0.72, 0.42), "glow": 14.0}
+const BURNER := {"len": 6.6, "core": Color("fff0d0"), "halo": Color("ff7a2a"), "a": 0.6, "beads": 0.5, "light": Color(1.0, 0.56, 0.28), "glow": 7.0}
 
-var _flames: Array = []     # [Motor, 炎の節 [芯, ふち], 見た目の決まり]
+var _flames: Array = []     # [Motor, 炎の節, 見た目の決まり]
 var _light: FlameLight      # 炎が機体や地面を照らす光
 var _legs: Array[Node3D] = []
 var _t := 0.0
-static var _cone: ArrayMesh
+static var _tube: ArrayMesh
 
 
 ## 何か足すものがあるか
@@ -32,27 +32,21 @@ func setup(s: AircraftSpec) -> void:
 		if look.is_empty():
 			continue
 		var r := nozzle(e.plume_w, e.thrust, size) * (e.plume_scale if e.plume_w <= 0.0 else 1.0)
-		var set := []
-		for it in [[look.core, look.a, 1.0], [look.halo, look.a * 0.7, 1.2]]:
-			var mi := MeshInstance3D.new()
-			mi.mesh = cone()
-			var m := StandardMaterial3D.new()
-			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			m.vertex_color_use_as_albedo = true
-			m.albedo_color = Color(it[0], it[1])
-			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-			m.cull_mode = BaseMaterial3D.CULL_DISABLED
-			mi.material_override = m
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			var back := -e.dir.normalized()
-			mi.transform = Transform3D(Basis.looking_at(back, Vector3.UP if absf(back.y) < 0.95 else Vector3.RIGHT), e.pos)
-			mi.set_meta("r", r * it[2])
-			mi.set_meta("a", it[1])
-			mi.visible = false
-			add_child(mi)
-			set.append(mi)
-		_flames.append([e, set, look])
+		var mi := MeshInstance3D.new()
+		mi.mesh = tube_mesh()
+		var m := ShaderMaterial.new()
+		m.shader = preload("res://sim/aircraft/flame.gdshader")
+		m.set_shader_parameter("core", look.core)
+		m.set_shader_parameter("halo", look.halo)
+		m.set_shader_parameter("beads", look.beads)
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var back := -e.dir.normalized()
+		mi.transform = Transform3D(Basis.looking_at(back, Vector3.UP if absf(back.y) < 0.95 else Vector3.RIGHT), e.pos)
+		mi.set_meta("r", r)
+		mi.visible = false
+		add_child(mi)
+		_flames.append([e, mi, look])
 		glows.append({"pos": e.pos, "dir": -e.dir.normalized(), "len": r * float(look.len) * e.plume_len, "r": r, "glow": look.glow, "color": look.light})
 	if not glows.is_empty():
 		_light = FlameLight.new()
@@ -83,35 +77,33 @@ func update(dt: float, a: Airplane) -> void:
 		if f[2] == BURNER:
 			k = clampf((k - 0.9) * 10.0, 0.0, 1.0)
 		power.append(k * flick)
-		for mi: MeshInstance3D in f[1]:
-			mi.visible = k > 0.01
-			if mi.visible:
-				var r: float = mi.get_meta("r")
-				var b := mi.basis.orthonormalized()
-				mi.basis = b * Basis.from_scale(Vector3(r, r, r * float(f[2].len) * e.plume_len * k * flick))
-				mi.material_override.albedo_color.a = float(mi.get_meta("a")) * k
+		var mi: MeshInstance3D = f[1]
+		mi.visible = k > 0.01
+		if mi.visible:
+			var r: float = mi.get_meta("r")
+			var slim := maxf(float(f[2].len) * e.plume_len * k * flick, 0.05)
+			mi.basis = mi.basis.orthonormalized() * Basis.from_scale(Vector3(r, r, r * slim))
+			mi.material_override.set_shader_parameter("power", k * float(f[2].a))
+			mi.material_override.set_shader_parameter("slim", slim)
 	if _light:
 		_light.update(power)
 	for l in _legs:
 		l.visible = a.gear_pos > 0.5
 
 
-## 根元の半径 1、-Z へ長さ 1 の炎。先へ行くほど薄い
-static func cone() -> ArrayMesh:
-	if _cone:
-		return _cone
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i in 8:
-		for j in 16:
-			var q := []
-			for c in [[i, j], [i + 1, j], [i + 1, j + 1], [i, j], [i + 1, j + 1], [i, j + 1]]:
-				var t: float = c[0] / 8.0
-				var d := Vector2.from_angle(TAU * c[1] / 16.0) * (1.0 - 0.9 * t * t)
-				st.set_color(Color(1, 1, 1, pow(1.0 - t, 0.7) * 0.5))
-				st.add_vertex(Vector3(d.x, d.y, -t))
-	_cone = st.commit()
-	return _cone
+## 炎を包む筒: 半径 1.3 (flame.gdshader と同じ)、根元 z = 0 から -Z へ長さ 1、両端をふさぐ
+static func tube_mesh() -> ArrayMesh:
+	if _tube == null:
+		var c := CylinderMesh.new()
+		c.top_radius = 1.32
+		c.bottom_radius = 1.32
+		c.height = 1.0
+		c.radial_segments = 16
+		c.rings = 0
+		var st := SurfaceTool.new()
+		st.append_from(c, 0, Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(0.0, 0.0, -0.5)))
+		_tube = st.commit()
+	return _tube
 
 
 # ---------------------------------------------------------------- 仮の形 (PlaneConfig から)
