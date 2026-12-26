@@ -390,12 +390,11 @@ func _horn_player(stream: AudioStream, bus: String) -> AudioStreamPlayer3D:
 	return p
 
 
-## 汽笛の場所を船に合わせる。全長の 1.5 倍までは元の大きさ、その先は距離に反比例
+## 汽笛の場所を船に合わせ、カメラまでの距離で大きさを決める (鐘は汽笛ほど響かないので、距離に反比例)
 func _place_horn(ship: Ship) -> void:
 	_horn_at.global_position = ship.global_transform * (ship.place.get("horn", Vector3(0.0, 0.12 * ship.hull_length, 0.0)) as Vector3)
 	var cam := get_viewport().get_camera_3d()
-	var near := maxf(1.5 * ship.hull_length, 60.0)
-	_horn_gain = clampf(near / maxf(cam.global_position.distance_to(_horn_at.global_position), 1.0), 0.0, 1.0) if cam else 1.0
+	_horn_gain = ShipSounds.horn_gain(cam.global_position.distance_to(_horn_at.global_position), ship.hull_length) if cam else 1.0
 
 
 ## 汽笛を鳴らす / 止める (押している間だけ鳴る)
@@ -500,7 +499,7 @@ func _update_horn(ship: Ship, want: float, delta: float) -> void:
 		_horn_strike_t -= delta
 		if want > 0.5 and _horn_strike_t <= 0.0:
 			_horn_strike_t = T["period"]
-			_horn_strike.volume_db = linear_to_db(_horn_gain)
+			_horn_strike.volume_db = linear_to_db(_horn_gain * _horn_gain)
 			_horn_strike.play()
 		elif want < 0.5:
 			_horn_strike_t = minf(_horn_strike_t, 0.0)
@@ -537,7 +536,7 @@ func _update_hiss(want: float, delta: float, steam: bool) -> void:
 			_horn_hiss = _player(ShipSounds.steam_hiss(), _horn_bus())
 	_hiss_vol = lerpf(_hiss_vol, 0.03 * want, 1.0 - exp(-delta / 0.2))
 	if _horn_hiss:
-		_set_loop(_horn_hiss, _hiss_vol, 1.0)
+		_set_loop(_horn_hiss, _hiss_vol * _horn_gain * _horn_gain, 1.0)   # 高い音は遠くへ届かない
 
 
 static func _sum(a: Array) -> float:
