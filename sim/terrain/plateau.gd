@@ -327,6 +327,16 @@ func _limit_loaded(shown: Dictionary, q: int) -> void:
 		_tiles.erase(key)
 
 
+## OS から「メモリが足りない」と言われたら、見えていない建物を今すぐ捨てる
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_OS_MEMORY_WARNING:
+		for key in _tiles.keys():
+			var t: Dictionary = _tiles[key]
+			if t.mi and not t.mi.visible and t.get("want", 0) != _tick:
+				t.mi.queue_free()
+				_tiles.erase(key)
+
+
 # ---------------------------------------------------------------- データの組
 func _update_sets(cam: Vector3) -> void:
 	var ll := Geo.to_latlon(cam)

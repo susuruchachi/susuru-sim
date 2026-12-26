@@ -271,6 +271,7 @@ func _ready() -> void:
 	_make_damage_panel()
 	_make_settings_panel()
 	_make_flight()
+	_make_crash_note()
 	var chart_layer := CanvasLayer.new()
 	chart_layer.layer = 20
 	add_child(chart_layer)
@@ -1232,6 +1233,19 @@ func _physics_process(_delta: float) -> void:
 ## 今乗っているもの (飛んでいれば飛行機、ふだんは船)
 func vehicle() -> Node3D:
 	return flight.plane if flight and flight.active and is_instance_valid(flight.plane) else ship
+
+
+## 前回が途中で落ちていたら知らせ、今回の様子を書き始める
+func _make_crash_note() -> void:
+	var t := CrashNote.text(CrashNote.take())
+	if t != "":
+		hud.toast(t, 15.0)
+	var n := CrashNote.new()
+	n.info = func() -> Dictionary:
+		var plane := flight.active or vehicle_editor.visible and plane_editor.active
+		return {"craft": flight.craft_name() if plane else model_panel._name.text,
+			"scene": "乗り物の画面" if vehicle_editor.visible else ("飛行中" if flight.active else "航行中")}
+	add_child(n)
 
 
 ## 飛行機: 「メニュー」→「飛行機」の画面、計器、ほかの画面とのつなぎ
