@@ -13,6 +13,7 @@ var _near: HFlowContainer
 var _found: HFlowContainer
 var _find: LineEdit
 var _deck: Button
+var _water: Button
 var _back: Button
 var _ctl: OptionButton
 var _hold: CheckBox
@@ -67,6 +68,9 @@ func _ready() -> void:
 		var f := -v.global_basis.z
 		_start(flight.start_air.bind(v.global_position, 1000.0, Vector3(f.x, 0.0, f.z).normalized() if Vector2(f.x, f.z).length() > 0.1 else Vector3(0, 0, -1))))
 	r2.add_child(air)
+	_water = _btn("近くの水面", Color(0.5, 0.95, 1.0))
+	_water.pressed.connect(func(): _start(flight.start_water.bind(flight.main.vehicle().global_position)))
+	r2.add_child(_water)
 	_deck = _btn("自分の船の飛行甲板", Color(0.7, 0.9, 1.0))
 	_deck.pressed.connect(func(): _start(flight.start_deck))
 	r2.add_child(_deck)
@@ -127,7 +131,7 @@ func _make_auto() -> void:
 	h.value = flight.cruise
 	h.value_changed.connect(func(v): flight.cruise = v)
 	row.add_child(h)
-	_label("地図では、地点を軽く押してから「ここへ自動航行」を押します。空港でない所を選ぶと、その上空で旋回します（垂直に降りられる機体は、そこへ降ります）")
+	_label("地図では、地点を軽く押してから「ここへ自動航行」を押します。空港でない所を選ぶと、その上空で旋回します（垂直に降りられる機体はそこへ、水上機・飛行艇はそばの水面へ降ります）")
 	_vertical = _check("垂直に離着陸する（上向きのエンジンのある機体）", func(on): flight.vertical = on)
 	_label("目的地の空港（近くの空港か、名前・記号で探す）")
 	_find2 = LineEdit.new()
@@ -209,6 +213,7 @@ func refresh() -> void:
 	var sp: AircraftSpec = flight._spec if flight.type == "" else (flight.plane.spec if flight.plane else null)
 	_info.text = "モデルの形から翼・重心・脚・性能を計算しています…" if flight.busy else (sp.describe() if sp else "")
 	_info.visible = _info.text != ""
+	_water.visible = AircraftBuilder.floats(flight.type) if flight.type != "" else sp != null and not sp.floats.is_empty()
 	_deck.visible = not flight.deck_info().is_empty()
 	_back.visible = flight.active
 	_ctl.select(_ctl.get_item_index(flight.control))

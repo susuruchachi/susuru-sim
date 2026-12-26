@@ -191,7 +191,9 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 			var p := Vector3(xf.origin.x, a.ground_h + 0.3, xf.origin.z) + out * _size * randf_range(0.2, 0.55)
 			puffs.puff(p, out * randf_range(7.0, 13.0) + a.wind_at(p) * 0.5, _size * 0.1, _size * 0.45, randf_range(1.2, 2.2), Color(0.9, 0.95, 1.0, 0.3 * near) if sea else Color(0.62, 0.56, 0.47, 0.22 * near), 1.2, 0.5))
 	# ---- タイヤの煙 ----
-	if a.on_ground and not _was and v.length() > 12.0 and _fast > 0.5 and not a.spec.heli:
+	if a.on_water:
+		_spray(dt, a, xf)
+	if a.on_ground and not a.on_water and not _was and v.length() > 12.0 and _fast > 0.5 and not a.spec.heli:
 		_tyre = clampf(v.length() / 70.0, 0.2, 1.0) * 0.8
 	_fast = 0.0 if a.on_ground else _fast + dt
 	_was = a.on_ground
@@ -209,6 +211,33 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 		it[1].visible = on
 		if on:
 			it[1].material_override.set_shader_parameter("power", clampf(a.spool, 0.0, 1.0))
+
+
+## フロート・艇体が切る水: 段の両脇から外へ開くしぶきと、段の後ろに立つ水の尾
+func _spray(dt: float, a: Airplane, xf: Transform3D) -> void:
+	var U := a.floats.speed
+	if U < 3.0 or a.wrecked:
+		return
+	var b := xf.basis
+	var v := a.linear_velocity
+	var hit := clampf(a.floats.shock - 1.2, 0.0, 2.0)       # 着水や波に当たったときに大きく
+	for i in a.spec.floats.size():
+		var d := a.floats.wet[i]
+		if d < 0.02:
+			continue
+		var f := a.spec.floats[i]
+		var k := clampf(U / 14.0, 0.0, 1.0) * clampf(d / (0.25 * f.beam), 0.3, 1.0)
+		var w := f.beam
+		_every("spray%d" % i, dt, 0.035 if not f.small else 0.06, func():
+			for sx in [-1.0, 1.0]:
+				var z := randf_range(-0.45, 0.0) * f.bow
+				var p := xf * (f.pos + Vector3(sx * w * 0.5, d * 0.8, z))
+				var out: Vector3 = b.x * sx * U * randf_range(0.16, 0.3) + Vector3.UP * (U * randf_range(0.08, 0.17) + 1.0 + hit * 2.0)
+				puffs.puff(p, v * 0.45 + out, w * 0.3, w * (1.0 + 0.6 * hit) + 0.035 * U, randf_range(0.55, 0.95), Color(0.93, 0.97, 1.0, 0.5 * k), 1.3, -2.6)
+			if U > 9.0:
+				var p := xf * (f.pos + Vector3(0.0, 0.0, f.aft * randf_range(0.3, 1.1)))
+				p.y = a.ground_h + 0.1
+				puffs.puff(p, v * 0.3 + Vector3.UP * U * 0.07, w * 0.5, w * 1.3 + 0.04 * U, randf_range(0.6, 1.1), Color(0.93, 0.97, 1.0, 0.42 * k), 1.6, -1.6))
 
 
 func _sonic(dt: float, a: Airplane, xf: Transform3D, mach: float, wet: float) -> void:

@@ -6,13 +6,14 @@ extends RefCounted
 ##    modelTransform: {rotation [rad], scale}, modelMeshOffset, modelBoneAxisOverrides, modelGearBones}
 ## 部品の座標はモデルの根の座標 (modelTransform を掛ける前)。掛けたあとは機首 = -Z、上 = +Y。
 
-const TYPES := {"wing": "翼", "control_surface": "舵", "engine": "エンジン", "landing_gear": "脚", "light": "灯り", "viewpoint": "操縦席の目"}
+const TYPES := {"wing": "翼", "control_surface": "舵", "engine": "エンジン", "landing_gear": "脚", "float": "フロート・艇体", "light": "灯り", "viewpoint": "操縦席の目"}
 const ROLES := {"main": "主翼", "htail": "水平尾翼", "vtail": "垂直尾翼"}
 const CONTROLS := {"aileron": "エルロン", "elevator": "エレベーター", "rudder": "ラダー", "flap": "フラップ", "spoiler": "スポイラー"}
 const ENGINES := {"prop": "プロペラ", "jet": "ジェット", "jet_ab": "ジェット（AB付き）", "rocket": "ロケット", "rotor": "ヘリのローター"}
 const LIGHTS := {"nav_red": ["左舷灯（赤）", "#ff3b3b", "steady"], "nav_green": ["右舷灯（緑）", "#3bff6a", "steady"], "nav_white_tail": ["尾灯（白）", "#ffffff", "steady"],
 	"beacon": ["ビーコン（赤）", "#ff2020", "pulse"], "strobe": ["ストロボ（白）", "#ffffff", "strobe"], "landing": ["着陸灯（白）", "#fff6dd", "steady"]}
 const GEARS := {"nose": "前脚", "main_left": "主脚（左）", "main_right": "主脚（右）", "other": "その他"}
+const FLOATS := {"float": "フロート", "hull": "艇体（飛行艇の胴体の底）", "tip": "翼の下の補助フロート"}
 const CORNERS := ["rootLeading", "rootTrailing", "tipLeading", "tipTrailing"]
 ## 舵の範囲の初めの値: 翼幅の始め・終わり・翼弦の割合・最大の角度
 const SHAPES := {"aileron": [0.65, 0.95, 0.25], "elevator": [0.0, 1.0, 0.3], "rudder": [0.0, 1.0, 0.3], "flap": [0.05, 0.6, 0.3], "spoiler": [0.25, 0.65, 0.15]}
@@ -265,6 +266,16 @@ static func to_spec(c: Dictionary, ana: AircraftAnalyzer) -> AircraftSpec:
 	main.twist = deg_to_rad(2.0)
 	s.flap_cl = 1.25 if jet and s.span > 20.0 else 0.75
 	_wheels(parts, s, mb, cg)
+	s.floats.clear()
+	for p: Dictionary in parts:
+		if p.get("type") == "float":
+			s.floats.append(FloatFit.from_props(props(p), mb * v3(p.get("position")) - cg))
+	if not s.floats.is_empty():
+		if not parts.any(func(p): return p.get("type") == "landing_gear"):
+			AircraftAnalyzer.drop_wheels(s)
+		var ratio := s.float_ratio()
+		if ratio < 1.15:
+			s.notes.append("フロートの浮力が重さの %.2f 倍しかないので%s。大きくするか、軽くしてください" % [ratio, "沈みます" if ratio < 1.0 else "、波で沈みます"])
 	if not s.heli:
 		s.set_approach()
 	for p: Dictionary in parts:
@@ -836,6 +847,8 @@ static func from_spec(s: AircraftSpec, name := "") -> Dictionary:
 			p["position"] = d3(mi * (w.pos + Vector3(0, s.gear_sink + leg, 0)))
 			p["rotation"] = d3(m.basis.orthonormalized().inverse().get_euler(EULER_ORDER_XYZ) * (180.0 / PI))
 			p["props"]["struts"] = [{"axis": "y", "minLength": leg / sc.x, "maxLength": leg / sc.x}]
+	for f in s.floats:
+		add_float(c, f, mi)
 	var tip := s.wing()
 	for l in [["nav_red", Vector3(-1, 1, 1)], ["nav_green", Vector3(1, 1, 1)]]:
 		var p := new_part(c, "light", LIGHTS[l[0]][0])
@@ -844,6 +857,15 @@ static func from_spec(s: AircraftSpec, name := "") -> Dictionary:
 	var v := new_part(c, "viewpoint", "操縦席の目")
 	v["position"] = d3(mi * s.pilot)
 	return c
+
+
+## 水に浮くための部品を足す。mi: 機体の座標 → 部品の座標
+static func add_float(c: Dictionary, f: AircraftSpec.Floater, mi: Transform3D) -> Dictionary:
+	var side := "" if absf(f.pos.x) < 0.01 else ("（右）" if f.pos.x > 0.0 else "（左）")
+	var p := new_part(c, "float", ("艇体" if f.hull else "補助フロート" if f.small else "フロート") + side)
+	p["position"] = d3(mi * f.pos)
+	p["props"] = FloatFit.to_props(f)
+	return p
 
 
 static func light_props(kind: String) -> Dictionary:

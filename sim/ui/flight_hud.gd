@@ -403,7 +403,7 @@ func _paint_dial() -> void:
 		if not st.is_empty():
 			_line(c, f, -fs * 0.4, "   ".join(st), fs, GREEN)
 	elif flight.park:
-		_line(c, f, -fs * 0.4, "駐機ブレーキ（出力を上げると外れます）", fs, AMBER)
+		_line(c, f, -fs * 0.4, "錨を下ろしています（出力を上げると上がります）" if p.on_water else "駐機ブレーキ（出力を上げると外れます）", fs, AMBER)
 	var warn := ""
 	if p.wrecked:
 		warn = "機体が壊れました"
@@ -411,7 +411,9 @@ func _paint_dial() -> void:
 		warn = "失速 機首を下げて出力を上げる"
 	elif slow:
 		warn = "速度が足りません"
-	elif flight.pilot == null and not p.gear_down and p.agl < 250.0 and p.linear_velocity.y < -1.0 and p.throttle < 0.6:
+	elif p.floats and p.over_water and p.spec.retract and p.gear_pos > 0.05 and p.agl < 120.0 and (p.on_water or p.linear_velocity.y < -0.5) and p.linear_velocity.length() > 5.0:
+		warn = "水の上です 脚を上げてください"
+	elif flight.pilot == null and not p.gear_down and not (p.floats and p.over_water) and not p.on_water and p.agl < 250.0 and p.linear_velocity.y < -1.0 and p.throttle < 0.6:
 		warn = "脚が出ていません"
 	if warn != "":
 		_line(c, f, -fs * 3.0, warn, int(fs * 1.4), RED)

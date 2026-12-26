@@ -34,6 +34,10 @@ var line_d := Vector3.FORWARD
 ## 垂直に離着陸する (上向きのエンジンがある機体。ヘリはいつも)
 var vertical := false
 
+## 水面へ降りる: 目的地の点から、着水する線 (番号 -1 の Runway か null) を探す関数。近づくと呼ぶ
+var find_lane := Callable()
+
+var _lane_t := 0.0
 var _captured := false
 var _on_glide := false
 var _h_cruise := 1000.0
@@ -233,6 +237,13 @@ func _takeoff(p: Airplane, dt: float) -> void:
 	_lever(p, clampf((0.7 * sp.mass * G + sp.drag_at(maxf(p.airspeed, sp.stall_clean), 0.0)) / most, 0.0, 1.0), dt)
 	_steer(p, line_p, line_d)
 	var want := deg_to_rad(9.0) if p.ias > sp.v_rotate else (deg_to_rad(2.0) if sp.tail_dragger else 0.0)
+	if p.on_water:
+		p.gear_down = false
+		if p.ias <= sp.v_rotate:
+			want = Airplane.TRIM_WATER
+			if absf(wrapf(atan2(line_d.x, -line_d.z) - _heading(p), -PI, PI)) > 0.35 and p.ias < sp.v_rotate * 0.5:
+				p.throttle = minf(p.throttle, 0.18)     # 風上を向くまでは、ゆっくり回る
+				line_p = p.global_position
 	if p.ias > sp.v_rotate:
 		p.stick.y = clampf((want - pitch) * 5.0, 0.0, 0.9)
 	p.cmd_pitch = want
@@ -273,6 +284,16 @@ func _fly(p: Airplane, dt: float) -> void:
 		if phase != Phase.CLIMB:
 			phase = Phase.DESCENT if h < _h_cruise - 30.0 else Phase.CRUISE
 	elif runways.is_empty():
+		if find_lane.is_valid() and dist < 20000.0:
+			_lane_t -= dt
+			if _lane_t <= 0.0:
+				_lane_t = 3.0
+				var l: Airports.Runway = find_lane.call(Geo.to_world(lat, lon))
+				if l:
+					runways = [l]
+					lat = (l.lat1 + l.lat2) * 0.5
+					lon = (l.lon1 + l.lon2) * 0.5
+					rw = null
 		# 地点: 上空で旋回して待つ
 		var ro := maxf(turn_r * 1.6, 1500.0)
 		speed = minf(speed, _tas(p, _speed_for(maxf(dist - ro * 2.0, 0.0))))
@@ -334,7 +355,7 @@ func _fly(p: Airplane, dt: float) -> void:
 			speed = lerpf(_tas(p, sp.v_approach * 1.03), ve, k)
 			p.flaps = 1.0 if k < 0.6 and p.ias < sp.v_approach * 1.35 else (0.5 if p.ias < sp.stall_clean * 1.8 else 0.0)
 			if k < 1.0:
-				p.gear_down = true
+				p.gear_down = rw.id >= 0
 			# 着陸をやめて、やり直すかどうか
 			var over := p.agl
 			if s < fin * 0.5 and over < 70.0 + sp.span and over > 15.0 and s > 0.0:
@@ -457,6 +478,9 @@ func _pick_runway(p: Airplane) -> void:
 				best = score
 				rw = r
 				rw_end = e
+	if rw.id < 0:
+		message.emit("%sに降ります" % name)
+		return
 	message.emit("%s の滑走路 %s へ降ります" % [name, Airports.runway_name(rw, rw_end)])
 
 
@@ -522,7 +546,7 @@ func _flare(p: Airplane, dt: float) -> void:
 	var ahead := p.agl + p.linear_velocity.y * 1.0
 	var sink := maxf(lerpf(0.35, v * SLOPE, clampf((ahead - 1.0) / high, 0.0, 1.0)), 0.05 * _wait)
 	p.cmd_path = -asin(clampf(sink / v, 0.0, 0.2))
-	p.gear_down = true
+	p.gear_down = rw.id >= 0
 	p.flaps = 1.0
 	# 接地まで少しずつ絞る。足りない速さは残しておく
 	var keep := clampf((sp.v_approach * 0.97 - p.ias) * 0.04, 0.0, 0.35) * clampf(p.agl / 3.0, 0.3, 1.0)
@@ -544,7 +568,7 @@ func _rollout(p: Airplane, dt: float) -> void:
 	var d := rw.dir(rw_end)
 	var vg := Vector2(p.linear_velocity.x, p.linear_velocity.z).length()
 	_lever(p, 0.0, dt * 3.0)
-	p.gear_down = true
+	p.gear_down = rw.id >= 0
 	p.spoiler = vg > 5.0
 	p.brake = p.on_ground
 	p.reverse = p.on_ground and vg > 30.0
@@ -555,7 +579,9 @@ func _rollout(p: Airplane, dt: float) -> void:
 		p.cmd_path = -asin(clampf(0.7 / maxf(p.airspeed, 15.0), 0.0, 0.2))
 	else:
 		_steer(p, _aim(), d)
-	_wait = _wait + dt if vg < 0.6 else 0.0
+	if p.on_water:
+		p.cmd_pitch = Airplane.TRIM_WATER
+	_wait = _wait + dt if vg < (2.5 if p.on_water else 0.6) else 0.0
 	if _wait > 1.0:
 		p.reverse = false
 		p.spoiler = false

@@ -8,7 +8,16 @@ const TYPES := {
 	"zero": "零戦 (二一型)",
 	"airliner": "ジェット旅客機 (737-800 級)",
 	"heli": "ヘリコプター (2.4 トン級)",
+	"light_float": "水上機 (セスナ 172 級・フロート付き)",
+	"rufe": "二式水上戦闘機",
+	"us2": "飛行艇 (US-2 級・水陸両用)",
+	"emily": "二式大型飛行艇",
 }
+
+
+## 水に浮ける機体か
+static func floats(type: String) -> bool:
+	return type in ["light_float", "rufe", "us2", "emily"]
 
 
 ## [見た目 (部品つき), AircraftSpec]
@@ -17,6 +26,10 @@ static func build(type: String) -> Array:
 		"zero": return _zero()
 		"airliner": return _airliner()
 		"heli": return _heli()
+		"light_float": return _light(true)
+		"rufe": return _zero(true)
+		"us2": return _flying_boat(true)
+		"emily": return _flying_boat(false)
 	return _light()
 
 
@@ -45,6 +58,20 @@ static func _wheels(s: AircraftSpec, main: Vector3, third: Vector3, cg_z: float)
 		s.wheels.append(w)
 
 
+static func _floater(s: AircraftSpec, p: Vector3, bow: float, aft: float, beam: float, depth: float, rise: float, rudder := true) -> AircraftSpec.Floater:
+	var f := AircraftSpec.Floater.new()
+	f.pos = p
+	f.bow = bow
+	f.aft = aft
+	f.beam = beam
+	f.depth = depth
+	f.rise = rise
+	f.step = 0.07 * beam
+	f.rudder = rudder
+	s.floats.append(f)
+	return f
+
+
 static func _engine(s: AircraftSpec, p: Vector3, r: float) -> void:
 	var e := AircraftSpec.Motor.new()
 	e.pos = p
@@ -69,7 +96,7 @@ static func _hull(s: AircraftSpec, nose: float, tail: float, belly: float, wing:
 
 # ---------------------------------------------------------------- 機体
 
-static func _light() -> Array:
+static func _light(sea := false) -> Array:
 	var s := AircraftSpec.new()
 	s.name = TYPES["light"]
 	s.mass = 1050.0
@@ -93,7 +120,17 @@ static func _light() -> Array:
 	s.surfaces = [w, t, f]
 	var cg := Vector3(0, -0.05, -0.48)
 	_engine(s, Vector3(0, 0.0, -3.05), 0.95)
-	_wheels(s, Vector3(1.27, -1.25, 0.05), Vector3(0, -1.25, -1.62), cg.z)
+	if sea:
+		s.name = TYPES["light_float"]
+		s.mass = 1160.0
+		s.vmax = 56.0
+		s.cd_body = 0.52
+		s.inertia = Vector3(2500.0, 3500.0, 1900.0)
+		cg.y = -0.3
+		for x in [1.15, -1.15]:
+			_floater(s, Vector3(x, -1.95, -0.22), 3.15, 2.55, 0.74, 0.66, 0.42)
+	else:
+		_wheels(s, Vector3(1.27, -1.25, 0.05), Vector3(0, -1.25, -1.62), cg.z)
 	s.pilot = Vector3(-0.27, 0.42, -0.75)
 	_hull(s, -3.1, 4.4, -0.72, w, Vector3(0, 1.75, 4.2))
 	var white := Color(0.88, 0.89, 0.9)
@@ -106,18 +143,29 @@ static func _light() -> Array:
 	for sx in [-1.0, 1.0]:
 		_part(v, "window", func(st): _slab(st, Vector3(sx * 0.562, 0.42, -0.45), Vector3(0.02, 0.4, 0.95), Color(0.08, 0.11, 0.14)); _slab(st, Vector3(sx * 0.535, 0.42, 0.42), Vector3(0.02, 0.34, 0.55), Color(0.08, 0.11, 0.14)))
 		_part(v, "wing_strut", func(st): _rod(st, Vector3(sx * 0.52, -0.55, -0.5), Vector3(sx * 2.7, 0.76, -0.6), 0.035, white))
+		if sea:
+			_part(v, "pontoon", func(st):
+				PlaneFloats.draw(st, s.floats[0 if sx > 0 else 1], white, Color(0.62, 0.64, 0.66))
+				for z in [-1.7, 0.35]:
+					_rod(st, Vector3(sx * 0.48, -0.55, z), Vector3(sx * 1.15, -1.3, z), 0.045, white)
+				_rod(st, Vector3(sx * 0.48, -0.55, -1.7), Vector3(sx * 1.15, -1.3, 0.35), 0.03, white)
+				if sx > 0:
+					for z in [-1.7, 0.35]:
+						_rod(st, Vector3(-1.0, -1.45, z), Vector3(1.0, -1.45, z), 0.04, white))
+			continue
 		_part(v, "gear_fixed_%s" % ("R" if sx > 0 else "L"), func(st):
 			_rod(st, Vector3(sx * 0.5, -0.62, 0.0), Vector3(sx * 1.25, -1.05, 0.05), 0.04, white)
 			_wheel(st, Vector3(sx * 1.27, -1.05, 0.05), 0.2, 0.13)
 			_loft(st, [[-0.28, 0.03, 0.03, -1.0], [-0.1, 0.1, 0.13, -0.98], [0.15, 0.09, 0.12, -0.98], [0.5, 0.01, 0.02, -0.98]], white, white, 0.0, sx * 1.27))
-	_part(v, "gear_nose", func(st): _rod(st, Vector3(0, -0.45, -1.75), Vector3(0, -1.0, -1.62), 0.04, white); _wheel(st, Vector3(0, -1.07, -1.62), 0.18, 0.12))
+	if not sea:
+		_part(v, "gear_nose", func(st): _rod(st, Vector3(0, -0.45, -1.75), Vector3(0, -1.0, -1.62), 0.04, white); _wheel(st, Vector3(0, -1.07, -1.62), 0.18, 0.12))
 	_wing_parts(v, w, white, blue, 0.12, 0.55)
 	_tail_parts(v, t, f, white, blue)
 	_prop(v, Vector3(0, -0.02, -3.08), 0.95, 2, white)
 	return _finish(s, cg, v)
 
 
-static func _zero() -> Array:
+static func _zero(sea := false) -> Array:
 	var s := AircraftSpec.new()
 	s.name = TYPES["zero"]
 	s.mass = 2410.0
@@ -144,7 +192,21 @@ static func _zero() -> Array:
 	s.surfaces = [w, t, f]
 	var cg := Vector3(0, -0.1, -1.2)
 	_engine(s, Vector3(0, 0, -4.2), 1.45)
-	_wheels(s, Vector3(1.75, -1.95, -1.85), Vector3(0, -0.85, 3.85), cg.z)
+	if sea:
+		# 二式水戦: 真ん中の大きいフロート 1 本と、翼の下の補助フロート
+		s.name = TYPES["rufe"]
+		s.mass = 2460.0
+		s.vmax = 116.0
+		s.cd_body = 0.42
+		s.retract = false
+		s.tail_dragger = false
+		s.inertia = Vector3(8200.0, 11800.0, 5200.0)
+		cg.y = -0.35
+		_floater(s, Vector3(0, -2.35, -0.95), 4.7, 3.9, 0.98, 0.92, 0.6)
+		for x in [4.35, -4.35]:
+			_floater(s, Vector3(x, -1.72, -0.95), 1.25, 1.05, 0.44, 0.42, 0.2, false).small = true
+	else:
+		_wheels(s, Vector3(1.75, -1.95, -1.85), Vector3(0, -0.85, 3.85), cg.z)
 	s.pilot = Vector3(0, 0.95, -0.35)
 	_hull(s, -4.3, 4.5, -0.7, w, Vector3(0, 1.75, 4.1))
 	var gray := Color(0.62, 0.64, 0.58)
@@ -159,7 +221,11 @@ static func _zero() -> Array:
 		_loft(st, [[-1.55, 0.2, 0.05, 0.62], [-1.1, 0.33, 0.34, 0.68], [-0.4, 0.34, 0.42, 0.7], [0.4, 0.31, 0.38, 0.67], [1.2, 0.05, 0.08, 0.62]], Color(0.12, 0.17, 0.2), Color(0.12, 0.17, 0.2), 0.0))
 	for sx in [-1.0, 1.0]:
 		var d := "R" if sx > 0 else "L"
-		_part(v, "gear_%s" % d, func(st):
+		if sea:
+			_part(v, "tip_float", func(st):
+				PlaneFloats.draw(st, s.floats[1 if sx > 0 else 2], gray, gray)
+				_slab(st, Vector3(sx * 4.35, -0.65, -0.95), Vector3(0.07, 1.35, 0.4), gray))
+		else: _part(v, "gear_%s" % d, func(st):
 			_rod(st, Vector3(sx * 1.75, -0.5, -1.7), Vector3(sx * 1.75, -1.65, -1.85), 0.06, gray)
 			_wheel(st, Vector3(sx * 1.75, -1.65, -1.85), 0.3, 0.16)
 			_slab(st, Vector3(sx * 1.87, -1.05, -1.78), Vector3(0.03, 0.95, 0.45), gray))
@@ -168,11 +234,125 @@ static func _zero() -> Array:
 			for up in [1.0, -1.0]:
 				_circle(st, Vector3(sx * 4.1, y + up * 0.115, w.root.z + 0.35), Basis(Vector3(cos(w.dihedral), sx * sin(w.dihedral), 0), Vector3.BACK, Vector3.UP), 0.5, red)
 			_circle(st, Vector3(sx * 0.325, 0.18, 2.1), Basis(Vector3(-sx * 0.13, 0, 1.0).normalized(), Vector3.UP, Vector3.RIGHT), 0.3, red))
-	_part(v, "gear_tail", func(st): _rod(st, Vector3(0, -0.05, 3.7), Vector3(0, -0.7, 3.85), 0.04, gray); _wheel(st, Vector3(0, -0.72, 3.85), 0.13, 0.08))
+	if sea:
+		_part(v, "main_float", func(st):
+			PlaneFloats.draw(st, s.floats[0], gray, gray)
+			_slab(st, Vector3(0, -1.0, -2.1), Vector3(0.16, 1.0, 0.9), gray)
+			for x in [-1.0, 1.0]:
+				_rod(st, Vector3(x * 0.4, -0.5, -0.1), Vector3(x * 0.1, -1.5, 0.2), 0.05, gray))
+	else: _part(v, "gear_tail", func(st): _rod(st, Vector3(0, -0.05, 3.7), Vector3(0, -0.7, 3.85), 0.04, gray); _wheel(st, Vector3(0, -0.72, 3.85), 0.13, 0.08))
 	_wing_parts(v, w, gray, gray, 0.125, 0.45)
 	_tail_parts(v, t, f, gray, gray)
 	_prop(v, Vector3(0, 0, -4.25), 1.45, 3, Color(0.45, 0.46, 0.47))
 	return _finish(s, cg, v)
+
+
+## 飛行艇。us2: 救難飛行艇 US-2 (ターボプロップ 4 発、T 字尾翼、車輪つき)、そうでなければ二式大艇 (車輪なし)
+static func _flying_boat(us2: bool) -> Array:
+	var s := AircraftSpec.new()
+	s.name = TYPES["us2" if us2 else "emily"]
+	s.mass = 41000.0 if us2 else 24500.0
+	s.length = 33.3 if us2 else 28.1
+	s.span = 33.2 if us2 else 38.0
+	s.height = 9.8 if us2 else 9.15
+	s.body_width = 3.2 if us2 else 3.05
+	s.body_height = 4.0 if us2 else 4.3
+	s.power_kind = AircraftSpec.Power.PROP
+	s.vmax = 146.0 if us2 else 118.0
+	s.flap_cl = 2.5 if us2 else 1.2      # US-2 は境界層制御で、とても遅く飛べる
+	s.flap_ratio = 0.7 if us2 else 0.6
+	s.prop_reverse = us2
+	s.inertia = Vector3.ZERO          # 大きさと重さから
+	s.retract = us2
+	s.gear_sink = 0.25
+	var hl := s.length * 0.5
+	var keel := -2.15
+	var ph := 1.95                        # 胴体の半分の高さ (二式大艇は背が高い)
+	var up := 0.2 if us2 else 0.35
+	var w := _surface("wing", Vector3(0, 2.3 if us2 else 2.15, -0.9 if us2 else -1.1), s.span * 0.5, 5.3 if us2 else 6.2, 2.85 if us2 else 2.2, 0.0 if us2 else 0.2, 1.0 if us2 else 3.0)
+	w.alpha0 = deg_to_rad(-3.0)
+	w.cl_max = 1.6
+	w.twist = deg_to_rad(2.5)
+	var t := _surface("tail", Vector3(0, 7.0, hl - 2.6), 6.2, 3.6, 2.2, 0.8, 0.0) if us2 else _surface("tail", Vector3(0, 2.3, hl - 3.4), 6.4, 3.6, 1.9, 0.5, 4.0)
+	var f := _surface("fin", Vector3(0, 1.7, hl - 5.3), 5.5, 5.8, 3.7, 2.6, 0.0) if us2 else _surface("fin", Vector3(0, 1.6, hl - 4.5), 5.0, 5.0, 2.4, 1.9, 0.0)
+	s.surfaces = [w, t, f]
+	var cg := Vector3(0, 0.5, 0.0)
+	cg.z = s.neutral_z() - 0.16 * w.mac()
+	var ex := [4.6, 9.4] if us2 else [4.7, 9.6]
+	for x: float in ex:
+		for sx in [-1.0, 1.0]:
+			_engine(s, Vector3(sx * x, w.root.y + 0.15 + tan(w.dihedral) * x, w.root.z - 3.4), 2.05 if us2 else 1.95)
+	var step := cg.z + 0.035 * s.length
+	var h := _floater(s, Vector3(0, keel, step), step + hl - 0.7, hl - (4.6 if us2 else 4.2) - step, s.body_width * 0.98, 3.0, 1.9)
+	h.hull = true
+	h.step = 0.2
+	h.deadrise = deg_to_rad(23.0)
+	h.after = deg_to_rad(8.0)
+	var tx := 13.4 if us2 else 14.6
+	var tip_y := keel + (1.35 if us2 else 1.15)
+	for x in [tx, -tx]:
+		_floater(s, Vector3(x, tip_y, w.root.z + 0.5), 2.3, 1.9, 0.95, 0.85, 0.4, false).small = true
+	if us2:
+		_wheels(s, Vector3(2.0, keel - 0.95, cg.z + 1.3), Vector3(0, keel - 0.95, -hl + 5.6), cg.z)
+	s.pilot = Vector3(-0.6, 1.75 if us2 else 1.95, -hl + (4.6 if us2 else 4.4))
+	_hull(s, -hl, hl, keel + 0.1, w, Vector3(0, f.root.y + f.half, hl - 1.0))
+	s.hull[1].y = 1.4
+	var top := Color(0.16, 0.27, 0.42) if us2 else Color(0.2, 0.26, 0.17)
+	var low := Color(0.78, 0.8, 0.82) if us2 else Color(0.62, 0.65, 0.62)
+	var dark := Color(0.06, 0.08, 0.1)
+	var v := Node3D.new()
+	v.name = "FlyingBoat"
+	_part(v, "body", func(st):
+		_loft(st, [[-hl, 0.05, 0.1, 0.1], [-hl + 0.6, 0.6, 0.7, 0.05], [-hl + 2.0, 1.15, 1.25, 0.1], [-hl + 4.2, 1.5, ph * 0.93, up * 0.7], [-hl + 7.0, s.body_width * 0.5, ph, up], [2.5, s.body_width * 0.5, ph, up],
+			[hl - 9.0, s.body_width * 0.42, ph * 0.86, up + 0.3], [hl - 4.0, 0.75, 1.0, up + 1.05], [hl - 1.0, 0.3, 0.45, up + 1.4], [hl, 0.08, 0.12, up + 1.5]], top, low, -0.1, 0.0, 20)
+		PlaneFloats.draw(st, h, low, low))
+	_part(v, "window", func(st):
+		_loft(st, [[-hl + 2.9, 0.5, 0.1, 1.45], [-hl + 3.6, 1.05, 0.5, 1.45], [-hl + 4.7, 1.2, 0.72, 1.42], [-hl + 5.6, 1.15, 0.6, 1.4]], dark, top, -0.2)
+		for sx in [-1.0, 1.0]:
+			for i in (7 if us2 else 5):
+				_circle(st, Vector3(sx * (s.body_width * 0.5 + 0.015), 0.75, -4.5 + i * 1.7), Basis(Vector3.BACK, Vector3.UP, Vector3.RIGHT), 0.22, dark))
+	for sx in [-1.0, 1.0]:
+		var d := "R" if sx > 0 else "L"
+		_part(v, "tip_float_%s" % d, func(st):
+			PlaneFloats.draw(st, s.floats[1 if sx > 0 else 2], low, low)
+			var wy := w.root.y + tan(w.dihedral) * tx
+			for z in [-0.4, 0.9]:
+				_rod(st, Vector3(sx * tx, tip_y + 0.75, w.root.z + z), Vector3(sx * tx, wy, w.root.z + z), 0.07, low)
+			_rod(st, Vector3(sx * tx, tip_y + 0.75, w.root.z + 0.2), Vector3(sx * (tx - 1.8), wy, w.root.z + 0.2), 0.05, low))
+		for x: float in ex:
+			var ey := w.root.y + 0.15 + tan(w.dihedral) * x
+			_part(v, "nacelle_%s" % d, func(st):
+				if us2:
+					_loft(st, [[w.root.z - 3.3, 0.36, 0.4, ey], [w.root.z - 2.8, 0.52, 0.62, ey - 0.05], [w.root.z - 1.0, 0.56, 0.68, ey - 0.08], [w.root.z + 1.6, 0.2, 0.25, ey]], top, low, -0.3, sx * x, 14)
+				else:
+					_loft(st, [[w.root.z - 3.2, 0.5, 0.5, ey], [w.root.z - 3.0, 0.72, 0.72, ey], [w.root.z - 1.8, 0.74, 0.74, ey], [w.root.z + 1.2, 0.3, 0.3, ey]], top, low, -0.3, sx * x, 16))
+			_prop_at(v, Vector3(sx * x, ey, w.root.z - 3.4), 2.05 if us2 else 1.95, 6 if us2 else 4)
+		if us2:
+			_part(v, "gear_%s" % d, func(st):
+				_rod(st, Vector3(sx * 1.6, -0.6, cg.z + 1.2), Vector3(sx * 2.0, keel - 0.45, cg.z + 1.3), 0.12, low)
+				for o in [-0.25, 0.25]:
+					_wheel(st, Vector3(sx * 2.0 + o, keel - 0.4, cg.z + 1.3), 0.55, 0.3))
+		if not us2:
+			_part(v, "hinomaru", func(st):
+				_circle(st, Vector3(sx * (s.body_width * 0.42 - 0.02), up + 0.4, hl - 8.2), Basis(Vector3.BACK, Vector3.UP, Vector3.RIGHT), 0.75, Color(0.65, 0.07, 0.07)))
+	if us2:
+		_part(v, "gear_nose", func(st):
+			_rod(st, Vector3(0, -0.8, -hl + 5.6), Vector3(0, keel - 0.5, -hl + 5.6), 0.1, low)
+			for o in [-0.2, 0.2]:
+				_wheel(st, Vector3(o, keel - 0.5, -hl + 5.6), 0.45, 0.22))
+	_wing_parts(v, w, top, top, 0.14, 0.62, 1.4)
+	_tail_parts(v, t, f, top, top)
+	return _finish(s, cg, v)
+
+
+## 真ん中に無いプロペラ
+static func _prop_at(v: Node3D, p: Vector3, r: float, blades: int) -> void:
+	_part(v, "propeller", func(st):
+		_loft(st, [[p.z - 0.5, 0.02, 0.02, p.y], [p.z - 0.25, 0.22, 0.22, p.y], [p.z + 0.1, 0.32, 0.32, p.y]], Color(0.3, 0.31, 0.33), Color(0.3, 0.31, 0.33), 0.0, p.x)
+		for k in blades:
+			var b := Basis(Vector3.BACK, TAU * k / blades)
+			_quad(st, [p + b * Vector3(-0.13, 0.25, 0.05), p + b * Vector3(-0.16, r * 0.75, 0.03), p + b * Vector3(0.16, r * 0.75, -0.03), p + b * Vector3(0.13, 0.25, -0.05)], Color(0.09, 0.09, 0.1))
+			_quad(st, [p + b * Vector3(-0.16, r * 0.75, 0.03), p + b * Vector3(-0.11, r, 0.02), p + b * Vector3(0.11, r, -0.02), p + b * Vector3(0.16, r * 0.75, -0.03)], Color(0.09, 0.09, 0.1)))
 
 
 static func _airliner() -> Array:

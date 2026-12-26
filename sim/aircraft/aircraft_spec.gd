@@ -102,6 +102,28 @@ class Wheel:
 	var brake := true
 
 
+## 水に浮くための胴体 1 本 (水上機のフロート・飛行艇の艇体・翼端の補助フロート)。計算は PlaneFloats
+class Floater:
+	var pos := Vector3.ZERO       # ステップ (底の段) の竜骨の点。いちばん低い所
+	var bow := 3.0                # ステップから船首・船尾までの長さ [m]
+	var aft := 2.5
+	var beam := 0.8
+	var depth := 0.7              # 竜骨から甲板までの高さ
+	var deadrise := 0.38          # 底の V の角度 [rad]
+	var rise := 0.4               # 船首の竜骨が上がる高さ
+	var after := 0.13             # ステップの後ろの竜骨が上がる角度 [rad]
+	var step := 0.05              # 段の高さ
+	var rudder := false           # 水上舵
+	var hull := false             # 飛行艇の胴体
+	var small := false            # 傾きを止めるだけの補助フロート
+
+	func split() -> float:
+		return bow / maxf(bow + aft, 0.01)
+
+	func rudder_area() -> float:
+		return 0.012 * (bow + aft) * beam
+
+
 var name := "飛行機"
 var mass := 1000.0
 var inertia := Vector3(1000, 2000, 1500)   # ピッチ・ヨー・ロール
@@ -117,6 +139,8 @@ var engines: Array[Motor] = []
 var wheels: Array[Wheel] = []
 ## 上へ押すエンジン (垂直離陸用・ローター)
 var lifts: Array[Motor] = []
+## 水に浮くための胴体。空なら陸上機
+var floats: Array[Floater] = []
 var heli := false                 # ローターで飛ぶ (翼が無くてもよい)
 var rotor_r := 0.0
 ## 地面・水面に当たりうる端の点: 機首・尾・翼端・腹・垂直尾翼の先
@@ -229,6 +253,11 @@ func set_approach() -> void:
 	v_approach = maxf(v_approach, sqrt(2.0 * mass * G / (RHO0 * wing_area() * maxf(cl, 0.15))))
 
 
+## フロートの浮力の、重さに対する倍率
+func float_ratio() -> float:
+	return PlaneFloats.capacity(floats) / maxf(mass, 1.0)
+
+
 func shift(d: Vector3) -> void:
 	for s in surfaces:
 		s.root += d
@@ -239,6 +268,8 @@ func shift(d: Vector3) -> void:
 		e.pos += d
 	for w in wheels:
 		w.pos += d
+	for f in floats:
+		f.pos += d
 	for i in hull.size():
 		hull[i] += d
 	pilot += d
@@ -706,6 +737,8 @@ func describe() -> String:
 	])
 	if not lifts.is_empty():
 		l.append("上向きの推力は重さの %.2f 倍%s" % [lift_thrust() / mass / G, "（垂直に離着陸できます）" if lift_thrust() > 1.05 * mass * G else "（足りないので、垂直には浮けません）"])
+	if not floats.is_empty():
+		l.append("水に浮けます（フロート・艇体 %d、全部沈めたときの浮力は重さの %.1f 倍）%s" % [floats.size(), float_ratio(), "　陸の滑走路でも離着陸できます" if not wheels.is_empty() else "　車輪が無いので、水面から飛びます"])
 	for n in notes:
 		l.append("・" + n)
 	return "\n".join(l)

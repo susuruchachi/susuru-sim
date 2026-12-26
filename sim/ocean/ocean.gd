@@ -497,6 +497,12 @@ func _update_trail(dt: float) -> void:
 		var v: Vector3 = (_wake_ship as RigidBody3D).linear_velocity
 		vel = Vector2(v.x, v.z)
 		spd = vel.length()
+	elif _wake_ship is Airplane:
+		# 水上機: 浮いている間だけ航跡を引く
+		var a := _wake_ship as Airplane
+		if a.on_water:
+			vel = Vector2(a.linear_velocity.x, a.linear_velocity.z)
+			spd = vel.length()
 	var cap: int = [16, 32, 48][quality]
 	# 船体が水を掃く幅: 旋回中の船は横滑り (斜航) するので、船首は円の内側、船尾は外側を通り、
 	# その間の水を船体が横に押しのけて進む。進む向きに直角な線へ船首・船尾を映した範囲に

@@ -19,6 +19,9 @@ var _fmt := "gltf"
 var _props: Array = []      # 三角形のかたまり (モデルの座標)
 var _engines: Array = []
 var raw_count := 0
+## 名前から分かる水上機・飛行艇 (FloatFit.hint) と、車輪の部品があるか
+var water := ""
+var _wheeled := false
 ## 最後に決めた置き方 (翼が見つからなくても残る)
 var guess := Transform3D.IDENTITY
 
@@ -33,8 +36,10 @@ static func from_model(m: Node3D) -> AircraftAnalyzer:
 	a.model = m
 	a._fmt = String(m.get_meta("source_format", "gltf"))
 	var skip := {}
+	a.water = FloatFit.hint(m)
 	for it: Array in PlaneParts.find_nodes(m):
 		var n: Node3D = it[0]
+		a._wheeled = a._wheeled or it[1] == "gear"
 		if it[1] == "prop" or it[1] == "engine":
 			var t := ShipAppendages.rel_xf(n, m) * ModelLoader.collect_triangles(n)
 			(a._props if it[1] == "prop" else a._engines).append(t)
@@ -236,9 +241,22 @@ func analyze() -> AircraftSpec:
 		Vector3(hx, main.root.y + tan(main.dihedral) * main.half, main.root.z + main.sweep), Vector3(-hx, main.root.y + tan(main.dihedral) * main.half, main.root.z + main.sweep),
 		Vector3(0, bb.end.y, bb.end.z - 0.05 * s.length)])
 	s.shift(-cg)
+	if water != "" and not given:
+		var body: PackedVector3Array = Transform3D(Basis.IDENTITY, -cg) * tris
+		s.floats = FloatFit.hull(s, body) if water == "hull" else FloatFit.pontoons(s, body)
+		s.notes.append("モデルの名前から、%s として水に浮かべます" % ("飛行艇" if water == "hull" else "フロートの付いた水上機"))
+		if not _wheeled:
+			drop_wheels(s)
 	s.inertia = Vector3.ZERO
 	s.finish()
 	return s
+
+
+## 車輪を外す (水面だけから飛ぶ)
+static func drop_wheels(s: AircraftSpec) -> void:
+	s.wheels.clear()
+	s.retract = false
+	s.tail_dragger = false
 
 
 ## 升目のつながったかたまり (胴体の外、列 ic から)

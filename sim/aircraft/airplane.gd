@@ -20,6 +20,7 @@ const RUD_MAX := 0.45
 const FLAP_SHIFT := 0.5
 const STAB_MAX := 0.16
 const HZ := 240.0
+const TRIM_WATER := 0.09   # 水の上を滑走するときの機首の角度 [rad]
 
 var spec: AircraftSpec
 var ocean: Ocean
@@ -73,7 +74,12 @@ var spoiler_pos := 0.0
 var spool := 0.0           # エンジンの出力 0〜1
 var on_ground := false
 var on_deck := false
-var in_water := false
+var in_water := false      # 浮く作りの無い機体が水に落ちた・壊れて浮いている
+var over_water := false    # 真下が水面
+var on_water := false      # フロートか艇体で水面に乗っている (on_ground も真)
+## 錨を下ろした点 (NAN = 下ろしていない)
+var anchor := Vector3(NAN, NAN, NAN)
+var floats: PlaneFloats
 var wrecked := false
 var alpha := 0.0
 var beta := 0.0
@@ -137,6 +143,8 @@ func _ready() -> void:
 	_tail = 0.0 if spec.heli else spec.tail_angle()
 	if not spec.lifts.is_empty():
 		lift = PlaneLift.new()
+	if not spec.floats.is_empty():
+		floats = PlaneFloats.new(spec)
 
 
 ## 見た目を付ける (モデルは spec.model_transform を掛けた形で渡す)
@@ -179,6 +187,22 @@ func place_on_ground(p: Vector3, dir: Vector3, vel: Vector3, y := NAN) -> void:
 	_hold_on = false
 	flaps = 0.4
 	flap_pos = 0.4
+	reset_physics_interpolation()
+
+
+## 水面に、向き dir で浮かべて置く
+func place_on_water(p: Vector3, dir: Vector3) -> void:
+	_reset()
+	var st := floats.rest()
+	var h: float = _surface(Vector3(p.x, 50.0, p.z))[0]
+	global_transform = Transform3D(Basis.looking_at(Vector3(dir.x, 0.0, dir.z).normalized(), Vector3.UP) * Basis(Vector3.RIGHT, st.y), Vector3(p.x, h + st.x, p.z))
+	on_ground = true
+	on_water = true
+	gear_down = false
+	gear_pos = 0.0 if spec.retract else 1.0
+	flaps = 0.4
+	flap_pos = 0.4
+	floats.sample(self, 0.0)
 	reset_physics_interpolation()
 
 
@@ -269,6 +293,8 @@ func _reset() -> void:
 	rudder = 0.0
 	wrecked = false
 	in_water = false
+	on_water = false
+	anchor = Vector3(NAN, NAN, NAN)
 	on_ground = false
 	on_deck = false
 	stalled = 0.0
@@ -315,12 +341,20 @@ func _step(dt: float) -> void:
 	var f := Vector3.ZERO
 	var m := Vector3.ZERO
 	var near := agl < spec.length + maxf(-linear_velocity.y, 0.0) * dt * 2.0 + 20.0
+	if floats and near:
+		floats.sample(self, dt)
 	for i in n:
 		if i % 2 == 0:
 			var b := global_transform.basis
 			var a := _air_forces(b)
 			f = a[0]
 			m = a[1]
+			if floats:
+				var w := _water(h * i) if near else [Vector3.ZERO, Vector3.ZERO]
+				f += w[0]
+				m += w[1]
+				if not near:
+					on_water = false
 		_integrate(f, m, h, near)
 	if not global_position.is_finite() or not linear_velocity.is_finite():
 		push_warning("飛行機の計算が壊れたので止めました")
@@ -388,10 +422,14 @@ func _sense(dt: float) -> void:
 	ias = maxf(-vb.z, 0.0) * sqrt(density(p.y) / RHO0)
 	alpha = atan2(-vb.y, -vb.z) if airspeed > 2.0 else 0.0
 	beta = asin(clampf(vb.x / airspeed, -1.0, 1.0)) if airspeed > 2.0 else 0.0
-	ground_h = _surface(p)[0]
+	var sf := _surface(p)
+	ground_h = sf[0]
+	over_water = sf[1] == 1
 	agl = p.y - ground_h
 	for w in spec.wheels:
 		agl = minf(agl, (b * w.pos).y * gear_pos + spec.gear_sink + p.y - ground_h)
+	if floats:
+		agl = minf(agl, floats.lowest(b) + p.y - ground_h)
 	agl = maxf(agl, 0.0)
 	if on_ground or in_water:
 		_air_t = 0.0
@@ -404,13 +442,13 @@ func _actuators(dt: float) -> void:
 	var jet := spec.power_kind != AircraftSpec.Power.PROP
 	var want := throttle
 	if reverse:
-		want = 0.7 if on_ground and (jet or spec.prop_reverse) and -(global_transform.basis.inverse() * linear_velocity).z > 12.0 else 0.0
+		want = 0.7 if on_ground and (jet or spec.prop_reverse) and (on_water or -(global_transform.basis.inverse() * linear_velocity).z > 12.0) else 0.0
 	if wrecked:
 		want = 0.0
 	if not spec.heli:
 		spool = lerpf(spool, want, 1.0 - exp(-dt / (1.8 if jet and spec.span > 14.0 else (0.9 if jet else 0.35))))
 	flap_pos = move_toward(flap_pos, flaps, dt / 6.0)
-	if not on_ground:
+	if not on_ground or on_water:
 		gear_pos = move_toward(gear_pos, 1.0 if gear_down or not spec.retract else 0.0, dt / 5.0)
 	spoiler_pos = move_toward(spoiler_pos, 1.0 if spoiler else 0.0, dt / (3.0 if cmd_on and not on_ground else 0.7))
 	var e := stick.y
@@ -427,7 +465,7 @@ func _actuators(dt: float) -> void:
 		r = o.z
 	else:
 		e += trim
-	if on_ground and not spec.tail_dragger and not wrecked and _tail > 0.0:
+	if on_ground and not on_water and not spec.tail_dragger and not wrecked and _tail > 0.0:
 		# 引き起こしで尾を打たないように、尾が着く角度の手前で舵をゆるめる
 		var b := global_transform.basis
 		e = minf(e, maxf((_tail - 0.025 - asin(clampf(-b.z.y, -1.0, 1.0))) / 0.08 - b.x.dot(angular_velocity) * 2.5, -0.4))
@@ -472,9 +510,11 @@ func _assist(dt: float) -> Vector3:
 		cmd_pitch = aim.x
 		cmd_bank = aim.y
 		return _command(dt, ae, aa, ar, pitch, bank)
-	if on_ground and airspeed < spec.stall_flap * 1.35 or in_water:
+	if on_ground and airspeed < spec.stall_flap * 1.35 or in_water or on_water:
 		_hold_on = false
 		_int = lerpf(_int, 0.0, minf(dt, 1.0))
+		if on_water:
+			return _taxi_water(pitch, bank, w)
 		# 地上: 方向舵で向きを保ち、機首上げはそのまま。引き起こしすぎて尾をこすらないように抑える
 		var up := stick.y
 		if up > 0.0 and not spec.tail_dragger:
@@ -541,6 +581,16 @@ func _assist(dt: float) -> Vector3:
 	# 横滑りを消す
 	var r := pedal * 0.8 + beta * minf(2.5, 60.0 / ar) + (w.y + G / v * sin(bank) * cos(pitch)) * 1.5 / ar
 	return Vector3(e, a, clampf(r, -1.0, 1.0))
+
+
+## 水の上の舵。手を離していると、滑走にちょうどよい機首の角度を保ち、縦揺れ (ポーポイズ) を抑える
+func _taxi_water(pitch: float, bank: float, w: Vector3) -> Vector3:
+	var e := stick.y
+	if absf(stick.y) < 0.03:
+		var go := clampf(floats.speed / (0.35 * spec.stall_flap), 0.0, 1.0)
+		var want := cmd_pitch if cmd_on and not is_nan(cmd_pitch) else TRIM_WATER
+		e = lerpf(0.5, clampf((want - pitch) * 12.0 - w.x * 4.0 + 0.2, -0.8, 1.0), go)      # 遅いうちは引いて、プロペラと機首を水から離す
+	return Vector3(e, clampf(stick.x - bank * 1.5 + w.z * 0.5, -1.0, 1.0), clampf(pedal + w.y * 0.8, -1.0, 1.0))
 
 
 ## 自動操縦の指示 (上昇角・傾き) を追う
@@ -814,6 +864,11 @@ func _surface(p: Vector3) -> Array:
 	if terrain:
 		h = terrain.height_at(p)
 	if not is_nan(h) and h > 0.0:
+		if floats and terrain is Terrain:
+			# 湖・ダム・高い川の水面にも降りられる
+			var lake: float = terrain.water_level_at(p)
+			if lake > 0.3 and absf(lake - h) < 3.0:
+				return [h, 1, Vector3.ZERO, false]
 		return [h, 0, Vector3.ZERO, false]
 	var sea := 0.0
 	if ocean and p.y < 60.0:
@@ -844,6 +899,64 @@ func _runway_height(p: Vector3) -> float:
 			best = side
 			h = lerpf(s[4], s[5], clampf(x / s[2], 0.0, 1.0))
 	return h
+
+
+## フロート・艇体と、水に浸かった車輪・錨の力
+func _water(ahead: float) -> Array:
+	var xf := global_transform
+	var r := floats.force(self, xf, ahead)
+	var F: Vector3 = r[0]
+	var M: Vector3 = r[1]
+	var b := xf.basis
+	on_water = floats.share > (0.004 if on_water else 0.02)
+	if not on_water:
+		anchor.x = NAN
+		return r
+	var why := ""
+	var at := xf.origin + b * spec.floats[0].pos
+	if floats.shock > 7.0:
+		why = "着水が激しすぎて壊れました"
+	elif floats.dive > 1.05 and floats.speed > maxf(0.75 * spec.stall_flap, 14.0):
+		why = "前のめりに水へ突っ込みました"
+	if why != "":
+		_wreck(at, linear_velocity.length(), why)
+	if gear_pos > 0.3 and spec.retract:
+		# 脚を出したまま水に触れると、車輪が水をつかんで前へつんのめる
+		for w in spec.wheels:
+			var q := b * w.pos
+			var pen := ground_h - xf.origin.y - q.y
+			if pen > 0.0:
+				var v := linear_velocity + angular_velocity.cross(q)
+				var f := -v * (0.5 * PlaneFloats.RHO * 0.0009 * pow(spec.mass, 0.55) * minf(pen / 0.4, 1.0) * gear_pos * v.length())
+				F += f
+				M += q.cross(f)
+	if is_finite(anchor.x):
+		# 錨: 船首から綱で引く。だから風上を向いて止まる
+		var fl := spec.floats[0]
+		var q := b * (fl.pos + Vector3(0.0, fl.rise, -fl.bow))
+		var d := xf.origin + q - anchor
+		d.y = 0.0
+		var slack := maxf(d.length() - 0.3 * spec.length, 0.0)
+		var v := linear_velocity + angular_velocity.cross(q)
+		v.y = 0.0
+		if slack > 0.0:
+			var f := -d.normalized() * minf(spec.mass * 0.15 * slack, spec.mass * 1.5) - v * spec.mass * 0.4
+			F += f
+			M += q.cross(f)
+	return [F, M]
+
+
+func drop_anchor(on: bool) -> void:
+	var fl := spec.floats[0]
+	anchor = global_transform * (fl.pos + Vector3(0.0, fl.rise, -fl.bow)) if on else Vector3(NAN, NAN, NAN)
+
+
+## 水の上では、フロートの中にある胴体の点は見ない (浮力は PlaneFloats が出している)
+func _in_float(p: Vector3) -> bool:
+	for f in spec.floats:
+		if absf(p.x - f.pos.x) < 0.75 * f.beam and p.z > f.pos.z - f.bow * 1.1 and p.z < f.pos.z + f.aft * 1.4 and p.y < f.pos.y + maxf(f.depth, f.rise) + 0.1:
+			return true
+	return false
 
 
 func _contacts(xf: Transform3D, dt: float) -> Array:
@@ -910,6 +1023,8 @@ func _contacts(xf: Transform3D, dt: float) -> Array:
 			continue
 		var v: Vector3 = linear_velocity + angular_velocity.cross(r) - sf[2]
 		if sf[1] == 1:
+			if floats and not wrecked and _in_float(spec.hull[i]):
+				continue
 			# 水: 浮力と抵抗。速く突っ込むと壊れる
 			wet = true
 			if v.length() > maxf(1.05 * spec.stall_clean, 28.0) or -v.y > 5.0:
@@ -934,9 +1049,10 @@ func _contacts(xf: Transform3D, dt: float) -> Array:
 	if wet:
 		# 水に浸かると揺れが収まる
 		M -= angular_velocity * spec.inertia.x * 1.5
-		if not in_water and not wrecked:
+		if not in_water and not wrecked and floats == null:
 			message.emit("着水しました。浮いているあいだは「出発」からやり直せます")
-	in_water = wet
+	in_water = wet and (floats == null or wrecked)
+	touch = touch or on_water
 	if touch and not was and _air_t > 1.0 and not wrecked:
 		touched_down.emit(-linear_velocity.y * 196.85, not deck)
 	on_ground = touch
@@ -977,4 +1093,5 @@ func geo_rebase(sh: Geo.Shift) -> void:
 	set_runways(_runways)
 	if lift:
 		lift.at = sh.v3(lift.at)
+	anchor = sh.v3(anchor)
 	reset_physics_interpolation()
