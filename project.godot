@@ -14,6 +14,10 @@ config/features=PackedStringArray("4.6", "Mobile")
 ; 重い場面でも音が途切れないよう、先に作っておく長さを増やす (標準は 15 ms)
 driver/output_latency=40
 
+[autoload]
+
+MultiTouch="*res://sim/ui/multi_touch.gd"
+
 [display]
 
 window/size/viewport_width=960
