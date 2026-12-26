@@ -394,8 +394,9 @@ func _relocate_coast(rk: String, img: Image) -> void:
 		var tx := int(p[2])
 		var ty := int(p[3])
 		var pools := PanamaCanal.tile_pools(z, tx, ty)
+		var suez := SuezCanal.tile_mask(z, tx, ty)
 		jobs.run(func():
-			var ok := LandMask.from_terrarium(img, body, z, pools)
+			var ok := LandMask.from_terrarium(img, body, z, pools, suez)
 			if pools.is_empty():
 				Airports.flatten(img, z, tx, ty, ok)
 			return ok,

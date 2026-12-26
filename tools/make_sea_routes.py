@@ -4,7 +4,7 @@
 使い方: python3 tools/make_sea_routes.py <marnet_searoute.geojson>
 
 - 世界の航路網: searoute (Apache-2.0, https://github.com/genthalili/searoute-py) の
-  marnet_searoute.geojson (Eurostat SeaRoute / ORNL の航路網)。北極の航路は外す。
+  marnet_searoute.geojson (Eurostat SeaRoute / ORNL の航路網)。北極海の航路も入れる (氷は GlobalRoute が見る)。
 - 東京湾: 海上交通安全法施行令 別表第一 の浦賀水道航路・中ノ瀬航路 (灯台からの方位・距離) から
   中心線を作る。浦賀水道は右側通行で上り下りの 2 本、中ノ瀬航路は北向きだけ。
 - 港へ入る道: OpenStreetMap の水域 (OpenFreeMap のベクトルタイル、層 water。新しい埋立地も入っている) で
@@ -288,8 +288,7 @@ def marnet(path):
     d = json.load(open(path))
     net = []
     for f in d["features"]:
-        if f["properties"].get("passage") in ("northwest", "northeast"):
-            continue   # 北極海の航路 (氷で通れない時が多い)
+        # 北極海の航路も入れる (通れるかは GlobalRoute が海氷 (SeaIce) を見て決める)
         g = f["geometry"]
         lines = g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]
         for l in lines:
@@ -300,6 +299,8 @@ def marnet(path):
                     p += q
             if len(p) >= 4:
                 net.append(p)
+    # 北極海の線のすき間 (元の網で切れている所: チュクチ海、ボーフォート海、ランカスター海峡) をつなぐ
+    net += [[176.21, 70.172, 180, 70], [-128.383, 70.668, -122.494, 70.002], [-80.548, 72.233, -72.88, 72.462]]
     return net
 
 
