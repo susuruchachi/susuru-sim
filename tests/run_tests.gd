@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight"],
-	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -3791,6 +3791,108 @@ func test_side_thrusters() -> void:
 	check("レバーの位置が指示になる", got == [1.0, 0.0, -0.5], str(got))
 	pad.queue_free()
 	w[0].queue_free()
+	await process_frame
+
+
+## レバーや舵輪を持ったまま、別の指でボタンやスライダーを動かせる (本物の入力の道を通す)
+func test_multi_touch() -> void:
+	check("同時操作の部品が動いている", root.has_node("MultiTouch"))
+	var box := Control.new()
+	box.size = Vector2(900, 500)
+	root.add_child(box)
+	var wheel := HelmWheel.new()
+	box.add_child(wheel)
+	wheel.position = Vector2(500, 150)
+	wheel.size = Vector2(240, 300)
+	var log: Array[String] = []
+	var make := func(nm: String, x: float) -> Button:
+		var b := Button.new()
+		box.add_child(b)
+		b.position = Vector2(x, 20)
+		b.size = Vector2(80, 50)
+		b.button_down.connect(func(): log.append(nm + "下"))
+		b.pressed.connect(func(): log.append(nm + "押"))
+		b.button_up.connect(func(): log.append(nm + "上"))
+		return b
+	var a: Button = make.call("A", 20.0)
+	var b: Button = make.call("B", 120.0)
+	var t: Button = make.call("T", 220.0)
+	t.toggle_mode = true
+	var sl := HSlider.new()
+	sl.max_value = 100.0
+	box.add_child(sl)
+	sl.position = Vector2(20, 120)
+	sl.size = Vector2(200, 30)
+	await process_frame
+	var mid := func(c: Control) -> Vector2: return c.position + c.size * 0.5
+	var touch := func(i: int, p: Vector2, on: bool):
+		var e := InputEventScreenTouch.new()
+		e.index = i
+		e.position = root.get_final_transform() * p
+		e.pressed = on
+		Input.parse_input_event(e)
+		Input.flush_buffered_events()
+		await process_frame
+	var drag := func(i: int, p: Vector2):
+		var e := InputEventScreenDrag.new()
+		e.index = i
+		e.position = root.get_final_transform() * p
+		Input.parse_input_event(e)
+		Input.flush_buffered_events()
+		await process_frame
+	# 1 本だけ: 二重に押したことにならない
+	await touch.call(0, mid.call(a), true)
+	await touch.call(0, mid.call(a), false)
+	check("1 本の指では 1 回だけ押される", log == ["A下", "A押", "A上"], str(log))
+	log.clear()
+	# 舵輪を持ったまま A を押し続け、さらに B を押す。その間も舵輪は回る
+	var c := wheel.position + wheel._wheel_center()
+	var r := wheel._wheel_radius() * 0.7
+	await touch.call(0, c + Vector2(0, -r), true)
+	await touch.call(1, mid.call(a), true)
+	await touch.call(2, mid.call(b), true)
+	await drag.call(0, c + Vector2(r, 0))
+	check("ボタンを 2 つ押したまま舵輪が回る", absf(wheel.wheel_deg - 90.0) < 1.0 and log == ["A下", "B下"], "%.0f° %s" % [wheel.wheel_deg, log])
+	await touch.call(2, mid.call(b), false)
+	await touch.call(1, mid.call(a), false)
+	check("離した順に上がる", log == ["A下", "B下", "B押", "B上", "A押", "A上"], str(log))
+	log.clear()
+	await touch.call(1, mid.call(t), true)
+	await touch.call(1, mid.call(t), false)
+	check("切り替えのボタンも 2 本目の指で変わる", t.button_pressed and log == ["T下", "T押", "T上"], str(log))
+	log.clear()
+	await touch.call(1, mid.call(a), true)
+	await drag.call(1, Vector2(400, 300))
+	await touch.call(1, Vector2(400, 300), false)
+	check("外へ滑らせて離すと取り消し", log == ["A下", "A上"], str(log))
+	log.clear()
+	await touch.call(1, mid.call(a), true)
+	a.hide()
+	await touch.call(1, mid.call(a), false)
+	a.show()
+	check("押している間に隠れても、離したことになる", log == ["A下", "A上"], str(log))
+	await touch.call(1, mid.call(sl), true)
+	var v0 := sl.value
+	await drag.call(1, sl.position + Vector2(200, 15))
+	await touch.call(1, sl.position + Vector2(200, 15), false)
+	check("スライダーも 2 本目の指で動く", absf(v0 - 50.0) < 2.0 and sl.value == 100.0, "%.0f → %.0f" % [v0, sl.value])
+	await touch.call(0, c + Vector2(r, 0), false)
+	log.clear()
+	# 逆の順: ボタンを押し続けたまま、舵輪と別のボタン
+	await touch.call(0, mid.call(a), true)
+	await touch.call(1, c + Vector2(r, 0), true)
+	await drag.call(1, c + Vector2(0, r))
+	await touch.call(2, mid.call(b), true)
+	await touch.call(2, mid.call(b), false)
+	check("ボタンが先でも、舵輪と別のボタンが動く", absf(wheel.wheel_deg - 180.0) < 1.0 and log == ["A下", "B下", "B押", "B上"], "%.0f° %s" % [wheel.wheel_deg, log])
+	# 1 本目を離して押し直す間も、残りの指はそのまま
+	await touch.call(0, mid.call(a), false)
+	log.clear()
+	await touch.call(0, mid.call(b), true)
+	await touch.call(0, mid.call(b), false)
+	check("押し直しても 1 回だけ", log == ["B下", "B押", "B上"], str(log))
+	await touch.call(1, c + Vector2(0, r), false)
+	box.queue_free()
 	await process_frame
 
 
