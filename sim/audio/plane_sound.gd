@@ -31,7 +31,6 @@ func _player() -> AudioStreamPlayer3D:
 	var p := AudioStreamPlayer3D.new()
 	p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
 	p.attenuation_filter_cutoff_hz = 7000.0
-	p.max_db = 3.0
 	p.panning_strength = 0.5
 	add_child(p)
 	return p
@@ -75,7 +74,8 @@ static func _build() -> void:
 func update(a: Airplane, inside: bool) -> void:
 	if _snd.is_empty():
 		return
-	global_position = a.global_position
+	# カメラと同じ「間を補った位置」に置く。物理の刻みの位置だと、速いときカメラとの距離が毎コマ変わって音が震える
+	global_position = a.get_global_transform_interpolated().origin
 	var live := 0.0 if a.wrecked else 1.0
 	# 風: 動圧に応じて大きく・高く
 	var q := 0.5 * Airplane.density(a.global_position.y) * a.airspeed * a.airspeed / 17700.0
@@ -107,8 +107,14 @@ func _level(k: String, vol: float, pitch: float, size: float) -> void:
 	p.unit_size = size
 	p.pitch_scale = pitch
 	p.volume_db = linear_to_db(minf(vol, 1.0) * EngineVoice.MIX)
+	p.max_db = p.volume_db + EngineVoice.NEAR_DB
 	if not p.playing:
 		p.play(randf() * 0.9)
+
+
+## 原点が移ったら一緒に移す (EngineVoice.geo_rebase と同じ理由)
+func geo_rebase(sh: Geo.Shift) -> void:
+	global_position = sh.v3(global_position)
 
 
 func boom() -> void:
@@ -125,6 +131,7 @@ func _once(p: AudioStreamPlayer3D, k: String, vol: float, size: float) -> void:
 	p.stream = _snd[k]
 	p.unit_size = size
 	p.volume_db = linear_to_db(vol)
+	p.max_db = p.volume_db
 	p.play()
 
 

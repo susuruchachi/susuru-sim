@@ -1039,8 +1039,8 @@ func _sound(delta: float) -> void:
 		return
 	var sp := plane.spec
 	var prop := sp.power_kind == AircraftSpec.Power.PROP
-	_voice.global_position = plane.global_position
 	_air.update(plane, view == 1)
+	_voice.global_position = _air.global_position
 	_voice.unit_size = 25.0 if prop else 60.0
 	var live := 0.0 if plane.wrecked else 1.0
 	_voice.play("diesel_high" if prop else "gas_turbine", maxf(plane.spool, plane.lift.spool if plane.lift else 0.0) * live, 2400.0, plane.throttle * live, live,

@@ -38,7 +38,7 @@ func _process(delta: float) -> void:
 	var off := telegraph != null and telegraph.answer == Telegraph.FWE and ship.screws.power() < 0.02
 	_live = move_toward(_live, 0.0 if off else 1.0, delta / (6.0 if off else 3.0))
 	# 機関室: 船の中央より少し後ろ、喫水線の下
-	voice.global_position = ship.global_transform * (ship.place.get("engine", Vector3(0.0, 0.0, ship.hull_length * 0.12)) as Vector3)
+	voice.global_position = ship.get_global_transform_interpolated() * (ship.place.get("engine", Vector3(0.0, 0.0, ship.hull_length * 0.12)) as Vector3)
 	voice.unit_size = clampf(ship.hull_length * 0.6, 8.0, 150.0)
 	# 船橋の中では、壁と床を通して小さく聞こえる
 	var vol := BridgeConfig.engine_volume * (0.6 if camera != null and camera.bridge else 1.0)
