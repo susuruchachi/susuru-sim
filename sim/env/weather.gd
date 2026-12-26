@@ -230,7 +230,7 @@ func geo_rebase(sh: Geo.Shift) -> void:
 
 
 func _apply_sky() -> void:
-	sky.set_weather(cloud, trans, visibility)
+	sky.set_weather(cloud, trans, visibility, smoothstep(0.45, 0.8, rain))
 
 
 # --- 雨 -------------------------------------------------------------------

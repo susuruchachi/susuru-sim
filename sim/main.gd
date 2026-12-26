@@ -1272,6 +1272,12 @@ func _make_flight() -> void:
 	hud._root.add_child(fh)
 	hud._root.move_child(fh, 0)
 	flight.hud = fh
+	weather.lightning.struck.connect(func():
+		hud.toast("機体に雷が落ちました。電気は外板を流れて抜けたので、そのまま飛べます", 5.0)
+		if weather.lightning.mode == 0:
+			var tw := create_tween()   # 計器が一瞬またたく
+			for a in [0.3, 1.0, 0.45, 1.0]:
+				tw.tween_property(fh, "modulate:a", a, 0.09))
 	hud.flight = flight
 	var p := FlightPanel.new()
 	p.flight = flight

@@ -3,6 +3,7 @@ render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabl
 // 稲妻: カメラへ向く帯。芯は白く、まわりに青白いにじみ。遠くても細くなりすぎない (1.5 画素ほど)
 // NORMAL = 稲妻に沿う向き、UV.x = 帯の左右 -1..1、COLOR.r = 明るさ
 uniform float u_gain = 0.0;
+uniform float u_core = 1.6;    // 芯の太さ [m]
 varying float side;
 varying float bright;
 
@@ -14,7 +15,7 @@ void vertex() {
 	s = l > 1e-4 ? s / l : vec3(1.0, 0.0, 0.0);
 	float px = 2.0 * -v.z / (PROJECTION_MATRIX[1][1] * VIEWPORT_SIZE.y);
 	// 帯の幅は芯の 10 倍 (残りはにじみ)
-	float core = max(1.6, px * 0.9) * sqrt(COLOR.r);
+	float core = max(u_core, px * 0.9) * sqrt(COLOR.r);
 	v.xyz += s * UV.x * core * 10.0;
 	side = UV.x;
 	bright = COLOR.r;

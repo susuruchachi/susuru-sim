@@ -21,6 +21,8 @@ var mode := 0
 var flash := 0.0
 ## 鳴るのを待っている雷鳴: {t: あと何秒, dist, dir, key}
 var pending: Array[Dictionary] = []
+## 乗っている飛行機に落ちた
+signal struck
 
 var _rng := RandomNumberGenerator.new()
 var _scan_t := 0.0
@@ -37,6 +39,14 @@ var _dome: MeshInstance3D
 var _bolt: MeshInstance3D
 var _dome_mat: ShaderMaterial
 var _bolt_mat: ShaderMaterial
+
+## 飛行機への落雷: 電気の通り道は機体に付いて動く (本物も、飛びながら機体の上を後ろへ流れる)
+var _ride: Node3D
+var _ride_from := Basis.IDENTITY
+var _hit_gap := 0.0
+## 落雷の音は 60 m の近さで聞く雷鳴
+const HIT_R := 60.0
+const HIT_KEY := "hit"
 
 static var _bank := {}      # "段/番号" → AudioStreamWAV
 static var _tasks := {}     # "段/番号" → 作っている処理の番号
@@ -62,6 +72,7 @@ func _ready() -> void:
 		_scan_t = 0.0)
 	_dome = _instance(s, _dome_mat)
 	_bolt = _instance(null, _bolt_mat)
+	_bolt.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 
 
 func _instance(m: Mesh, mat: Material) -> MeshInstance3D:
@@ -113,8 +124,19 @@ func _process(delta: float) -> void:
 		# 遠くの雷は見えにくいので、近い雲を優先して光らせる
 		for s in _storms:
 			s.append(per_minute(s[2]) / (1.0 + pow(here.distance_to(s[0]) / 15000.0, 2.0)))
+	_hit_gap -= delta
 	if _storms.is_empty():
 		return
+	var plane: Airplane = null
+	if weather.get_viewer.is_valid():
+		plane = weather.get_viewer.call() as Airplane
+	if plane and not plane.on_ground and not plane.wrecked and not plane.in_water:
+		var k := hits_per_minute(_storms, plane.global_position)
+		if k > 0.0:
+			_prepare(HIT_KEY, HIT_R)
+			if _hit_gap <= 0.0 and _rng.randf() < k * delta / 60.0:
+				hit(plane)
+				return
 	var total := 0.0
 	for s in _storms:
 		total += s[3]
@@ -141,6 +163,61 @@ func _process(delta: float) -> void:
 			return
 
 
+## 雷雲の中や近くを飛ぶ機体に、1 分あたり何回落ちるか。盛んな雲の真ん中で最大 1.5 回、端や雲の頂の上では 0 に近づく
+static func hits_per_minute(storms: Array, p: Vector3) -> float:
+	var k := 0.0
+	for s in storms:
+		var d: float = Vector2(p.x, p.z).distance_to(s[0]) / (1.3 * s[1] + 1500.0)
+		k = maxf(k, 0.4 * per_minute(s[2]) * exp(-d * d))
+	k = minf(k, 1.5) * (1.0 - smoothstep(11000.0, 14000.0, p.y))
+	return k if k > 0.03 else 0.0
+
+
+## 飛行機に落ちる。機体の端から入り、反対の端から抜けて下へ続く。本物の旅客機と同じく外板を流れて抜けるだけで、
+## 被害は無い (軽く揺れて、計器がまたたく)
+func hit(plane: Airplane) -> void:
+	_hit_gap = 15.0
+	var s := plane.spec
+	var ends: Array[Vector3] = [Vector3(0, 0, -0.45 * s.length), Vector3(0, 0, 0.45 * s.length), Vector3(-0.48 * s.span, 0, 0), Vector3(0.48 * s.span, 0, 0)]
+	var i := _rng.randi() % 4
+	var xf := plane.global_transform.orthonormalized()
+	_bolt.mesh = hit_mesh(xf.basis * ends[i], xf.basis * ends[i ^ 1], _rng)
+	_ride = plane
+	_ride_from = xf.basis
+	_follow()
+	_bolt_mat.set_shader_parameter("u_core", clampf(0.006 * maxf(s.length, s.span), 0.06, 0.3))
+	_bolt_gain = 1.0
+	_light = 1.0
+	_glow = 1.0
+	_dir = Vector3(_rng.randf_range(-0.5, 0.5), 1.0, _rng.randf_range(-0.5, 0.5)).normalized()
+	_t = 0.0
+	_pulses = pulses(true, _rng) if mode == 0 else []
+	_set_dome(1.2)
+	_prepare(HIT_KEY, HIT_R)
+	pending.append({"t": 0.0, "dist": HIT_R, "dir": _dir, "key": HIT_KEY})
+	# 衝撃: 数度ゆらぐだけ
+	plane.angular_velocity += xf.basis * Vector3(_rng.randf_range(-0.03, 0.03), _rng.randf_range(-0.03, 0.03), 0.35 * (1.0 if _rng.randf() < 0.5 else -1.0))
+	struck.emit()
+
+
+func _follow() -> void:
+	if not is_instance_valid(_ride):
+		_ride = null
+		_bolt_gain = 0.0
+		return
+	var xf := _ride.get_global_transform_interpolated()
+	_bolt.global_transform = Transform3D(xf.basis.orthonormalized() * _ride_from.inverse(), xf.origin)
+
+
+func _set_dome(size: float) -> void:
+	_dome_mat.set_shader_parameter("u_dir", _dir)
+	_dome_mat.set_shader_parameter("u_size", size)
+	_dome_mat.set_shader_parameter("u_seed", _rng.randf() * 100.0)
+	_dome_mat.set_shader_parameter("u_cloud", weather.cloud if _ride == null else 1.0)
+	# 雲の高さより上では、下の雲も光る
+	_dome_mat.set_shader_parameter("u_below", _ride != null or weather.sky.altitude > SkyTime.CLOUD_BASE)
+
+
 ## 点 p (x, z) で光らせる。ground = 地面・海へ落ちる (false なら雲の中だけが光る)
 func strike(p: Vector2, ground: bool) -> void:
 	var cam := get_viewport().get_camera_3d()
@@ -153,25 +230,26 @@ func strike(p: Vector2, ground: bool) -> void:
 	var clear := 1.0 / (1.0 + 0.44 * d / maxf(weather.visibility, 100.0))
 	_light = clear / (1.0 + pow(d / 3000.0, 2.0)) * (1.0 if ground else 0.6)
 	_glow = clear / (1.0 + pow(d / 12000.0, 1.5))
-	_dir = Vector3(p.x - o.x, 1500.0 if ground else 4000.0, p.y - o.z).normalized()
+	_dir = Vector3(p.x - o.x, (1500.0 if ground else 4000.0) - o.y, p.y - o.z).normalized()
+	_ride = null
 	_t = 0.0
 	_pulses = pulses(ground, _rng) if mode == 0 else []
-	var show_bolt := ground and d < BOLT_SEE
+	# 雲の層の上からは、雲の下へ落ちる稲妻は見えない
+	var show_bolt := ground and d < BOLT_SEE and not (weather.cloud > 0.6 and o.y > SkyTime.CLOUD_BASE)
 	_bolt_gain = exp(-2.0 * d / maxf(weather.visibility, 100.0)) if show_bolt else 0.0
 	if show_bolt:
 		_bolt.mesh = bolt_mesh(_rng)
-		_bolt.global_position = Vector3(p.x, 0.0, p.y)
-	_dome_mat.set_shader_parameter("u_dir", _dir)
+		_bolt.global_transform = Transform3D(Basis.IDENTITY, Vector3(p.x, 0.0, p.y))
+		_bolt_mat.set_shader_parameter("u_core", 1.6)
 	# 遠い雷ほど、光る雲は小さく見える
-	_dome_mat.set_shader_parameter("u_size", clampf(5000.0 / maxf(d, 1.0), 0.12, 1.2))
-	_dome_mat.set_shader_parameter("u_seed", _rng.randf() * 100.0)
-	_dome_mat.set_shader_parameter("u_cloud", weather.cloud)
-	# 雷鳴
-	var r := sqrt(d * d + 4000.0 * 4000.0) if not ground else d
+	_set_dome(clampf(5000.0 / maxf(d, 1.0), 0.12, 1.2))
+	# 雷鳴 (放電路の高さは、落雷なら地面〜1.5 km、雲の中なら 4 km ほど)
+	var r := Vector2(d, maxf(o.y - 1500.0, 0.0) if ground else 4000.0 - o.y).length()
+	r = maxf(r, 350.0)
 	if r < HEAR and weather.sound_on:
 		var c := distance_class(r)
 		var key := "%d/%d" % [c, _rng.randi() % (1 if OS.has_feature("web") else 3)]
-		_prepare(key, c)
+		_prepare(key, CLASSES[c])
 		pending.append({"t": r / SOUND, "dist": r, "dir": _dir, "key": key})
 
 
@@ -205,6 +283,7 @@ func _update_flash(delta: float) -> void:
 	if _t > 0.3 and f < 0.01 or _t > 2.5 or mode == 2:
 		_t = INF
 		flash = 0.0
+		_ride = null
 		_dome.visible = false
 		_bolt.visible = false
 		weather.sky.end_flash()
@@ -212,6 +291,8 @@ func _update_flash(delta: float) -> void:
 		return
 	var cam := get_viewport().get_camera_3d()
 	var under := cam != null and cam.global_position.y < -0.5
+	if _ride:
+		_follow()
 	flash = f * _light
 	_dome.visible = not under
 	_bolt.visible = _bolt_gain > 0.01 and not under
@@ -269,6 +350,59 @@ static func bolt_mesh(rng: RandomNumberGenerator) -> ArrayMesh:
 	return m
 
 
+## 飛行機を通り抜ける稲妻。a = 入る所、b = 抜ける所 (機体の中心から [m]、向きは世界)
+static func hit_mesh(a: Vector3, b: Vector3, rng: RandomNumberGenerator) -> ArrayMesh:
+	var v := PackedVector3Array()
+	var n := PackedVector3Array()
+	var uv := PackedVector2Array()
+	var col := PackedColorArray()
+	var idx := PackedInt32Array()
+	# w = 明るさ、end = 終わりへ向けて消す
+	var add := func(pts: PackedVector3Array, w: float, end: bool) -> void:
+		for i in pts.size():
+			var tan := (pts[mini(i + 1, pts.size() - 1)] - pts[maxi(i - 1, 0)]).normalized()
+			var f := w * (1.0 - smoothstep(0.5, 1.0, float(i) / (pts.size() - 1)) if end else 1.0)
+			for sd in [-1.0, 1.0]:
+				v.append(pts[i])
+				n.append(tan)
+				uv.append(Vector2(sd, 0.0))
+				col.append(Color(f, 0, 0))
+			if i > 0:
+				var k := v.size()
+				idx.append_array(PackedInt32Array([k - 4, k - 3, k - 2, k - 3, k - 1, k - 2]))
+	var size := a.distance_to(b)
+	for e in [[a, 1.0], [b, -1.0]]:
+		var p: Vector3 = e[0]
+		var out := p.normalized()
+		# 機体を離れる所は外へ、その先は上下へ長く伸びる
+		var q := p + out * size * 0.5 + Vector3(0, e[1] * size * 0.5, 0)
+		var far := q + Vector3(rng.randf_range(-400.0, 400.0), e[1] * rng.randf_range(900.0, 1300.0), rng.randf_range(-400.0, 400.0)) + out * 200.0
+		var path := _zigzag(p, q, 0.13, 4, rng)
+		path.append_array(_zigzag(q, far, 0.13, 8, rng).slice(1))
+		add.call(path, 1.0, true)
+		for i in rng.randi_range(2, 4):
+			var at := path[rng.randi_range(8, 60)]
+			var dir := Vector3(rng.randfn(), e[1] * rng.randf_range(0.3, 1.5), rng.randfn()).normalized()
+			add.call(_zigzag(at, at + dir * rng.randf_range(2.0, 8.0) * size, 0.14, 5, rng), rng.randf_range(0.15, 0.4), true)
+	# 機体の表面を走る細い放電
+	for i in 3:
+		var off := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * size * 0.05
+		var mid := (a + b) * 0.5 + off + Vector3(0, size * 0.06, 0)
+		var arc := _zigzag(a, mid, 0.1, 3, rng)
+		arc.append_array(_zigzag(mid, b, 0.1, 3, rng).slice(1))
+		add.call(arc, 0.3, false)
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = n
+	arr[Mesh.ARRAY_TEX_UV] = uv
+	arr[Mesh.ARRAY_COLOR] = col
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
+
+
 static func _zigzag(a: Vector3, b: Vector3, amp: float, levels: int, rng: RandomNumberGenerator) -> PackedVector3Array:
 	var pts := PackedVector3Array([a, b])
 	for l in levels:
@@ -297,12 +431,12 @@ static func loudness(r: float) -> float:
 	return 0.85 * minf(1.0, pow(900.0 / maxf(r, 1.0), 0.75)) * (1.0 - smoothstep(0.7 * HEAR, HEAR, r))
 
 
-func _prepare(key: String, c: int) -> void:
+func _prepare(key: String, r: float) -> void:
 	if _bank.has(key) or _tasks.has(key):
 		return
 	var sd := hash(key)
 	_tasks[key] = WorkerThreadPool.add_task(func():
-		var w := thunder(CLASSES[c], sd)
+		var w := thunder(r, sd)
 		(func(): _bank[key] = w).call_deferred(), false, "thunder")
 
 
