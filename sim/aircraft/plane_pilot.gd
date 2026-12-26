@@ -31,8 +31,9 @@ var tries := 0
 ## 離陸で追う線 (点と向き)
 var line_p := Vector3.ZERO
 var line_d := Vector3.FORWARD
-## 垂直に離着陸する (上向きのエンジンがある機体。ヘリはいつも)
+## 目的地に垂直に降りる・地上から垂直に上がる (上向きのエンジンがある機体。ヘリはいつも両方)
 var vertical := false
+var vertical_up := false
 
 ## 水面へ降りる: 目的地の点から、着水する線 (番号 -1 の Runway か null) を探す関数。近づくと呼ぶ
 var find_lane := Callable()
@@ -79,8 +80,10 @@ func begin(p: Airplane) -> void:
 	p.alt_hold = false
 	p.group_on = [true, true, true, true, true]
 	vertical = p.lift != null and (vertical or p.spec.heli)
+	vertical_up = p.lift != null and (vertical_up or p.spec.heli)
 	phase = Phase.TAKEOFF if p.on_ground else Phase.CLIMB
-	if vertical and (p.on_ground or p.spec.heli or p.ias < p.spec.stall_clean * 1.2):
+	# 宙に浮いて遅いときは、走る所が無いので、選び方によらず上向きの推力で始める
+	if vertical_up if p.on_ground else ((vertical or vertical_up) and (p.spec.heli or p.ias < p.spec.stall_clean * 1.2)):
 		phase = Phase.UP
 		_spot = p.global_position
 		_yaw = PlaneLift.heading(p)
@@ -621,7 +624,7 @@ func _up(p: Airplane) -> void:
 			finished.emit(false)
 	if p.agl > maxf(40.0, p.spec.length * 1.5):
 		_stuck = 0.0
-		phase = Phase.IN if _wingless or dist < 1500.0 else Phase.OUT
+		phase = Phase.IN if _wingless or vertical and dist < 1500.0 else Phase.OUT
 
 
 ## 前へ加速して、翼に重さを渡す

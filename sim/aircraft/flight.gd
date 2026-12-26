@@ -55,7 +55,8 @@ var pilot: PlanePilot
 ## 自動操縦の目的地 {name, ap (空港の番号)} か {name, lat, lon}。cruise = 巡航の高さ [m] (0 = 自動)
 var dest := {}
 var cruise := 0.0
-## 自動操縦で、垂直に離着陸できる機体は垂直にする
+## 自動操縦で、垂直に離着陸できる機体の離陸・着陸を垂直にする (別々に選べる)
+var vertical_up := true
 var vertical := true
 
 var _keys := Vector2.ZERO
@@ -88,6 +89,8 @@ func _ready() -> void:
 		hold_attitude = bool(cf.get_value("flight", "hold_attitude", true))
 		touch_ui = bool(cf.get_value("flight", "touch_ui", true))
 		from = clampi(int(cf.get_value("flight", "from", 0)), 0, 3)
+		vertical_up = bool(cf.get_value("flight", "vertical_up", true))
+		vertical = bool(cf.get_value("flight", "vertical", true))
 		attitude = bool(cf.get_value("flight", "attitude", true))
 		if type != "" and not AircraftBuilder.TYPES.has(type):
 			type = "light"
@@ -107,10 +110,19 @@ func _exit_tree() -> void:
 func _remember() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("flight", "type", type)
-	for k in ["control", "hold_attitude", "touch_ui", "attitude", "from"]:
+	for k in ["control", "hold_attitude", "touch_ui", "attitude", "from", "vertical_up", "vertical"]:
 		cf.set_value("flight", k, get(k))
 	cf.set_value("flight", "record", String(record.get("id", "")))
 	cf.save(SETTINGS)
+
+
+## 自動操縦の離陸 (up)・着陸を垂直にするか
+func set_vertical(up: bool, on: bool) -> void:
+	if up:
+		vertical_up = on
+	else:
+		vertical = on
+	_remember()
 
 
 ## 操縦のしかたを替える
@@ -209,7 +221,9 @@ func start_auto() -> void:
 		return
 	var pl := PlanePilot.new()
 	pl.cruise = cruise
-	pl.vertical = plane.lift != null and (plane.spec.heli or vertical and plane.spec.lift_thrust() > 1.05 * plane.spec.mass * AircraftSpec.G)
+	var strong := plane.lift != null and (plane.spec.heli or plane.spec.lift_thrust() > 1.05 * plane.spec.mass * AircraftSpec.G)
+	pl.vertical = strong and (vertical or plane.spec.heli)
+	pl.vertical_up = strong and (vertical_up or plane.spec.heli or not plane.on_ground)
 	if dest.has("ap"):
 		pl.to_airport(int(dest["ap"]))
 		if not pl.vertical and pl.runways[0].length() < _need_run():
@@ -224,10 +238,10 @@ func start_auto() -> void:
 		var l := find_lane(plane.global_position, 0.0, _need_run() * 1.2, false)
 		pl.line_p = plane.global_position
 		pl.line_d = l.dir(0) if l else _flat(-plane.global_basis.z)
-	elif plane.on_ground and not plane.on_deck and not pl.vertical and not _on_line(pl):
+	elif plane.on_ground and not plane.on_deck and not pl.vertical_up and not _on_line(pl):
 		# 滑走路の端にいない: いちばん近い空港の端に置き直す
 		if here.is_empty():
-			message.emit("離陸できる滑走路が近くにありません。「出発」で空港を選んでください")
+			message.emit("離陸できる滑走路が近くにありません。「出発」で空港を選んでください" + ("（離陸を「垂直に上がる」にすれば、ここから飛べます）" if strong else ""))
 			return
 		start_airport(int(here[0]["id"]))
 		_on_line(pl)

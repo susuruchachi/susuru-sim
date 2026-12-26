@@ -4898,6 +4898,7 @@ func test_plane_vtol() -> void:
 		a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO)
 		var p := PlanePilot.new()
 		p.vertical = true
+		p.vertical_up = true
 		var ll := Geo.to_latlon(Vector3(-2500, 0, 9000))
 		p.to_point(ll.x, ll.y)
 		var done: Array = []
@@ -4912,6 +4913,26 @@ func test_plane_vtol() -> void:
 			time += 1.0 / 60.0
 		check("%s: 目的地へ飛んで、垂直に降りる" % t, done == [true] and p.dist < 4.0 and a.on_ground and not a.wrecked and not fpm.is_empty() and fpm[0] < 300.0,
 			"%.0f 秒、目的地から %.1f m、接地 %s ft/分" % [time, p.dist, fpm])
+		if t != "ヘリ":
+			# 離陸だけ滑走路 / 垂直を選ぶ
+			for up in [false, true]:
+				a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO)
+				p = PlanePilot.new()
+				p.vertical = not up
+				p.vertical_up = up
+				p.to_point(ll.x, ll.y)
+				p.begin(a)
+				var ran := 0.0
+				var seen := {}
+				for i in 60 * 400:
+					p.step(a, 1.0 / 60.0)
+					a.step(1.0 / 60.0)
+					seen[p.phase] = true
+					if a.on_ground and not seen.has(PlanePilot.Phase.CLIMB):
+						ran = Vector2(a.global_position.x, a.global_position.z).length()
+					if p.phase == PlanePilot.Phase.HOLD or p.phase == PlanePilot.Phase.DOWN or a.wrecked:
+						break
+				check("離陸は%s、着陸は%s" % (["垂直", "滑走路式"] if up else ["滑走", "垂直"]), not a.wrecked and (ran < 5.0) == up and seen.has(PlanePilot.Phase.UP) == up and seen.has(PlanePilot.Phase.DOWN) != up, "滑走 %.0f m" % ran)
 		a.queue_free()
 	await process_frame
 
@@ -5015,7 +5036,7 @@ func test_plane_config() -> void:
 	a.set_visual(Node3D.new())
 	a.spool = 1.0
 	a.extras.update(0.01, a)
-	var lit: int = a.extras._flames.filter(func(f): return f[1][0].visible).size()
+	var lit: int = a.extras._flames.filter(func(f): return f[1].visible).size()
 	check("rocket flames at full power", lit == s.engines.size())
 	var lamps: Array = a.extras._light._lamps
 	var sum := func(): return lamps.reduce(func(v, l): return v + (l[0].light_energy if l[0].visible else 0.0), 0.0)
@@ -5026,7 +5047,7 @@ func test_plane_config() -> void:
 	check("flame lights merge by strength", mg.size() == 2 and mg[0].pos.is_equal_approx(Vector3(0.75, 0, 0)) and mg[0].w == 4.0)
 	a.spool = 0.0
 	a.extras.update(0.01, a)
-	check("no flame when idle", not a.extras._flames[0][1][0].visible)
+	check("no flame when idle", not a.extras._flames[0][1].visible)
 	check("no flame light when idle", sum.call() == 0.0)
 	a.free()
 	built[0].free()
