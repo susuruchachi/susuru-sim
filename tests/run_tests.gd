@@ -4932,7 +4932,7 @@ func test_plane_config() -> void:
 	a.set_visual(Node3D.new())
 	a.spool = 1.0
 	a.extras.update(0.01, a)
-	var lit: int = a.extras._flames.filter(func(f): return f[1][0].visible).size()
+	var lit: int = a.extras._flames.filter(func(f): return f[1].visible).size()
 	check("rocket flames at full power", lit == s.engines.size())
 	var lamps: Array = a.extras._light._lamps
 	var sum := func(): return lamps.reduce(func(v, l): return v + (l[0].light_energy if l[0].visible else 0.0), 0.0)
@@ -4943,7 +4943,7 @@ func test_plane_config() -> void:
 	check("flame lights merge by strength", mg.size() == 2 and mg[0].pos.is_equal_approx(Vector3(0.75, 0, 0)) and mg[0].w == 4.0)
 	a.spool = 0.0
 	a.extras.update(0.01, a)
-	check("no flame when idle", not a.extras._flames[0][1][0].visible)
+	check("no flame when idle", not a.extras._flames[0][1].visible)
 	check("no flame light when idle", sum.call() == 0.0)
 	a.free()
 	built[0].free()
