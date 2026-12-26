@@ -96,7 +96,7 @@ func status() -> String:
 	var t: String = NAMES[phase] if phase != Phase.IN or not _wingless or dist < 2500.0 else "巡航"
 	if phase == Phase.HOLD:
 		return "自動操縦　%s の%s" % [name, t]
-	return "自動操縦　%s　%s まで %s" % [t, name, "%.1f km" % (dist / 1000.0) if dist < 20000.0 else "%d km" % roundi(dist / 1000.0)]
+	return "自動操縦　%s　%s まで残り %s" % [t, name, "%.1f km" % (dist / 1000.0) if dist < 20000.0 else "%d km" % roundi(dist / 1000.0)]
 
 
 func _plan_height(p: Airplane) -> void:
