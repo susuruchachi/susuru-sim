@@ -466,6 +466,9 @@ func _on_img(body: PackedByteArray, _src: int, rk: String) -> void:
 		if img == null:
 			r.state = 3
 			return
+		# 写真は数百枚になる。スマホ・タブレットでは画面カード用に圧縮して、メモリを 1/8 にする
+		if OS.has_feature("mobile"):
+			img.compress(Image.COMPRESS_ETC2, Image.COMPRESS_SOURCE_SRGB)
 		r.tex = ImageTexture.create_from_image(img)
 		r.state = 2)
 

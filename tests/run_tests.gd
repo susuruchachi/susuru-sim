@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -1859,6 +1859,58 @@ func test_crash_note() -> void:
 	n._process(6.0)
 	check("notes again after coming back", not CrashNote.take(p).is_empty())
 	n.free()
+
+
+## 裏の計算が使ったデータは、終わったら解放される (解放し忘れて、飛び続けるとアプリが落ちていた)
+func test_bg_fire_frees_data() -> void:
+	var refs: Array[WeakRef] = []
+	for i in 5:
+		var img := Image.create(64, 64, false, Image.FORMAT_L8)
+		refs.append(weakref(img))
+		BgJobs.fire(func(): img.fill(Color.WHITE))
+	for i in 200:
+		await process_frame
+		if BgJobs.reap() == 0:
+			break
+	await process_frame
+	check("background job data is freed", refs.slice(0, 4).all(func(r): return r.get_ref() == null))
+	# add_task を直に使うと wait_for_task_completion を忘れやすい
+	for p in ["terrain/plateau", "terrain/plateau_bridges", "terrain/buildings", "terrain/skyline", "terrain/street_lights", "ocean/shelter"]:
+		var src := FileAccess.get_file_as_string("res://sim/%s.gd" % p)
+		check("%s uses BgJobs" % p, src.contains("BgJobs.fire(") and not src.contains("WorkerThreadPool.add_task"))
+
+
+class DozeMain extends Node3D:
+	var ship: Ship
+	var water_fx := HullWaterFx.new()
+
+
+## 飛行中、離れて止まっている自分の船は計算を休み、近づくか機関を動かすと元に戻る
+func test_ship_dozes_in_flight() -> void:
+	var m := DozeMain.new()
+	m.ship = Ship.new()
+	var f := Flight.new()
+	f.main = m
+	f._ease_ship(300.0)
+	check("near ship keeps running", not m.ship.freeze and not m.ship.lite)
+	m.ship.throttle_cmd = 0.5
+	f._ease_ship(3000.0)
+	check("moving ship keeps running, in thirds", not m.ship.freeze and m.ship.lite)
+	m.ship.throttle_cmd = 0.0
+	f._ease_ship(3000.0)
+	check("far resting ship is paused", m.ship.freeze and m.water_fx.process_mode == Node.PROCESS_MODE_DISABLED and not m.ship.is_physics_processing())
+	f._ease_ship(700.0)
+	check("no flapping at the edge", m.ship.freeze)
+	f._ease_ship(500.0)
+	check("ship runs again when near", not m.ship.freeze and not m.ship.lite and m.ship.is_physics_processing() and m.water_fx.process_mode == Node.PROCESS_MODE_INHERIT)
+	f._ease_ship(3000.0)
+	m.ship.throttle_cmd = 0.3
+	f._ease_ship(3000.0)
+	check("engine order wakes the ship", not m.ship.freeze)
+	m.water_fx.free()
+	m.ship.free()
+	f.free()
+	m.free()
 
 
 func test_auto_normal_map() -> void:

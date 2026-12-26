@@ -620,7 +620,7 @@ func _decode(key: String) -> void:
 	var mbs: Array = t.mbs
 	var mobile := OS.has_feature("mobile")
 	var tex_max: int = (TEX_MAX_MOBILE if mobile else TEX_MAX)[buildings.quality]
-	WorkerThreadPool.add_task(func():
+	BgJobs.fire(func():
 		var res := parse_tile(data, tex_max, mobile, xf) if mbs.is_empty() else I3s.parse(data, mbs)
 		_decoded.call_deferred(key, res, id))
 
@@ -678,7 +678,7 @@ func _decoded(key: String, res: Dictionary, id: int) -> void:
 			dy[b] = -geoid
 		else:
 			dy[b] = maxf(g, 0.0) - c.y
-	WorkerThreadPool.add_task(func():
+	BgJobs.fire(func():
 		var arrs := build_meshes(res, dy)
 		_built.call_deferred(key, res, arrs, id))
 

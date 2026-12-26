@@ -13,6 +13,8 @@ signal message(text: String)
 
 const SLEEP_R := 9000.0
 const WAKE_R := 7500.0
+## 飛行中、止まっている自分の船がこれより遠ければ、浮力などの計算を休ませる (形は出したまま)
+const DOZE_R := 800.0
 ## 画面の設定 (種類と自分の機体) の置き場所
 const SETTINGS := "user://flight.cfg"
 
@@ -1118,9 +1120,49 @@ func _sleepers() -> Array:
 		main.sonar, main.torpedoes, main.horn_signals]
 
 
+var _dozing := false
+var _doze_froze := false
+
+
+## 自分の船の計算を、離れ具合に合わせて減らす。船の計算は飛行機よりずっと重く、飛行中の計算の 6〜7 割を占めていた。
+## 止まっている船は休ませ、走っている船 (自動航行など) は走らせたまま水の力を 3 回に分けて計算する
+func _ease_ship(dist: float) -> void:
+	var s: Ship = main.ship
+	s.lite = dist > DOZE_R
+	# 起こすのは少し近づいてから (境目で行ったり来たりしないように)
+	if _dozing:
+		if dist < DOZE_R * 0.8 or s.throttle_cmd != 0.0 or s.flooding.active:
+			_undoze()
+	elif dist > DOZE_R and s.throttle_cmd == 0.0 and Vector2(s.linear_velocity.x, s.linear_velocity.z).length() < 1.5 \
+			and not s.flooding.active:
+		_dozing = true
+		_doze_froze = s.freeze
+		# 波で傾いた途中で止まらないように、水平にしておく
+		if s.is_inside_tree():
+			s.global_basis = Basis(Vector3.UP, s.global_rotation.y)
+		s.linear_velocity = Vector3.ZERO
+		s.angular_velocity = Vector3.ZERO
+		s.freeze = true
+		s.set_physics_process(false)
+		main.water_fx.process_mode = Node.PROCESS_MODE_DISABLED
+
+
+func _undoze() -> void:
+	main.ship.lite = false
+	if not _dozing:
+		return
+	_dozing = false
+	var s: Ship = main.ship
+	s.freeze = _doze_froze
+	s.set_physics_process(true)
+	main.water_fx.process_mode = Node.PROCESS_MODE_INHERIT
+	main.water_fx.set_ship(s)
+
+
 func _sleep() -> void:
 	if _asleep:
 		return
+	_undoze()
 	_asleep = true
 	var s: Ship = main.ship
 	var ll := Geo.to_latlon(s.global_position)
@@ -1150,6 +1192,7 @@ func ship_replaced() -> void:
 
 
 func _wake() -> void:
+	_undoze()
 	if not _asleep:
 		return
 	_asleep = false
@@ -1227,9 +1270,12 @@ func _physics_process(delta: float) -> void:
 		_rw_t = 2.0
 		plane.set_runways(Airports.near(plane.global_position, 6000.0))
 	var s: Ship = main.ship
-	if not _asleep and s.global_position.distance_to(plane.global_position) > SLEEP_R:
+	var dist := s.global_position.distance_to(plane.global_position)
+	if not _asleep and dist > SLEEP_R:
 		_sleep()
-	elif _asleep:
+	elif not _asleep:
+		_ease_ship(dist)
+	else:
 		var p := Geo.to_world(_ship_ll.x, _ship_ll.y)
 		if Vector2(p.x - plane.global_position.x, p.z - plane.global_position.z).length() < WAKE_R:
 			_wake()

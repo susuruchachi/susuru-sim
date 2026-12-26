@@ -111,7 +111,7 @@ func _compute_async() -> void:
 	var land := _land.duplicate()
 	var wind := _b_wind
 	var swell := _b_swell
-	WorkerThreadPool.add_task(func():
+	BgJobs.fire(func():
 		var rg := Shelter.compute(land, wind, swell)
 		_apply.call_deferred(rg))
 
