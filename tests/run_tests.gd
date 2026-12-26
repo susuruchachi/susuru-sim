@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_ship_sim_carry", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -265,7 +265,7 @@ func test_editor_pages() -> void:
 	check("乗り物の画面: 押した見出しだけが選ばれる", lit.call() == ["煙突"] and p.tabs.get_current_tab_control().name == "煙突")
 	p._kind.select(VehicleLibrary.KINDS.keys().find("plane"))
 	p._kind_changed()
-	check("乗り物の画面: 飛行機では飛行機のページと共通のページだけ", shown.call() == ["モデル", "保存・一覧", "飛行機の試験"])
+	check("乗り物の画面: 飛行機では飛行機のページと共通のページだけ", shown.call() == ["モデル", "引き継ぎ", "保存・一覧", "飛行機の試験"])
 	check("乗り物の画面: 消えたページから先頭へ移る", lit.call() == ["モデル"])
 	p.queue_free()
 
@@ -4872,6 +4872,139 @@ func test_flight_sim_pack() -> void:
 		VehicleLibrary.delete_record(got.records[0].id)
 		DirAccess.remove_absolute(path)
 		r[0].free()
+	VehicleLibrary.dir_override = ""
+	await process_frame
+
+
+## 前のお船シムの設定: まとめた .zip と 1 隻の .json から引き継ぐ。大きさ・喫水線・向き・位置が前の画面のとおりになる
+func test_ship_sim_carry() -> void:
+	VehicleLibrary.dir_override = "user://test_vehicles"
+	# 船首が +X を向いた長さ 24 の船体 (前のシムでは -90 度回して +Z に向ける)。船首は細く、船尾は四角い
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var secs := []
+	for i in 13:
+		var h := 1.5 * clampf((12.0 - i) / 6.0, 0.02, 1.0)
+		var x := -9.0 + 2.0 * i
+		secs.append([Vector3(x, 3, -h), Vector3(x, -1, -h), Vector3(x, -1, h), Vector3(x, 3, h)])
+	for i in 12:
+		for k in 4:
+			var q := [secs[i][k], secs[i + 1][k], secs[i + 1][(k + 1) % 4], secs[i][(k + 1) % 4]]
+			for j in [0, 1, 2, 0, 2, 3]:
+				st.add_vertex(q[j])
+	for sec: Array in [secs[0], secs[12]]:
+		for j in [0, 1, 2, 0, 2, 3]:
+			st.add_vertex(sec[j])
+	var src := Node3D.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	src.add_child(mi)
+	mi.owner = src
+	var doc := GLTFDocument.new()
+	var gs := GLTFState.new()
+	doc.append_from_scene(src, gs)
+	var glb := doc.generate_buffer(gs)
+	src.free()
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	hash.update(glb)
+	var id := hash.finish().hex_encode().left(32)
+	# 数字は画面の入力欄から取った文字で入っている
+	var cfg := {"version": 2, "shipName": "引き継ぎ丸", "modelRef": {"id": id, "name": "ship.glb"},
+		"physics": {"scale": "240", "maxSpeed": "21.5", "turningRadiusFactor": "3.5", "waterlineOffsetY": "0.1", "draftOffset": "2"},
+		"model": {"offx": "0", "offy": "0.3", "offz": "-1.5", "roty": "-90", "mscale": "1"}, "cg": {"x": "0", "y": "0.2", "z": "0"},
+		"funnels": {"symmetry": true, "list": [{"x": 0.0, "y": 1.8, "z": 1.0, "rx": 0.2, "ry": 1.0}, {"x": 0.3, "y": 1.8, "z": -1.0, "rx": 0.2, "ry": 1.0}]},
+		"smoke": {"color": "black", "density": "0.6", "speed": "1"},
+		"viewpoints": {"fixed": {"bow": {"x": 0, "y": 3, "z": 10}, "sternBridge": {"x": 0, "y": 2, "z": -4}}, "lookouts": [{"x": 0.5, "y": 3.0, "z": 2.0, "name": "マスト"}]},
+		"navlights": {"enabled": true, "sideX": "0.7", "sideY": "2.2", "sideZ": "2.5"},
+		"mooring": {"items": [{"type": "bitt", "x": 0.5, "y": 1.8, "z": 4.0, "rot": 90, "size": 1.5, "color": "grey", "sym": true}]},
+		"sound": {"horns": [{"type": "steam_single", "notes": ["Bb2"], "main": true, "x": 0, "y": 3, "z": 1.2}], "engines": [{"type": "combined", "volume": 0.8, "x": 0, "y": 0, "z": -1}]},
+		"bridge": {"telegraph": "queenmary", "wheel": "buttons", "bell": "gong"},
+		"maneuver": {"thrusters": [{"at": 0.9, "kW": 800}, {"at": 0.8, "kW": 700}]},
+		"engines": {"split": true, "conf": {"a": {"astern": true}, "b": {"astern": false}, "c": {"astern": true}}},
+		"watertight": {"tN": 3, "tz": [-0.6, 0.0, 0.5], "lN": 0}}
+	var cfg2: Dictionary = cfg.duplicate(true)
+	cfg2.shipName = "モデルなし丸"
+	cfg2.modelRef = {"embedded": true, "name": "x.obj"}
+	var path := "user://test_ships.zip"
+	var z := ZIPPacker.new()
+	z.open(path)
+	var man := {"format": ShipSimPack.FORMAT, "ships": [{"name": "引き継ぎ丸", "file": "ships/a.json", "model": {"id": id, "file": "models/%s/ship.glb" % id}},
+		{"name": "モデルなし丸", "file": "ships/b.json", "model": {"embedded": true}}]}
+	for f in [["manifest.json", JSON.stringify(man).to_utf8_buffer()], ["ships/a.json", JSON.stringify(cfg).to_utf8_buffer()],
+			["ships/b.json", JSON.stringify(cfg2).to_utf8_buffer()], ["models/%s/ship.glb" % id, glb]]:
+		z.start_file(f[0])
+		z.write_file(f[1])
+		z.close_file()
+	z.close()
+	var p := ModelPanel.new()
+	root.add_child(p)
+	var t := p.carry_tab
+	check("お船シム: .zip を見分ける", t.take(path, PackedByteArray(), "test_ships.zip") and t.entries.size() == 2)
+	check("お船シム: モデルの無い船は選ばれていない", t.entries[0].on and not t.entries[1].on)
+	check("お船シム: 引き継ぎのページが開く", p.tabs.get_current_tab_control().name == "引き継ぎ", p.tabs.get_current_tab_control().name)
+	await t.run()
+	var r := VehicleLibrary.load_record(t.entries[0].target)
+	check("お船シム: 船ができる", r.get("name", "") == "引き継ぎ丸", t._status.text)
+	if r.is_empty():
+		p.queue_free()
+		VehicleLibrary.dir_override = ""
+		return
+	# 保存した記録から船を作り直して、前の画面の寸法 (240 m ÷ 12 = 1 あたり 20 m) と比べる
+	var node := ModelLoader.load_model(VehicleLibrary.model_path(r.model))
+	var a := HullAnalyzer.from_model(node)
+	ModelPanel._set_analyzer(a, ModelPanel.want_from_record(r))
+	var s := a.analyze()
+	node.free()
+	var mt := s.model_transform
+	check("お船シム: 全長と速力", absf(s.length_overall - 240.0) < 0.5 and absf(r.ship.max_speed_kn - 21.5) < 0.01, "%.2f m" % s.length_overall)
+	# 船底は 0.3 - 1 × 0.5 = -0.2、喫水線は 0.1 + 2 m ÷ 20 = 0.2。差 0.4 × 20 = 8 m
+	check("お船シム: 喫水線", absf(s.draft - 8.0) < 0.15, "%.2f m" % s.draft)
+	var at := func(v) -> Vector3: return mt * Fittings.v3(v)
+	var look: Dictionary = r.views.filter(func(v): return v.name == "マスト")[0]
+	check("お船シム: 煙突 (左右対称の分も)", r.funnels.size() == 3 and absf(r.funnels[0].height - 20.0) < 0.1 and absf(r.funnels[0].diameter - 8.0) < 0.1 and r.funnels[0].type == "coal")
+	# 前のシムは左舷が +X・船首が +Z、こちらは右舷が +X・船首が -Z
+	check("お船シム: 位置の関係", (at.call(look.pos) - at.call(r.funnels[0].base)).distance_to(Vector3(-10, 24, -20)) < 0.1, str(at.call(look.pos) - at.call(r.funnels[0].base)))
+	check("お船シム: 高さは喫水線から", absf(at.call(look.pos).y - 2.8 * 20.0) < 0.2 and absf(at.call(look.pos).x + 10.0) < 0.2)
+	check("お船シム: 視点は船首を向く。動かしていない視点は入れない", (mt.basis * Fittings.v3(look.dir)).normalized().distance_to(Vector3.FORWARD) < 0.01 and r.views.size() == 2)
+	check("お船シム: 船首の向き", at.call([15, 0, 0]).z < at.call([-9, 0, 0]).z)
+	check("お船シム: 汽笛・機関・テレグラフ", r.gear.horn_type == "steam_single" and r.gear.horn_custom == [46.0] and r.gear.engine_type == "combined" and r.gear.telegraph == "queenmary" and r.gear.wheel == "classic" and r.gear.bell == "gong", str(r.gear))
+	check("お船シム: スラスター・軸・旋回径", r.thrusters.bow and r.thrusters.bow_kw == 1500.0 and not r.thrusters.stern and r.screws.split and r.screws.no_astern == [false, true, false] and r.turn_diameter == 7.0)
+	check("お船シム: 水密区画", r.bulkheads.n == 4 and is_equal_approx(r.bulkheads.cuts[0], 0.25) and is_equal_approx(r.bulkheads.cuts[2], 0.8))
+	var kinds: Array = r.fittings.map(func(f): return f.kind)
+	check("お船シム: 航海灯・ビット・汽笛の位置", kinds == ["nav_side", "bitt", "horn", "engine"], str(kinds))
+	var bitt := Fittings.pose(r.fittings[1], mt)
+	check("お船シム: ビットの向き", absf(bitt.basis.x.z) > 0.99 and bitt.basis.y.y > 0.99)
+	# 1 隻の設定だけの .json: 同じ船に当てはまる。もうある項目は残り、上書きにすると変わる
+	cfg.physics.maxSpeed = "30"
+	cfg.funnels.list = [{"x": 0.0, "y": 1.8, "z": 0.0, "rx": 0.2, "ry": 1.0}]
+	var one := JSON.stringify(cfg).to_utf8_buffer()
+	check("お船シム: .json を見分ける", t.take("", one, "a.json") and t.entries.size() == 1 and t.entries[0].target == r.id and t.entries[0].on)
+	await t.run()
+	var r2 := VehicleLibrary.load_record(r.id)
+	check("お船シム: もうある設定は残す", r2.funnels.size() == 3 and r2.ship.max_speed_kn == r.ship.max_speed_kn and r2.fittings.size() == r.fittings.size() and r2.views.size() == 2)
+	t.take("", one, "a.json")
+	t.keep.button_pressed = false
+	await t.run()
+	r2 = VehicleLibrary.load_record(r.id)
+	check("お船シム: 上書き", r2.funnels.size() == 1 and absf(r2.ship.max_speed_kn - 30.0) < 0.01 and r2.fittings.size() == r.fittings.size() and absf(r2.ship.length_m - r.ship.length_m) < 0.5 and absf(r2.ship.draft_m - r.ship.draft_m) < 0.1 and r2.ship.flip_bow == r.ship.flip_bow)
+	t.undo()
+	r2 = VehicleLibrary.load_record(r.id)
+	check("お船シム: 取り消す", r2.funnels.size() == 3 and absf(r2.ship.max_speed_kn - 21.5) < 0.01)
+	check("お船シム: 関係ない .json や .zip は受け取らない", not t.take("", "{\"a\": 1}".to_utf8_buffer(), "b.json") and not t.take("", "PK00".to_utf8_buffer(), "b.zip"))
+	# フライトシムの設定だけの .json も、保存した飛行機に当てはめられる
+	var pl := VehicleLibrary.new_record("plane")
+	pl.name = "試験機"
+	VehicleLibrary.save_record(pl)
+	t._waiting = true
+	var pc := {"name": "試験機", "parts": [], "modelWeightKg": 1000}
+	check("引き継ぎ: フライトシムの .json", t.take("", JSON.stringify(pc).to_utf8_buffer(), "p.json") and t.entries[0].target == pl.id)
+	await t.run()
+	check("引き継ぎ: 飛行機に入る", VehicleLibrary.load_record(pl.id).get("plane", {}).get("build", {}).get("modelWeightKg", 0) == 1000)
+	VehicleLibrary.delete_record(pl.id)
+	VehicleLibrary.delete_record(r.id)
+	DirAccess.remove_absolute(path)
+	p.queue_free()
 	VehicleLibrary.dir_override = ""
 	await process_frame
 

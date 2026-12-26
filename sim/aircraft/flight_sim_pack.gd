@@ -37,15 +37,10 @@ static func clean(d: Dictionary) -> Dictionary:
 	return c
 
 
-## 読んで「乗り物」に保存する。同じ名前で前に読み込んだものがあれば置き換える。
-## 戻り値 {records: [記録], skipped: [読めなかった名前]}
-static func import_zip(path: String) -> Dictionary:
-	var out := {"records": [], "skipped": []}
-	var zr := ZIPReader.new()
-	if zr.open(path) != OK:
-		return out
+## 1 機ずつの一覧 {kind: "plane", name, cfg, file: .zip の中のモデル (無ければ "")}
+static func entries_in(zr: ZIPReader) -> Array:
+	var out := []
 	var files := zr.get_files()
-	var have := VehicleLibrary.list()
 	for it: Array in configs_in(zr):
 		var d: Dictionary = it[1]
 		var dir: String = String(it[0]).get_base_dir()
@@ -57,23 +52,44 @@ static func import_zip(path: String) -> Dictionary:
 			for f in files:
 				if f.get_base_dir() == dir and f.get_extension().to_lower() in ["glb", "gltf"]:
 					mf = f
-		var bytes := zr.read_file(mf) if mf != "" else PackedByteArray()
-		if bytes.is_empty():
-			out.skipped.append(nm)
+		out.append({"kind": "plane", "name": nm, "cfg": d, "file": mf})
+	return out
+
+
+## .zip の中のモデルをライブラリに入れて、記録の model を返す。読めなければ {}
+static func store_from(zr: ZIPReader, entry: String) -> Dictionary:
+	var bytes := zr.read_file(entry) if entry != "" else PackedByteArray()
+	if bytes.is_empty():
+		return {}
+	var file := entry.get_file()
+	if bytes.slice(0, 4).get_string_from_ascii() == "glTF" and file.get_extension().to_lower() != "glb":
+		file = file.get_basename() + ".glb"
+	return VehicleLibrary.store_model(file, "", bytes)
+
+
+## 読んで「乗り物」に保存する。同じ名前で前に読み込んだものがあれば置き換える。
+## 戻り値 {records: [記録], skipped: [読めなかった名前]}
+static func import_zip(path: String) -> Dictionary:
+	var out := {"records": [], "skipped": []}
+	var zr := ZIPReader.new()
+	if zr.open(path) != OK:
+		return out
+	var have := VehicleLibrary.list()
+	for e: Dictionary in entries_in(zr):
+		var m := store_from(zr, e.file)
+		if m.is_empty():
+			out.skipped.append(e.name)
 			continue
 		var rec := VehicleLibrary.new_record("plane")
 		for r: Dictionary in have:
-			if r.get("kind") == "plane" and String(r.get("plane", {}).get("from", "")) == nm:
+			if r.get("kind") == "plane" and String(r.get("plane", {}).get("from", "")) == e.name:
 				rec = r
-		rec["name"] = nm
-		var file := mf.get_file()
-		if bytes.slice(0, 4).get_string_from_ascii() == "glTF" and file.get_extension().to_lower() != "glb":
-			file = file.get_basename() + ".glb"
-		rec["model"] = VehicleLibrary.store_model(file, "", bytes)
-		rec["plane"] = {"from": nm, "build": clean(d)}
+		rec["name"] = e.name
+		rec["model"] = m
+		rec["plane"] = {"from": e.name, "build": clean(e.cfg)}
 		if VehicleLibrary.save_record(rec):
 			out.records.append(rec)
 		else:
-			out.skipped.append(nm)
+			out.skipped.append(e.name)
 	zr.close()
 	return out
