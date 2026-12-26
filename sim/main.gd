@@ -354,7 +354,9 @@ func _make_model_panel() -> void:
 	var b := hud.add_menu_button("船", "乗り物", Color(0.55, 0.85, 1.0), true)
 	b.pressed.connect(func():
 		hud.visible = false
-		vehicle_editor.open())
+		vehicle_editor.open()
+		if model_panel.current_kind() == "ship":
+			load_late_ship())
 	vehicle_editor.closed.connect(func(): hud.visible = true)
 	model_panel.ship_requested.connect(replace_ship)
 	model_panel.lights_changed.connect(func(w, e):
@@ -393,7 +395,7 @@ func _make_model_panel() -> void:
 		if bridge_panel:
 			bridge_panel._refresh()
 		model_panel.gear_changed()
-	model_panel.autoload_last.call_deferred()
+	_open_last.call_deferred()
 
 
 func _make_env_panel() -> void:
@@ -721,7 +723,11 @@ func apply_graphics() -> void:
 
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
 func replace_ship(spec: HullSpec, model: Node3D) -> void:
-	if flight and flight.active:
+	var fly := _late_loading and flight.active   # 後回しにしていた船が届いただけ: 飛び続ける
+	_late_ship = false
+	_late_loading = false
+	var dist := cam.distance
+	if flight and flight.active and not fly:
 		flight.leave()   # 乗り物の画面で船を選んだ・直した
 	var old := ship
 	vehicle_lights = null
@@ -803,6 +809,11 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	env_panel.refresh()
 	if model_panel and model_panel._debug.button_pressed:
 		s.show_hull_debug(true)
+	if fly:
+		flight.ship_replaced()
+		enter_flight(false)
+		_ship_dist = cam.distance
+		cam.distance = dist
 
 
 # ---- 潜水艦 ----
@@ -1427,15 +1438,54 @@ func _restore_last() -> void:
 	if is_finite(dl) and is_finite(dn):
 		autopilot.resume_target = Geo.to_world(dl, dn)
 		autopilot.changed.emit()
-		hud.toast("前回の続きから。「操船」の「自動航行を再開」で目的地へ向かえます")
+		if FlightMemory.read().is_empty():
+			hud.toast("前回の続きから。「操船」の「自動航行を再開」で目的地へ向かえます")
+
+
+## 後回しにした船 (前回の飛行の続きから始めて、船が遠いとき)。近づくか船に戻るときに読む。
+## 船と飛行機のモデルを両方読むとメモリが足りなくなる端末があるため
+var _late_ship := false
+var _late_loading := false
+
+
+## 起動したとき: 前回の乗り物を開く。飛行機に乗っていたなら、その続きから
+func _open_last() -> void:
+	var d := flight.take_last() if DisplayServer.get_name() != "headless" else {}
+	if d.is_empty():
+		model_panel.autoload_last()
+		return
+	var p := Geo.to_world(d.lat, d.lon)
+	if d.get("where") == "deck" or Vector2(p.x, p.z).distance_to(Vector2(ship.global_position.x, ship.global_position.z)) < Flight.WAKE_R:
+		# 船のそばにいた: 船が先 (甲板に置くには船の形が要る)
+		await model_panel.autoload_last()
+		while model_panel.settling() and model_panel._task >= 0:
+			await get_tree().process_frame
+		await get_tree().process_frame
+	else:
+		_late_ship = true
+	await flight.resume_last()
+	if not flight.active:
+		load_late_ship()
+
+
+func load_late_ship() -> void:
+	if not _late_ship or _late_loading:
+		return
+	_late_loading = true
+	await model_panel.autoload_last()
+	if not model_panel.settling():   # 保存した船が無い・読めなかった
+		_late_ship = false
+		_late_loading = false
 
 
 ## 位置・向き・自動航行の目的地を覚える。スマホは閉じる処理なしで落とされることがあるので 5 秒ごとにも
-func _save_last() -> void:
+func _save_last(ending := false) -> void:
 	# テストや画面なしの実行では覚えない (次の実行の始まりが変わってしまう)
 	# (終了の途中で船が先に外れたあとは、位置が原点に見えるので覚えない)
 	if ship == null or not ship.is_inside_tree() or autopilot == null or DisplayServer.get_name() == "headless":
 		return
+	if flight:
+		flight.remember_now(ending)
 	var p := ship.global_position
 	if not p.is_finite():
 		return
@@ -1454,7 +1504,7 @@ func _save_last() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED \
 			or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_EXIT_TREE:
-		_save_last()
+		_save_last(true)
 
 
 func _process(delta: float) -> void:

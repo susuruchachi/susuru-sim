@@ -1699,7 +1699,12 @@ func autoload_last() -> void:
 	cf.load(SETTINGS)
 	var r := VehicleLibrary.load_record(String(cf.get_value("vehicle", "last", "")))
 	if not r.is_empty():
-		open_record(r)
+		await open_record(r)
+
+
+## 開いたモデルの形をまだ計算しているか
+func settling() -> bool:
+	return _settling
 
 
 func _button(text: String) -> Button:
