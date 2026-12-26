@@ -985,34 +985,33 @@ func _drop_live() -> void:
 	_gizmo.visible = _marks.visible
 
 
-## モデルのボーンのうち、名前で舵や脚だと分かったもの
+## モデルのボーンのうち、舵や脚だと分かったもの
 func _show_bones() -> void:
 	for k in _bones.get_children():
 		k.queue_free()
 	var seen := {}
 	for p: Dictionary in _live.parts.parts:
 		if p.has("sk") and p.kind != "prop":
-			seen[p.sk.get_bone_name(p.bone)] = p.kind
+			seen[p.key] = p.kind
 	if seen.is_empty():
-		_note(_bones, "このモデルには、名前で分かる舵や脚のボーンがありません。補助翼・昇降舵・方向舵・フラップ・脚（aileron, elevator, rudder, flap, gear）と名付けると動きます")
+		_note(_bones, "このモデルには、舵や脚だと分かるボーンがありません。補助翼・昇降舵・方向舵・フラップ・脚（aileron, elevator, rudder, flap, gear）と名付けると動きます")
 		return
 	_note(_bones, "ふだんは形から決めます。変な向きに動くときだけ軸を選んでください。脚は回す角度も決められます")
 	var g := _grid(_bones)
-	for b: String in seen:
-		Glyphs.can_show(b)
-		var gear: bool = seen[b] == "gear"
+	for id: String in seen:
+		Glyphs.can_show(id)
+		var gear: bool = seen[id] == "gear"
 		var key := "modelGearBones" if gear else "modelBoneAxisOverrides"
 		if not c.get(key) is Dictionary:
 			c[key] = {}
 		var set: Dictionary = c[key]
+		var b := PlaneParts.setting_key(set, id)
 		var cur := ""
 		if set.has(b):
 			cur = String(set[b].get("axis", "")) if set[b] is Dictionary else String(set[b])
-		var items := {"": "自動", "x": "X 軸", "y": "Y 軸", "z": "Z 軸"}
-		if gear:
-			items["off"] = "回さない"
+		var items := {"": "自動", "x": "X 軸", "y": "Y 軸", "z": "Z 軸", "off": "回さない"}
 		var deg := PlaneConfig.num(set[b].get("deg"), 90.0) if gear and set.get(b) is Dictionary else 90.0
-		_pick(g, b, items, cur, func(k):
+		_pick(g, id if gear else "%s（%s）" % [id, {"elevator": "昇降舵", "aileron": "補助翼", "rudder": "方向舵", "flap": "フラップ", "spoiler": "スポイラー"}.get(seen[id], "")], items, cur, func(k):
 			if k == "":
 				set.erase(b)
 			else:

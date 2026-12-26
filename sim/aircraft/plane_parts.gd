@@ -2,7 +2,10 @@ class_name PlaneParts
 extends RefCounted
 ## 飛行機のモデルの動く部品を名前で見つけて動かす: 補助翼・昇降舵・方向舵・フラップ・スポイラー・脚・プロペラ。
 ## 節 (Node3D) の名前とボーン (Skeleton3D) の名前のどちらでもよい。
-## 蝶番は形から決める: 部品の前の縁に沿った線を軸に、後ろの縁を振る。脚は付け根のまわりに胴体の側へ畳んで隠す。
+## 節の蝶番は形から決める: 部品の前の縁に沿った線を軸に、後ろの縁を振る。脚は付け根のまわりに胴体の側へ畳んで隠す。
+## ボーンの舵は前のフライトシム (09c-aircraft-bones.js) と同じ: ボーンの根元とローカル軸のまわりに試しに回し、
+## 板が振れる向きと重心からの位置で、上下・傾き・左右のどれに効く舵かを決める。
+## 名前は「右上」のように位置しか言わないことがあり、親の節の名前 (「エレベーター」の下に方向舵) も当てにならない。
 
 const WORDS := {
 	"aileron": ["aileron", "エルロン", "補助翼", "querruder", "elevon", "エレボン"],
@@ -15,6 +18,11 @@ const WORDS := {
 	"prop": ["propeller", "プロペラ", "airscrew"],
 	"engine": ["engine", "nacelle", "turbine", "エンジン", "ナセル", "発動機", "ジェット"],
 }
+const STICK := ["elevator", "aileron", "rudder"]   # 操縦桿とペダルで動く舵。並びは効き (x 機首上げ, y 右へ傾ける, z 機首右) の成分
+const MIXED := ["elevon", "エレボン", "ruddervator"]   # 2 つの軸に効く舵。名前では決めず、測って決める
+const SKIP := ["可変翼", "sweep", "swing", "door", "ドア", "扉", "canopy", "キャノピー", "風防"]
+const TEST_ANG := deg_to_rad(20.0)
+const MAX_ANG := {"stick": deg_to_rad(28.0), "flap": deg_to_rad(30.0), "spoiler": deg_to_rad(55.0)}
 const NOT := ["gearbox", "pedal", "steering", "操縦", "cockpit", "コックピット", "ギアボックス"]
 static var _prop_re: RegEx
 static var _leg_re: RegEx
@@ -78,10 +86,28 @@ static func _tri_count(n: Node) -> int:
 static func _find(n: Node, out: Array, total: int) -> void:
 	for c in n.get_children():
 		var k := node_kind(c) if c is Node3D and not c is Skeleton3D else ""
-		if k != "" and _tri_count(c) < total * 0.5:
+		if k != "" and _tri_count(c) < total * 0.5 and not _bone_moves(c, k):
 			out.append([c, k])
 		else:
 			_find(c, out, total)
+
+
+## 骨で変形する部品は、節ごとではなく骨で動かす。節も回すと、離れた何枚もの板がひとかたまりで回ったり、二重に回ったりする
+static func _bone_moves(n: Node, kind: String) -> bool:
+	var ms := n.find_children("*", "MeshInstance3D", true, false)
+	ms.append(n)
+	for m in ms:
+		if not m is MeshInstance3D or (m as MeshInstance3D).skin == null:
+			continue
+		var sk := (m as MeshInstance3D).get_node_or_null((m as MeshInstance3D).skeleton) as Skeleton3D
+		if sk == null:
+			continue
+		if kind in STICK or kind in ["flap", "spoiler"]:
+			return true
+		for b in sk.get_bone_count():
+			if kind_of(sk.get_bone_name(b)) == kind:
+				return true
+	return false
 
 
 func setup(plane: Airplane, visual: Node3D, spec: AircraftSpec) -> void:
@@ -110,13 +136,20 @@ func setup(plane: Airplane, visual: Node3D, spec: AircraftSpec) -> void:
 
 
 func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
+	var clouds := {}   # [骨組み, ボーン] → 点 (機体の座標)
+	var gear_mesh := {}   # 脚のメッシュの骨 (扉など) は舵ではない
 	for c in root.find_children("*", "MeshInstance3D", true, false):
 		var mi := c as MeshInstance3D
 		var sk := mi.get_node_or_null(mi.skeleton) as Skeleton3D
 		if sk == null or mi.skin == null or mi.mesh == null:
 			continue
 		var to_plane := ShipAppendages.rel_xf(sk, plane)
-		var clouds := {}
+		var bones := PackedInt32Array()
+		var own: Array[PackedVector3Array] = []
+		for i in mi.skin.get_bind_count():
+			var b := mi.skin.get_bind_bone(i)
+			bones.append(b if b >= 0 else sk.find_bone(mi.skin.get_bind_name(i)))
+			own.append(PackedVector3Array())
 		for s in mi.mesh.get_surface_count():
 			var a := mi.mesh.surface_get_arrays(s)
 			if a[Mesh.ARRAY_BONES] == null or a[Mesh.ARRAY_WEIGHTS] == null:
@@ -128,54 +161,238 @@ func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
 			for i in v.size():
 				for j in per:
 					if ws[i * per + j] > 0.5:
-						var b := bs[i * per + j]
-						if not clouds.has(b):
-							clouds[b] = PackedVector3Array()
-						clouds[b].append(v[i])
+						own[bs[i * per + j]].append(v[i])
 						break
-		for bind: int in clouds:
-			var bone := mi.skin.get_bind_bone(bind)
-			if bone < 0:
-				bone = sk.find_bone(mi.skin.get_bind_name(bind))
-			if bone < 0:
+		var all := 0
+		var gear := 0
+		for i in own.size():
+			all += own[i].size()
+			if bones[i] >= 0 and _bone_kind(sk, bones[i]) == "gear":
+				gear += own[i].size()
+		for i in own.size():
+			if bones[i] < 0 or own[i].is_empty():
 				continue
-			var kind := ""
-			# 親のボーンの名前でもよい (「エルロン」の下の「右」「左」など)
-			var b := bone
-			while b >= 0 and kind == "":
-				kind = kind_of(sk.get_bone_name(b))
-				b = sk.get_bone_parent(b)
-			if kind == "" or kind == "engine" or kind == "rotor" and not spec.heli or clouds[bind].size() < 6:
-				continue
-			var g := sk.get_bone_global_pose(bone)
-			var pts: PackedVector3Array = to_plane * g * mi.skin.get_bind_pose(bind) * clouds[bind]
+			var id := [sk, bones[i]]
+			if not clouds.has(id):
+				clouds[id] = PackedVector3Array()
+			clouds[id].append_array(to_plane * sk.get_bone_global_pose(bones[i]) * mi.skin.get_bind_pose(i) * own[i])
+			if gear >= 0.25 * all:
+				gear_mesh[id] = true
+	var keys := bone_keys(root)
+	var found: Array = []
+	for id: Array in clouds:
+		var sk: Skeleton3D = id[0]
+		var bone: int = id[1]
+		var pts: PackedVector3Array = clouds[id]
+		var kind := _bone_kind(sk, bone)
+		if kind == "engine" or kind == "rotor" and not spec.heli or pts.size() < 6:
+			continue
+		var to_plane := ShipAppendages.rel_xf(sk, plane)
+		var g := sk.get_bone_global_pose(bone)
+		var d := {"sk": sk, "bone": bone, "key": keys[id], "base": g, "m": to_plane, "minv": to_plane.affine_inverse()}
+		var xf := to_plane * g
+		if kind in ["gear", "prop", "rotor"]:
 			var n0 := parts.size()
-			_add(kind, pts, {"sk": sk, "bone": bone, "base": g, "m": to_plane, "minv": to_plane.affine_inverse()}, spec)
-			if parts.size() > n0:
-				_override(parts[n0], sk.get_bone_name(bone), to_plane * g, spec)
+			_add(kind, pts, d, spec)
+			if kind == "gear" and parts.size() > n0:
+				_fold(d, xf, spec.gear_bones)
+			continue
+		if kind == "" and (gear_mesh.has(id) or _skipped(sk.get_bone_name(bone))):
+			continue
+		var ax := String(_setting(spec.bone_axes, d.key, ""))
+		if ax == "off":
+			d["still"] = true
+			ax = ""
+		var h := _swing(pts, xf, ["x", "y", "z"].find(ax), sk.get_bone_children(bone).is_empty())
+		if h.is_empty():
+			if kind != "":   # 名前は舵なのに板の形でない: 節と同じように、形だけから決める
+				_add(kind, pts, d, spec)
+			continue
+		d.merge(h)
+		d["kind"] = kind
+		found.append(d)
+	_assign(found)
 
 
-## 設定でボーンの回る軸を決めてあれば、それに替える (向きは形から決めた軸にそろえる)
-static func _override(d: Dictionary, bone: String, xf: Transform3D, spec: AircraftSpec) -> void:
-	var set: Variant = null
-	var src: Dictionary = spec.gear_bones if d.kind == "gear" else spec.bone_axes
-	for k: String in src:
-		if k == bone or k.validate_node_name() == bone or k.replace(".", "").replace(" ", "_") == bone.replace(".", "").replace(" ", "_"):
-			set = src[k]
-	if set == null or d.kind in ["prop", "rotor"]:
+## その骨か、親の骨の名前で分かる種類 (「エルロン」の下の「右」「左」など)。分からなければ空
+static func _bone_kind(sk: Skeleton3D, bone: int) -> String:
+	var b := bone
+	while b >= 0:
+		var n := sk.get_bone_name(b)
+		for w: String in MIXED:
+			if n.to_lower().contains(w):
+				return ""
+		var k := kind_of(n)
+		if k != "":
+			return k
+		b = sk.get_bone_parent(b)
+	return ""
+
+
+static func _skipped(n: String) -> bool:
+	for w: String in SKIP:
+		if n.to_lower().contains(w):
+			return true
+	return false
+
+
+## 前のフライトシムでのボーンの名前: 空白は _、. : / [ ] は消える
+static func _plain(n: String) -> String:
+	var s := n.strip_edges().replace(" ", "_")
+	for c in [".", ":", "/", "[", "]"]:
+		s = s.replace(c, "")
+	return s
+
+
+## 設定で使うボーンの名前: [骨組み, ボーン] → 名前。骨組みが違えば同じ名前のボーンがあるので、
+## 前のフライトシムと同じく 2 つめからは _1, _2 を付ける
+static func bone_keys(root: Node) -> Dictionary:
+	var out := {}
+	var n := {}
+	for sk: Skeleton3D in root.find_children("*", "Skeleton3D", true, false):
+		for b in sk.get_bone_count():
+			var s := _plain(sk.get_bone_name(b))
+			var i: int = n.get(s, 0)
+			n[s] = i + 1
+			out[[sk, b]] = s if i == 0 else "%s_%d" % [s, i]
+	return out
+
+
+## 設定の中で、そのボーンを指している名前 (無ければ key のまま)
+static func setting_key(set: Dictionary, key: String) -> String:
+	for k: String in set:
+		if _plain(k) == key:
+			return k
+	return key
+
+
+static func _setting(set: Dictionary, key: String, def: Variant) -> Variant:
+	return set.get(setting_key(set, key), def)
+
+
+## 脚をしまう軸と角度を設定で決めてあれば、それに替える
+static func _fold(d: Dictionary, xf: Transform3D, src: Dictionary) -> void:
+	var set: Variant = _setting(src, d.key, null)
+	if set == null:
 		return
 	var ax := String(set.get("axis", "")) if set is Dictionary else String(set)
 	if ax == "off":
 		d["still"] = true
 	if not ax in ["x", "y", "z"]:
 		return
-	var v := (xf.basis[["x", "y", "z"].find(ax)] as Vector3).normalized()
-	if d.kind == "gear":
-		d["axis"] = v
-		d["pivot"] = xf.origin
-		d["deg"] = PlaneConfig.num(set.get("deg"), 90.0) if set is Dictionary else 90.0
-	else:
-		d["axis"] = v if v.dot(d.axis) >= 0.0 else -v
+	d["axis"] = (xf.basis[["x", "y", "z"].find(ax)] as Vector3).normalized()
+	d["pivot"] = xf.origin
+	d["deg"] = PlaneConfig.num(set.get("deg"), 90.0) if set is Dictionary else 90.0
+
+
+## ボーンを根元のまわりに試しに回し、いちばん蝶番らしいローカル軸を選ぶ (forced: 設定で決めた軸 0-2、-1 = 自動)。
+## 返す dir は、軸のまわりに正の向きへ回したとき板が振れる向き。板でなければ空
+static func _swing(pts: PackedVector3Array, xf: Transform3D, forced: int, leaf: bool) -> Dictionary:
+	if pts.size() < 12 or not leaf:
+		return {}
+	var p := PackedVector3Array()
+	var step := maxi(1, pts.size() / 400)
+	var c := Vector3.ZERO
+	for i in range(0, pts.size(), step):
+		p.append(pts[i])
+		c += pts[i]
+	c /= p.size()
+	var pa := _principal(p, c)
+	var ln := _spread(p, pa[0])
+	if ln < 1.0e-4 or _spread(p, pa[2]) > 0.45 * ln:
+		return {}
+	var best := {}
+	var far := 0.0
+	for i in 3:
+		if forced >= 0 and i != forced:
+			continue
+		var ax := (xf.basis[i] as Vector3).normalized()
+		var r := Basis(ax, TEST_ANG)
+		var sum := Vector3.ZERO
+		var total := 0.0
+		var perp := 0.0
+		for q in p:
+			var m := r * (q - xf.origin) - (q - xf.origin)
+			sum += m
+			total += m.length()
+			perp += absf(m.dot(pa[2]))
+		if total < 1.0e-6 or sum.length() < 1.0e-6:
+			continue
+		# 板ぜんぶが同じ向きへ、面から出るように振れるほど蝶番らしい。どちらも蝶番らしければ大きく振れるほう
+		var score := sum.length() / total * perp / total
+		if (score >= 0.5 or forced >= 0) and total > far:
+			far = total
+			best = {"axis": ax, "pivot": xf.origin, "dir": sum.normalized(), "center": c, "size": ln}
+	return best
+
+
+## 点の集まりの、いちばん長い向き・中くらい・いちばん薄い向き
+static func _principal(p: PackedVector3Array, c: Vector3) -> Array[Vector3]:
+	var m := Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO)
+	for q in p:
+		var d := q - c
+		m.x += d * d.x
+		m.y += d * d.y
+		m.z += d * d.z
+	var a := Vector3(1.0, 0.31, 0.17).normalized()
+	for i in 120:
+		a = (m * a).normalized()
+	# 残りの 2 本は、それに垂直な面の中で決まる
+	var u := a.cross(Vector3.UP if absf(a.y) < 0.8 else Vector3.RIGHT).normalized()
+	var v := a.cross(u)
+	var t := 0.5 * atan2(2.0 * u.dot(m * v), u.dot(m * u) - v.dot(m * v))
+	var b := u * cos(t) + v * sin(t)
+	return [a, b, a.cross(b)]
+
+
+static func _spread(p: PackedVector3Array, ax: Vector3) -> float:
+	var lo := INF
+	var hi := -INF
+	for q in p:
+		lo = minf(lo, q.dot(ax))
+		hi = maxf(hi, q.dot(ax))
+	return hi - lo
+
+
+## 見つけた舵の受け持ちを、機体ぜんぶを見比べて決める
+func _assign(found: Array) -> void:
+	var sizes := found.map(func(d): return d.size)
+	sizes.sort()
+	var peak := Vector3.ZERO
+	var sticks: Array = []
+	for d: Dictionary in found:
+		if d.kind == "flap" or d.kind == "spoiler":
+			var up := signf(d.dir.y) if d.dir.y != 0.0 else 1.0
+			d["gain"] = -up if d.kind == "flap" else up
+			parts.append(d)
+			continue
+		if d.kind == "" and sizes.size() >= 3 and d.size > 3.0 * sizes[sizes.size() / 2]:
+			continue   # 1 本の骨が離れた何枚もの板を持つ
+		# 空気は板が振れたのと逆へ機体を押す。その力が重心 (原点) のまわりに回す向き
+		var t: Vector3 = (d.center as Vector3).cross(-d.dir)
+		var e := Vector3(t.x, -t.z, -t.y)
+		if d.kind != "":   # 名前で分かる舵は、効く向きだけを測る
+			var own := Vector3.ZERO
+			var i := STICK.find(d.kind)
+			own[i] = e[i]
+			e = own
+		d["effect"] = e
+		peak = peak.max(e.abs())
+		sticks.append(d)
+	for d: Dictionary in sticks:
+		var e: Vector3 = d.effect
+		var rank := e.abs() / peak.max(Vector3.ONE * 1.0e-9)
+		var top := rank[rank.max_axis_index()]
+		# その軸にもっと効く舵がほかにあれば、受け持たない。V 字尾翼のように 2 軸に効く舵は両方に動く
+		if d.kind == "" and top < 0.35 or e.length() < 1.0e-6:
+			continue
+		for i in 3:
+			if rank[i] < 0.7 * top:
+				e[i] = 0.0
+		d["gain"] = e.normalized()
+		if d.kind == "":
+			d["kind"] = STICK[e.abs().max_axis_index()]
+		parts.append(d)
 
 
 func _add(kind: String, pts: PackedVector3Array, d: Dictionary, spec: AircraftSpec) -> void:
@@ -267,7 +484,7 @@ func update() -> void:
 		if p.has("still"):
 			continue
 		var ang := 0.0
-		match p.kind:
+		match "" if p.has("gain") else p.kind:
 			"prop":
 				ang = a.prop_angle
 			"rotor":
@@ -285,6 +502,11 @@ func update() -> void:
 				ang = -a.spoiler_pos * 0.8
 			"gear":
 				ang = (1.0 - a.gear_pos) * (deg_to_rad(p.deg) if p.has("deg") else 1.5)
+		if p.has("gain"):
+			if p.gain is Vector3:
+				ang = clampf((p.gain as Vector3).dot(Vector3(a.elevator, a.aileron, a.rudder)), -1.0, 1.0) * MAX_ANG.stick
+			else:
+				ang = p.gain * (a.flap_pos if p.kind == "flap" else a.spoiler_pos) * MAX_ANG[p.kind]
 		if same and not p.kind in ["prop", "rotor"]:
 			continue
 		var piv: Vector3 = p.pivot
