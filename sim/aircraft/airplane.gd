@@ -111,6 +111,8 @@ var _last_vs := 0.0
 var _acc := 0.0
 var _water_t := 0.0
 var _crash_speed := 0.0
+var _soft := 1.0           # 舵の効きが弱い (重い・遅い) ときは、上昇角をゆっくり合わせる
+var _tail := 0.0           # 尾が地面に着く機首の角度 [rad]。0 = 見ない
 
 
 static func density(h: float) -> float:
@@ -132,6 +134,7 @@ func _init(s: AircraftSpec = null) -> void:
 func _ready() -> void:
 	compress.resize(spec.wheels.size())
 	trim = spec.trim0
+	_tail = 0.0 if spec.heli else spec.tail_angle()
 	if not spec.lifts.is_empty():
 		lift = PlaneLift.new()
 
@@ -424,6 +427,10 @@ func _actuators(dt: float) -> void:
 		r = o.z
 	else:
 		e += trim
+	if on_ground and not spec.tail_dragger and not wrecked and _tail > 0.0:
+		# 引き起こしで尾を打たないように、尾が着く角度の手前で舵をゆるめる
+		var b := global_transform.basis
+		e = minf(e, maxf((_tail - 0.025 - asin(clampf(-b.z.y, -1.0, 1.0))) / 0.08 - b.x.dot(angular_velocity) * 2.5, -0.4))
 	var rate := dt * (6.0 if spec.span < 20.0 else 3.5)
 	elevator = move_toward(elevator, clampf(e, -1.0, 1.0), rate)
 	aileron = move_toward(aileron, clampf(a, -1.0, 1.0), rate)
@@ -451,6 +458,7 @@ func _assist(dt: float) -> Vector3:
 		pow_r += absf(s.rud) * RUD_MAX * s.slope * s.area * absf(s.pos.z)
 	# 舵いっぱいで出せる角加速度
 	var ae := maxf(q * pow_e / spec.inertia.x, 0.05)
+	_soft = clampf(ae * 2.0, 0.3, 1.0)
 	var aa := maxf(q * pow_a / spec.inertia.z, 0.05)
 	var ar := maxf(q * pow_r / spec.inertia.y, 0.05)
 	var agile := clampf(14.0 / spec.span, 0.35, 1.6)
@@ -577,7 +585,7 @@ func set_control(m: Ctl) -> void:
 ## quick: つり合いの舵を探す速さの下限 (経路を追うときと、とても速いときは早く合わせる)
 func _pitch_loop(err: float, ae: float, dt: float, quick: float) -> float:
 	_int = clampf(_int + err * dt * clampf(4.0 / ae, quick, 6.0), -1.2, 1.2)
-	return err * 5.0 / ae + _int
+	return err * minf(5.0 / ae, 12.0) + _int
 
 
 ## 失速の手前の迎え角 [rad]
@@ -612,7 +620,7 @@ func _path_q(path: float, v: float, bank: float) -> float:
 	if c < 0.05:
 		return 0.0
 	var lim := load_limit()
-	var turn := clampf((path - now) * 0.8, -0.5 * G / v, 1.5 * G / v)
+	var turn := clampf((path - now) * 0.8 * _soft, -0.5 * G / v, 1.5 * G / v)
 	var n := clampf((cos(now) + v * turn / G) / c, -0.5 * lim, lim)
 	return _load_q(n, v, cos(now) * c)
 
@@ -621,7 +629,7 @@ func _path_q(path: float, v: float, bank: float) -> float:
 func _load_q(n: float, v: float, level: float) -> float:
 	var q := maxf(0.5 * density(global_position.y) * v * v, 100.0)
 	var per_g := minf(spec.mass * G / (q * spec.wing_area() * spec.wing().slope()), 0.12)
-	return G / v * (n - level) + clampf((n - load_factor) * per_g * 2.0, -0.6, 0.6)
+	return G / v * (n - level) + clampf((n - load_factor) * per_g * 2.0 * _soft, -0.6, 0.6)
 
 
 ## 旋回半径の操縦。昇降舵 = 上下に曲がる、補助翼 = 高さを変えずに左右へ曲がる。離すと、まっすぐ飛ぶ
@@ -913,7 +921,8 @@ func _contacts(xf: Transform3D, dt: float) -> Array:
 			M += r.cross(f)
 			continue
 		var hit := -v.y
-		if hit > 3.5 or (v.length() > 25.0 and pen > 1.2):
+		# 走っていて尾をこすっただけなら壊れない
+		if hit > (7.0 if was and _air_t < 0.5 and linear_velocity.y > -3.5 else 3.5) or (v.length() > 25.0 and pen > 1.2):
 			_wreck(p, v.length(), "墜落しました")
 		var k := W * 0.6 / 0.12
 		var N := clampf(k * pen - 0.9 * sqrt(k * spec.mass) * v.y, 0.0, W * 5.0)

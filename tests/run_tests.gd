@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_ship_sim_carry", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4876,6 +4876,44 @@ func test_plane_config() -> void:
 	check("no flame light when idle", sum.call() == 0.0)
 	a.free()
 	built[0].free()
+
+
+## 前輪式の機体の尾の下に補助の脚があっても (コンコルド)、尾輪式と間違えて尻もちをつかない。いっぱいに引いて離陸しても尾で壊れない
+func test_tail_bumper() -> void:
+	var built := AircraftBuilder.build("airliner")
+	var c := PlaneConfig.from_spec(built[1], "test")
+	var ana := AircraftAnalyzer.from_model(built[0])
+	var s0 := PlaneConfig.to_spec(c, ana)
+	var nose: Dictionary = c.parts.filter(func(p): return p.type == "landing_gear" and p.props.gearPosition == "nose")[0]
+	var tail: Dictionary = nose.duplicate(true)
+	tail.id = "bumper"
+	tail.position.z = PlaneConfig.num(c.cg.z) + 0.36 * s0.length
+	tail.position.y = PlaneConfig.num(nose.position.y) + 2.0
+	c.parts.append(tail)
+	var s := PlaneConfig.to_spec(c, ana)
+	check("尾の補助の脚は尾輪と数えない", not s.tail_dragger and s.wheels.size() == s0.wheels.size() and s.hull.size() == s0.hull.size() + 1, "%d 輪" % s.wheels.size())
+	var a := Airplane.new(s)
+	a.terrain = FlatLand.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.control = Airplane.Ctl.DIRECT
+	a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO)
+	a.brake = true
+	for i in 300:
+		a.step(1.0 / 60.0)
+	var rest: float = a.info().pitch_deg
+	check("駐機中に水平", absf(rest) < 2.0, "%.1f°" % rest)
+	a.brake = false
+	a.throttle = 1.0
+	for i in 60 * 60:
+		a.stick.y = 1.0 if a.on_ground and a.airspeed > 0.7 * s.stall_flap else 0.0
+		a.step(1.0 / 60.0)
+		if a.agl > 40.0:
+			break
+	check("いっぱいに引いて離陸しても尾で壊れない", a.agl > 40.0 and not a.wrecked, "高さ %.0f m、機首 %.1f°、尾が着く角度 %.1f°" % [a.agl, a.info().pitch_deg, rad_to_deg(s.tail_angle())])
+	a.queue_free()
+	built[0].free()
+	await process_frame
 
 
 func test_flight_sim_pack() -> void:

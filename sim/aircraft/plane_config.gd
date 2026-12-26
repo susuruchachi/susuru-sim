@@ -265,6 +265,8 @@ static func to_spec(c: Dictionary, ana: AircraftAnalyzer) -> AircraftSpec:
 	main.twist = deg_to_rad(2.0)
 	s.flap_cl = 1.25 if jet and s.span > 20.0 else 0.75
 	_wheels(parts, s, mb, cg)
+	if not s.heli:
+		s.set_approach()
 	for p: Dictionary in parts:
 		if p.get("type") == "viewpoint":
 			s.pilot = mb * v3(p.get("position")) - cg
@@ -557,6 +559,17 @@ static func _wheels(parts: Array, s: AircraftSpec, mb: Basis, cg: Vector3) -> vo
 	var mz := 0.0
 	for q in mains:
 		mz += q.z / mains.size()
+	# 前輪があれば前輪式。そのとき後ろの 1 本は、尾をこすらないための補助の脚 (コンコルドの尾輪など) で、ふだんは地面に着かない。
+	# 尾輪と数えると、主脚を重心の前に寄せてしまい、尻もちをつく
+	if singles.any(func(q: Vector3): return q.z < mz - 0.05 * s.length):
+		for q: Vector3 in singles.duplicate():
+			if q.z < mz - 0.05 * s.length:
+				continue
+			singles.erase(q)
+			if q.z < mz + 0.1 * s.length and q.y < mains[0].y + 0.02 * s.length:
+				mains.append(q)          # 胴体の真ん中の主脚
+			else:
+				s.hull.append(q)         # こすったときに当たる点
 	var sz := 0.0
 	for q in singles:
 		sz += q.z / singles.size()
