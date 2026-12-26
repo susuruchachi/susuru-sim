@@ -379,5 +379,6 @@ static func _wav(d: PackedFloat32Array, loop: bool, crossfade := true) -> AudioS
 	w.data = bytes
 	if loop:
 		w.loop_mode = AudioStreamWAV.LOOP_FORWARD
-		w.loop_end = n - fade
+		w.loop_begin = fade   # 終わりは初めの fade 個ぶんになじませてあるので、その続きへ戻る
+		w.loop_end = n
 	return w

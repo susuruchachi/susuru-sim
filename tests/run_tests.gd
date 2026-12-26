@@ -2979,6 +2979,14 @@ func test_engine_sound() -> void:
 					bad += "%s/%d " % [type, i]
 	check("機関音: 全部の形式の波形が作れ、打の数が合う", ok, bad)
 	check("機関音: 繰り返しの継ぎ目で音が飛ばない", worst <= 1.0, "%.2f" % worst)
+	# 雨・風や汽笛の波形: 繰り返しの終わりが戻り先につながる
+	var ramp := PackedFloat32Array()
+	for i in 22050:
+		ramp.append(float(i) / 22050.0)
+	var seam := 0.0
+	for lw: AudioStreamWAV in [Weather._loop_wav(ramp), ShipSounds._wav(ramp, true)]:
+		seam = maxf(seam, absf(lw.data.decode_s16((lw.loop_end - 1) * 2) - lw.data.decode_s16(lw.loop_begin * 2)) / 32767.0)
+	check("雨・風・汽笛: 繰り返しの継ぎ目で音が飛ばない", seam < 0.01, "%.4f" % seam)
 	var rates: Array = EngineSounds.BEATS["recip"]["rates"]
 	var cur := -1
 	var moves := 0
@@ -4785,6 +4793,30 @@ func test_plane_fx() -> void:
 	a.on_ground = true
 	var tyre: int = fly.call(10.0, 70.0, 20)
 	check("接地でタイヤの煙", tyre > 5, "%d 粒" % tyre)
+	# 音: 原点が移っても機体から離れず、近くでも上限まで大きくならず、出口で割れを抑える
+	var snd := PlaneSound.new()
+	root.add_child(snd)
+	PlaneSound._build()
+	a.airspeed = 300.0
+	a.global_position = Vector3(0, 3000, -9000)
+	a.reset_physics_interpolation()
+	snd.update(a, true)
+	var from_plane := snd.global_position.distance_to(a.global_position)
+	var old := [Geo.origin_lat, Geo.origin_lon]
+	var sh := Geo.rebase(a.global_position)
+	a.geo_rebase(sh)
+	snd.geo_rebase(sh)
+	from_plane = maxf(from_plane, snd.global_position.distance_to(a.global_position))
+	Geo.origin_lat = old[0]
+	Geo.origin_lon = old[1]
+	check("音の場所が機体から離れない", from_plane < 0.1, "%.2f m" % from_plane)
+	var wind: AudioStreamPlayer3D = snd._loops["wind"]
+	check("近くの音も元の大きさ + 3 dB まで", wind.playing and is_equal_approx(wind.max_db, wind.volume_db + EngineVoice.NEAR_DB))
+	GameSettings._limit_master()
+	GameSettings._limit_master()
+	var lims := range(AudioServer.get_bus_effect_count(0)).filter(func(i): return AudioServer.get_bus_effect(0, i) is AudioEffectHardLimiter)
+	check("音の割れを抑える仕掛けは 1 つだけ", lims.size() == 1)
+	snd.queue_free()
 	a.queue_free()
 	await process_frame
 

@@ -363,8 +363,8 @@ static func _loop_wav(data: PackedFloat32Array, crossfade := true) -> AudioStrea
 	w.stereo = false
 	w.data = bytes
 	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	w.loop_begin = 0
-	w.loop_end = n - fade if crossfade else n
+	w.loop_begin = fade   # 終わりは初めの fade 個ぶんになじませてあるので、その続きへ戻る
+	w.loop_end = n
 	return w
 
 

@@ -74,9 +74,20 @@ static func cache_limit() -> int:
 	return int((0.3 if OS.has_feature("web") else value("cache")) * 1e9)
 
 
+## 全体の音の出口に、大きすぎる所だけ抑える仕掛けを 1 つ付ける (音が重なっても割れないように)
+static func _limit_master() -> void:
+	for i in AudioServer.get_bus_effect_count(0):
+		if AudioServer.get_bus_effect(0, i) is AudioEffectHardLimiter:
+			return
+	var lim := AudioEffectHardLimiter.new()
+	lim.ceiling_db = -1.0
+	AudioServer.add_bus_effect(0, lim)
+
+
 static func apply() -> void:
 	UiScale.user = value("ui")
 	OrbitCamera.sensitivity = value("look")
+	_limit_master()
 	var vol := value("volume")
 	AudioServer.set_bus_mute(0, vol <= 0.0)
 	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(vol, 0.001)))

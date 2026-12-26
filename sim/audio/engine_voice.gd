@@ -6,6 +6,9 @@ extends Node3D
 const FADE := 0.15
 ## 全体の大きさ (汽笛より前に出ず、全速でも音が割れないように)
 const MIX := 0.6
+## 近づいたときに元の大きさより大きくなってよい量 [dB]。決めておかないと、操縦席のようなすぐ近くでは
+## どの音も上限まで大きくなり、足し合わせると割れる
+const NEAR_DB := 3.0
 
 var flat := false
 ## 音が届く目安の距離 [m] (この距離までは元の大きさ、その先は距離に反比例)
@@ -33,7 +36,6 @@ func _player() -> Node:
 		p = AudioStreamPlayer3D.new()
 		p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
 		p.attenuation_filter_cutoff_hz = 7000.0
-		p.max_db = 0.0
 		p.panning_strength = 0.6
 	add_child(p)
 	return p
@@ -107,6 +109,11 @@ func _set_type(type: String) -> void:
 	_snd = {}
 
 
+## 原点が移ったら一緒に移す。遅れると、次に置き直すまで何 km も離れた音になって途切れる
+func geo_rebase(sh: Geo.Shift) -> void:
+	global_position = sh.v3(global_position)
+
+
 ## 1 秒に hz 打。近い段を選び、段が替わるときは打のそろう位置から始めて短く重ねる
 func _play_beat(hz: float, vol: float, delta: float) -> void:
 	var bank: Array = _snd["bank"]
@@ -158,6 +165,7 @@ func _level(p: Node, vol: float) -> void:
 	p.volume_db = linear_to_db(maxf(vol, 0.0001))
 	if not flat:
 		p.unit_size = unit_size
+		p.max_db = p.volume_db + NEAR_DB
 
 
 func _set_loop(p: Node, vol: float, pitch: float) -> void:
