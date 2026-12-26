@@ -316,7 +316,26 @@ func river_routes() -> Array:
 			pts[-1] = e
 		else:
 			pts.append(e)
-		out.append({"type": "river", "builtin": true, "pts": pts, "w": RIVER_W, "step": 300.0})
+		# 陸の上の点 (水域の地図に無い山の小川など) で線を切る。1 点だけの陸 (橋・水門) はつなげたまま
+		var run := PackedVector2Array()
+		var dry := 0
+		for k in pts.size():
+			if water_at(pts[k]) == 0:
+				dry += 1
+				if dry >= 2:
+					if run.size() > 1 and water_at(run[-1]) == 0:
+						run.remove_at(run.size() - 1)
+					if run.size() > 1:
+						out.append({"type": "river", "builtin": true, "pts": run, "w": RIVER_W, "step": 300.0})
+					run = PackedVector2Array()
+					continue
+			else:
+				dry = 0
+			run.append(pts[k])
+		if run.size() > 1 and water_at(run[-1]) == 0:
+			run.remove_at(run.size() - 1)
+		if run.size() > 1:
+			out.append({"type": "river", "builtin": true, "pts": run, "w": RIVER_W, "step": 300.0})
 	_rr = out
 	_rr_epoch = Geo.epoch
 	_rr_n = rivers.size()
