@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
@@ -3206,6 +3206,49 @@ func test_lightning() -> void:
 	rng.seed = 3
 	var bb := Lightning.bolt_mesh(rng).get_aabb()
 	check("稲妻: 雲の底から地面まで届く", absf(bb.position.y) < 60.0 and bb.end.y > 850.0, str(bb))
+
+
+## 飛行機への落雷: 雷雲の中だけで起き、通り道は機体につながり、飛びつづけられる
+func test_lightning_hits_plane() -> void:
+	var storm := [[Vector2.ZERO, 4000.0, 60.0]]
+	var mid := Lightning.hits_per_minute(storm, Vector3(0, 3000, 0))
+	check("落雷: 雷雲の真ん中ほど落ちやすい", mid > 0.8 and mid > Lightning.hits_per_minute(storm, Vector3(13000, 3000, 0)), "1 分に %.2f 回" % mid)
+	check("落雷: 雲から離れた所、雲の頂より上、弱い雨では落ちない", Lightning.hits_per_minute(storm, Vector3(30000, 3000, 0)) == 0.0
+		and Lightning.hits_per_minute(storm, Vector3(0, 15000, 0)) == 0.0 and Lightning.hits_per_minute([[Vector2.ZERO, 4000.0, 15.0]], Vector3.ZERO) == 0.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 2
+	var bb := Lightning.hit_mesh(Vector3(0, 0, -20), Vector3(0, 0, 20), rng).get_aabb()
+	check("落雷: 通り道は上と下の両方へ長く伸びる", bb.end.y > 700.0 and bb.position.y < -700.0, str(bb))
+	var r := AircraftBuilder.build("airliner")
+	r[0].free()
+	var a := Airplane.new(r[1])
+	a.terrain = FlatLand.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.place_in_air(Vector3(0, 3000, 0), Vector3(0, 0, -1), 180.0)
+	a.throttle = 0.6
+	var wt := Weather.new()
+	wt.sky = SkyTime.new()
+	wt.ocean = Ocean.new()
+	var li := Lightning.new()
+	li.weather = wt
+	var n := [0]
+	li.struck.connect(func(): n[0] += 1)
+	root.add_child(li)
+	li.set_process(false)
+	li.hit(a)
+	check("落雷: 知らせが 1 回出て、音がすぐ鳴る", n[0] == 1 and li.pending.size() == 1 and li.pending[0]["t"] == 0.0)
+	var worst := 0.0
+	for i in 600:
+		a.step(1.0 / 60.0)
+		worst = maxf(worst, absf(rad_to_deg(a.global_basis.get_euler().z)))
+	check("落雷: 数度ゆれるだけで飛びつづける", worst > 0.3 and worst < 15.0 and not a.wrecked and a.global_position.y > 2500.0, "傾き 最大 %.1f 度、高さ %.0f m" % [worst, a.global_position.y])
+	li.free()
+	a.free()
+	wt.sky.free()
+	wt.ocean.free()
+	wt.echo.free()
+	wt.free()
 
 
 ## 汽笛信号: 並びの長さ、変針・後進・警告を自動で鳴らす、他船が挨拶・追越しに答える

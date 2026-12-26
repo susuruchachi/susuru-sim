@@ -7,6 +7,7 @@ uniform float u_glow = 0.0;    // 光源のまわりの明るさ
 uniform float u_wide = 0.0;    // 空全体の明るさ (近い雷だけ)
 uniform float u_cloud = 1.0;
 uniform float u_seed = 0.0;
+uniform bool u_below = false;  // 雲の中や上にいて、下の雲も光る
 varying vec3 dir;
 
 void vertex() {
@@ -31,11 +32,11 @@ float noise(vec2 p) {
 
 void fragment() {
 	vec3 d = normalize(dir);
-	if (d.y < -0.01) {
+	if (d.y < -0.01 && !u_below) {
 		discard;
 	}
 	// 雲の底の平らな面に投影したむら
-	vec2 q = d.xz / (d.y + 0.12) * 1.6 + u_seed;
+	vec2 q = d.xz / (abs(d.y) + 0.12) * 1.6 + u_seed;
 	float c = noise(q) * 0.55 + noise(q * 2.3 + 7.0) * 0.3 + noise(q * 5.1) * 0.15;
 	c = mix(smoothstep(0.5, 0.8, c), 0.35 + 0.9 * c, u_cloud);
 	float a = acos(clamp(dot(d, u_dir), -1.0, 1.0)) / u_size;

@@ -80,6 +80,8 @@ var preset_index := 2
 var cloud := 0.0
 var cloud_trans := 1.0
 var visibility := 35000.0
+## 発達した積乱雲の中にいる度合い (高い所だけ)
+var storm := 0.0
 
 
 func _ready() -> void:
@@ -172,12 +174,14 @@ func _restore_sun() -> void:
 
 
 ## 天気を変える。変わったときだけ明るさを計算し直す (霧・雲は少しずつ変わるので小さな差は無視)
-func set_weather(c: float, tr: float, vis: float) -> void:
-	if absf(c - cloud) < 0.004 and absf(tr - cloud_trans) < 0.004 and absf(log(vis / visibility)) < 0.01:
+func set_weather(c: float, tr: float, vis: float, st := 0.0) -> void:
+	st = st if altitude > CLOUD_BASE - 100.0 else 0.0   # 雲の底より下では関係ない
+	if absf(c - cloud) < 0.004 and absf(tr - cloud_trans) < 0.004 and absf(log(vis / visibility)) < 0.01 and absf(st - storm) < 0.01 and (st > 0.0) == (storm > 0.0):
 		return
 	cloud = c
 	cloud_trans = tr
 	visibility = vis
+	storm = st
 	set_hour(hour)
 
 
@@ -276,7 +280,7 @@ func set_hour(h: float) -> void:
 	var sun_lon := Astro.sun_longitude(jd)
 	sun_dir = (frame * Astro.ecliptic(sun_lon, 0.0)).normalized()
 	var m := airmass(sun_dir.y)
-	var up := cloud * (1.0 - _above_clouds(altitude))   # 目より上にある雲の量
+	var up := cloud * (1.0 - _above())   # 目より上にある雲の量
 	var dip := horizon_dip(altitude)
 	var ta := _tau(minf(altitude, maxf(_lowest(sun_dir.y, altitude), 0.0)))
 	var t := Vector3(exp(-ta.x * m), exp(-ta.y * m), exp(-ta.z * m))
@@ -388,7 +392,7 @@ func _update_night_view(jd: float, frame: Basis, el: float, moon: float) -> void
 	var j2000 := frame * Astro.precession(jd)
 	var clear := pow(1.0 - cloud, 1.5) * smoothstep(600.0, 8000.0, visibility)
 	var space := space_dark(altitude)
-	clear = lerpf(clear, 1.0, _above_clouds(altitude))
+	clear = lerpf(clear, 1.0, _above())
 	night_view.show_stars((el < -2.0 or space > 0.0) and clear > 0.01)
 	night_view.update_planets(jd)
 	var sm := night_view.star_material
@@ -483,6 +487,11 @@ static func space_dark(h: float) -> float:
 	return smoothstep(22000.0, 55000.0, h)
 
 
+## 層の雲の上に出ている度合い。積乱雲の中 (storm) は、頂が 10 km を超えるので雲の中のまま
+func _above() -> float:
+	return _above_clouds(altitude) * (1.0 - storm)
+
+
 static func _above_clouds(h: float) -> float:
 	return smoothstep(CLOUD_BASE, CLOUD_TOP, h)
 
@@ -505,11 +514,13 @@ func set_viewer_altitude(y: float) -> void:
 func _update_fog() -> void:
 	# 霞 (エアロゾル) は高さ約 1.5 km で薄くなるので、高い所からは遠くまで見える。
 	# 視線に沿った平均の濃さを、海面の濃さ × H / (H + 高さ) で近似する
-	var above := _above_clouds(altitude)
+	var above := _above()
 	var density := _fog_base * 1500.0 / (1500.0 + altitude)
 	# 厚い雲の層: 中では真っ白、上に出ると下が雲で隠れる
 	var deck := smoothstep(0.6, 0.95, cloud)
 	var inside := deck * smoothstep(CLOUD_BASE - 100.0, CLOUD_BASE + 200.0, altitude) * (1.0 - smoothstep(CLOUD_TOP - 200.0, CLOUD_TOP + 100.0, altitude))
+	# 積乱雲の中も灰色一色
+	inside = maxf(inside, storm * smoothstep(CLOUD_BASE - 100.0, CLOUD_BASE + 200.0, altitude))
 	var floor_a := deck * above
 	density = maxf(density, maxf(inside * 3.912 / 300.0, floor_a * 3.912 / maxf(altitude - CLOUD_TOP + 1000.0, 1000.0)))
 	environment.fog_density = density
