@@ -44,6 +44,7 @@ var _weapon_btn: Button
 var _helm_btn: Button
 ## ほかの船 (AI 船)
 var traffic: Traffic
+var ice: IceField
 ## 実在の地形 (地図タイル)
 var terrain: Terrain
 var shelter: Shelter
@@ -208,6 +209,19 @@ func _ready() -> void:
 	traffic.get_viewer = vehicle
 	traffic.collided.connect(func(n, kn): hud.toast("%sと衝突しました（%.1f ノット）" % [n, kn]))
 	add_child(traffic)
+
+	ice = IceField.new()
+	ice.name = "IceField"
+	ice.ocean = ocean
+	ice.terrain = terrain
+	ice.sky = sky
+	ice.weather = weather
+	ice.traffic = traffic
+	ice.get_ship = func(): return ship
+	ice.get_viewer = vehicle
+	ice.message.connect(func(t): hud.toast(t, 8.0))
+	add_child(ice)
+	traffic.ice = ice
 
 	var museum := MuseumShips.new()
 	museum.name = "MuseumShips"
@@ -412,6 +426,7 @@ func _make_env_panel() -> void:
 	env_panel.sky = sky
 	env_panel.weather = weather
 	env_panel.traffic = traffic
+	env_panel.ice = ice
 	env_panel.waterway = waterway
 	env_panel.get_ship = func(): return ship
 	env_panel.lights_changed.connect(func():

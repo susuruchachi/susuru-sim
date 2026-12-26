@@ -911,6 +911,10 @@ func _draw_others() -> void:
 			continue
 		var p := _to_screen(n.global_position)
 		if Rect2(Vector2.ZERO, size).grow(20).has_point(p):
+			if n is Iceberg:
+				# 氷山: 水色の三角
+				draw_colored_polygon(PackedVector2Array([p + Vector2(0, -7), p + Vector2(6, 5), p + Vector2(-6, 5)]), Color(0.1, 0.6, 0.85))
+				continue
 			var f: Vector3 = -n.global_basis.z
 			_draw_boat(p, atan2(f.x, -f.z), Color(0.25, 0.3, 0.4), 7.0)
 

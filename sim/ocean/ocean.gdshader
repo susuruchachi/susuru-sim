@@ -2,6 +2,11 @@ shader_type spatial;
 render_mode cull_disabled;
 // 画質 (0: 低, 1: 中, 2: 高)。ocean.gd が読み込むときに書き換える。
 #define QUALITY 1
+// 流氷のある海だけ 1 (ocean.gd の set_ice が書き換える)
+#define ICE 0
+#if ICE == 1
+#include "res://sim/ice/ice_look.gdshaderinc"
+#endif
 
 // 波の形は ocean.gd の _eval() と同じ式 (ゲルストナー波)。どちらかを変えたら両方変えること。
 //   元の位置 x0 の水の粒子は  x = x0 + chop·Σ a·d·cos θ,  y = Σ a·sin θ,  θ = k·(d·x0) - ω t + φ
@@ -786,9 +791,32 @@ void fragment() {
 	// 水の垂直反射率は 2% (F0 = 0.08 × SPECULAR)
 	SPECULAR = mix(0.25, 0.4, foam);
 	METALLIC = 0.0;
+	float ice_m = 0.0;
+#if ICE == 1
+	{
+		vec2 iq = v_pxz + u_ice_off;
+		vec4 ic = ice_cell(iq, fp);
+		// すき間の砕けた氷。船が通った跡にも浮いている
+		float br = ice_brash(iq, max(u_ice.z, 0.55 * ic.w), fp) * 0.9;
+		// 遠くでは 1 枚ずつは見分けられず、覆う割合の白さになる
+		float far = smoothstep(4.0, 30.0, sqrt(length(dFdx(iq)) * length(dFdy(iq))));
+		float fl = mix(ic.x, u_ice.w, far);
+		vec2 isl;
+		vec3 icol = ice_surface(iq, mix(ic.y, 5.0, far), ic.z, fp, isl);
+		// 水面のすぐ下に張り出した縁が、青緑に透けて見える
+		ALBEDO = mix(ALBEDO, vec3(0.10, 0.36, 0.40), 0.5 * ic.x * (1.0 - far));
+		vec3 bcol = vec3(0.70, 0.80, 0.85);
+		ice_m = max(fl, br);
+		ALBEDO = mix(mix(ALBEDO, bcol, br), icol, fl);
+		EMISSION *= 1.0 - ice_m;
+		ROUGHNESS = mix(ROUGHNESS, 0.85, ice_m);
+		SPECULAR = mix(SPECULAR, 0.3, ice_m);
+		n = normalize(mix(n, normalize(vec3(n.x * 0.3 - isl.x, 1.0, n.z * 0.3 - isl.y)), ice_m));
+	}
+#endif
 	if (u_under && !FRONT_FACING) {
 		ALBEDO = vec3(0.0);
-		EMISSION = out_color(from_below(-v, n, foam, bubble) * mix(vec3(1.0), vec3(0.42, 0.33, 0.2), 0.7 * mud));
+		EMISSION = out_color(from_below(-v, n, foam, bubble) * mix(vec3(1.0), vec3(0.42, 0.33, 0.2), 0.7 * mud) * (1.0 - 0.9 * ice_m));
 		ROUGHNESS = 1.0;
 		SPECULAR = 0.0;
 	}

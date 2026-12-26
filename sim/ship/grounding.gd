@@ -177,6 +177,15 @@ func apply(body: RigidBody3D, ground: Object, delta: float) -> void:
 		total += _push(i, body, p, n, pen, com, k, c)
 	contact_force = total.length()
 
+## 氷山 (Icebergs) など、地面以外の動かない物から。strain に傷みがたまる
+func push(i: int, body: RigidBody3D, p: Vector3, n: Vector3, pen: float, com: Vector3, k: float, c: float, dt: float) -> Vector3:
+	_dt = dt
+	if strain.size() != points.size():
+		strain.resize(points.size())
+		strain.fill(0.0)
+	return _push(i, body, p, n, pen, com, k, c)
+
+
 ## 点 p を向き n へ押し返す力 (ばね・ダンパーと摩擦) を加える
 func _push(i: int, body: RigidBody3D, p: Vector3, n: Vector3, pen: float, com: Vector3, k: float, c: float) -> Vector3:
 	var r := p - com

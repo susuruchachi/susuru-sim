@@ -149,7 +149,7 @@ func set_quality(q: int, subdivisions: int) -> void:
 func _build_shader() -> void:
 	var base: Shader = preload("res://sim/ocean/ocean.gdshader")
 	var sh := Shader.new()
-	sh.code = base.code.replace("#define QUALITY 1", "#define QUALITY %d" % quality)
+	sh.code = base.code.replace("#define QUALITY 1", "#define QUALITY %d" % quality).replace("#define ICE 0", "#define ICE %d" % int(_ice_on))
 	_material.shader = sh
 	_near_material.shader = sh
 	_near_key = Vector2i.ZERO
@@ -824,8 +824,27 @@ func set_calm(c: Vector2) -> void:
 	if c == _calm:
 		return
 	_calm = c
-	_param("u_calm", c)
+	_param("u_calm", _calm * _ice_calm)
 	_h_cache.clear()
+
+
+## 流氷 (IceFloes): params = シェーダーへ渡す値 (空なら氷なし)、calm = 氷の下での波の弱まり (風浪, うねり)。
+## 氷のない海では、氷を描く式ごとシェーダーから外しておく
+var _ice_on := false
+var _ice_calm := Vector2.ONE
+
+
+func set_ice(params: Dictionary, calm: Vector2) -> void:
+	if params.is_empty() == _ice_on:
+		_ice_on = not params.is_empty()
+		if _material:
+			_build_shader()
+	for k in params:
+		_param(k, params[k])
+	if not calm.is_equal_approx(_ice_calm):
+		_ice_calm = calm
+		_param("u_calm", _calm * _ice_calm)
+		_h_cache.clear()
 
 
 func detail_normal() -> Texture2D:
@@ -836,10 +855,10 @@ func detail_normal() -> Texture2D:
 ## 風浪: 吹送距離が短いと高さ R 倍で周期も短くなるので、ピークより長い成分ほど弱める (倍率 R/√(長さの比))。うねり: G 倍
 func _set_mult(x: float, z: float) -> void:
 	var n := _k.size()
-	if shelter == null and _calm == Vector2.ONE:
+	if shelter == null and _calm == Vector2.ONE and _ice_calm == Vector2.ONE:
 		_m.fill(1.0)
 		return
-	var rg := (shelter.at(x, z) if shelter else Vector2.ONE) * _calm
+	var rg := (shelter.at(x, z) if shelter else Vector2.ONE) * _calm * _ice_calm
 	for i in n:
 		_m[i] = rg.y if i >= _swell_first else minf(1.0, rg.x * sqrt(_k[i] / _k[0]))
 
@@ -1035,7 +1054,7 @@ func sample_velocities(pos: PackedVector3Array, need: PackedByteArray, x0: Packe
 
 ## 点の集まり (船体) の真ん中で倍率を決める (船の長さより地図はゆっくり変わる)
 func _set_mult_center(pos: PackedVector3Array, need: PackedByteArray) -> void:
-	if shelter == null and _calm == Vector2.ONE:
+	if shelter == null and _calm == Vector2.ONE and _ice_calm == Vector2.ONE:
 		_m.fill(1.0)
 		return
 	var c := Vector3.ZERO

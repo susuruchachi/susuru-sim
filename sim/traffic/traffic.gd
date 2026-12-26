@@ -25,6 +25,8 @@ var seamarks: Seamarks
 var get_ship: Callable
 var sky: SkyTime
 var count := 6
+## 流氷・氷山 (無ければ null)。氷山は動かない相手として避け、氷の厚い所には船を出さない
+var ice: IceField
 var ships: Array[TrafficShip] = []
 
 var _rng := RandomNumberGenerator.new()
@@ -171,6 +173,8 @@ func _spawn(center: Vector2, scatter: bool) -> void:
 
 ## 出してよい場所か: 自船・他の船から離れていて、地形が読めていて海 (十分深い)
 func _spot_ok(s: TrafficShip, p: Vector2) -> bool:
+	if ice and ice.now.x > 0.3:
+		return false
 	if p.distance_to(_center()) < 700.0 or p.distance_to(_p2(_player())) < 700.0:
 		return false
 	for o in ships:
@@ -280,6 +284,8 @@ func _others(me: TrafficShip, pl: Ship) -> Array[NavRules.Vessel]:
 			out.append(NavRules.of_traffic(o))
 	if not pl.sub.under():
 		out.append(NavRules.of_ship(pl))   # 潜っている潜水艦は見えない
+	if ice:
+		out.append_array(ice.vessels(me.pos))
 	return out
 
 
@@ -288,6 +294,8 @@ func vessels() -> Array[NavRules.Vessel]:
 	var out: Array[NavRules.Vessel] = []
 	for o in ships:
 		out.append(NavRules.of_traffic(o))
+	if ice:
+		out.append_array(ice.vessels(_p2(_player())))
 	return out
 
 

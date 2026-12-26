@@ -12,7 +12,7 @@ const PARTS := {
 	"funnels": ["煙突と煙", ["funnels"], true],
 	"lights": ["明かり", ["lights"], true],
 	"gear": ["汽笛・機関音・テレグラフ", ["gear"], true],
-	"drive": ["推進・舵・スラスター", ["turn_diameter", "thrusters", "screws"], true],
+	"drive": ["推進・舵・スラスター", ["turn_diameter", "thrusters", "screws", "ice_class"], true],
 	"bulkheads": ["水密区画", ["bulkheads"], true],
 	"weapons": ["砲・艦載機", ["weapons"], true],
 	"fittings": ["配置 (灯火・ビットなど)", ["fittings"], true],
