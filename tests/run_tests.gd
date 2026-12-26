@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
-	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_ship_sim_carry", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_ship_sim_carry", "test_plane_config", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -4795,6 +4795,19 @@ func test_plane_fx() -> void:
 	check("接地でタイヤの煙", tyre > 5, "%d 粒" % tyre)
 	a.queue_free()
 	await process_frame
+
+
+## 飛行機の計器の文字: 長い空港名や大きな数字でも、最後まで見えること
+func test_flight_hud_text() -> void:
+	var f := ThemeDB.fallback_font
+	var wide := func(t: String, n: int) -> float: return f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, n).x
+	var n := FlightHud.fit_size(f, "-123450 ft/min", 95.0, 18)
+	check("大きな数字は字を小さくして収める", n < 18 and n >= 6 and wide.call("-123450 ft/min", n) <= 95.0, "%d" % n)
+	check("入るときは元の大きさ", FlightHud.fit_size(f, "+0", 95.0, 18) == 18)
+	var nm := "Hartsfield Jackson Atlanta International Airport"
+	var t := FlightHud.shorten(f, "AUTO %s 11234 km" % nm, nm, 300.0, 16)
+	check("長い空港名は名前だけ縮めて、距離は残す", t.ends_with("… 11234 km") and wide.call(t, 16) <= 300.0, t)
+	check("短い名前はそのまま", FlightHud.shorten(f, "Kobe 3 km", "Kobe", 300.0, 16) == "Kobe 3 km")
 
 
 ## 飛行機の設定の画面の計算: 重心の決め方、推力合わせ、仮の形と炎

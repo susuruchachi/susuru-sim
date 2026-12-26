@@ -347,7 +347,9 @@ func _paint_lever(c: Control) -> void:
 	c.draw_rect(Rect2(s.x * 0.14, y - s.y * 0.05, s.x * 0.72, s.y * 0.1), Color(0.85, 0.9, 0.95))
 	var fs := int(s.x * 0.21)
 	c.draw_string(get_theme_default_font(), Vector2(0, y + fs * 0.35), "%d%%" % roundi(p.throttle * 100.0), HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, Color.BLACK)
-	c.draw_string(get_theme_default_font(), Vector2(0, s.y * 0.07), "出力", HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, Color(1, 1, 1, 0.7))
+	# 100% のつまみに隠れないように、板の上に書く
+	c.draw_string_outline(get_theme_default_font(), Vector2(0, -fs * 0.35), "出力", HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, 4, Color.BLACK)
+	c.draw_string(get_theme_default_font(), Vector2(0, -fs * 0.35), "出力", HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, Color(1, 1, 1, 0.9))
 
 
 func _paint_dial() -> void:
@@ -367,17 +369,16 @@ func _paint_dial() -> void:
 		_paint_ball(c, o, r, float(i.bank_deg), float(i.pitch_deg))
 	# ---- 速度・高度 ----
 	var slow := not p.on_ground and (p.lift == null or p.lift.share < 0.5) and p.ias < lerpf(p.spec.stall_clean, p.spec.stall_flap, p.flap_pos) * 1.12
-	_num(c, f, 0.0, "速度 kt", "%d" % roundi(i.ias_kn), "対地 %d" % roundi(i.gs_kn), big, fs, RED if slow else LINE)
-	_num(c, f, s.x * 0.72, "高度 ft", "%d" % roundi(i.alt_ft), "地上 %d" % roundi(i.agl_ft), big, fs, LINE)
+	_num(c, f, s.x * 0.01, "速度 kt", "%d" % roundi(i.ias_kn), "対地 %d" % roundi(i.gs_kn), big, fs, RED if slow else LINE)
+	_num(c, f, s.x * 0.7, "高度 ft", "%d" % roundi(i.alt_ft), "地上 %d" % roundi(i.agl_ft), big, fs, LINE)
 	var vs := roundi(float(i.vs_fpm) / 10.0) * 10
-	c.draw_string(f, Vector2(s.x * 0.72, s.y * 0.92), "%+d ft/分" % vs, HORIZONTAL_ALIGNMENT_CENTER, s.x * 0.28, fs, GREEN if absi(vs) < 1000 else AMBER)
-	c.draw_string(f, Vector2(0, s.y * 0.92), "%.1f G  M%.2f" % [i.g, i.mach], HORIZONTAL_ALIGNMENT_CENTER, s.x * 0.28, fs, LINE)
+	_fit_text(c, f, Vector2(s.x * 0.7, s.y * 0.92), "%+d ft/分" % vs, s.x * 0.29, fs, GREEN if absi(vs) < 1000 else AMBER)
+	_fit_text(c, f, Vector2(s.x * 0.01, s.y * 0.92), "%.1f G  M%s" % [i.g, "%.2f" % i.mach if i.mach < 10.0 else "%.1f" % i.mach], s.x * 0.29, fs, LINE)
 	c.draw_string(f, Vector2(0, s.y * 0.13), "方位 %03d°" % (roundi(i.heading_deg) % 360), HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, LINE)
 	if flight.pilot:
 		var line := flight.pilot.status()
 		Glyphs.can_show(line)
-		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 1.7), line, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
-		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 1.7), line, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, GREEN)
+		_line(c, f, -fs * 1.7, line, fs, GREEN, flight.pilot.name)
 	# ---- 着陸の案内: 横 (下の点) と降りる角 (右の点) ----
 	if not _app.is_empty() and _app.dist > 0.0:
 		var x := clampf(-float(_app.loc) / 2.5, -1.0, 1.0)
@@ -388,8 +389,7 @@ func _paint_dial() -> void:
 		var bx := o.x + r * 1.13
 		c.draw_line(Vector2(bx, o.y - r), Vector2(bx, o.y + r), Color(1, 1, 1, 0.4), 1.0)
 		c.draw_circle(Vector2(bx, o.y - y * r), 4.0, Color(1.0, 0.4, 1.0))
-		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 0.4), _app_text(), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
-		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 0.4), _app_text(), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, Color(1.0, 0.75, 1.0))
+		_line(c, f, -fs * 0.4, _app_text(), fs, Color(1.0, 0.75, 1.0), String(_app.airport.name))
 	elif not p.on_ground:
 		var st := []
 		if p.lift and p.lift.hover:
@@ -401,11 +401,9 @@ func _paint_dial() -> void:
 		if flight.control == Airplane.Ctl.RADIUS:
 			st.append("最小の旋回半径 %.2f km" % (p.min_radius() / 1000.0))
 		if not st.is_empty():
-			c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 0.4), "   ".join(st), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
-			c.draw_string(f, Vector2(-s.x * 0.2, -fs * 0.4), "   ".join(st), HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, GREEN)
+			_line(c, f, -fs * 0.4, "   ".join(st), fs, GREEN)
 	elif flight.park:
-		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 0.4), "駐機ブレーキ（出力を上げると外れます）", HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, 4, Color.BLACK)
-		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 0.4), "駐機ブレーキ（出力を上げると外れます）", HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, fs, AMBER)
+		_line(c, f, -fs * 0.4, "駐機ブレーキ（出力を上げると外れます）", fs, AMBER)
 	var warn := ""
 	if p.wrecked:
 		warn = "機体が壊れました"
@@ -416,8 +414,7 @@ func _paint_dial() -> void:
 	elif flight.pilot == null and not p.gear_down and p.agl < 250.0 and p.linear_velocity.y < -1.0 and p.throttle < 0.6:
 		warn = "脚が出ていません"
 	if warn != "":
-		c.draw_string_outline(f, Vector2(-s.x * 0.2, -fs * 3.0), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), 5, Color.BLACK)
-		c.draw_string(f, Vector2(-s.x * 0.2, -fs * 3.0), warn, HORIZONTAL_ALIGNMENT_CENTER, s.x * 1.4, int(fs * 1.4), RED)
+		_line(c, f, -fs * 3.0, warn, int(fs * 1.4), RED)
 
 
 ## 姿勢 (空と地面)
@@ -459,8 +456,46 @@ func _app_text() -> String:
 
 
 func _num(c: Control, f: Font, x: float, head: String, v: String, sub: String, big: int, fs: int, col: Color) -> void:
-	var w := _dial.size.x * 0.28
+	var w := _dial.size.x * 0.29
 	var h := _dial.size.y
-	c.draw_string(f, Vector2(x, h * 0.2), head, HORIZONTAL_ALIGNMENT_CENTER, w, fs, Color(0.7, 0.8, 0.88))
-	c.draw_string(f, Vector2(x, h * 0.48), v, HORIZONTAL_ALIGNMENT_CENTER, w, big, col)
-	c.draw_string(f, Vector2(x, h * 0.67), sub, HORIZONTAL_ALIGNMENT_CENTER, w, fs, Color(0.7, 0.8, 0.88))
+	_fit_text(c, f, Vector2(x, h * 0.2), head, w, fs, Color(0.7, 0.8, 0.88))
+	_fit_text(c, f, Vector2(x, h * 0.48), v, w, big, col)
+	_fit_text(c, f, Vector2(x, h * 0.67), sub, w, fs, Color(0.7, 0.8, 0.88))
+
+
+## 幅 w に入るまで字を小さくして、真ん中にそろえて描く (draw_string は、入らない字を黙って切る)
+func _fit_text(c: Control, f: Font, at: Vector2, t: String, w: float, fs: int, col: Color) -> void:
+	var n := fit_size(f, t, w, fs)
+	var tw := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, n).x
+	c.draw_string(f, at + Vector2((w - tw) * 0.5, 0.0), t, HORIZONTAL_ALIGNMENT_LEFT, -1, n, col)
+
+
+static func fit_size(f: Font, t: String, w: float, fs: int, least := 6) -> int:
+	while fs > least and f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > w:
+		fs -= 1
+	return fs
+
+
+## 計器の上の 1 行。左のレバーと右のボタンの間に収める: 字を少し小さくし、まだ長ければ nm (空港の名前) だけを縮める
+func _line(c: Control, f: Font, y: float, t: String, fs: int, col: Color, nm := "") -> void:
+	var lo := 8.0
+	var hi := size.x - 8.0
+	if _lever.visible and c.position.y + c.size.y > _box.position.y:
+		lo = _ele.position.x + _ele.size.x + 8.0
+		hi = _box.position.x - 8.0
+	var n := fit_size(f, t, hi - lo, fs, int(fs * 0.75))
+	t = shorten(f, t, nm, hi - lo, n)
+	n = fit_size(f, t, hi - lo, n)
+	var tw := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, n).x
+	var x := clampf(c.position.x + (c.size.x - tw) * 0.5, lo, maxf(hi - tw, lo)) - c.position.x
+	c.draw_string_outline(f, Vector2(x, y), t, HORIZONTAL_ALIGNMENT_LEFT, -1, n, 4, Color.BLACK)
+	c.draw_string(f, Vector2(x, y), t, HORIZONTAL_ALIGNMENT_LEFT, -1, n, col)
+
+
+static func shorten(f: Font, t: String, nm: String, w: float, fs: int) -> String:
+	var k := nm.length()
+	var out := t
+	while k > 4 and f.get_string_size(out, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > w:
+		k -= 1
+		out = t.replace(nm, nm.left(k).strip_edges() + "…")
+	return out
