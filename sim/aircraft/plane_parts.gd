@@ -152,6 +152,8 @@ func _fix_wells() -> void:
 func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
 	var clouds := {}   # [骨組み, ボーン] → 点 (機体の座標)
 	var gear_mesh := {}   # 脚のメッシュの骨 (扉など) は舵ではない
+	var leg_node := {}    # その骨が動かす、脚と名付けたメッシュ
+	var skins := {}       # その骨が動かすメッシュ
 	for c in root.find_children("*", "MeshInstance3D", true, false):
 		var mi := c as MeshInstance3D
 		var sk := mi.get_node_or_null(mi.skeleton) as Skeleton3D
@@ -192,24 +194,36 @@ func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
 			clouds[id].append_array(to_plane * sk.get_bone_global_pose(bones[i]) * mi.skin.get_bind_pose(i) * own[i])
 			if gear >= 0.25 * all:
 				gear_mesh[id] = true
+			if not skins.has(id):
+				skins[id] = []
+			skins[id].append(mi)
+			if node_kind(mi) == "gear":
+				leg_node[id] = mi
 	var keys := bone_keys(root)
 	var found: Array = []
+	var legs := {}   # ひとつながりの脚 → {pts, list}。支柱・車輪・筋交いの骨は、ばらばらにならないよう同じ軸で畳む
 	for id: Array in clouds:
 		var sk: Skeleton3D = id[0]
 		var bone: int = id[1]
 		var pts: PackedVector3Array = clouds[id]
 		var kind := _bone_kind(sk, bone)
+		if kind == "" and leg_node.has(id) and not _skipped(sk.get_bone_name(bone)):
+			kind = "gear"   # 骨の名前が「ボーン.001」のようでも、脚と名付けたメッシュを動かす骨
 		if kind == "engine" or kind == "rotor" and not spec.heli or pts.size() < 6:
 			continue
 		var to_plane := ShipAppendages.rel_xf(sk, plane)
 		var g := sk.get_bone_global_pose(bone)
 		var d := {"sk": sk, "bone": bone, "key": keys[id], "base": g, "m": to_plane, "minv": to_plane.affine_inverse()}
 		var xf := to_plane * g
-		if kind in ["gear", "prop", "rotor"]:
-			var n0 := parts.size()
+		if kind == "gear":
+			var leg: Variant = leg_node[id] if leg_node.has(id) else [sk, _leg_root(sk, bone)]
+			if not legs.has(leg):
+				legs[leg] = {"pts": PackedVector3Array(), "list": []}
+			legs[leg].pts.append_array(pts)
+			legs[leg].list.append([d, xf])
+			continue
+		if kind in ["prop", "rotor"]:
 			_add(kind, pts, d, spec)
-			if kind == "gear" and parts.size() > n0:
-				_fold(d, xf, spec.gear_bones)
 			continue
 		if kind == "" and (gear_mesh.has(id) or _skipped(sk.get_bone_name(bone))):
 			continue
@@ -217,7 +231,7 @@ func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
 		if ax == "off":
 			d["still"] = true
 			ax = ""
-		var h := _swing(pts, xf, ["x", "y", "z"].find(ax), sk.get_bone_children(bone).is_empty())
+		var h := _swing(pts, xf, ["x", "y", "z"].find(ax), sk.get_bone_children(bone).is_empty(), kind in ["flap", "spoiler", "aileron", "elevator"])
 		if h.is_empty():
 			if kind != "":   # 名前は舵なのに板の形でない: 節と同じように、形だけから決める
 				_add(kind, pts, d, spec)
@@ -225,7 +239,51 @@ func _bones(root: Node, plane: Node3D, spec: AircraftSpec) -> void:
 		d.merge(h)
 		d["kind"] = kind
 		found.append(d)
+		if kind in ["flap", "spoiler"]:
+			for mi: MeshInstance3D in skins[id]:
+				_both_sides(mi)
+	for leg: Dictionary in legs.values():
+		var all := {}
+		_add("gear", leg.pts, all, spec)
+		if all.is_empty():
+			continue
+		parts.erase(all)
+		for it: Array in leg.list:
+			var d: Dictionary = it[0]
+			d.merge(all)
+			_fold(d, it[1], spec.gear_bones)
+		for it: Array in leg.list:   # 自分の設定が無い骨は、親の骨の設定に付いて動く
+			var d: Dictionary = it[0]
+			var b: int = d.sk.get_bone_parent(d.bone)
+			while b >= 0 and not d.has("deg") and not d.has("still"):
+				for o: Array in leg.list:
+					if o[0].sk == d.sk and o[0].bone == b and o[0].has("deg"):
+						for k in ["deg", "axis", "pivot"]:
+							d[k] = o[0][k]
+				b = d.sk.get_bone_parent(b)
+			parts.append(d)
 	_assign(found)
+
+
+## 脚の骨をたどって、いちばん付け根の脚の骨
+static func _leg_root(sk: Skeleton3D, bone: int) -> int:
+	var out := bone
+	var b := sk.get_bone_parent(bone)
+	while b >= 0:
+		if kind_of(sk.get_bone_name(b)) == "gear":
+			out = b
+		b = sk.get_bone_parent(b)
+	return out
+
+
+## フラップやスポイラーは薄い 1 枚の面のことがあり、起こすと裏から見えて消える。裏も描く
+static func _both_sides(mi: MeshInstance3D) -> void:
+	for s in mi.mesh.get_surface_count():
+		var m := mi.get_active_material(s) as BaseMaterial3D
+		if m and m.cull_mode == BaseMaterial3D.CULL_BACK:
+			var two := m.duplicate() as BaseMaterial3D
+			two.cull_mode = BaseMaterial3D.CULL_DISABLED
+			mi.set_surface_override_material(s, two)
 
 
 ## その骨か、親の骨の名前で分かる種類 (「エルロン」の下の「右」「左」など)。分からなければ空
@@ -301,7 +359,8 @@ static func _fold(d: Dictionary, xf: Transform3D, src: Dictionary) -> void:
 
 ## ボーンを根元のまわりに試しに回し、いちばん蝶番らしいローカル軸を選ぶ (forced: 設定で決めた軸 0-2、-1 = 自動)。
 ## 返す dir は、軸のまわりに正の向きへ回したとき板が振れる向き。板でなければ空
-static func _swing(pts: PackedVector3Array, xf: Transform3D, forced: int, leaf: bool) -> Dictionary:
+## across: 名前で横向きの舵と分かっている。前後に近い軸は選ばない
+static func _swing(pts: PackedVector3Array, xf: Transform3D, forced: int, leaf: bool, across := false) -> Dictionary:
 	if pts.size() < 12 or not leaf:
 		return {}
 	var p := PackedVector3Array()
@@ -321,6 +380,8 @@ static func _swing(pts: PackedVector3Array, xf: Transform3D, forced: int, leaf: 
 		if forced >= 0 and i != forced:
 			continue
 		var ax := (xf.basis[i] as Vector3).normalized()
+		if across and forced < 0 and absf(ax.x) < 0.5:   # 後退角 60° まで
+			continue
 		var r := Basis(ax, TEST_ANG)
 		var sum := Vector3.ZERO
 		var total := 0.0

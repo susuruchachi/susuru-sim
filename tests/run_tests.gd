@@ -5411,6 +5411,39 @@ func test_gear_model() -> void:
 	for p: Dictionary in pp.parts:
 		ax[String(p.node.name)] = p.axis
 	check("gear folds clear of the other side, well stays", ax == {"gear_wing": Vector3(0, 0, -1), "gear_body": Vector3(1, 0, 0)}, str(ax))
+	# 1 本の脚を何本もの骨が動かす: 名前が「ボーン.001」でも、同じ軸でひとかたまりに畳む
+	var sk := Skeleton3D.new()
+	vis.add_child(sk)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var skin := Skin.new()
+	for b in 3:
+		sk.add_bone(["ノーズギア", "ボーン", "ボーン.001"][b])
+		sk.set_bone_rest(b, Transform3D(Basis(), Vector3(0, -b, -25 + b)))
+		sk.set_bone_pose_position(b, Vector3(0, -b, -25 + b))
+		skin.add_bind(b, sk.get_bone_global_rest(b).affine_inverse())
+		for v in [Vector3(0.3, 0, 0), Vector3(-0.3, 0, 0), Vector3(0, -1.5, 0), Vector3(0.3, -1, 0), Vector3(-0.3, -1, 0), Vector3(0, 0, 0.4)]:
+			st.set_bones(PackedInt32Array([b, 0, 0, 0]))
+			st.set_weights(PackedFloat32Array([1, 0, 0, 0]))
+			st.add_vertex(v + Vector3(0, -b, -25 + b))
+	var leg := MeshInstance3D.new()
+	leg.name = "GEAR_nose"
+	leg.mesh = st.commit()
+	leg.skin = skin
+	sk.add_child(leg)
+	leg.skeleton = NodePath("..")
+	pp = PlaneParts.new()
+	pp.setup(plane, vis, spec)
+	var nose := pp.parts.filter(func(p): return p.has("sk"))
+	check("bones of one leg fold together", nose.size() == 3 and nose.all(func(p): return p.kind == "gear" and p.pivot == nose[0].pivot and p.axis == Vector3(1, 0, 0)),
+		str(nose.map(func(p): return [p.key, p.pivot, p.axis])))
+	# フラップの骨は、部品が片寄っていても前後の軸のまわりに倒さない
+	var slab := PackedVector3Array()
+	for x in 8:
+		for z in 8:
+			slab.append(Vector3(1.0 + x * 0.6, 0, z * 0.2))
+	var h := PlaneParts._swing(slab, Transform3D.IDENTITY, -1, true, true)
+	check("flap hinge runs across", not h.is_empty() and absf(h.axis.x) > absf(h.axis.z), str(h))
 	plane.free()
 
 
