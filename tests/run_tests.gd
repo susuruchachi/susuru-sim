@@ -13,7 +13,7 @@ const GROUPS := [
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
-		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
+		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight"],
@@ -6115,3 +6115,17 @@ func test_chart_world() -> void:
 	c.queue_free()
 	Geo.origin_lat = lat0
 	Geo.origin_lon = lon0
+
+
+## 海の氷の問い合わせ: 実際の海の季節の移り変わりと合うか
+func test_sea_ice() -> void:
+	var a := SeaIce.at(44.3, 144.6, 46)
+	check("海氷: 2 月の網走沖に薄い流氷、8 月は無い", a.x > 0.3 and a.x < 0.8 and a.y < 0.5 and SeaIce.at(44.3, 144.6, 220).x == 0.0, str(a))
+	var w := SeaIce.at(77.6, 104.0, 74)
+	var s := SeaIce.at(77.6, 104.0, 258)
+	check("海氷: 北極海航路は 3 月は閉じ、9 月は開く", SeaIce.rio(w.x, w.y, "none") < -20.0 and SeaIce.rio(s.x, s.y, "none") > 0.0, "%s %s" % [w, s])
+	check("海氷: 砕氷船は冬も通れる", SeaIce.rio(w.x, w.y, "pc3") >= 0.0)
+	check("海氷: 南極は 9 月に広い", SeaIce.cover(-62.0, -30.0, 258) > 0.7 and SeaIce.cover(-62.0, -30.0, 50) < 0.1)
+	check("海氷: 日付変更線でつながっている", absf(SeaIce.cover(72.0, 179.99, 74) - SeaIce.cover(72.0, -179.99, 74)) < 0.01)
+	check("氷山: イルリサットに多く、4 月はタイタニックの海域まで来て、10 月は来ない", SeaIce.bergs(69.2, -51.5, 200) > 30.0
+		and SeaIce.bergs(41.73, -49.95, 105) > 0.05 and SeaIce.bergs(41.73, -49.95, 290) == 0.0 and SeaIce.bergs(35.0, 140.0, 105) == 0.0)
