@@ -9,7 +9,7 @@ signal history_changed
 ## 「この飛行機で飛ぶ」を押した。from: Flight.start_from の出発する所
 signal fly_wanted(from: int)
 
-const COLORS := {"wing": Color("3fa9ff"), "control_surface": Color("4fd18b"), "engine": Color("ff9f40"), "landing_gear": Color("d8dce2"),
+const COLORS := {"wing": Color("3fa9ff"), "control_surface": Color("4fd18b"), "engine": Color("ff9f40"), "landing_gear": Color("d8dce2"), "float": Color("35d0d8"),
 	"light": Color("e0e0ff"), "viewpoint": Color("ffd84f"), "cg": Color("ff5577")}
 const POINTS := {"": "翼ごと動かす", "rootLeading": "付け根・前の角", "rootTrailing": "付け根・後ろの角", "tipLeading": "先・前の角", "tipTrailing": "先・後ろの角",
 	"kinkLeading": "折れ目・前の角", "kinkTrailing": "折れ目・後ろの角"}
@@ -130,6 +130,7 @@ func _fill_from() -> void:
 	_from.clear()
 	_from.add_item("近くの空港から", Flight.From.AIRPORT)
 	_from.add_item("空中から", Flight.From.AIR)
+	_from.add_item("水面から（水上機・飛行艇）", Flight.From.WATER)
 	if not flight.deck_info().is_empty():
 		_from.add_item("船の甲板から", Flight.From.DECK)
 	_from.select(maxi(_from.get_item_index(flight.from), 0))
@@ -275,6 +276,14 @@ func _make_parts_page() -> void:
 	_btn(ar, "足す", _add_part)
 	_btn(ar, "左右反対に写す", _mirror)
 	_btn(ar, "削除", _delete)
+	card = _card(vb, "水に浮かべる")
+	_note(card, "艇体やフロートを付けると、海や湖から飛んで、水面に降りられます。車輪も残せば水陸両用です")
+	ar = HFlowContainer.new()
+	card.add_child(ar)
+	_btn(ar, "飛行艇にする（胴体で浮く）", _make_float.bind(true))
+	_btn(ar, "水上機にする（フロート）", _make_float.bind(false))
+	_btn(ar, "フロート・艇体を外す", _drop_parts.bind("float", "フロート・艇体"))
+	_btn(ar, "車輪を外す", _drop_parts.bind("landing_gear", "車輪"))
 	card = _card(vb, "選んだ部品")
 	_title = card.get_child(0)
 	_fields = VBoxContainer.new()
@@ -611,7 +620,7 @@ func _place_gizmo() -> void:
 	_gizmo.visible = _live == null and not p.is_empty() and p.get("type") != "control_surface"
 	if p.is_empty():
 		return
-	_gizmo.allow_rotate = corner == ""
+	_gizmo.allow_rotate = corner == "" and p.type != "float"
 	if corner != "" and p.type == "wing" and p.props.get("corners", {}).has(corner):
 		_gizmo.global_transform = Transform3D(Basis.IDENTITY, _mb() * (PlaneConfig.part_xf(p) * PlaneConfig.v3(p.props.corners[corner])))
 	else:
@@ -727,6 +736,18 @@ func _add_part() -> void:
 					p.props["parentWingId"] = w.id
 		"engine":
 			p["props"] = {"thrustKgf": 2000, "spinAxis": "z", "noReverse": false, "engineKind": "jet", "engineGroup": 1, "groupMaxSpeedValue": 0, "groupMaxSpeedUnit": "mach"}
+		"float":
+			var u := 0.1 * _size()
+			var f := AircraftSpec.Floater.new()
+			f.bow = 3.5 * u
+			f.aft = 3.0 * u
+			f.beam = 0.9 * u
+			f.depth = 0.8 * u
+			f.rise = 0.4 * u
+			f.rudder = true
+			p["props"] = FloatFit.to_props(f)
+			p["props"]["proxyInFlight"] = true
+			p["position"] = PlaneConfig.d3(PlaneConfig.v3(c.cg) + inv * Vector3(0, -1.5 * u, 0.02 * _size()))
 		"landing_gear":
 			p["props"] = {"gearPosition": "other", "deployState": 1, "retractedAtZero": true, "joints": [], "struts": []}
 			var low := (_mb().inverse() * Vector3(0, -0.1 * _size(), 0))
@@ -735,6 +756,46 @@ func _add_part() -> void:
 			p["props"] = PlaneConfig.light_props("nav_red")
 	sel = p.id
 	corner = ""
+	_changed()
+	_refresh()
+
+
+## モデルの形に合わせて、艇体かフロートを付け直す
+func _make_float(boat: bool) -> void:
+	var s: AircraftSpec = flight._spec
+	if c.is_empty() or s == null or flight.busy or flight._ana == null or s.heli:
+		panel._save_status.text = "機体の計算が終わってから押してください" if s == null or flight.busy else "この機体には付けられません"
+		return
+	c["parts"] = (c.parts as Array).filter(func(p): return p.get("type") != "float")
+	var tris: PackedVector3Array = s.model_transform * flight._ana._tris
+	var fs := FloatFit.hull(s, tris) if boat else FloatFit.pontoons(s, tris)
+	var mi := Transform3D(_mb(), -(_mb() * PlaneConfig.v3(c.get("cg")))).affine_inverse()
+	var seen := not boat and not FloatFit._found(s, tris).is_empty()
+	for f in fs:
+		var p := PlaneConfig.add_float(c, f, mi)
+		# モデルに無いフロートは、飛んでいる画面でも形を出す
+		p.props["proxyInFlight"] = not seen and not f.hull
+		sel = p.id
+	if not fs.is_empty():
+		sel = c.parts[-fs.size()].id
+	corner = ""
+	_changed()
+	_refresh()
+	panel._save_status.text = "胴体の底の形に合わせて艇体を付けました" if boat else ("モデルのフロートに合わせました" if seen else "フロートを 2 本付けました")
+
+
+func _drop_parts(type: String, name: String) -> void:
+	var n: int = c.get("parts", []).size()
+	if n == 0:
+		return
+	if type == "landing_gear" and not c.parts.any(func(p): return p.get("type") == "float"):
+		panel._save_status.text = "先に、艇体かフロートを付けてください"
+		return
+	c["parts"] = (c.parts as Array).filter(func(p): return p.get("type") != type)
+	if c.parts.size() == n:
+		panel._save_status.text = "%sは付いていません" % name
+		return
+	sel = "cg"
 	_changed()
 	_refresh()
 
@@ -1118,8 +1179,9 @@ func _show_fields() -> void:
 				var q := _pos(p)
 				q[i] = x + cg[i]
 				p["position"] = PlaneConfig.d3(inv * q))
-		_rot_fields(g, p)
-		for i in 3:
+		if p.type != "float":
+			_rot_fields(g, p)
+		for i in (3 if p.type != "float" else 0):
 			_num_field(g, ["大きさ X 倍", "大きさ Y 倍", "大きさ Z 倍"][i], PlaneConfig.v3(p.get("scale"), Vector3.ONE)[i], 0.001, 1000.0, 0.001, func(x):
 				var q := PlaneConfig.v3(p.get("scale"), Vector3.ONE)
 				q[i] = x
@@ -1208,6 +1270,15 @@ func _show_fields() -> void:
 			_check("しまった形で見る", _gear_up, func(on):
 				_gear_up = on
 				_sliders.gear_pos.set_value_no_signal(0.0 if on else 1.0), false)
+		"float":
+			_pick(g, "種類", PlaneConfig.FLOATS, String(pr.get("kind", "float")), func(k): pr["kind"] = k)
+			for it in [["段から前の長さ m", "bow", 0.1, 100.0], ["段から後ろの長さ m", "aft", 0.1, 100.0], ["幅 m", "beam", 0.1, 20.0], ["高さ m", "depth", 0.1, 20.0], ["船首の反り上がり m", "rise", 0.0, 20.0],
+					["底の V の角度 °", "deadriseDeg", 3.0, 45.0], ["段の後ろの上がり °", "afterDeg", 2.0, 15.0]]:
+				_num_field(g, it[0], PlaneConfig.num(pr.get(it[1])), it[2], it[3], 0.01, func(x): pr[it[1]] = x)
+			_check("水上舵（ペダルで水の上を曲がる）", pr.get("rudder", true) != false, func(on): pr["rudder"] = on)
+			_note(_fields, "丸い点が段（底のいちばん低い所）です。重心のすぐ後ろ、真下あたりに置くと、滑走が安定して水から離れやすくなります")
+			if flight._spec and not flight._spec.floats.is_empty() and not flight.busy:
+				_note(_fields, "全部沈めたときの浮力は、重さの %.1f 倍です（1.8 倍くらいあると安心）" % flight._spec.float_ratio())
 		"light":
 			var ls := {}
 			for k: String in PlaneConfig.LIGHTS:
@@ -1219,7 +1290,7 @@ func _show_fields() -> void:
 					_num_field(g, it[0], PlaneConfig.num(pr.get(it[1]), it[2]), 0.0, it[3], 1.0, func(x): pr[it[1]] = x)
 
 
-	if p.type in ["wing", "control_surface", "engine", "landing_gear"]:
+	if p.type in ["wing", "control_surface", "engine", "landing_gear", "float"]:
 		_check("飛んでいる画面でも仮の形を出す", pr.get("proxyInFlight", false) == true, func(on): pr["proxyInFlight"] = on)
 
 
@@ -1384,6 +1455,9 @@ func _draw_marks() -> void:
 				var tip: Vector3 = Transform3D(_mb(), Vector3.ZERO) * PlaneConfig.part_xf(p) * PlaneConfig.gear_tip(p.props, not _gear_up)
 				bar.call(o, tip, r * 0.5, col)
 				ball.call(tip, r * 1.6, col)
+			"float":
+				PlaneFloats.draw(st, FloatFit.from_props(p.props, o), col, col)
+				ball.call(o, r * 1.2, Color(col, 0.95))
 			"viewpoint":
 				var d := _rot(p) * Vector3.FORWARD
 				ball.call(o, r, col)

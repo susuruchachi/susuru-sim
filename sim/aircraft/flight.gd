@@ -45,7 +45,7 @@ var touch_climb := 0.0
 ## 計算の中 (自分のモデル)
 var busy := false
 ## 「乗り物」の画面から飛び始める所
-enum From { AIRPORT, AIR, DECK }
+enum From { AIRPORT, AIR, DECK, WATER }
 var from: int = From.AIRPORT
 ## 部品の設定画面を開いている間は、直すたびに機体を入れ替えない
 var hold := false
@@ -88,7 +88,7 @@ func _ready() -> void:
 		control = clampi(int(cf.get_value("flight", "control", control)), 0, 2)
 		hold_attitude = bool(cf.get_value("flight", "hold_attitude", true))
 		touch_ui = bool(cf.get_value("flight", "touch_ui", true))
-		from = clampi(int(cf.get_value("flight", "from", 0)), 0, 2)
+		from = clampi(int(cf.get_value("flight", "from", 0)), 0, 3)
 		vertical_up = bool(cf.get_value("flight", "vertical_up", true))
 		vertical = bool(cf.get_value("flight", "vertical", true))
 		attitude = bool(cf.get_value("flight", "attitude", true))
@@ -176,13 +176,23 @@ func set_dest_airport(ap: int) -> void:
 
 ## 世界の点 p を目的地にする。すぐそばに空港があれば、その空港
 func set_dest_point(p: Vector3) -> void:
-	var l := Airports.nearest_airports(p, 4000.0, 1)
+	# 水に降りられる機体は、空港のすぐ上でなければ、その地点の水面へ
+	var l := Airports.nearest_airports(p, 1500.0 if floats() else 4000.0, 1)
 	if not l.is_empty():
 		set_dest_airport(int(l[0]["id"]))
 		return
 	var ll := Geo.to_latlon(p)
 	dest = {"lat": ll.x, "lon": ll.y, "name": "選んだ地点"}
 	changed.emit()
+
+
+## 今の機体が水に浮けるか・水面からしか飛べないか
+func floats() -> bool:
+	return plane != null and not plane.spec.floats.is_empty()
+
+
+static func water_only(s: AircraftSpec) -> bool:
+	return not s.floats.is_empty() and s.wheels.is_empty()
 
 
 func toggle_auto() -> void:
@@ -198,6 +208,9 @@ func start_auto() -> void:
 		message.emit("自動操縦は、飛行機に乗っている間に使えます")
 		return
 	var here := Airports.nearest_airports(plane.global_position, 6000.0, 1) if plane.on_ground else []
+	if plane.on_ground and not plane.on_water and water_only(plane.spec):
+		message.emit("この機体は車輪が無いので、水面から飛び立ちます。「出発」で水面を選んでください")
+		return
 	if dest.is_empty():
 		for a in Airports.nearest_airports(plane.global_position, 400000.0, 60):
 			if (here.is_empty() or a["id"] != here[0]["id"]) and a["dist"] > 15000.0 and a["runways"].any(func(r): return r.length() >= _need_run()):
@@ -217,7 +230,15 @@ func start_auto() -> void:
 			message.emit("%s の滑走路は %d m で、この機体には短いかもしれません" % [dest["name"], roundi(pl.runways[0].length())])
 	else:
 		pl.to_point(dest["lat"], dest["lon"])
-	if plane.on_ground and not plane.on_deck and not pl.vertical_up and not _on_line(pl):
+	if floats() and not pl.vertical and (water_only(plane.spec) or not dest.has("ap")):
+		pl.runways = []
+		pl.name = "%sの水面" % ("%s の近く" % dest["name"] if dest.has("ap") else "選んだ地点")
+		pl.find_lane = func(p: Vector3): return find_lane(p, 15000.0 if dest.has("ap") else 4000.0, _need_run() * 1.3, true)
+	if plane.on_water:
+		var l := find_lane(plane.global_position, 0.0, _need_run() * 1.2, false)
+		pl.line_p = plane.global_position
+		pl.line_d = l.dir(0) if l else _flat(-plane.global_basis.z)
+	elif plane.on_ground and not plane.on_deck and not pl.vertical_up and not _on_line(pl):
 		# 滑走路の端にいない: いちばん近い空港の端に置き直す
 		if here.is_empty():
 			message.emit("離陸できる滑走路が近くにありません。「出発」で空港を選んでください" + ("（離陸を「垂直に上がる」にすれば、ここから飛べます）" if strong else ""))
@@ -321,6 +342,9 @@ func auto_trim() -> void:
 
 func toggle_park() -> void:
 	park = not park and plane.on_ground
+	if plane.on_water:
+		message.emit("錨を下ろしました。出力を上げると、上げて走り出します" if park else "錨を上げました")
+		return
 	message.emit("駐機ブレーキ" if park else "駐機ブレーキ解除" if plane.on_ground else "駐機ブレーキは地上で使えます")
 
 
@@ -674,6 +698,12 @@ func start_from(w: int) -> void:
 	if w == From.DECK and not deck_info().is_empty():
 		start_deck()
 		return
+	if w == From.WATER:
+		if (AircraftBuilder.floats(type) if type != "" else not _spec.floats.is_empty()):
+			start_water(v.global_position)
+			return
+		message.emit("この機体は水に浮けないので、空港から始めます。「部品」の「水に浮かべる」でフロートを付けられます")
+		w = From.AIRPORT
 	if w == From.AIRPORT:
 		# いちばん近い空港。ただし、この機体が走りきれる長さの滑走路がある所
 		var sp := AircraftBuilder.build(type) if type != "" else []
@@ -700,6 +730,9 @@ func start_airport(ap: int) -> void:
 	if rws.is_empty():
 		return
 	var rw: Airports.Runway = rws[0]
+	if water_only(plane.spec):
+		start_water(rw.end(0).lerp(rw.end(1), 0.5), 15000.0)
+		return
 	_go_near(rw.end(0))
 	var w: Vector3 = main.ocean.wind_velocity()
 	var e := 0 if rw.dir(0).dot(w) <= rw.dir(1).dot(w) else 1
@@ -711,6 +744,115 @@ func start_airport(ap: int) -> void:
 		message.emit("%s です。出力を上げると浮き上がります。J でホバリング" % a["name"])
 		return
 	message.emit("%s 滑走路 %s。出力を上げて、%d ノットで機首を上げてください" % [a["name"], Airports.runway_name(rw, e), roundi(plane.spec.v_rotate * 1.943844)])
+
+
+## p のそばの水面に浮かべて始める。遠い所は、地形が届くまで待ってから場所を探す
+func start_water(p: Vector3, reach := 6000.0) -> void:
+	_again = start_water.bind(p, reach)
+	if not _make():
+		return
+	if plane.floats == null:
+		message.emit("この機体は水に浮けません。「乗り物」の「部品」でフロートか艇体を付けられます")
+		start_air(p)
+		return
+	_go_near(p)
+	p = _again.get_bound_arguments()[0]
+	var a := plane
+	a.place_in_air(Vector3(p.x, 60.0, p.z), Vector3.FORWARD, a.spec.v_approach)
+	a.set_physics_process(false)
+	_begin()
+	var lane: Airports.Runway = null
+	for i in 25:
+		lane = find_lane(_again.get_bound_arguments()[0], reach, _need_run() * 1.2, false, i < 20)
+		if lane:
+			break
+		message.emit("出発できる水面を探しています…")
+		await get_tree().create_timer(0.4).timeout
+		if a != plane or not active:
+			return
+	a.set_physics_process(true)
+	if lane == null:
+		message.emit("近くに広い水面が見つからないので、空中から始めます")
+		p = _again.get_bound_arguments()[0]
+		start_air(p)
+		return
+	a.place_on_water(lane.end(0), lane.dir(0))
+	set_view(view, true)
+	park = true
+	message.emit("水の上です。出力を上げて走り、%d ノットで機首を上げてください。P で錨" % roundi(a.spec.v_rotate * 1.943844))
+	changed.emit()
+
+
+## p から reach [m] までで、長さ run の間ずっと水面の、風に向かって走れる所。Runway の形で返す (番号 -1)。無ければ null。
+## land: 着水に使う (手前の地形が低い所だけ)。known: 地形がまだ届いていない所は使わない
+func find_lane(p: Vector3, reach: float, run: float, land: bool, known := true) -> Airports.Runway:
+	var t: Object = main.terrain
+	var wind: Vector3 = main.ocean.wind_velocity()
+	var into := atan2(-wind.x, wind.z) if wind.length() > 1.5 else NAN
+	if is_nan(into):
+		var f := -plane.global_basis.z
+		into = atan2(f.x, -f.z)
+	var wet := func(q: Vector3) -> int:       # 1 水、0 陸、-1 分からない
+		var h: float = t.height_at(q)
+		if is_nan(h):
+			return -1
+		if h <= 0.0:
+			return 1
+		var lake: float = t.water_level_at(q) if t is Terrain else NAN
+		return 1 if lake > 0.3 and absf(lake - h) < 3.0 else 0
+	var s: Ship = main.ship
+	var half := 35.0 + plane.spec.span * 0.5
+	var rings := [0.0]
+	var r := 200.0
+	while r < reach:
+		rings.append(r)
+		r *= 1.45
+	for ring: float in rings:
+		for i in (1 if ring == 0.0 else 14):
+			var a0 := TAU * i / 14.0 + ring
+			var q := p + Vector3(sin(a0), 0.0, -cos(a0)) * ring
+			q.y = 0.0
+			if wet.call(q) == 0:
+				continue
+			for turn in [0.0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6, 2.4, -2.4, PI]:
+				var d := Vector3(sin(into + turn), 0.0, -cos(into + turn))
+				var side := Vector3(-d.z, 0.0, d.x)
+				var ok := true
+				var x := 0.0
+				while ok and x <= run:
+					for o in [0.0, half, -half]:
+						var w: int = wet.call(q + d * x + side * o)
+						if w == 0 or w < 0 and known:
+							ok = false
+							break
+					x += minf(60.0, run * 0.1)
+				if ok and land:
+					# 降りてくる道の下に、高い所が無いこと
+					for k in range(1, 9):
+						var h: float = t.height_at(q - d * 400.0 * k)
+						if not is_nan(h) and h > 400.0 * k * 0.04 - 5.0:
+							ok = false
+							break
+				if ok and not _asleep and s and s.visible:
+					var c := s.global_position - q
+					var along := clampf(c.dot(d), 0.0, run)
+					ok = Vector2(c.x - d.x * along, c.z - d.z * along).length() > s.hull_length * 0.6 + half + 20.0
+				if ok:
+					var rw := Airports.Runway.new()
+					rw.id = -1
+					var e := q + d * run
+					var la := Geo.to_latlon(q)
+					var lb := Geo.to_latlon(e)
+					rw.lat1 = la.x
+					rw.lon1 = la.y
+					rw.lat2 = lb.x
+					rw.lon2 = lb.y
+					var lev: float = t.height_at(q)
+					rw.h1 = maxf(lev, 0.0) if not is_nan(lev) else 0.0
+					rw.h2 = rw.h1
+					rw.width = half * 2.0
+					return rw
+	return null
 
 
 ## p の上空 h [m] から、向き dir へ水平に
@@ -792,6 +934,7 @@ func leave() -> void:
 		return
 	stop_auto()
 	active = false
+	_track(false)
 	rush = false
 	_voice.stop()
 	_air.stop()
@@ -859,6 +1002,7 @@ func _wake() -> void:
 	s.reset_physics_interpolation()
 	main.water_fx.set_ship(s)   # 船のまわりの波は、遠くにいた間の座標を忘れて作り直す
 	main.ocean.track_wake(s, s.hull_beam, s.hull_length)
+	_wake_mine = false
 
 
 ## 眠っている船の場所 (緯度, 経度, 向き)。起きていれば空
@@ -888,6 +1032,11 @@ func _deck_at(p: Vector3) -> Dictionary:
 func _physics_process(delta: float) -> void:
 	if not active or plane == null:
 		return
+	if plane.floats:
+		if (park and plane.on_water) != is_finite(plane.anchor.x):
+			plane.drop_anchor(park and plane.on_water)
+		_dry_t = 0.0 if plane.on_water else _dry_t + delta
+		_track(plane.on_water or _wake_mine and _dry_t < 15.0)
 	plane.rough = 0.1 + 0.1 * main.weather.cloud + 0.12 * main.weather.rain if main.weather else 0.0
 	rush = plane.linear_velocity.length() > (RUSH_V if not rush else RUSH_V * 0.9)
 	_control(delta)
@@ -920,6 +1069,22 @@ func _physics_process(delta: float) -> void:
 				plane.push = want * want / (2.0 * run)
 		elif not plane.on_ground and plane.agl > 8.0:
 			_launch = false
+
+
+var _wake_mine := false
+var _dry_t := 0.0
+
+
+## 水面の航跡を、飛行機が引くか船が引くか
+func _track(mine: bool) -> void:
+	if mine == _wake_mine:
+		return
+	_wake_mine = mine
+	if mine:
+		var f := plane.spec.floats[0]
+		main.ocean.track_wake(plane, 2.0 * absf(f.pos.x) + f.beam, f.bow + f.aft)
+	elif not _asleep:
+		main.ocean.track_wake(main.ship, main.ship.hull_beam, main.ship.hull_length)
 
 
 func _control(delta: float) -> void:
@@ -1072,10 +1237,10 @@ func _on_crash(pos: Vector3, speed: float) -> void:
 
 
 func _on_touch(fpm: float, on_runway: bool) -> void:
-	if not plane.spec.heli and plane.linear_velocity.length() > 12.0:
+	if not plane.spec.heli and not plane.on_water and plane.linear_velocity.length() > 12.0:
 		_air.touch(plane.linear_velocity.length())
 	var how := "とても静かな" if fpm < 120.0 else "良い" if fpm < 300.0 else "少し強い" if fpm < 600.0 else "激しい"
-	message.emit("%s着%s（毎分 %d フィート）" % [how, "陸" if on_runway else "艦", roundi(fpm)])
+	message.emit("%s着%s（毎分 %d フィート）" % [how, "水" if plane.on_water else "陸" if on_runway else "艦", roundi(fpm)])
 
 
 # ---------------------------------------------------------------- キー・ボタン
@@ -1119,8 +1284,8 @@ func set_flaps(v: float) -> void:
 
 func toggle_gear() -> void:
 	if not plane.spec.retract:
-		message.emit("この機体の脚は固定です")
-	elif plane.on_ground:
+		message.emit("この機体の脚は固定です" if not plane.spec.wheels.is_empty() else "この機体には車輪がありません")
+	elif plane.on_ground and not plane.on_water:
 		message.emit("地上では脚を上げられません")
 	else:
 		plane.gear_down = not plane.gear_down
@@ -1145,6 +1310,9 @@ func geo_rebase(sh: Geo.Shift) -> void:
 	if pilot:
 		pilot.geo_rebase(sh)
 	# やり直しの場所 (世界の座標で覚えているもの)
+	if _again.is_valid() and _again.get_method() == &"start_water":
+		var w := _again.get_bound_arguments()
+		_again = start_water.bind(sh.v3(w[0]), w[1])
 	if _again.is_valid() and _again.get_method() == &"start_air":
 		var a := _again.get_bound_arguments()
 		_again = start_air.bind(sh.v3(a[0]), a[1], a[2])

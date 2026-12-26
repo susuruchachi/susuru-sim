@@ -15,7 +15,7 @@ const GROUPS := [
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
-	["test_model_import", "test_panama_canal"],
+	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs"],
 	["test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
@@ -4765,6 +4765,160 @@ func test_plane_pilot() -> void:
 			side = absf(q.x * -d.z + q.z * d.x)
 		check("自動操縦 %s: 離陸して、滑走路に降りて止まる" % t, done == [true] and side < 8.0 and not fpm.is_empty() and fpm[-1] < 500.0,
 			"%.0f 秒、接地 %s ft/分、中心線から %.1f m、やり直し %d 回" % [time, fpm, side, p.tries])
+		a.queue_free()
+	await process_frame
+
+
+class FlatSea:
+	func height_at(_p: Vector3) -> float:
+		return NAN
+
+
+func _plane_at_sea(s: AircraftSpec) -> Airplane:
+	var a := Airplane.new(s)
+	a.terrain = FlatSea.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	return a
+
+
+## 水上機・飛行艇: 浮いて止まる、水上舵で曲がる、滑走して離水する、着水して止まる
+func test_seaplane() -> void:
+	for t: String in ["light_float", "rufe", "us2", "emily"]:
+		var r := AircraftBuilder.build(t)
+		r[0].free()
+		var s: AircraftSpec = r[1]
+		check("水上機 %s: 予備の浮力がある" % t, s.float_ratio() > 1.8, "重さの %.2f 倍" % s.float_ratio())
+		var a := _plane_at_sea(s)
+		a.place_on_water(Vector3.ZERO, Vector3.FORWARD)
+		var y0 := a.global_position.y
+		for i in 480:
+			a.step(1.0 / 60.0)
+		check("水上機 %s: 浮いて静かに止まる" % t, a.on_water and not a.in_water and absf(a.global_position.y - y0) < 0.06 and a.linear_velocity.length() < 0.05
+			and absf(a.info().bank_deg) < 3.0 and absf(a.floats.share - 1.0) < 0.02, "沈み %.2f m、傾き %.1f°" % [a.global_position.y - y0, a.info().bank_deg])
+		a.throttle = 0.15
+		a.pedal = 1.0
+		for i in 900:
+			a.step(1.0 / 60.0)
+		var h: float = a.info().heading_deg
+		check("水上機 %s: 水上舵で右へ曲がる" % t, h > 15.0 and h < 200.0 and a.on_water, "15 秒で %.0f°" % h)
+		a.pedal = 0.0
+		a.place_on_water(Vector3.ZERO, Vector3.FORWARD)
+		a.throttle = 1.0
+		var time := 0.0
+		var top := 0.0
+		while time < 70.0 and a.agl < 5.0 and not a.wrecked:
+			a.stick.y = 0.5 if a.ias > s.v_rotate else 0.0
+			a.step(1.0 / 60.0)
+			time += 1.0 / 60.0
+			top = maxf(top, a.info().pitch_deg if a.on_water else 0.0)
+		check("水上機 %s: 滑走して離水する" % t, not a.wrecked and not a.on_water and a.agl >= 5.0 and time < 55.0 and top < 14.0,
+			"%.0f 秒、%.0f m、水の上での最大の機首 %.1f°" % [time, -a.global_position.z, top])
+		a.stick.y = 0.0
+		var hit := _splash_down(a, 0.0)
+		check("水上機 %s: 着水して止まる" % t, not a.wrecked and a.on_water and hit[0] < 700.0 and hit[1] < 1500.0, "接水 毎分 %.0f フィート、%.0f m" % hit.slice(0, 2))
+		if s.retract:
+			var bad := _splash_down(a, 1.0)
+			check("水上機 %s: 脚を出したまま着水すると、つんのめるか急に止まる" % t, a.wrecked or bad[1] < 0.7 * hit[1], "%.0f m、機首 %.1f°、壊れた %s" % [bad[1], a.info().pitch_deg, a.wrecked])
+			a.place_on_ground(Vector3.ZERO, Vector3.FORWARD, Vector3.ZERO, 0.0)
+			check("水上機 %s: 車輪もある" % t, s.wheels.size() == 3)
+		a.queue_free()
+	await process_frame
+
+
+## 進入して降ろす。[接水の沈み (フィート / 分), 接水から止まるまで [m], 止まった所までの全体の距離]
+func _splash_down(a: Airplane, gear: float) -> Array:
+	a.place_in_air(Vector3(0, 20, 0), Vector3.FORWARD, a.spec.v_approach)
+	a.flaps = 1.0
+	a.flap_pos = 1.0
+	a.gear_down = gear > 0.5
+	a.gear_pos = gear
+	a.cmd_on = true
+	var fpm := 0.0
+	var at := 0.0
+	for i in 60 * 80:
+		a.cmd_path = -0.05 if a.agl > 7.0 else -0.018
+		a.cmd_pitch = Airplane.TRIM_WATER if a.on_water else NAN
+		a.throttle = 0.2 if a.agl > 5.0 else 0.0
+		var v := a.linear_velocity.y
+		a.step(1.0 / 60.0)
+		if a.on_water and at == 0.0:
+			fpm = -v * 196.85
+			at = -a.global_position.z
+		if a.wrecked or at > 0.0 and a.linear_velocity.length() < 2.5:
+			break
+	a.cmd_on = false
+	return [fpm, -a.global_position.z - at, -a.global_position.z]
+
+
+## 自動操縦: 水面から離水して、地点のそばの水面に降りて止まる
+func test_seaplane_pilot() -> void:
+	for t: String in ["light_float", "us2"]:
+		var r := AircraftBuilder.build(t)
+		r[0].free()
+		var a := WindyPlane.new(r[1])
+		a.terrain = FlatSea.new()
+		root.add_child(a)
+		a.set_physics_process(false)
+		a.place_on_water(Vector3.ZERO, Vector3.FORWARD)
+		var p := PlanePilot.new()
+		var ll := Geo.to_latlon(Vector3(-5000, 0, 16000))
+		p.to_point(ll.x, ll.y)
+		p.line_d = Vector3(-0.6, 0, -0.8)
+		p.find_lane = func(_p):
+			var l := _runway_at(-5000, 16000, 2.2, 2200)
+			l.id = -1
+			l.h1 = 0.0
+			l.h2 = 0.0
+			return l
+		var done: Array = []
+		p.finished.connect(func(ok): done.append(ok))
+		p.begin(a)
+		var time := 0.0
+		while done.is_empty() and time < 1200.0:
+			p.step(a, 1.0 / 60.0)
+			a.step(1.0 / 60.0)
+			time += 1.0 / 60.0
+		check("自動操縦 %s: 離水して、別の水面に降りて止まる" % t, done == [true] and a.on_water and not a.wrecked and p.dist < 1500.0,
+			"%.0f 秒、目的地から %.0f m、%s、やり直し %d 回" % [time, p.dist, p.status(), p.tries])
+		a.queue_free()
+	await process_frame
+
+
+## 自分のモデル: 名前でフロート・飛行艇と分かる、部品の設定に直しても浮く、普通の飛行機にもフロートを付けられる
+func test_float_fit() -> void:
+	check("フロートの名前", FloatFit.is_float("Left_Float") and FloatFit.is_float("主フロート") and not FloatFit.is_float("floating_text") and not FloatFit.is_float("float32"))
+	for it in [["light_float", "", 2], ["rufe", "", 3], ["emily", "二式大艇", 3], ["light", "", 2], ["zero", "hull", 3]]:
+		var r := AircraftBuilder.build(it[0])
+		var v: Node3D = r[0]
+		for n in v.get_children():
+			if String(n.name).contains("pontoon") or String(n.name).contains("main_float"):
+				n.name = "フロート"
+		v.name = it[1] if it[1] != "" and it[1] != "hull" else "Plane"
+		var ana := AircraftAnalyzer.from_model(v)
+		ana.cfg = AircraftAnalyzer.default_cfg()
+		ana.cfg["mass_t"] = r[1].mass / 1000.0
+		var s := ana.analyze()
+		if s.floats.is_empty():
+			var tris: PackedVector3Array = s.model_transform * ana._tris
+			s.floats = FloatFit.hull(s, tris) if it[1] == "hull" else FloatFit.pontoons(s, tris)
+		var c := PlaneConfig.from_spec(s, "x")
+		var k := PlaneConfig.to_spec(c, ana)
+		v.free()
+		var f := k.floats[0]
+		check("%s のモデルに浮く物を付ける" % it[0], k.floats.size() == it[2] and k.float_ratio() > 1.5 and absf(f.pos.y - s.floats[0].pos.y) < 0.05,
+			"%d 個、浮力 %.1f 倍、段 %s、長さ %.1f+%.1f 幅 %.2f" % [k.floats.size(), k.float_ratio(), f.pos, f.bow, f.aft, f.beam])
+		if it[0] in ["light_float", "emily"]:
+			check("%s: 車輪の無い水上機になる" % it[0], k.wheels.is_empty())
+		var a := _plane_at_sea(k)
+		a.place_on_water(Vector3.ZERO, Vector3.FORWARD)
+		a.throttle = 1.0
+		var time := 0.0
+		while time < 90.0 and a.agl < 5.0 and not a.wrecked:
+			a.stick.y = 0.55 if a.ias > k.v_rotate else 0.0
+			a.step(1.0 / 60.0)
+			time += 1.0 / 60.0
+		check("%s のモデル: 水面から飛び立つ" % it[0], a.agl >= 5.0 and not a.wrecked, "%.0f 秒、%.0f ノット" % [time, a.info().ias_kn])
 		a.queue_free()
 	await process_frame
 

@@ -108,7 +108,7 @@ static func tube_mesh() -> ArrayMesh:
 
 # ---------------------------------------------------------------- 仮の形 (PlaneConfig から)
 
-const TINT := {"wing": Color("b8c4d0"), "control_surface": Color("8fa3b5"), "engine": Color("6d7680"), "landing_gear": Color("c9ced4")}
+const TINT := {"wing": Color("b8c4d0"), "control_surface": Color("8fa3b5"), "engine": Color("6d7680"), "landing_gear": Color("c9ced4"), "float": Color("c4c9ce")}
 
 
 static func tube(st: SurfaceTool, a: Vector3, b: Vector3, r: float) -> void:
@@ -167,6 +167,14 @@ static func proxies(c: Dictionary, mb: Basis, fix: Basis, cg: Vector3, size: flo
 				var r := maxf(0.008 * size, 0.05)
 				tube(st, at, tip, r * 0.5)
 				tube(st, tip + Vector3(-r * 0.6, r, 0), tip + Vector3(r * 0.6, r, 0), r * 1.6)
+			"float":
+				var f := FloatFit.from_props(pr, at)
+				PlaneFloats.draw(st, f, TINT.float, TINT.float)
+				if not f.hull:
+					# 支柱: 胴体か翼まで
+					for k in [-0.3, 0.3]:
+						var o := at + Vector3(0.0, 0.8 * f.depth, k * (f.bow + f.aft) * 0.5)
+						tube(st, o, Vector3(at.x if f.small else at.x * 0.25, maxf(o.y + 0.3, 0.0 if not f.small else f.pos.y + 0.09 * size), o.z), maxf(0.003 * size, 0.03))
 			_:
 				continue
 		st.generate_normals()
