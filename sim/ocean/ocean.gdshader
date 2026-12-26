@@ -105,6 +105,21 @@ uniform vec4 u_mud[MUD_MAX];       // (x, z, 半径, 濃さ) 新しい順
 uniform int u_mud_n = 0;
 uniform vec4 u_mud_box = vec4(0.0);
 
+// 噴射・プロペラの風で凹んだ所 (water_blast.gd)
+const int DENT_MAX = 5;
+uniform vec4 u_dent[DENT_MAX * 2]; // 1 か所につき (x, z, 半径, 深さ), (しぶきの強さ, さざ波の高さ, 波数, 位相)
+uniform int u_dent_n = 0;
+#if QUALITY == 0
+const int DENT_MARKS = 6;
+#elif QUALITY == 1
+const int DENT_MARKS = 9;
+#else
+const int DENT_MARKS = 12;
+#endif
+uniform vec4 u_dent_mark[DENT_MARKS];  // 通った跡の泡 (x, z, 半径, 濃さ) 新しい順
+uniform int u_dent_mark_n = 0;
+uniform vec4 u_dent_box = vec4(0.0);
+
 // 目が水中にあるとき: 水面の裏側に見える空の色 (真上と地平線)
 uniform bool u_under = false;
 uniform vec3 u_air_zenith = vec3(0.3);
@@ -189,11 +204,82 @@ float patch_fade(vec2 x0) {
 	return 1.0 - smoothstep(0.72 * u_patch_half, 0.97 * u_patch_half, max(rel.x, rel.y));
 }
 
+bool in_box(vec2 p, vec4 b) {
+	return p.x > b.x && p.y > b.y && p.x < b.z && p.y < b.w;
+}
+
+// 噴射で凹んだ水面の高さ [m]: 真ん中の穴、押しのけられて盛り上がった縁、外へ走る輪の波。
+// cell = 格子の間隔 (格子に収まらない細かい輪は描かない)
+float dent_height(vec2 p, float cell) {
+	float h = 0.0;
+	for (int i = 0; i < DENT_MAX; i++) {
+		if (i >= u_dent_n) break;
+		vec4 a = u_dent[i * 2];
+		vec4 b = u_dent[i * 2 + 1];
+		vec2 d = p - a.xy;
+		float r = length(d);
+		if (r > a.z * 7.0 + 3.0) continue;
+		// 縁は丸くなく、いつも崩れて揺れている
+		float th = r > 1e-3 ? atan(d.y, d.x) : 0.0;
+		float q = r / a.z;
+		float ql = q * (1.0 + smoothstep(0.3, 1.2, q) * (0.07 * sin(3.0 * th + u_time * 2.1) + 0.05 * sin(7.0 * th - u_time * 3.3) + 0.03 * sin(13.0 * th + u_time * 4.7)));
+		float lip = (ql - 1.65) / 0.45;
+		h += a.w * (0.24 * exp(-lip * lip) - exp(-ql * ql));
+		float fit = smoothstep(2.0, 4.0, 6.2832 / (b.z * max(cell, 1e-3)));
+		h += b.y * fit * smoothstep(0.9, 1.7, q) * exp(-max(q - 1.7, 0.0) * 0.7) * (1.0 - smoothstep(5.0, 7.0, q))
+			* cos(b.z * r - b.w + 0.5 * sin(5.0 * th + u_time));
+	}
+	return h;
+}
+
+// 噴射で砕けた水の泡。x = 今吹いている所 (外へ走る筋)、y = 通った跡。ruffle = 風で毛羽立つ割合
+vec2 dent_foam(vec2 p, vec2 pt, float fp, out float ruffle) {
+	ruffle = 0.0;
+	float now = 0.0;
+	for (int i = 0; i < DENT_MAX; i++) {
+		if (i >= u_dent_n) break;
+		vec4 a = u_dent[i * 2];
+		float k = u_dent[i * 2 + 1].x;
+		vec2 d = p - a.xy;
+		float q = length(d) / a.z;
+		if (q > 7.0) continue;
+		float th = atan(d.y, d.x) / 6.2832;
+		// 角度の継ぎ目で模様が切れないよう、画像の細かさは自分で決める
+		float lod = clamp(log2(max(fp / a.z * 40.0, 1.0)), 0.0, 6.0);
+		float n1 = textureLod(foam_tex, vec2(th * 3.0, q * 0.10 - u_time * 0.22), lod).r;
+		float n2 = textureLod(foam_tex, vec2(th * 7.0 + 0.3, q * 0.22 - u_time * 0.37), lod).r;
+		float n = n1 * 0.55 + n2 * 0.45;
+		float reach = 1.8 + 3.2 * k;
+		float cover = sqrt(k) * (0.22 + 0.78 * smoothstep(0.5, 1.4, q)) * (1.0 - smoothstep(0.35 * reach, 1.25 * reach, q));
+		now = max(now, smoothstep(0.62 - 0.6 * cover, 0.95 - 0.6 * cover, n) * smoothstep(0.0, 0.12, cover));
+		ruffle = max(ruffle, smoothstep(0.0, 0.05, k) * (1.0 - smoothstep(3.0, 6.5, q)));
+	}
+	float old = 0.0;
+	float n0 = texture(foam_tex, pt / 19.0 + 0.21).r;
+	for (int i = 0; i < DENT_MARKS; i++) {
+		if (i >= u_dent_mark_n) break;
+		vec4 a = u_dent_mark[i];
+		float m = a.w * (1.0 - smoothstep(0.35, 1.3, distance(p, a.xy) / a.z + 0.8 * (0.35 - n0)));
+		if (i + 1 < u_dent_mark_n && i + 1 < DENT_MARKS) {
+			vec4 b = u_dent_mark[i + 1];
+			vec2 ab = b.xy - a.xy;
+			float s = clamp(dot(p - a.xy, ab) / max(dot(ab, ab), 1e-3), 0.0, 1.0);
+			m = max(m, min(a.w, b.w) * (1.0 - smoothstep(0.35, 1.3, distance(p, a.xy + ab * s) / mix(a.z, b.z, s) + 0.8 * (0.35 - n0))));
+		}
+		old = max(old, m);
+	}
+	return vec2(now, old);
+}
+
 // 元の位置 x0 の水面の点 (広い海面の格子の点と同じ計算。端で波を弱めるのも同じ)
 vec3 surf(vec2 x0) {
 	float h; vec2 d; vec2 g; vec3 jac; float lv;
 	waves(x0, 0.0, h, d, g, jac, lv);
-	return vec3(x0.x, 0.0, x0.y) + vec3(d.x, h, d.y) * patch_fade(x0);
+	vec3 p = vec3(x0.x, 0.0, x0.y) + vec3(d.x, h, d.y) * patch_fade(x0);
+	if (u_dent_n > 0 && in_box(p.xz, u_dent_box)) {
+		p.y += dent_height(p.xz, u_coarse_step) * patch_fade(x0);
+	}
+	return p;
 }
 
 // 船体が押しのけた水の盛り上がり (へこみ) を、喫水線の区間ごとのなめらかな山の和で表す。
@@ -300,6 +386,9 @@ void vertex() {
 		v_j = j;
 		v_h = h * v_fade;
 #endif
+	}
+	if (u_dent_n > 0 && v_fade > 0.0 && in_box(p.xz, u_dent_box)) {
+		p.y += dent_height(p.xz, u_is_near ? u_near_cell : u_coarse_step) * v_fade;
 	}
 	v_nb = 0.0;
 	if (u_is_near) {
@@ -464,10 +553,6 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	return res;
 }
 
-bool in_box(vec2 p, vec4 b) {
-	return p.x > b.x && p.y > b.y && p.x < b.z && p.y < b.w;
-}
-
 // 噴流の沸き立ち: スクリューから向きに沿って広がる円すいの中で、流れに乗って動く泡
 float prop_jets(vec2 p) {
 	float f = 0.0;
@@ -575,6 +660,15 @@ void fragment() {
 		hull_foam = fx.w * v_nb * smoothstep(0.0, 0.25 * (u_near_rect.z - u_near_rect.x) * 0.5, ed);
 	}
 
+	bool dent = u_dent_n + u_dent_mark_n > 0 && in_box(v_pxz, u_dent_box);
+	if (dent && u_dent_n > 0) {
+		float e = max(0.06, fp);
+		float d0 = dent_height(v_pxz, fp);
+		vec2 dg = vec2(dent_height(v_pxz + vec2(e, 0.0), fp) - d0, dent_height(v_pxz + vec2(0.0, e), fp) - d0) / e;
+		n = normalize(n + vec3(-dg.x, 0.0, -dg.y) * n.y * v_fade);
+		h += d0 * v_fade;
+	}
+
 	float slick;
 	vec2 wdir;
 	float wk_trail = wake(x0, slick, wdir);
@@ -656,6 +750,15 @@ void fragment() {
 		float jl = mix(texture(foam_tex, xt / max(0.55 * u_jet_b[0].x, 0.5)).r, 0.3, smoothstep(0.3, 2.5, fp));
 		foam = max(foam, smoothstep(0.75 - 0.75 * jt, 1.2 - 0.65 * jt, jl + 0.25 * jt) * 0.9 * smoothstep(0.0, 0.2, jt));
 		bubble = max(bubble, jt);
+	}
+	if (dent) {
+		float ruffle;
+		vec2 df = dent_foam(v_pxz, xt, fp, ruffle);
+		// 跡の泡は、消えかけるほどまだらに
+		float dl = mix(texture(foam_tex, xt / 3.1).r * 0.6 + pat * 0.4, 0.35, smoothstep(0.3, 2.5, fp));
+		foam = max(foam, max(df.x * 0.92, smoothstep(0.7 - 0.6 * df.y, 1.05 - 0.6 * df.y, dl + 0.15 * df.y) * 0.85 * smoothstep(0.0, 0.15, df.y)));
+		bubble = max(bubble, max(df.x, df.y * df.y));
+		rough_var += 0.012 * ruffle;
 	}
 	float mud = u_mud_n > 1 && in_box(v_pxz, u_mud_box) ? mud_at(v_pxz, xt) : 0.0;
 	foam = clamp(foam, 0.0, 1.0);

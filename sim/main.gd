@@ -340,6 +340,7 @@ func _apply_debug_args() -> void:
 		water_fx.process_mode = Node.PROCESS_MODE_DISABLED
 		water_fx.visible = false
 		prop_wash.process_mode = Node.PROCESS_MODE_DISABLED
+		ocean.blast.process_mode = Node.PROCESS_MODE_DISABLED
 	for a in args:
 		if a.begins_with("--physics="):
 			Engine.physics_ticks_per_second = int(a.substr(10))
@@ -704,6 +705,7 @@ func apply_graphics() -> void:
 			"spray":
 				water_fx.fx_quality = v
 				prop_wash.quality = v
+				ocean.blast.quality = v
 			"terrain":
 				if terrain.quality != v:
 					terrain.set_quality(v)

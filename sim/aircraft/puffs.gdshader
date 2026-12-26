@@ -5,6 +5,8 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, specular_disabled, diffuse_lambert_wrap, shadows_disabled, skip_vertex_transform;
 
 uniform float now = 0.0;
+uniform bool on_sea = false;    // 海面すれすれの霧: 板が海面に刺さった直線の切り口を見せない
+varying float high;             // 海面からの高さ / 太さ
 varying float fade;
 varying float seed;
 varying float half_len;     // 帯の長さの半分 / 太さ。0 = 丸い粒
@@ -59,6 +61,7 @@ void vertex() {
 	}
 	v = fade > 0.0 ? v + off : vec3(0.0);
 	VERTEX = v;
+	high = on_sea ? (INV_VIEW_MATRIX * vec4(v, 1.0)).y / max(size, 0.001) : 1.0;
 	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz + vec3(0.0, 0.0, 0.6));
 }
 
@@ -81,5 +84,5 @@ void fragment() {
 	a = clamp(a * a * 1.5 * (0.35 + 1.1 * n), 0.0, 1.0);
 	ALBEDO = COLOR.rgb;
 	ROUGHNESS = 1.0;
-	ALPHA = a * ends * COLOR.a * fade * smoothstep(wide * 0.3, wide * 1.2, -VERTEX.z);
+	ALPHA = a * smoothstep(-0.05, 0.4, high) * ends * COLOR.a * fade * smoothstep(wide * 0.3, wide * 1.2, -VERTEX.z);
 }
