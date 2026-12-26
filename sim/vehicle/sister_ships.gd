@@ -23,6 +23,10 @@ const PARTS := {
 const SIZE_KEYS := ["length_m", "draft_m", "mass_t", "kg_m", "max_speed_kn", "weight_mode"]
 
 
+## "fittings" のうち、モデルごとに違うので写さない種類
+const OWN := ["empty", "mflag"]
+
+
 ## JSON に書いて読み直した形 (比べるときに整数と小数の違いなどが出ないように)
 static func norm(r: Dictionary) -> Dictionary:
 	return JSON.parse_string(JSON.stringify(r))
@@ -90,8 +94,8 @@ static func copy_parts(src: Dictionary, dst: Dictionary, parts: Array) -> Array:
 			dst["ship"] = to
 			continue
 		if p == "fittings":
-			# "empty" = モデルの中のランプを動かした記録。モデルごとの部品名なので写さず、相手の分を残す
-			s["fittings"] = (s.get("fittings", []) as Array).filter(func(f): return f.get("kind") != "empty")
+			# "empty" = モデルの中のランプを動かした記録、"mflag" = モデルの中の旗。モデルごとの部品名なので写さず、相手の分を残す
+			s["fittings"] = (s.get("fittings", []) as Array).filter(func(f): return not f.get("kind") in OWN)
 		var has_pos: bool = (p == "views" and (not (s.get("bridge", []) as Array).is_empty() or not (s.get("views", []) as Array).is_empty())) \
 			or (p == "funnels" and not (s.get("funnels", []) as Array).is_empty()) \
 			or (p == "weapons" and not (s.get("weapons", {}).get("extra", []) as Array).is_empty()) \
@@ -119,6 +123,8 @@ static func copy_parts(src: Dictionary, dst: Dictionary, parts: Array) -> Array:
 				var turn := xf.basis.orthonormalized().get_rotation_quaternion()
 				for f: Dictionary in s["fittings"]:
 					f["pos"] = _move(f.get("pos", []), xf)
+					if f.has("pos2"):
+						f["pos2"] = _move(f["pos2"], xf)
 					var q = f.get("quat")
 					if q is Array and q.size() == 4:
 						var r := turn * Quaternion(q[0], q[1], q[2], q[3]).normalized()
@@ -126,7 +132,7 @@ static func copy_parts(src: Dictionary, dst: Dictionary, parts: Array) -> Array:
 					for key in ["a", "b"]:
 						if f.has(key):
 							f[key] = float(f[key]) * k
-				s["fittings"] += (dst.get("fittings", []) as Array).filter(func(f): return f.get("kind") == "empty")
+				s["fittings"] += (dst.get("fittings", []) as Array).filter(func(f): return f.get("kind") in OWN)
 				if s["fittings"].is_empty():
 					s.erase("fittings")
 		for key: String in PARTS[p][1]:

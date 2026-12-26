@@ -445,6 +445,9 @@ func _refresh() -> void:
 		m.transform = _spec.model_transform
 		_shown.add_child(m)
 		_shown_model = m
+		ModelFlags.restore(m)   # 走っている船では旗の面が抜いてある
+		m.remove_meta("flag_key")
+		panel.place_tab.shown_model = m
 		_shown.add_child(_marker(_spec.center_of_mass, maxf(0.012 * L, 0.05), Color(1.0, 0.85, 0.1)))
 		if _show_hull:
 			var h := MeshInstance3D.new()
@@ -523,12 +526,35 @@ func _item_moved(xf: Transform3D, save: bool) -> void:
 		t.giz_apply(xf, _item_scale, save)
 
 
+var _press := Vector2.INF
+
+
+## 「配置」でモデルの旗を選んでいるとき: 3D を押した (動かさずに離した) 所を渡す
+func _input(e: InputEvent) -> void:
+	if not visible or not panel.place_tab.picking or _item_tab() != panel.place_tab:
+		return
+	if not (e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT and e.device != InputEvent.DEVICE_ID_EMULATION) \
+			and not (e is InputEventScreenTouch and e.index == 0):
+		return
+	if e.pressed:
+		_press = e.position
+		return
+	var r := _svc.get_global_rect()
+	var moved := _press.distance_to(e.position)
+	_press = Vector2.INF
+	if moved > 9.0 or not r.has_point(e.position):
+		return
+	var q: Vector2 = (e.position - r.position) * Vector2(_vp.size) / r.size
+	panel.place_tab.tap(_cam.project_ray_origin(q), _cam.project_ray_normal(q))
+
+
 ## 「配置」で置いた物の目印 (そのページのときだけ)
 func _refresh_places() -> void:
 	if _places:
 		_places.queue_free()
 		_places = null
 	var on := visible and _item_tab() == panel.place_tab
+	panel.place_tab.show_model_flags(on)
 	if on:
 		_places = panel.place_tab.build_view()
 		_world.add_child(_places)
