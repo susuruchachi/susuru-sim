@@ -210,11 +210,55 @@ static func _gltf(doc: GLTFDocument, state: GLTFState, path: String, bytes: Pack
 			if e in ext_req:
 				last_error = "このファイルは圧縮 (%s) されていて読めません。Blender で開いて、圧縮なしの .glb で書き出し直してください" % e
 		return null
+	for m: GLTFMesh in state.meshes:
+		_join_surfaces(m.mesh)
 	var scene := doc.generate_scene(state) as Node3D
 	if scene:
 		scene.set_meta("source_format", "gltf")
 		_ensure_mipmaps(scene)
 	return scene
+
+
+## Godot のメッシュは 256 面 (サーフェス) までで、それより後ろは黙って捨てられる。細かく分かれたモデルでは
+## 車輪や支柱が消えるので、超えるときは同じ材質の面どうしを 1 つにまとめる
+static func _join_surfaces(im: ImporterMesh) -> void:
+	if im == null or im.get_surface_count() <= RenderingServer.MAX_MESH_SURFACES or im.get_blend_shape_count() > 0:
+		return
+	var groups := {}   # [材質, 三角形か線か, 頂点の持ち物] → {arrays: [...], ...}
+	for s in im.get_surface_count():
+		var a := im.get_surface_arrays(s)
+		var nv := (a[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+		var prim := im.get_surface_primitive_type(s)
+		if nv == 0:
+			continue
+		if a[Mesh.ARRAY_INDEX] == null and prim == Mesh.PRIMITIVE_TRIANGLES:
+			a[Mesh.ARRAY_INDEX] = PackedInt32Array(range(nv))
+		var key := [im.get_surface_material(s), prim, im.get_surface_format(s)]
+		for i in Mesh.ARRAY_MAX:
+			key.append(-1 if a[i] == null else (0 if i == Mesh.ARRAY_INDEX else a[i].size() / nv))
+		if not prim in [Mesh.PRIMITIVE_TRIANGLES, Mesh.PRIMITIVE_LINES, Mesh.PRIMITIVE_POINTS]:
+			key.append(s)   # 帯のようにつながった面は、つなげると形が変わる
+		if not groups.has(key):
+			groups[key] = {"mat": key[0], "prim": prim, "flags": key[2], "name": im.get_surface_name(s), "list": []}
+		groups[key].list.append(a)
+	im.clear()
+	for g: Dictionary in groups.values():
+		var out: Array = g.list[0]
+		var base: int = (out[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+		for k in range(1, g.list.size()):
+			var a: Array = g.list[k]
+			for i in Mesh.ARRAY_MAX:
+				if a[i] == null:
+					continue
+				if i == Mesh.ARRAY_INDEX:
+					var idx: PackedInt32Array = a[i]
+					for q in idx.size():
+						idx[q] += base
+					out[i].append_array(idx)
+				else:
+					out[i].append_array(a[i])
+			base += (a[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+		im.add_surface(g.prim, out, [], {}, g.mat, g.name, g.flags)
 
 
 ## 実行中に読んだ glb の画像には縮小版 (ミップマップ) が無く、遠くの甲板の板目などがザラザラにちらつく。
