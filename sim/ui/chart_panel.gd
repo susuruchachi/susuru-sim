@@ -21,8 +21,11 @@ const BASE_URL_OSM := "https://server.arcgisonline.com/ArcGIS/rest/services/Worl
 const SEAMARK_URL := "https://tiles.openseamap.org/seamark/%d/%d/%d.png"
 const ATTRIBUTION := "地図: 地理院タイル  航路標識: © OpenSeaMap contributors, 海しる (海上保安庁)"
 const ATTRIBUTION_OSM := "地図: Esri, HERE, Garmin, © OpenStreetMap contributors  航路標識: © OpenSeaMap contributors"
-const MIN_ZOOM := 5.0
+## これより広域の段では、日本も Esri の地図にそろえる (地理院の淡色地図は段 5 から。日本だけ絵柄が違うのも避ける)
+const WORLD_MAP_Z := 6
 const MAX_ZOOM := 18.0
+const BACK := Color(0.80, 0.88, 0.95)   # 地図の無い所の色
+const NET_MESH_ZOOM := 6.0              # これより広域では航路網を 1 つの網 (メッシュ) で描く
 const MAX_TEX := 300
 ## 等深線の深さ [m] (この間を同じ色で塗る)
 const DEPTH_STEPS: Array[float] = [2.0, 5.0, 10.0, 20.0, 30.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 4000.0]
@@ -68,6 +71,7 @@ var _view_z := -1
 var _view := Rect2i()
 ## "b/z/x/y" / "s/z/x/y" → Texture2D (取得中は null、無ければ false)
 var _tex := {}
+var _net_mesh: ArrayMesh
 var _order: Array[String] = []
 var _track: PackedVector2Array = []
 var _track_t := 0.0
@@ -234,6 +238,7 @@ func _process(delta: float) -> void:
 			center = s.global_position
 	if not visible:
 		return
+	_fit_center()
 	# 水深の色の画像は 1 フレームに 1 枚だけ作る (PC の CPU が弱いので)
 	if not _dqueue.is_empty():
 		var k: Vector2i = _dqueue.pop_front()
@@ -262,7 +267,46 @@ func _set_pick(p) -> void:
 # ---------------------------------------------------------------- 座標
 
 func _tz() -> int:
-	return clampi(int(round(zoom)), int(MIN_ZOOM), int(MAX_ZOOM))
+	return clampi(int(round(zoom)), 0, int(MAX_ZOOM))
+
+
+## いちばん広域の倍率: 世界地図 (正方形) がちょうど画面の短い側に収まる
+func _min_zoom() -> float:
+	return clampf(log(maxf(minf(size.x, size.y), 1.0) / 256.0) / log(2.0), 0.0, MAX_ZOOM)
+
+
+## 地図の真ん中を世界地図の中に直す: 東西は一周の中へ、南北は地図の端より外が見えないように
+func _fit_center() -> void:
+	zoom = maxf(zoom, _min_zoom())
+	var z := _tz()
+	var n := float(1 << z)
+	var t := Geo.tile_at(z, center)
+	var half := minf(size.y * 0.5 / _px_per_tile(), n * 0.5)
+	var y := clampf(t.y, half, n - half)
+	if y != t.y or t.x < 0.0 or t.x >= n:
+		center = _tile_to_world(z, Vector2(t.x, y))
+
+
+## 段 z のタイルの番号 (小数つき) → 世界の点。東西は原点に近い側の一周に直す
+static func _tile_to_world(z: int, t: Vector2) -> Vector3:
+	var o := Geo.tile_origin(z, int(floor(t.x)), int(floor(t.y)))
+	var s := Geo.tile_size(z)
+	var half := 0.5 * s * float(1 << z)
+	return Vector3(wrapf(o.x + (t.x - floor(t.x)) * s, -half, half), 0.0, o.z + (t.y - floor(t.y)) * s)
+
+
+## 画面の点が世界地図の上か (世界全体を出しているときは、地図の外の余白がある)
+func _on_map(sp: Vector2) -> bool:
+	var z := _tz()
+	var n := float(1 << z)
+	var d := (sp - size * 0.5) / _px_per_tile()
+	var y := Geo.tile_at(z, center).y + d.y
+	return absf(d.x) <= n * 0.5 and y >= 0.0 and y <= n
+
+
+## 画面 1 px の長さ [m] (地図の真ん中の緯度で)
+func _m_per_px() -> float:
+	return Geo.WORLD / float(1 << _tz()) * cos(deg_to_rad(Geo.to_latlon(center).x)) / _px_per_tile()
 
 
 ## 画面 1 px あたりのタイルの数 (段 tz で)
@@ -285,12 +329,8 @@ func _wraps(a: Vector2, b: Vector2) -> bool:
 
 
 func _to_world(sp: Vector2) -> Vector3:
-	# 段 tz のタイル番号 → 世界の点 (タイルの角からの直線の補間でよい)
 	var z := _tz()
-	var t := Geo.tile_at(z, center) + (sp - size * 0.5) / _px_per_tile()
-	var o := Geo.tile_origin(z, int(floor(t.x)), int(floor(t.y)))
-	var s := Geo.tile_size(z)
-	return o + Vector3((t.x - floor(t.x)) * s, 0, (t.y - floor(t.y)) * s)
+	return _tile_to_world(z, Geo.tile_at(z, center) + (sp - size * 0.5) / _px_per_tile())
 
 
 # ---------------------------------------------------------------- 操作
@@ -306,13 +346,13 @@ func _gui_input(event: InputEvent) -> void:
 			_sel = _mark_at(event.position)
 			if _sel != null:
 				_set_pick(null)
-			else:
+			elif _on_map(event.position):
 				_set_pick(_to_world(event.position))
 			_press_move = -1.0
 		accept_event()
 		return
 	if event is InputEventMouseMotion and _touches.is_empty():
-		_hover = _to_world(event.position)
+		_hover = _to_world(event.position) if _on_map(event.position) else null
 	if event is InputEventMouseMotion and _press_move >= 0.0:
 		_press_move += event.relative.length()
 	if event is InputEventScreenTouch and event.pressed and _touches.size() >= 1:
@@ -354,22 +394,24 @@ func _gui_input(event: InputEvent) -> void:
 func _pan(rel: Vector2) -> void:
 	follow = false
 	center = _to_world(size * 0.5 - rel)
+	_fit_center()
 	queue_redraw()
 
 
 func _zoom_at(sp: Vector2, dz: float) -> void:
 	var before := _to_world(sp)
-	zoom = clampf(zoom + dz, MIN_ZOOM, MAX_ZOOM)
+	zoom = clampf(zoom + dz, _min_zoom(), MAX_ZOOM)
 	if not follow:
 		# 指 (カーソル) の下の点が動かないように
 		center += before - _to_world(sp)
+	_fit_center()
 	queue_redraw()
 
 
 # ---------------------------------------------------------------- 描く
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.80, 0.88, 0.95))
+	draw_rect(Rect2(Vector2.ZERO, size), BACK)
 	var z := _tz()
 	var ppt := _px_per_tile()
 	var c := Geo.tile_at(z, center)
@@ -378,13 +420,19 @@ func _draw() -> void:
 	var x1 := int(floor(c.x + size.x * 0.5 / ppt))
 	var y0 := maxi(int(floor(c.y - size.y * 0.5 / ppt)), 0)
 	var y1 := mini(int(floor(c.y + size.y * 0.5 / ppt)), n - 1)
+	# 世界の一周分より広い画面では、同じ所を二度描かない (航路や船も真ん中から ±半周の所に 1 つだけ描く)
+	var west := c.x - n * 0.5
+	var east := c.x + n * 0.5
+	x0 = maxi(x0, int(floor(west)))
+	x1 = mini(x1, int(ceil(east)) - 1)
 	_view_z = z
 	_view = Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
 	for layer in ["b", "s"]:
 		for ty in range(y0, y1 + 1):
 			for tx in range(x0, x1 + 1):
 				var r := Rect2(size * 0.5 + (Vector2(tx, ty) - c) * ppt, Vector2(ppt, ppt))
-				_draw_tile(layer, z, posmod(tx, n), ty, r)
+				_draw_tile(layer, z, posmod(tx, n), ty, r,
+						clampf(west - tx, 0.0, 1.0), clampf(east - tx, 0.0, 1.0))
 		if layer == "b" and show_depth and bathy != null and zoom >= DEPTH_MIN_ZOOM:
 			_draw_depth(c, ppt, z)
 	if show_rain:
@@ -408,7 +456,7 @@ func _draw() -> void:
 	var ll := Geo.to_latlon(center)
 	_info.text = "%s  %s   縮尺 1:%s" % [_fmt_lat(ll.x), _fmt_lon(ll.y), _fmt_scale()]
 	var jp := ll.y > 122.0 and ll.y < 154.0 and ll.x > 20.0 and ll.x < 46.5
-	_attr.text = ATTRIBUTION if jp else ATTRIBUTION_OSM
+	_attr.text = ATTRIBUTION if jp and z >= WORLD_MAP_Z else ATTRIBUTION_OSM
 	if show_depth and bathy != null:
 		if zoom < DEPTH_MIN_ZOOM:
 			_info.text += "\n水深: 拡大すると表示"
@@ -449,11 +497,15 @@ func _draw_routes() -> void:
 ## アプリに入れてある航路 (SeaRoutes): 世界の航路網は細い線、決まった航路と港への道は橙の線
 func _draw_sea_routes() -> void:
 	var view := Rect2(Vector2.ZERO, size).grow(100.0)
+	if zoom < NET_MESH_ZOOM:
+		_draw_net_mesh()
+		return
 	for n in SeaRoutes.net():
 		var b: Rect2 = n.box
 		var a := _to_screen(Vector3(b.position.x, 0.0, b.position.y))
 		var c := _to_screen(Vector3(b.end.x, 0.0, b.end.y))
-		if not view.intersects(Rect2(a, Vector2.ZERO).expand(c)):
+		# c が a の西 = 画面の裏側の折り返しをまたぐ線。箱では見分けられないので描く
+		if c.x >= a.x and not view.intersects(Rect2(a, Vector2.ZERO).expand(c)):
 			continue
 		_poly_world(n.pts, Color(0.2, 0.5, 0.9, 0.55), 1.5)
 	if zoom < 8.0:
@@ -462,17 +514,34 @@ func _draw_sea_routes() -> void:
 		_poly_world(l.pts, Color(1.0, 0.55, 0.1, 0.85), 2.5)
 
 
-func _poly_world(w: PackedVector2Array, col: Color, width: float) -> void:
+## 広域の航路網: 3 万点を毎回直すと重い (PC で 0.1 秒) ので、一度だけ作った網をまとめて拡大・移動して描く
+func _draw_net_mesh() -> void:
+	if _net_mesh == null:
+		_net_mesh = SeaRoutes.net_mesh()
+	var w := 256.0 * pow(2.0, zoom)   # 世界の一周の幅 [px]
+	var o := size * 0.5 - Geo.tile_at(0, center) * w
+	# 世界全体を出すと線がこみ合うので、広域ほど薄くする
+	var col := Color(0.2, 0.5, 0.9, lerpf(0.55, 0.25, smoothstep(5.0, 2.5, zoom)))
+	for i in [-1.0, 0.0, 1.0]:
+		draw_mesh(_net_mesh, null, Transform2D(Vector2(w, 0.0), Vector2(0.0, w), o + Vector2(w * i, 0.0)), col)
+	# 世界の一周分より外 (地図の無い余白) にはみ出した線を消す
+	var side := (size.x - w) * 0.5
+	if side > 0.0:
+		draw_rect(Rect2(0.0, 0.0, side, size.y), BACK)
+		draw_rect(Rect2(size.x - side, 0.0, side, size.y), BACK)
+
+
+func _poly_world(w: PackedVector2Array, col: Color, width: float, smooth := false) -> void:
 	var pts := PackedVector2Array()
 	for q in w:
 		var sp := _to_screen(Vector3(q.x, 0.0, q.y))
 		if not pts.is_empty() and _wraps(pts[-1], sp):
 			if pts.size() > 1:
-				draw_polyline(pts, col, width)
+				draw_polyline(pts, col, width, smooth)
 			pts = PackedVector2Array()
 		pts.append(sp)
 	if pts.size() > 1:
-		draw_polyline(pts, col, width)
+		draw_polyline(pts, col, width, smooth)
 
 
 static func _bounds(pts: PackedVector2Array) -> Rect2:
@@ -484,7 +553,8 @@ static func _bounds(pts: PackedVector2Array) -> Rect2:
 
 ## 画面の点に一番近い標識 (24 px 以内)
 func _mark_at(sp: Vector2):
-	if seamarks == null:
+	# 広域では標識の絵を出していない (一帯の標識が全部 24 px に入ってしまい、地点を選べない)
+	if seamarks == null or zoom < 9.0:
 		return null
 	var best = null
 	var bd := 24.0
@@ -682,16 +752,20 @@ func _draw_depth_legend() -> void:
 		draw_string(font, q + Vector2(28, 0), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.1, 0.15, 0.3))
 
 
-func _draw_tile(layer: String, z: int, x: int, y: int, r: Rect2) -> void:
+## u0, u1: タイルの東西のうち描く範囲 (0〜1)
+func _draw_tile(layer: String, z: int, x: int, y: int, r: Rect2, u0 := 0.0, u1 := 1.0) -> void:
 	var t := tile_tex(layer, z, x, y)
-	if not t.is_empty():
-		draw_texture_rect_region(t[0], r, t[1])
+	if t.is_empty() or u1 <= u0:
+		return
+	var src: Rect2 = t[1]
+	draw_texture_rect_region(t[0], Rect2(r.position.x + r.size.x * u0, r.position.y, r.size.x * (u1 - u0), r.size.y),
+		Rect2(src.position.x + src.size.x * u0, src.position.y, src.size.x * (u1 - u0), src.size.y))
 
 
 ## タイルの画像 [Texture2D, 使う範囲] (無ければ取りに行き、粗い段の画像の一部で代わりにする。何も無ければ [])。
 ## layer "b" = 地図、"s" = OpenSeaMap の航路標識。計器 (NavDisplay) の海図表示でも使う
 func tile_tex(layer: String, z: int, x: int, y: int) -> Array:
-	for up in range(0, 6 if layer == "b" else 1):
+	for up in range(0, mini(6, z + 1) if layer == "b" else 1):
 		var zz := z - up
 		var key := "%s/%d/%d/%d" % [layer, zz, x >> up, y >> up]
 		if up == 0:
@@ -715,7 +789,7 @@ func _want(layer: String, z: int, x: int, y: int, key: String) -> void:
 		_tex.erase(_order.pop_front())
 	var urls: Array
 	if layer == "b":
-		if _tile_in_japan(z, x, y):
+		if z >= WORLD_MAP_Z and _tile_in_japan(z, x, y):
 			urls = [BASE_URL % [z, x, y], BASE_URL_WORLD % [z, x, y], BASE_URL_OSM % [z, y, x]]
 		else:
 			urls = [BASE_URL_OSM % [z, y, x]]
@@ -773,6 +847,8 @@ func _draw_rain() -> void:
 	var b := _rain_map.center + h
 	var p := _to_screen(Vector3(a.x, 0.0, a.y))
 	var q := _to_screen(Vector3(b.x, 0.0, b.y))
+	if q.x < p.x:
+		return   # 画面の裏側の折り返しの上
 	draw_texture_rect(_rain_map.texture, Rect2(p, q - p), false)
 	# データのある範囲
 	draw_rect(Rect2(p, q - p), Color(0.2, 0.3, 0.5, 0.5), false, 1.5)
@@ -803,13 +879,11 @@ func _draw_rain_legend() -> void:
 func _draw_track() -> void:
 	if _track.size() < 2:
 		return
-	var pts := PackedVector2Array()
-	for p in _track:
-		pts.append(_to_screen(Vector3(p.x, 0, p.y)))
+	var w := _track.duplicate()
 	var s: Node3D = get_ship.call() if get_ship.is_valid() else null
 	if s:
-		pts.append(_to_screen(s.global_position))
-	draw_polyline(pts, Color(0.85, 0.2, 0.6, 0.85), 2.0, true)
+		w.append(Vector2(s.global_position.x, s.global_position.z))
+	_poly_world(w, Color(0.85, 0.2, 0.6, 0.85), 2.0, true)
 
 
 ## 自動航行の道 (水色の点線と変針点)
@@ -850,7 +924,7 @@ func _draw_ship() -> void:
 	var hdg := atan2(f.x, -f.z)
 	# 針路の線 (3 分ぶん) と船首方向
 	var v: Vector3 = s.linear_velocity if "linear_velocity" in s else Vector3.ZERO
-	var m_per_px := Geo.tile_size(_tz()) / _px_per_tile()
+	var m_per_px := _m_per_px()
 	var vend := p + Vector2(v.x, v.z) * 180.0 / m_per_px
 	draw_line(p, vend, Color(1.0, 0.55, 0.1), 2.0, true)
 	draw_line(p, p + Vector2(sin(hdg), -cos(hdg)) * 60.0, Color(0.15, 0.4, 0.9), 1.5, true)
@@ -867,10 +941,10 @@ func _draw_boat(p: Vector2, hdg: float, col: Color, r: float) -> void:
 
 
 func _draw_scale() -> void:
-	var m_per_px := Geo.tile_size(_tz()) / _px_per_tile()
+	var m_per_px := _m_per_px()
 	# 画面の 1/5 くらいの切りのよい長さ (海里の目盛りも)
 	var nm := 1852.0
-	var steps := [0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
+	var steps := [0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0]
 	var want := size.x * 0.2 * m_per_px / nm
 	var pick: float = steps[0]
 	for st in steps:
@@ -883,16 +957,16 @@ func _draw_scale() -> void:
 	for i in 3:
 		draw_line(o + Vector2(w * i * 0.5, -6), o + Vector2(w * i * 0.5, 0), Color(0.1, 0.1, 0.2), 2.0)
 	var f := get_theme_default_font()
-	draw_string(f, o + Vector2(0, -8), "%s 海里 (%s)" % [str(pick), _fmt_m(pick * nm)], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.1, 0.1, 0.2))
+	draw_string(f, o + Vector2(0, -8), "%s 海里 (%s)" % [String.num(pick, 2).trim_suffix(".0"), _fmt_m(pick * nm)], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.1, 0.1, 0.2))
 
 
 func _fmt_m(m: float) -> String:
-	return "%d m" % int(m) if m < 1000.0 else "%.1f km" % (m / 1000.0)
+	return "%d m" % int(m) if m < 1000.0 else ("%.1f km" if m < 100000.0 else "%.0f km") % (m / 1000.0)
 
 
 func _fmt_scale() -> String:
 	# 画面 1 px を 0.25 mm として
-	var m_per_px := Geo.tile_size(_tz()) / _px_per_tile()
+	var m_per_px := _m_per_px()
 	var sc := m_per_px / 0.00025
 	return str(int(round(sc / 100.0) * 100.0))
 
