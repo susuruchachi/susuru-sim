@@ -215,6 +215,7 @@ static func save_last(place: int, v: Dictionary) -> void:
 
 static func clear_last() -> void:
 	DirAccess.remove_absolute(LAST_PATH)
+	FlightMemory.clear()
 
 
 static func save_place(i: int) -> void:
