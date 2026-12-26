@@ -62,6 +62,10 @@ var _material: ShaderMaterial
 var _near_material: ShaderMaterial
 var _foam_tex: Texture2D
 var _near_instance: MeshInstance3D
+## 噴射・風で凹む水面。blast.push() で知らせる
+var blast: WaterBlast
+const DENTS := 5
+var _dent_near := Vector3.ZERO
 var _near_target: Node3D
 var _near_extent := 20.0
 var _near_key := Vector2i.ZERO
@@ -126,6 +130,10 @@ func _ready() -> void:
 	add_child(_near_instance)
 	_build_meshes()
 	_push_params()
+	blast = WaterBlast.new()
+	blast.name = "WaterBlast"
+	blast.ocean = self
+	add_child(blast)
 
 
 ## 画質を変える (0: 低, 1: 中, 2: 高)
@@ -199,6 +207,27 @@ func set_mud(p: PackedVector4Array, n: int, box: Vector4) -> void:
 ## 画質ごとの濁りの点の数 (シェーダーの MUD_MAX と同じ)
 func mud_capacity() -> int:
 	return [12, 18, 24][quality]
+
+
+## 噴射や風で凹んだ所 (WaterBlast から)。a = 1 か所につき 2 つ: (x, z, 半径 [m], 深さ [m]),
+## (しぶきの強さ 0〜1, さざ波の高さ [m], 波数, 位相)。marks = 通った跡の泡 (x, z, 半径, 濃さ)。
+## near = (x, 細かくする範囲 [m] (0 = 要らない), z)
+func set_dents(a: Array[Vector4], marks: Array[Vector4], box: Vector4, near: Vector3) -> void:
+	_dent_near = near
+	if _material == null:
+		return
+	if not a.is_empty():
+		_param("u_dent", PackedVector4Array(a))
+	if not marks.is_empty():
+		_param("u_dent_mark", PackedVector4Array(marks))
+	_param("u_dent_n", a.size() / 2)
+	_param("u_dent_mark_n", marks.size())
+	_param("u_dent_box", box)
+
+
+## 画質ごとの、泡の跡の点の数 (シェーダーの DENT_MARKS と同じ)
+func dent_marks() -> int:
+	return [6, 9, 12][quality]
 
 
 ## 泡の模様 (甲板の水などでも使う)
@@ -742,14 +771,26 @@ func _update_near() -> void:
 		# しているので、はみ出した所は遠景と同じく平らになる。船があまりに遠いときだけ出さない
 		var lim := 8.0 * mesh_size
 		ok = absf(tp.x - center.x) < lim and absf(tp.z - center.z) < lim
+	var extent := _near_extent
+	var fine: int = [3, 5, 8][quality]
+	var most := 180
+	if _dent_near.y > 0.0:
+		# 噴射で凹んだ所が船から離れていて、船よりカメラに近ければ、細かい海面はそちらに使う
+		var dp := Vector3(_dent_near.x, 0.0, _dent_near.z)
+		var eye := _follow.global_position if _follow else dp
+		if not ok or (Vector2(tp.x - dp.x, tp.z - dp.z).length() > _near_extent and eye.distance_to(dp) < eye.distance_to(tp)):
+			ok = absf(dp.x - center.x) < mesh_size and absf(dp.z - center.z) < mesh_size
+			tp = dp
+			extent = _dent_near.y
+			fine = 12
+			most = [90, 130, 180][quality]
 	if not ok:
 		_near_instance.visible = false
 		_param("u_near_rect", Vector4.ZERO)
 		return
-	var cells := int(ceil(_near_extent * 2.0 / step))
+	var cells := int(ceil(extent * 2.0 / step))
 	cells += cells % 2
-	var r: int = [3, 5, 8][quality]
-	r = maxi(1, mini(r, 180 / cells))
+	var r := maxi(1, mini(fine, most / cells))
 	var key := Vector2i(cells, r)
 	if key != _near_key:
 		_near_key = key

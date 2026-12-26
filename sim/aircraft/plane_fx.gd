@@ -21,6 +21,7 @@ var _rockets: Array = []    # [Motor, 半径, 上向きか]
 var _left := {}
 var _last := {}             # 前のコマで煙を出した場所 (puffs から見た位置)
 var _bundles: Array = []    # 近くに並ぶロケットのまとまり [Motor の並び, 真ん中, 太さ]。速いときは 1 本の帯にする
+var _jets: Array = []       # 水面に当たる噴流・風 [Motor の並び, 真ん中, 半径, 上向きのエンジンか]
 var _size := 10.0
 var _was := false
 var _tyre := 0.0
@@ -50,9 +51,67 @@ func setup(a: Airplane, quality: int) -> void:
 			if kind == AircraftSpec.Power.JET and quality > 0:
 				_haze.append([e, _haze_cone(e, r)])
 	_emit = side.values()
+	_group_jets(s)
 	_cone = _soft("cone")
 	_ring = _soft("ring")
 	_ring.top_level = true
+
+
+## 近くに並ぶ同じ向きのエンジンを、Ocean.DENTS 本までの噴流にまとめる
+func _group_jets(s: AircraftSpec) -> void:
+	var near := 0.08 * _size
+	while true:
+		_jets.clear()
+		for e: AircraftSpec.Motor in s.engines + s.lifts:
+			var kind := e.kind if e.kind >= 0 else int(s.power_kind)
+			var up := e in s.lifts
+			# プロペラ・ローターの風は、少し離れると円板の 0.7 倍ほどに絞られる
+			var r := 0.75 * (s.rotor_r if s.heli and up else e.prop_r) if kind == AircraftSpec.Power.PROP else PlaneExtras.nozzle(e.plume_w, e.thrust, _size)
+			var put := false
+			for j: Array in _jets:
+				if j[3] == up and j[0][0].group == e.group and j[0][0].dir.dot(e.dir) > 0.95 and j[1].distance_to(e.pos) < near:
+					j[1] = (j[1] * j[0].size() + e.pos) / (j[0].size() + 1.0)
+					j[0].append(e)
+					j[2] = sqrt(j[2] * j[2] + r * r)
+					put = true
+					break
+			if not put:
+				_jets.append([[e], e.pos, r, up])
+		if _jets.size() <= Ocean.DENTS or near > _size:
+			return
+		near *= 1.5
+
+
+## 噴流・プロペラの風が海面に当たる所を、海面 (WaterBlast) に知らせる
+func _blow(a: Airplane, xf: Transform3D) -> void:
+	if a.ocean == null or a.ocean.blast == null or a.wrecked or xf.origin.y > WaterBlast.REACH or not (a.over_water or a.on_water):
+		return
+	var v := a.linear_velocity - a.wind_at(xf.origin)
+	var wet := func(p: Vector3) -> bool:
+		var f := a._surface(p)
+		return f[1] == 1 and f[0] == a.ocean.height_at(p.x, p.z)
+	# 海面すれすれを飛ぶと、翼が押し下げる空気 (重さのぶん) も水面を叩く
+	var low := 1.0 - a.agl / (0.5 * a.spec.span)
+	if low > 0.0 and not a.on_ground and not a.spec.heli and a.aero_y > 0.0:
+		a.ocean.blast.push("%d/w" % get_instance_id(), xf.origin, Vector3.DOWN, minf(a.aero_y, 2.0 * a.spec.mass * Airplane.G) * low * low, 0.4 * a.spec.span, v, wet, false)
+	for i in _jets.size():
+		var j: Array = _jets[i]
+		if not a.group_on[clampi(j[0][0].group, 0, 4)]:
+			continue
+		var t := 0.0
+		if j[3]:
+			if a.lift == null:
+				continue
+			var all := 0.0
+			for e: AircraftSpec.Motor in a.spec.lifts:
+				all += e.thrust if a.group_on[clampi(e.group, 0, 4)] else 0.0
+			for e: AircraftSpec.Motor in j[0]:
+				t += e.thrust
+			t *= a.lift.force(a) / maxf(all, 1.0)
+		elif not a.reverse:
+			for e: AircraftSpec.Motor in j[0]:
+				t += a.spec.motor_thrust(e, a.airspeed, xf.origin.y, a.spool) * a.spool
+		a.ocean.blast.push("%d/%d" % [get_instance_id(), i], xf * (j[1] as Vector3), -(xf.basis * j[0][0].dir).normalized(), t, j[2], v, wet)
 
 
 func _bundle(e: AircraftSpec.Motor, r: float) -> void:
@@ -146,6 +205,8 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 			var tip := Vector3(sx * w.half, w.root.y + tan(w.dihedral) * w.half, w.root.z + w.sweep + w.c1 * 0.5)
 			_along("w%d" % sx, xf * tip, v, go, dt, 0.035 * a.spec.span, 0.03 * a.spec.span, func(p, age, seg):
 				puffs.puff(p, Vector3.ZERO, 0.03 * a.spec.span, 0.09 * a.spec.span, 0.9, Color(1, 1, 1, 0.55 * g), 1.0, 0.0, age, seg))
+	_blow(a, xf)
+	var sea := a.over_water and a.ocean != null and (xf.origin.y >= 60.0 or a.ground_h == a.ocean.height_at(a.global_position.x, a.global_position.z))
 	# ---- ロケットの煙・地面からの巻き上げ ----
 	for i in _rockets.size():
 		var e: AircraftSpec.Motor = _rockets[i][0]
@@ -170,7 +231,8 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 				var side := Vector3(randf() - 0.5, 0.0, randf() - 0.5).normalized()
 				vel = side * from * randf_range(3.0, 7.0) + a.wind_at(p)
 				q.y = gy + from * 0.45
-			puffs.puff(q, vel, from, to, randf_range(4.0, 7.0), Color(0.93, 0.94, 0.96, 0.42 * minf(out * 2.0, 1.0)), 0.9, from * 0.12, age))
+			# 海へ吹きつけている間は、凹みとしぶきが煙に隠れないように薄く
+			puffs.puff(q, vel, from, to, randf_range(4.0, 7.0), Color(0.93, 0.94, 0.96, (0.09 if sea and a.agl < _size * 1.5 and dir.y < -0.5 else 0.42) * minf(out * 2.0, 1.0)), 0.9, from * 0.12, age))
 	for i in _bundles.size():
 		var e: AircraftSpec.Motor = _bundles[i][0][0]
 		var from: float = _bundles[i][2]
@@ -181,15 +243,14 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 			continue
 		_along("b%d" % i, xf * _bundles[i][1] - b * e.dir * (one * 1.2 + from * 0.5), v, go, dt, from, 0.0, func(p, age, seg):
 			puffs.puff(p, a.wind_at(p), from, maxf(from * 3.0, minf(from * 7.0, _size * 2.2)), 5.5, Color(0.93, 0.94, 0.96, 0.85 * minf(out * 2.0, 1.0)), 0.9, from * 0.12, age, seg))
-	if a.lift and a.lift.share > 0.3 and a.agl < _size * 1.3:
-		# 上向きの力の吹き下ろし: 砂ぼこりか、しぶき
+	if a.lift and a.lift.share > 0.3 and a.agl < _size * 1.3 and not sea:
+		# 上向きの力の吹き下ろし: 砂ぼこりか、湖のしぶき (海のしぶきは WaterBlast)
 		var near := (1.0 - a.agl / (_size * 1.3)) * minf(a.lift.share, 1.0)
-		var sea := a.ground_h < 0.6 and a.terrain != null and is_nan(a.terrain.height_at(xf.origin))
 		_every("dust", dt, 0.05, func():
 			var c := Vector2.from_angle(randf() * TAU)
 			var out := Vector3(c.x, 0.0, c.y)
 			var p := Vector3(xf.origin.x, a.ground_h + 0.3, xf.origin.z) + out * _size * randf_range(0.2, 0.55)
-			puffs.puff(p, out * randf_range(7.0, 13.0) + a.wind_at(p) * 0.5, _size * 0.1, _size * 0.45, randf_range(1.2, 2.2), Color(0.9, 0.95, 1.0, 0.3 * near) if sea else Color(0.62, 0.56, 0.47, 0.22 * near), 1.2, 0.5))
+			puffs.puff(p, out * randf_range(7.0, 13.0) + a.wind_at(p) * 0.5, _size * 0.1, _size * 0.45, randf_range(1.2, 2.2), Color(0.9, 0.95, 1.0, 0.3 * near) if a.over_water else Color(0.62, 0.56, 0.47, 0.22 * near), 1.2, 0.5))
 	# ---- タイヤの煙 ----
 	if a.on_water:
 		_spray(dt, a, xf)

@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate"],
-	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
+	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -4718,6 +4718,47 @@ func _sub_world() -> Array:
 
 
 ## 部品の名前で発射管・潜望鏡・潜舵を見分ける。エンプティとボーンは +Y が前、番号などの飾りは無視
+## 噴射・ヘリの風で凹む水面
+func test_water_blast() -> void:
+	var it := WaterBlast.impact(10.0, 1.0, 2.0e5, 0.5)
+	check("凹み: 押しのけた水の重さ = 噴流が押す力", absf(PI * it.b * it.b * it.h * 1025.0 * 9.81 / 2.0e5 - 1.0) < 0.05, "半径 %.2f m 深さ %.2f m" % [it.b, it.h])
+	var far := WaterBlast.impact(60.0, 1.0, 2.0e5, 0.5)
+	check("凹み: 高いほど広く浅く、風も弱い", far.b > it.b and far.h < 0.3 * it.h and far.u < it.u)
+	var heli := WaterBlast.impact(6.0, 1.0, 2400.0 * 9.81, 0.75 * 5.5)
+	check("ヘリの風: 凹みは数 cm、しぶきは飛ぶ", heli.h > 0.01 and heli.h < 0.15 and WaterBlast.strength(heli.u) > 0.1, "深さ %.3f m 風 %.0f m/s" % [heli.h, heli.u])
+	var flat := WaterBlast.impact(2.0, 0.0, 5.0e3, 0.7)
+	check("水面と平行なプロペラの風は、後ろで水面に触れる", flat.s > 4.0 and flat.u > 6.0 and flat.h < 0.1, "%.0f m 後ろ 風 %.0f m/s" % [flat.s, flat.u])
+
+	var w := make_world(0)
+	var world: Node3D = w[0]
+	var o: Ocean = w[1]
+	var bl := o.blast
+	bl.set_process(false)
+	var at := Vector3(200, 10, 0)
+	for i in 600:
+		bl.push("a", at, Vector3.DOWN, 2.0e5, 0.5)
+		bl.step(1.0 / 60.0)
+	var d: Dictionary = bl.dents["a"]
+	check("吹き続けると、つり合いの深さに落ち着く", absf(d.h / it.h - 1.0) < 0.3 and bl.drops.visible, "%.2f / %.2f m" % [d.h, it.h])
+	bl._show()
+	var low := 0.0
+	for i in 1200:
+		bl.step(1.0 / 60.0)
+		low = minf(low, d.h)
+	check("止めると水が跳ね返り、やがて平らに戻る", low < -0.1 * it.h and bl.dents.is_empty() and bl._marks.is_empty(), "盛り上がり %.2f m" % -low)
+	for i in 180:
+		bl.push("b", Vector3(i * 3.0, 10, 0), Vector3.DOWN, 2.0e5, 0.5, Vector3(180, 0, 0))
+		bl.step(1.0 / 60.0)
+	check("速く通り過ぎると凹まず、泡の跡が残る", absf(bl.dents["b"].h) < 0.05 * it.h and bl._marks.size() > 2, "%.3f m, 跡 %d" % [bl.dents["b"].h, bl._marks.size()])
+	bl.dents.clear()
+	bl.push("c", at, Vector3.DOWN, 2.0e5, 0.5, Vector3.ZERO, func(_p): return false)
+	bl.push("d", Vector3(0, 400, 0), Vector3.DOWN, 2.0e5, 0.5)
+	bl.push("e", at, Vector3.UP, 2.0e5, 0.5)
+	bl.step(1.0 / 60.0)
+	check("陸の上・高い空・上向きでは何も起きない", bl.dents.is_empty())
+	world.queue_free()
+
+
 func test_prop_wash() -> void:
 	check("噴流の速さ: 直径 5 m で 1 MN なら約 10 m/s", absf(PropWash.jet_speed(1.0e6, 5.0) - 9.97) < 0.1)
 	check("海底の流れ: 深いほど弱く、浅ければ泥が動く", PropWash.stir_of(PropWash.bed_speed(8.0, 5.0, 8.0)) > 0.9
