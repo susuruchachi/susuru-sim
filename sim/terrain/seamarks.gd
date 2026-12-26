@@ -38,6 +38,8 @@ var _inflight := false
 var _msil_queue: Array = []
 ## 海図で見ている所 (Vector3、null = なし)。そのまわりのタイルも取る
 var focus = null
+## 自動航行の行き先 (Vector3、null = なし)。そのまわりのタイルも取る
+var trip = null
 var _t_check := 0.0
 var _floating: Array = []
 static var _light_mat: ShaderMaterial
@@ -78,6 +80,8 @@ func _check_tiles() -> void:
 		_fetch_msil()
 		return
 	var centers := [Geo.tile_at(Z, camera.global_position)]
+	if trip != null:
+		centers.append(Geo.tile_at(Z, trip))
 	if focus != null:
 		centers.append(Geo.tile_at(Z, focus))
 	for c: Vector2 in centers:

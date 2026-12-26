@@ -11,6 +11,9 @@ const MSIL_PATH := "res://sim/data/msil_routes.json"
 static var _msil = null
 ## 港の航路の重み (浦賀水道などの 0.75 より高く: 向きの合わない港の航路の端まで寄り道しない)
 const PORT_LANE := 0.92
+## 世界の航路網の重み: 大洋で陸を避ける目安の線なので、港の航路・ブイの水路 (0.75) より高く、航路の無い海 (1.5) より低く。
+## 0.75 だと港の近くまで来る網の線がブイの水路より安く、ブイの外を通っていた (Portsmouth など)
+const NET_W := 1.2
 
 static var _data = null
 static var _origin := Vector2(INF, INF)
@@ -154,5 +157,5 @@ static func routes_for(from: Vector2, to: Vector2, canal: Array = []) -> Array:
 	var step := clampf(d / 60.0, 5000.0, 50000.0)
 	for n in _net:
 		if box.intersects(n.box):
-			out.append({"type": "net", "pts": n.pts, "one_way": false, "builtin": true, "net": true, "step": step})
+			out.append({"type": "net", "pts": n.pts, "one_way": false, "builtin": true, "net": true, "step": step, "w": NET_W})
 	return out

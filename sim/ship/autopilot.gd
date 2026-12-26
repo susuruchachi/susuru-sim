@@ -109,6 +109,8 @@ func set_mode(m: Mode, msg := "") -> void:
 	_off_track = 0.0
 	_set_order = 99
 	if m != Mode.NAV:
+		if seamarks:
+			seamarks.trip = null
 		route = PackedVector2Array()
 		_plan_id += 1
 		_planning = false
@@ -150,6 +152,14 @@ func nudge(d: float) -> void:
 var berth_side := 0
 ## 陸 (埠頭の上) を選んだら、この距離 [m] までの一番近い水を行き先にする (その岸壁に着ける)
 const QUAY_PICK := 400.0
+## 航路・標識が届いたときに道順を決め直す回数の上限 (1 回の行き先あたり)
+const REPLANS := 8
+
+
+## 航路の線と標識の数 (増えたら道順を決め直す)
+func _marks_n() -> int:
+	var am := seamarks.all_marks()
+	return am[0].size() * 100000 + am[1].size()
 
 
 func go_to(p: Vector3) -> void:
@@ -311,7 +321,7 @@ func _plan(sh: Ship) -> void:
 		if cp.is_empty():
 			note.emit("この船は大きすぎてパナマ運河の閘門に入れません")
 	var routes: Array = seamarks.all_marks()[1] if seamarks else []
-	_routes_n = routes.size()
+	_routes_n = _marks_n()
 	# ブイ・立標のルールどおりに通る門をつないだ道 (港の中の航路筋)
 	var buoys: Array = BuoyChannels.routes(seamarks.all_marks()[0]) if seamarks else []
 	# 陸よけ探しは 1 フレーム 4 ms ずつ (重い道順で画面が何秒も止まらないよう)。探している間は今の道のまま
@@ -468,12 +478,15 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		_load_water(s)
 	var L := maxf(s.hull_length, 10.0)
 	var kn := s.speed_knots()
-	# 航路が後から読み込まれたら、道順を決め直す (まだ最初の区間のうち)
+	# 行き先のまわりの航路標識も読む (海図を閉じると、行き先の港のブイが読まれず、ブイを無視した道になっていた)
+	if seamarks:
+		seamarks.trip = target
+	# 航路・ブイが後から読み込まれたら、道順を決め直す (Overpass は 1 タイルずつなので、行き先の港のブイは出港の後に届く)
 	_replan_t -= delta
 	if _replan_t <= 0.0:
-		_replan_t = 30.0
-		# 決め直しは重いので、航路が増えたときだけ、多くて 3 回
-		if not _planning and seamarks and _wp == 0 and _replans < 3 and dist > 3000.0 and seamarks.all_marks()[1].size() != _routes_n:
+		_replan_t = 20.0
+		# 決め直しは重いので、航路か標識が増えたときだけ、多くて REPLANS 回
+		if not _planning and seamarks and _replans < REPLANS and dist > 3000.0 and _marks_n() != _routes_n:
 			_replans += 1
 			_plan(s)
 	if _planning:

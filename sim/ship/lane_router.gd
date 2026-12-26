@@ -53,10 +53,44 @@ var slice_us := -1
 ## 細い水門・水路を抜ける道を探している間 (岸・防波堤に近くても通す)
 var tight := false
 const TIGHT_CELL := 10.0
+## 出発点・目的地が陸に見えるとき、水の点を探す半径 [m]
+const WET_R := 600.0
 
 
 ## routes: Seamarks.all_marks()[1] と SeaRoutes.routes_for() を足したもの。from → to の道 (世界の x,z の点の列。最後が to)。航路を使わないなら [to]
 func plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
+	# 出発点・目的地が水域の地図で陸 (岸壁に着いている船・埠頭のきわ。地図は数十 m 粗い) なら、
+	# 近くの水の上の点から道を探す (陸の点からはどの航路へも海の上でつながらず、まっすぐの線になっていた)
+	var f2 := _wet(from)
+	var t2 := _wet(to)
+	var got: PackedVector2Array = await _plan(routes, f2, t2)
+	if f2 != from:
+		got.insert(0, f2)
+	if t2 != to:
+		if got.is_empty() or got[-1] != t2:
+			got.append(t2)
+		got.append(to)
+	return got
+
+
+## 水域の地図で陸の点 → WET_R 以内の一番近い水の点 (水なら・地図が無ければそのまま)
+func _wet(p: Vector2) -> Vector2:
+	if water == null or water.water_at(p) != 0:
+		return p
+	for k in range(1, int(WET_R / 20.0) + 1):
+		var r := k * 20.0
+		var best := Vector2.INF
+		for i in 32:
+			var q := p + Vector2.from_angle(TAU * i / 32.0) * r
+			if water.water_at(q) == 1 and water.water_at(p.lerp(q, 1.0 + 30.0 / r)) == 1:
+				if best == Vector2.INF:
+					best = q
+		if best != Vector2.INF:
+			return p.lerp(best, 1.0 + 15.0 / r)
+	return p
+
+
+func _plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 	_ends = [from, to]
 	await _build(routes)
 	var n := _pts.size()
