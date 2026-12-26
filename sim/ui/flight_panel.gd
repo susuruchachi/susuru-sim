@@ -22,7 +22,9 @@ var _touch: CheckBox
 var _radius: Label
 var _dest: Label
 var _auto: Button
-var _vertical: CheckBox
+var _vertical: HFlowContainer
+var _v_up: OptionButton
+var _v_down: OptionButton
 var _find2: LineEdit
 var _to: HFlowContainer
 
@@ -128,7 +130,9 @@ func _make_auto() -> void:
 	h.value_changed.connect(func(v): flight.cruise = v)
 	row.add_child(h)
 	_label("地図では、地点を軽く押してから「ここへ自動航行」を押します。空港でない所を選ぶと、その上空で旋回します（垂直に降りられる機体は、そこへ降ります）")
-	_vertical = _check("垂直に離着陸する（上向きのエンジンのある機体）", func(on): flight.vertical = on)
+	_vertical = _flow(_vb)
+	_v_up = _pick(_vertical, "離陸", ["滑走路を走る", "垂直に上がる"], func(i): flight.set_vertical(true, i == 1))
+	_v_down = _pick(_vertical, "着陸", ["滑走路に降りる", "垂直に降りる"], func(i): flight.set_vertical(false, i == 1))
 	_label("目的地の空港（近くの空港か、名前・記号で探す）")
 	_find2 = LineEdit.new()
 	_find2.placeholder_text = "例: 羽田、Heathrow、JFK"
@@ -177,6 +181,20 @@ func _make_control() -> void:
 			flight.toggle_alt_hold(v))
 	row.add_child(_alt_m)
 	_touch = _check("画面にレバーとボタンを出す", func(on): flight.set_touch_ui(on))
+
+
+func _pick(to: Control, t: String, items: Array, f: Callable) -> OptionButton:
+	var l := Label.new()
+	l.text = t
+	to.add_child(l)
+	var o := OptionButton.new()
+	o.focus_mode = Control.FOCUS_NONE
+	o.custom_minimum_size.y = 40
+	for i in items:
+		o.add_item(i)
+	o.item_selected.connect(f)
+	to.add_child(o)
+	return o
 
 
 func _check(t: String, f: Callable) -> CheckBox:
@@ -230,7 +248,8 @@ func refresh() -> void:
 	_auto.text = "自動操縦をやめる" if flight.pilot else "自動操縦を始める"
 	_auto.disabled = not flight.active
 	_vertical.visible = sp != null and not sp.lifts.is_empty() and not sp.heli
-	_vertical.set_pressed_no_signal(flight.vertical)
+	_v_up.select(int(flight.vertical_up))
+	_v_down.select(int(flight.vertical))
 
 
 func _search() -> void:
