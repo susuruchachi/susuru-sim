@@ -77,7 +77,8 @@ var _ana: AircraftAnalyzer
 var _file := {}             # {"name", "path", "bytes"}
 var _spec: AircraftSpec
 var _again := Callable()
-var _heading := NAN
+var _chase_new := true       # 追尾の視点を、今の機首の向きから始め直す
+var _follow := 0.0
 var _ship_ll := Vector3.ZERO
 var _asleep := false
 var _slept: Array = []
@@ -972,7 +973,7 @@ func _begin() -> void:
 	var first := not active
 	active = true
 	_crash_t = -1.0
-	_heading = NAN
+	_chase_new = true
 	_rw_t = 0.0
 	_keys = Vector2.ZERO
 	_key_pedal = 0.0
@@ -1451,21 +1452,30 @@ func _process(delta: float) -> void:
 		_crash_t -= delta
 
 
-func _camera(_delta: float) -> void:
+func _camera(delta: float) -> void:
 	var cam: OrbitCamera = main.cam
-	# 後ろからの視点: 機首の向きの変化だけカメラも回す (指で回した分はそのまま残る)
-	var f := -plane.get_global_transform_interpolated().basis.z
-	if Vector2(f.x, f.z).length() < 0.2 or plane.wrecked:
+	if view != 0 or plane.wrecked:
 		return
-	var h := atan2(f.x, -f.z)
-	if is_nan(_heading):
-		_heading = h
-	if view == 0:
-		var d := wrapf(h - _heading, -PI, PI) * minf(_delta * 4.0, 1.0)
-		_heading = wrapf(_heading + d, -PI, PI)
-		cam.yaw -= d
-	else:
-		_heading = h
+	# 後ろからの視点: 機首の向き (上げ下げも) を追う。指で回した分はそのまま残る
+	var b := plane.get_global_transform_interpolated().basis.orthonormalized()
+	if _chase_new:
+		_chase_new = false
+		cam.chase = OrbitCamera.chase_start(-b.z)
+		_follow = _pitch_follow()
+	_follow = move_toward(_follow, _pitch_follow(), delta)
+	cam.chase = OrbitCamera.chase_step(cam.chase, b, _follow, delta)
+
+
+## 機首の上げ下げに視点が付いていく割合。地面の近くではカメラが地面に潜るので付いていかない。
+## 立ったまま打ち上がるロケットも、炎の真下から見上げないように、宇宙に出るまで横から見る
+func _pitch_follow() -> float:
+	if plane is Rocket:
+		var r := plane as Rocket
+		if r.in_space:
+			return 0.0 if r.landed() else 1.0
+		if not r is GravityShip:
+			return 0.0
+	return smoothstep(0.4, 1.5, plane.agl / maxf(main.cam.distance, 1.0))
 
 
 ## 視点を順に替える: 追尾 → 機体固定 → 操縦席 → 自由
@@ -1563,8 +1573,11 @@ func set_view(i: int, reset := false) -> void:
 	var cam: OrbitCamera = main.cam
 	cam.target = plane
 	cam.set_binoc(false)
+	if view == 2:
+		cam.to_free()
 	cam.bridge = view == 1
 	cam.rigid = view == 3
+	cam.chasing = view == 0
 	cam.look_top = 1.48
 	# 胴体の内側で前が見えなくなるので、操縦席からは機体を消す
 	var st: Dictionary = seats()[seat] if view == 1 and seat < seats().size() else {}
@@ -1590,8 +1603,9 @@ func set_view(i: int, reset := false) -> void:
 		cam.distance = maxf(plane.spec.length, plane.spec.span) * 1.5 + 4.0
 	elif reset or view == 0:
 		var f := -plane.global_basis.z
-		_heading = atan2(f.x, -f.z)
-		cam.yaw = -_heading
+		_chase_new = true
+		cam.chase = OrbitCamera.chase_start(f)
+		cam.yaw = 0.0 if view == 0 else -atan2(f.x, -f.z)
 		cam.pitch = -0.2
 		if reset:
 			cam.distance = maxf(plane.spec.length, plane.spec.span) * 1.5 + 4.0

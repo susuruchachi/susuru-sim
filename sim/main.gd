@@ -1451,7 +1451,7 @@ func leave_flight() -> void:
 	cam.target = ship
 	cam.distance = _ship_dist
 	cam.bridge = false
-	cam.rigid = false
+	cam.to_free()
 	cam.look_top = 0.9
 	view_index = -1
 	_view_changed()

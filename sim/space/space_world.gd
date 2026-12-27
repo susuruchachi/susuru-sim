@@ -51,6 +51,9 @@ func watch(r: Rocket) -> void:
 ## 中心の天体が替わって世界の座標の向きが変わった。カメラの向きは、星から見て同じにする
 func _turned(turn: Basis) -> void:
 	var cam: OrbitCamera = main.cam
+	if cam.chasing:
+		cam.chase = (turn * cam.chase).orthonormalized()
+		return
 	if cam.rigid or cam.bridge:
 		return
 	var d := turn * Vector3(sin(cam.yaw) * cos(cam.pitch), -sin(cam.pitch), cos(cam.yaw) * cos(cam.pitch))
