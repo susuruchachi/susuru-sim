@@ -3,8 +3,8 @@ extends Node3D
 ## 宇宙船の武装・演習の敵・被弾と応急修理。前の宇宙船シム (29-weapons.js) の設計を移したもの。
 ## - 砲塔・砲身・射撃レーダーは、船の主砲と同じ WeaponRig がモデルの部品の名前から見つける
 ## - 砲ごとの設定 (RocketSpec.weapons.mounts) の項目は前のシムと同じ名前。0 か無しなら、口径と種類からの目安
-## - 位置と速さは、どれも「艦に対する値」(向きは世界の座標) で進める。宇宙では世界の原点が艦にあり、敵は艦の速さに合わせて動くので、
-##   艦の軌道の動きを引いたこの座標で足りる。弾はまっすぐ飛ぶ (重力と空気は入れていない)
+## - 位置と速さは、どれも「艦に対する値」(向きは世界の座標) で持つ。敵と弾は「演習の場」(波が来たときの艦の速さで進み続ける座標) の中を自分で動き、
+##   艦が加速・旋回した分 (_drift) は、艦だけの動きとして引く。弾はまっすぐ飛ぶ (重力と空気は入れていない)
 ## - 演習の敵のほか、海の近くでは航行中の船も目標にできる
 
 signal message(text: String)
@@ -60,7 +60,9 @@ var _wait := 0.0             # 次の波まで
 var _main_cal := 0.0
 var _t := 0.0
 var _fix_t := 0.0
-var _drift := Vector3.ZERO   # 自動操艦で出した速さ (演習を始めたときの動きに対して、世界の座標)
+var _drift := Vector3.ZERO   # 演習の場に対する艦の速さ (世界の座標)
+var _seen := []              # 前のコマの艦の速さ [測り方, 値]
+var _cmd := Vector3.ZERO     # 自動操艦が求める、演習の場に対する速さ (重力場機関)
 var _base := Vector3.ZERO    # 自動操艦を始めたときの速さ (重力場機関)
 var _far := {}               # 接近の相手
 var _best := Basis.IDENTITY
@@ -581,7 +583,7 @@ func _first_hit(a: Vector3, b: Vector3, dt: float) -> Dictionary:
 
 
 func _strike(t: Dictionary, p: Vector3, dmg: float, d: Vector3, cal: float) -> void:
-	_burst(p, clampf(cal * 0.05, 2.0, 25.0), Color(1.0, 0.75, 0.4))
+	_burst(p, clampf(cal * 0.05, 2.0, 25.0), Color(1.0, 0.75, 0.4), t.v)
 	if t.cls == "sea":
 		var he := 2.5 * pow(cal / 100.0, 3.0)
 		var q := r.global_position + p
@@ -623,6 +625,7 @@ func start_practice(lv := level) -> void:
 	level = lv
 	practice = true
 	_drift = Vector3.ZERO
+	_seen = []
 	wave = 0
 	_make_grid()
 	_make_parts_again()
@@ -662,6 +665,11 @@ func stop_practice() -> void:
 func _next_wave() -> void:
 	wave += 1
 	_wait = 0.0
+	# 前の波が残っていなければ、演習の場を今の艦の速さに合わせ直す
+	if foes.is_empty():
+		_base += _drift
+		_cmd -= _drift
+		_drift = Vector3.ZERO
 	var L: Dictionary = SpaceFoes.LEVELS[level]
 	var reach := 0.0
 	for m in rig.mounts:
@@ -709,6 +717,31 @@ func _foe(cls: String, p: Vector3, v := Vector3.ZERO) -> Dictionary:
 	return f
 
 
+## 艦の速さが変わった分を _drift に足し、飛んでいる弾と火花から引く
+func _own_motion() -> void:
+	var g := r as GravityShip
+	var now := []
+	if g and g.lit:
+		now = ["field", g.rel_velocity()]
+	elif r.high and not r.over_ground(50000.0) and r.height_now > 50000.0:
+		now = ["free", r.pushed]
+	else:
+		now = ["ground", r.linear_velocity]
+	now.append(Solar.main)
+	var was := _seen
+	_seen = now
+	if was.is_empty() or was[0] != now[0] or was[2] != now[2]:
+		return
+	var dv: Vector3 = now[1] - was[1]
+	if dv == Vector3.ZERO:
+		return
+	_drift += dv
+	for s in _shots:
+		s.v -= dv
+	for s in _sparks:
+		s.v -= dv
+
+
 func _move_foes(dt: float) -> void:
 	var low := -r.height_now + 300.0
 	var many := foes.size() > 110
@@ -739,10 +772,10 @@ func _move_foes(dt: float) -> void:
 			t.p.y = low
 		var n: MeshInstance3D = t.node
 		n.position = t.p
-		if t.v.length() > 1.0 and absf(t.v.normalized().y) < 0.999:
-			n.basis = Basis.looking_at(t.v)
+		if t.o.length() > 1.0 and absf(t.o.normalized().y) < 0.999:      # 船首は、自分の進む向き
+			n.basis = Basis.looking_at(t.o)
 		if t.cls == "ms":
-			_spark(t.p, Vector3.ZERO, 5.0 + dist * 0.0015, 1.0, 0.1, Color(1.0, 0.7, 0.35))
+			_spark(t.p, -_drift, 5.0 + dist * 0.0015, 1.0, 0.1, Color(1.0, 0.7, 0.35))
 			var h := _own_hit(p, t.p)
 			if h != Vector3.INF:
 				_hurt(h, 60.0 * SpaceFoes.LEVELS[level].dmg, (t.p - p).normalized())
@@ -774,7 +807,7 @@ func _move_foes(dt: float) -> void:
 func _foe_fire(t: Dictionary, reach: float) -> void:
 	var laser: bool = t.type in LASERS
 	var speed: float = TYPES[t.type][1]
-	var s: Array = [-(t.p as Vector3).normalized()] if laser else lead(-t.p, Vector3.ZERO, speed)
+	var s: Array = [-(t.p as Vector3).normalized()] if laser else lead(-t.p, -t.v, speed)
 	if s.is_empty():
 		return
 	# 遠いほど外れやすい
@@ -786,7 +819,7 @@ func _foe_fire(t: Dictionary, reach: float) -> void:
 		if h != Vector3.INF:
 			_hurt(h, dmg, d)
 	else:
-		_shots.append({"p": t.p, "v": d * speed, "left": minf(60.0, reach / speed), "dmg": dmg, "cal": t.cal, "col": Color(1.0, 0.32, 0.32), "foe": true})
+		_shots.append({"p": t.p, "v": t.v + d * speed, "left": minf(60.0, reach / speed), "dmg": dmg, "cal": t.cal, "col": Color(1.0, 0.32, 0.32), "foe": true})
 
 
 ## 道筋 a→b が自分の船体に当たる点
@@ -909,6 +942,7 @@ func set_maneuver(k: String) -> void:
 	maneuver = k
 	_best_t = 0.0
 	_far = {}
+	_cmd = _drift
 	if was == "off":
 		_base = (r as GravityShip).rel_velocity() - _drift if r is GravityShip else Vector3.ZERO
 	if k == "off":
@@ -950,8 +984,9 @@ func _maneuver(dt: float) -> void:
 	var acc := Vector3.ZERO
 	var g := r as GravityShip
 	var most: float = minf(float(g.gd.accel), 150.0) if g and g.lit else minf(r.slide_most(Vector3.RIGHT), minf(r.slide_most(Vector3.UP), minf(r.slide_most(Vector3.FORWARD), r.slide_most(Vector3.BACK))))
+	var now := _cmd if g and g.lit else _drift
 	if list.is_empty():
-		acc = (-_drift).limit_length(most)
+		acc = (-now).limit_length(most)
 	else:
 		var d := Vector3.ZERO
 		var sum := 0.0
@@ -982,7 +1017,7 @@ func _maneuver(dt: float) -> void:
 		if r.rs.vcap > 0.0:
 			top = minf(top, r.rs.vcap)
 		var v := clampf((dist - maneuver_range()) * (0.05 if maneuver == "keep" else 0.1), -top, top)
-		acc = (d * v - _drift).limit_length(most)
+		acc = (d * v - now).limit_length(most)
 		_best_t -= dt
 		if _best_t <= 0.0:
 			_best_t = 1.5
@@ -994,12 +1029,13 @@ func _maneuver(dt: float) -> void:
 				r.aim = Rocket.Aim.PILOT
 				r.aim_dir = -_best.z
 				r.aim_up = _best.y
-	_drift += acc * dt
 	if g and g.lit:
+		_cmd += acc * dt
 		g.steer_on = _hand_t <= 0.0
-		g.steer_v = _base + _drift
 		if _hand_t > 0.0:
 			_base = g.rel_velocity() - _drift
+			_cmd = _drift
+		g.steer_v = _base + _cmd
 	else:
 		r.nudge = acc
 
@@ -1084,7 +1120,14 @@ func _process(delta: float) -> void:
 		stop_aim()
 		stop_practice()
 	_watch_ships()
+	if practice and (r is GravityShip and (r as GravityShip).inner or r.warp > 1.0 and r.autopilot):
+		stop_practice()
+		message.emit("遠くへ移動するので、演習を終わりました")
 	if practice:
+		if r.warp > 1.0:
+			r.set_warp(1.0)
+			message.emit("演習中は、時間を早送りできません")
+		_own_motion()
 		_maneuver(dt)
 		_move_foes(dt)
 		_embers(dt)

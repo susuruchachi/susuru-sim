@@ -58,6 +58,7 @@ var _rest := []                  # 降りて止まっている所 [緯度, 経�
 var slide := Vector3.ZERO          # 姿勢スラスターでの平行移動の操作 (機体の座標、-1〜1)
 var nudge := Vector3.ZERO          # 自動の入港・操艦が求める加速度 (世界の座標)
 var slid := Vector3.ZERO           # 実際に出している加速度 (機体の座標、噴射の見た目)
+var pushed := Vector3.ZERO         # 重力のほかの力で変わった速さの合計 (世界の座標)。同じ軌道を回る物から見た動き
 var health := 1.0                # 機関の働き (演習で傷むと下がる)
 
 var _mass := 1.0
@@ -542,6 +543,7 @@ func burn(t: float, acc: Vector3) -> void:
 	var la := deg_to_rad(orbit.lat())
 	var az := deg_to_rad(orbit.lon()) + orbit.ang
 	orbit.step(t, acc)
+	pushed += acc * t
 	_turn(la, az)
 	_from_orbit()
 	_check_body()
@@ -591,6 +593,7 @@ func _sub(dt: float) -> void:
 		var la := deg_to_rad(orbit.lat())
 		var az := deg_to_rad(orbit.lon()) + orbit.ang
 		orbit.step(dt, f / _mass)
+		pushed += f / _mass * dt
 		_spin(m, I, dt)
 		_turn(la, az)
 		_from_orbit()

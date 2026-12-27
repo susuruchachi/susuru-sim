@@ -7074,9 +7074,31 @@ func test_space_arms() -> void:
 	one.p = Vector3(90000, 0, 0)
 	one.o = Vector3.ZERO
 	one.load = 1.0e9
+	r.place_in_orbit(0.0, 140.0, 400000.0)
+	a._seen = []
 	a.set_maneuver("close")
-	run.call(5.0)
+	for i in 300:
+		r.step(1.0 / 60.0)
+		a._process(1.0 / 60.0)
 	check("自動操艦で敵の方へ動き、砲を向ける向きへ回す", a._drift.x > 0.2 and r.nudge.x > 0.0 and r.aim == Rocket.Aim.PILOT, "%.2f m/s 敵 %.0f 押す力 %.2f 向き %d" % [a._drift.x, one.hp, r.nudge.x, r.aim])
+	# 敵は、艦の加速に引っ張られない: 艦が動いた分だけ、敵との相対の位置が変わる
+	a.set_maneuver("off")
+	one.rel = 0.0
+	one.far = 1.0e6
+	one.turn = 0.0
+	one.o = Vector3.ZERO
+	one.p = Vector3(5000, 0, 0)
+	a._drift = Vector3.ZERO
+	a._shots = [{"p": Vector3(0, 9000, 0), "v": Vector3.UP * 100.0, "left": 60.0, "dmg": 1.0, "cal": 100.0, "col": Color.WHITE, "foe": true}]
+	r.nudge = r.global_basis.y * 2.0
+	var push := r.pushed
+	for i in 300:
+		r.step(1.0 / 60.0)
+		a._process(1.0 / 60.0)
+	push = r.pushed - push
+	check("艦が加速しても、敵は付いてこない", push.length() > 1.0 and (one.v + push).length() < 0.2 and (one.p - Vector3(5000, 0, 0)).dot(push.normalized()) < -push.length() * 2.0, "艦 %s 敵 %s %s" % [push, one.v, one.p])
+	check("飛んでいる弾も、艦の動きに引っ張られない", a._shots.size() == 1 and (a._shots[0].v - (Vector3.UP * 100.0 - push)).length() < 0.1)
+	r.nudge = Vector3.ZERO
 	a.stop_practice()
 	check("やめると、砲身と船体が元に戻る", not k.has("cut") and int(tris.call()) == long and a.maneuver == "off" and r.nudge == Vector3.ZERO)
 	check("演習をやめると元通り", a.foes.is_empty() and r.health == 1.0 and a.works("bridge") == 1.0)
@@ -7275,6 +7297,26 @@ func test_gravity_ship() -> void:
 	var f := -a.global_basis.z
 	check("旋回しても速さは落ちず、横滑りもしない", absf(a.linear_velocity.length() - v0) < 3.0 and a.linear_velocity.normalized().dot(f) > 0.999 and f.z > 0.9, "%.1f m/s %s" % [a.linear_velocity.length(), f])
 	check("旋回中は外側へ少し傾き、戻る", heel > 1.0 and heel < 5.1 and absf(a.global_basis.x.y) < 0.005, "%.1f° → %.2f°" % [heel, rad_to_deg(asin(a.global_basis.x.y))])
+	# 演習の敵: 波が来たときの速さのまま。艦が増速・旋回しても付いてこない
+	var arms := SpaceArms.new()
+	root.add_child(arms)
+	arms.set_process(false)
+	arms.setup(a)
+	arms.practice = true
+	var foe := arms._foe("dd", Vector3(0, 0, 9000))
+	foe.merge({"rel": 0.0, "far": 1.0e6, "turn": 0.0, "load": 1.0e9, "ms_t": 1.0e9}, true)
+	var from := a.linear_velocity
+	arms._process(0.0)
+	a.throttle = a.lever_for(400.0)
+	a.stick.x = 1.0
+	for i in 600:
+		a.step(1.0 / 60.0)
+		arms._process(1.0 / 60.0)
+	check("重力場の艦が増速・旋回しても、敵は付いてこない", (a.linear_velocity - from).length() > 100.0 and (foe.v - (from - a.linear_velocity)).length() < 1.0 and absf(foe.p.length() - 9000.0) > 100.0, "艦 %s → %s 敵 %s" % [from, a.linear_velocity, foe.v])
+	arms.free()
+	a.stick.x = 0.0
+	a.throttle = a.lever_for(250.0)
+	run.call(30.0)
 	a.stick.y = 1.0
 	run.call(1.5)
 	a.stick.y = 0.0
