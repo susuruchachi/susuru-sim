@@ -57,9 +57,10 @@ func _ready() -> void:
 	var g := _flow()
 	_go.append(_btn(g, "軌道の上から", Color(0.75, 0.8, 1.0), func(): _start(flight.start_body.bind(_pick, Flight.At.ORBIT))))
 	_go.append(_btn(g, "地面から", Color(0.75, 0.8, 1.0), func(): _start(flight.start_body.bind(_pick, Flight.At.GROUND))))
-	_go.append(_btn(g, "今の船で向かう", Color(0.6, 1.0, 0.75), func():
+	_go.append(_btn(g, "自動で向かう", Color(0.6, 1.0, 0.75), func():
 		flight.main.hud.close_panels()
 		flight.travel_to(_pick)))
+	_label("「自動で向かう」は、選んだ船で行き先まで飛びます（飛んでいなければ地球の軌道から）。燃料が減るロケットは、本物と同じように出発に良い日まで待ってから飛び、燃料が足りなければ出発せずに知らせます。帰りは「自動で帰還」です。", Color(0.65, 0.75, 0.82))
 	_back = _btn(_vb, "船に戻る", Color(1.0, 0.8, 0.45), func():
 		flight.main.hud.close_panels()
 		flight.leave())
@@ -144,7 +145,7 @@ func _bodies() -> void:
 	_body.text = about(b)
 	_go[1].text = "地面から" if b.solid() else "雲の上から（中へ入れます）" if b.up else "表面の上から（中へ入れます）"
 	var r := flight.rocket()
-	_go[2].visible = r is GravityShip and Solar.main != b
+	_go[2].visible = r == null or Solar.main != b
 
 
 static func about(b: Solar.Body) -> String:

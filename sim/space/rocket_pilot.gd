@@ -275,7 +275,7 @@ func _hurry(r: Rocket) -> void:
 		return
 	var w := 1.0
 	for x in Rocket.WARPS:
-		if x <= 100.0 and until > x * 0.6 and until > 8.0:
+		if x <= 10000.0 and until > x * (0.6 if x <= 100.0 else 2.0) and until > 8.0:
 			w = x
 	if w != r.warp:
 		r.set_warp(w)
@@ -297,7 +297,11 @@ const BELLY := deg_to_rad(62.0)      # 腹から入る機体の迎え角
 const PERI := 35000.0
 
 
-## 逆噴射のあと、地面に届くまでの [角度 (地球の中心から), 時間, 着く所 (緯度, 経度)]
+static func _fast_u(down: float, v: float) -> float:
+	return clampf((down - 60.0) / 200.0, -1.0, 1.0) if v > 5000.0 else 0.5
+
+
+## 逆噴射のあと、地面に届くまでの [角度 (地球の中心から), 時間, 着く所 (緯度, 経度)]。u: 揚力の上向きの割合 (NAN = 速く帰ってきたときの決まりで)
 func _predict(o0: Orbit, g: Vector2, u: float) -> Array:
 	var o := o0.copy()
 	var a := Vector3(o.x, o.y, o.z).normalized()
@@ -314,7 +318,7 @@ func _predict(o0: Orbit, g: Vector2, u: float) -> Array:
 			var v := o.ground_velocity()
 			var q := 0.5 * Airplane.density(h) * v.length_squared() / g.x
 			var n := v.normalized()
-			acc = -n * q + (Vector3.UP - n * n.y) * (q * g.y * u)
+			acc = -n * q + (Vector3.UP - n * n.y) * (q * g.y * (u if is_finite(u) else _fast_u(-v.y, v.length())))
 		o.step(dt, acc, 20.0)
 		t += dt
 		var b := Vector3(o.x, o.y, o.z).normalized()
@@ -325,13 +329,13 @@ func _predict(o0: Orbit, g: Vector2, u: float) -> Array:
 	return [arc, t, Vector2(o.lat(), o.lon())]
 
 
-func _is_sea(p: Vector2) -> bool:
+func _is_sea(p: Vector2, wide := 1.0) -> bool:
 	if _sea == null:
 		_sea = (load("res://assets/space/earth_ocean.jpg") as Texture2D).get_image()
 		if _sea.is_compressed():
 			_sea.decompress()
 	for d in [Vector2.ZERO, Vector2(1.5, 0), Vector2(-1.5, 0), Vector2(0, 2), Vector2(0, -2)]:
-		var q: Vector2 = p + d
+		var q: Vector2 = p + d * wide
 		var x := clampi(int(fposmod(q.y + 180.0, 360.0) / 360.0 * _sea.get_width()), 0, _sea.get_width() - 1)
 		var y := clampi(int((90.0 - q.x) / 180.0 * _sea.get_height()), 0, _sea.get_height() - 1)
 		if _sea.get_pixel(x, y).r < 0.7:
@@ -470,6 +474,10 @@ func _entry(r: Rocket, dt: float) -> void:
 	elif not r.rs.vertical_landing and r.landed():
 		_end(r, not r.wrecked, "地上に戻りました")
 		return
+	if not goal.is_finite():
+		# 月などから速く帰ってきたとき: 沈みすぎれば揚力を上へ、はね上がりそうなら下へ
+		_u = _fast_u(-r.linear_velocity.y, r.airspeed)
+		_side = 1.0 if fmod(r.stage_t, 50.0) < 25.0 else -1.0      # 左右を入れ替えて、横へずれないように
 	_calc -= dt
 	if _calc <= 0.0 and r.high and r.airspeed > 1200.0 and goal.is_finite():
 		_calc = 2.5
