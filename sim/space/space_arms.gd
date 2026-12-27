@@ -23,7 +23,7 @@ const MAX_TRACERS := 400
 const MAX_SPARKS := 260
 const JAM := 0.5             # 砲塔の働きがこれより下だと回らない
 const NO_FIRE := 0.2         # これより下だと撃てない
-const MANEUVERS := {"off": "手で操縦", "keep": "間合いを保つ", "close": "接近する", "open": "離れる"}
+const MANEUVERS := {"off": "手で操縦", "keep": "主砲の間合いで戦う", "close": "接近して戦う", "open": "離れる"}
 const CREWS := 20            # 同時に修理できる数
 const MIN_CHARGE := 0.05
 
@@ -66,7 +66,12 @@ var _drift := Vector3.ZERO   # 演習の場に対する艦の速さ (世界の�
 var _seen := []              # 前のコマの艦の速さ [測り方, 値]
 var _cmd := Vector3.ZERO     # 自動操艦が求める、演習の場に対する速さ (重力場機関)
 var _base := Vector3.ZERO    # 自動操艦を始めたときの速さ (重力場機関)
-var _far := {}               # 接近の相手
+var _prey := {}              # 自動操艦が主砲を向ける相手 (いちばん多くの砲が狙っている敵)
+var _prey_t := 0.0
+var _pose := Vector2.INF     # 選んだ構え [敵を見る横の角, 船首の上げ下げ] (°)
+var _dodge := Vector3.ZERO    # 敵の弾をよける向きと強さ (世界の座標、1 で全力)
+var _dodge_t := 0.0
+var _open := {}              # 船体に邪魔されずに撃てるか [砲塔, 横 15° ごと, 上下 10° ごと] → bool
 var _best := Basis.IDENTITY
 var _best_t := 0.0
 var _hand_t := 0.0
@@ -958,7 +963,7 @@ func _embers(dt: float) -> void:
 
 # ---------------------------------------------------------------- 自動操艦
 
-## 演習中、砲をいちばん多く向けられる向きに艦を回し、間合いを合わせる (前の宇宙船シムと同じ)
+## 演習中、多くの砲が狙っている敵へ大口径の砲をいちばん多く向けられるように艦を回し、間合いを合わせ、敵の弾をよける
 func set_maneuver(k: String) -> void:
 	if k == maneuver:
 		return
@@ -970,14 +975,19 @@ func set_maneuver(k: String) -> void:
 	var was := maneuver
 	maneuver = k
 	_best_t = 0.0
-	_far = {}
+	_prey = {}
+	_prey_t = 0.0
+	_pose = Vector2.INF
+	_dodge = Vector3.ZERO
 	_cmd = _drift
 	if was == "off":
 		_base = (r as GravityShip).rel_velocity() - _drift if r is GravityShip else Vector3.ZERO
 	if k == "off":
 		r.nudge = Vector3.ZERO
-		if r is GravityShip and r.lit:
-			(r as GravityShip).release()
+		if r is GravityShip:
+			(r as GravityShip).guided = false
+			if r.lit:
+				(r as GravityShip).release()
 		if r.aim == Rocket.Aim.PILOT:
 			r.aim = Rocket.Aim.MANUAL
 			r.aim_up = Vector3.ZERO
@@ -990,13 +1000,43 @@ func set_maneuver(k: String) -> void:
 func maneuver_range() -> float:
 	var most := 0.0
 	var least := INF
+	var big := INF
 	for m in rig.mounts:
 		most = maxf(most, m.reach)
 		least = minf(least, m.reach)
+		if _is_main(m):
+			big = minf(big, m.reach)
 	match maneuver:
 		"close": return clampf(least * 0.5, 1500.0, 10000.0)
 		"open": return maxf(minf(most, 60000.0) * 0.9, 5000.0)
-	return clampf(most * 0.45, 3000.0, 15000.0)
+	return minf(clampf(big * 0.45, 3000.0, 15000.0), big * 0.9)
+
+
+## 自動操艦で、優先して敵に向ける大口径の砲
+func _is_main(m: Dictionary) -> bool:
+	return m.cal >= _main_cal * 0.7
+
+
+## 主砲を向ける相手: 照準で捉えた敵、無ければ、いちばん多くの砲 (大きい砲ほど重く数える) が狙っている敵。
+## 少しの差では変えない
+func _pick_prey(list: Array) -> Dictionary:
+	var votes := {}
+	for m in rig.mounts:
+		if alive(m.target):
+			votes[m.target.id] = float(votes.get(m.target.id, 0.0)) + m.cal * m.load.size()
+	var best := {}
+	var top := -1.0
+	for t: Dictionary in list:
+		if is_same(t, lock):
+			return t
+		# どの砲もまだ狙っていなければ、大きくて近い敵
+		var s: float = float(votes.get(t.id, 0.0)) + 1.0e-3 * t.max / maxf((t.p as Vector3).length(), 1000.0)
+		if is_same(t, _prey):
+			s *= 1.4
+		if s > top:
+			top = s
+			best = t
+	return best
 
 
 func _maneuver(dt: float) -> void:
@@ -1017,39 +1057,41 @@ func _maneuver(dt: float) -> void:
 	if list.is_empty():
 		acc = (-now).limit_length(most)
 	else:
-		var d := Vector3.ZERO
-		var sum := 0.0
-		var dist := 0.0
-		var near := INF
-		var far := {}
-		for t in list:
-			var L := maxf((t.p as Vector3).length(), 1000.0)
-			var w: float = t.max / L
-			d += (t.p as Vector3).normalized() * w
-			sum += w
-			dist += L * w
-			near = minf(near, L)
-			if far.is_empty() or L > (far.p as Vector3).length():
-				far = t
-		dist /= sum
-		if maneuver == "close":
-			if not alive(_far) or (far.p as Vector3).length() > (_far.p as Vector3).length() * 1.25:
-				_far = far
-			d = _far.p
-			dist = d.length()
-		elif maneuver == "open":
-			dist = near
-		if d.length() < 1.0e-6:
-			d = list[0].p
-		d = d.normalized()
-		var top := 150.0 if maneuver == "keep" else 3000.0
+		_prey_t -= dt
+		if _prey_t <= 0.0 or not alive(_prey):
+			_prey_t = 1.0
+			var was := _prey
+			_prey = _pick_prey(list)
+			if not is_same(was, _prey):
+				_best_t = 0.0
+		var d := (_prey.p as Vector3).normalized()
+		# 近づく相手は主砲の相手。離れるときは、いちばん近い敵から
+		var to: Vector3 = _prey.p
+		if maneuver == "open":
+			for t in list:
+				if (t.p as Vector3).length() < to.length():
+					to = t.p
+		var gap := to.length() - maneuver_range()
+		var top := 3000.0
 		if r.rs.vcap > 0.0:
 			top = minf(top, r.rs.vcap)
-		var v := clampf((dist - maneuver_range()) * (0.05 if maneuver == "keep" else 0.1), -top, top)
-		acc = (d * v - now).limit_length(most)
+		# 間合いの手前で止まれる速さまで
+		var v := minf(minf(absf(gap) * 0.2, sqrt(absf(gap) * most)), top) * signf(gap)
+		acc = (to.normalized() * v - now).limit_length(most)
+		_dodge_t -= dt
+		if _dodge_t <= 0.0:
+			_dodge_t = 0.1
+			_dodge = _find_dodge()
+		if _dodge != Vector3.ZERO:
+			acc = (acc * (1.0 - 0.8 * _dodge.length()) + _dodge * most).limit_length(most)
+		elif list.any(func(t): return (t.p as Vector3).length() < SpaceFoes.CLASSES[t.cls].range * 1.2):
+			# 撃たれていなくても、ゆっくり蛇行して先読みを外す
+			var side := d.cross(r.global_basis.y)
+			side = side.normalized() if side.length() > 0.1 else r.global_basis.x
+			acc = (acc + (side * cos(_t * 0.9) + d.cross(side) * sin(_t * 0.61)) * most * 0.35).limit_length(most)
 		_best_t -= dt
 		if _best_t <= 0.0:
-			_best_t = 1.5
+			_best_t = 0.5
 			_best = _best_basis(d)
 		if _hand_t <= 0.0:
 			if g and g.lit:
@@ -1060,6 +1102,9 @@ func _maneuver(dt: float) -> void:
 				r.aim_up = _best.y
 	if g and g.lit:
 		_cmd += acc * dt
+		g.guided = true
+		if _hand_t > 0.0 and g.steer_on:
+			g.release()
 		g.steer_on = _hand_t <= 0.0
 		if _hand_t > 0.0:
 			_base = g.rel_velocity() - _drift
@@ -1069,23 +1114,95 @@ func _maneuver(dt: float) -> void:
 		r.nudge = acc
 
 
-## 目標の向き d に、いちばん多くの砲を向けられる艦の向き。同じくらいなら、回す量の少ない方
+## 当たりそうな弾とミサイルをよける向き。近い弾ほど、船体の真ん中を通る弾ほど強い (レーザーはすぐ届くのでよけられない)
+func _find_dodge() -> Vector3:
+	var b := r.global_basis
+	var inv := b.inverse()
+	var e := r.rs.hull.size * 0.5 * 1.2 + Vector3.ONE * 15.0
+	var sum := Vector3.ZERO
+	var most := 0.0
+	var coming: Array = _shots.filter(func(s): return s.foe) + foes.filter(func(t): return t.cls == "ms" and t.hp > 0.0)
+	for s: Dictionary in coming:
+		var v: Vector3 = s.v
+		var vv := v.length_squared()
+		var t: float = -(s.p as Vector3).dot(v) / maxf(vv, 1.0)
+		if t <= 0.0 or t > 8.0:
+			continue
+		var q: Vector3 = inv * ((s.p as Vector3) + v * t)         # 艦にいちばん近づく所
+		var k := (q / e).length()
+		if k > 1.7:
+			continue
+		# 船体の外へ早く出られる向き。真ん中に来る弾は、今よけている方へ
+		var way := b * (-q / (e * e))
+		way -= v * way.dot(v) / vv
+		if k < 0.25 or way.length_squared() < 1.0e-12:
+			way = _dodge if _dodge != Vector3.ZERO else b.y if absf(b.y.dot(v)) < 0.8 * sqrt(vv) else b.x
+			way -= v * way.dot(v) / vv
+		var w := (1.7 - k) / (t + 0.3)
+		sum += way.normalized() * w
+		most = maxf(most, w)
+	# 両側から挟まれて打ち消し合うときも、どちらかへ動く
+	return sum.normalized() * minf(most * 1.5, 1.0) if sum.length() > 1.0e-3 else Vector3.ZERO if most == 0.0 else b.y
+
+
+## 敵の向き d に、大口径の砲をいちばん多く向けられる艦の向き。同じくらいなら、回す量の少ない方。
+## 旋回・俯仰の範囲のほか、船体や艦橋の陰で撃てない向きも避ける
 func _best_basis(d: Vector3) -> Basis:
 	var b := r.global_basis
+	var up := Vector3.UP if r is GravityShip or absf(d.y) < 0.77 else b.y
+	var flat := d - up * d.dot(up)
+	flat = flat.normalized() if flat.length() > 0.01 else -b.z
+	var able := []
+	var all := 0.0
+	for i in rig.mounts.size():
+		var m := rig.mounts[i]
+		if m.part.hp / m.part.max < JAM or m.load.is_empty():
+			continue
+		var w: float = damage(m.c.type, m.cal) * m.load.size() * (1.0 if _is_main(m) else 0.1)
+		able.append([i, w])
+		all += w
+	if all <= 0.0:
+		return b
 	var best := b
 	var top := -INF
-	for yaw in range(-180, 180, 15):
-		for pitch in [-20, 0, 20]:
-			var c := Basis(b.y, deg_to_rad(yaw)) * b * Basis(Vector3.RIGHT, deg_to_rad(pitch))
+	var pose := _pose
+	var left := 60           # 1 回に調べる射線の数 (残りは次の回)
+	for az in range(-180, 180, 15):
+		for pitch in [0, -20, 20, -40, 40]:
+			var c := Basis.looking_at(flat.rotated(up, deg_to_rad(-az)), up) * Basis(Vector3.RIGHT, deg_to_rad(pitch))
+			var s := -0.12 * (-b.z).angle_to(-c.z) / PI - 0.03 * absf(pitch) / 20.0
+			if Vector2(az, pitch) == _pose:
+				s += 0.05
 			var l := c.inverse() * d
-			var s := -(absf(yaw) / 180.0 + absf(pitch) / 40.0) * 0.5
-			for m in rig.mounts:
-				if not _angles_in(m, l).is_empty():
-					s += damage(m.c.type, m.cal) * m.load.size()
+			var bin := Vector2i(roundi(rad_to_deg(atan2(-l.x, -l.z)) / 15.0), roundi(rad_to_deg(asin(clampf(l.y, -1.0, 1.0))) / 10.0))
+			for x: Array in able:
+				var m := rig.mounts[x[0]]
+				var a := _angles_in(m, l)
+				if a.is_empty() or not GunClear.fits(m, a[0], a[1]):
+					continue
+				var key := Vector3i(x[0], posmod(bin.x, 24), bin.y)
+				if not _open.has(key) and left > 0 and grid.ready():
+					left -= 1
+					_open[key] = _open_at(m, a[0], a[1])
+				if _open.get(key, true):
+					s += x[1] / all
 			if s > top:
 				top = s
 				best = c
+				pose = Vector2(az, pitch)
+	_pose = pose
 	return best.orthonormalized()
+
+
+## 砲塔 m を [旋回角, 仰角] に向けたとき、砲口の先に船体が無いか
+func _open_at(m: Dictionary, yaw: float, elev: float) -> bool:
+	var p := WeaponRig._about(m.pivot, m.axis, yaw)
+	if m.barrels.is_empty():
+		p.origin = p * (m.muzzles as PackedVector3Array)[0]
+	else:
+		var b: Dictionary = m.barrels[m.barrels.size() / 2]
+		p.origin = p * (WeaponRig._about(b.root, b.axis, elev - b.elev0) * (b.tips as PackedVector3Array)[0])
+	return not grid.blocked(p.origin, WeaponRig.dir_of(m, yaw, elev))
 
 
 func repair_all() -> int:

@@ -34,6 +34,7 @@ var level := false               # 水平に戻している
 var steer_on := false              # 自動操縦: 速度と向きを直に決める
 var steer_v := Vector3.ZERO        # 目標の速度 (基準に対して、世界の座標)
 var steer_dir := Vector3.FORWARD
+var guided := false                # 演習の自動操艦 (SpaceArms) が steer_v・steer_dir を決めている
 var inner := false               # 内空航行中
 var ship_v := 0.0                # 船速 [m/s]
 var compress_ratio := 1.0
@@ -438,7 +439,7 @@ func step(dt: float) -> void:
 	for i in n:
 		if autopilot:
 			autopilot.step(self, h)
-		elif steer_on:
+		elif steer_on and not guided:
 			release()
 		if lit:
 			_field(h)
