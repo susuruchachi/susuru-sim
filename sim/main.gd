@@ -106,8 +106,7 @@ func _ready() -> void:
 	add_child(ocean)
 	sky.changed.connect(func():
 		ocean.set_lighting(sky.light_dir, sky.light_color)
-		if is_instance_valid(vehicle_lights):
-			vehicle_lights.set_sun_elevation(sky.sun_elevation_deg()))
+		_update_lamps())
 	ocean.set_lighting(sky.light_dir, sky.light_color)
 	GraphicsQuality.dyn = DynamicResolution.new()
 	GraphicsQuality.dyn.name = "DynamicResolution"
@@ -178,6 +177,12 @@ func _ready() -> void:
 	seamarks.camera = cam
 	add_child(seamarks)
 	sky.changed.connect(_update_building_night)
+	# 宇宙では時刻が変わらなくても空の暗さが変わるので、ときどき見直す
+	var lamp_t := Timer.new()
+	lamp_t.wait_time = 0.5
+	lamp_t.autostart = true
+	lamp_t.timeout.connect(_update_lamps)
+	add_child(lamp_t)
 	_update_building_night()
 
 	hud = Hud.new()
@@ -453,7 +458,9 @@ func _make_env_panel() -> void:
 	env_panel.lights_changed.connect(func():
 		GlowMaterials.refresh()
 		if is_instance_valid(vehicle_lights):
-			vehicle_lights.refresh())
+			vehicle_lights.refresh()
+		if flight and is_instance_valid(flight.lights):
+			flight.lights.refresh())
 	hud.add_panel(env_panel)
 	hud.add_menu_button("環境", "天候・海…", Color(0.6, 0.95, 0.75)).pressed.connect(func(): hud.toggle_panel(env_panel))
 
@@ -794,6 +801,8 @@ func apply_graphics() -> void:
 			"lights":
 				if is_instance_valid(vehicle_lights):
 					vehicle_lights.set_quality(v)
+				if flight and is_instance_valid(flight.lights):
+					flight.lights.set_quality(v)
 
 
 ## 船を作り直す (spec が null なら内蔵の船)。位置・向き・機関と舵の指令は引き継ぐ。
@@ -834,7 +843,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		if vehicle_lights:
 			var ls: Dictionary = model_panel.light_settings()
 			vehicle_lights.set_strength(ls["area_w"], ls["emit_scale"])
-			vehicle_lights.set_sun_elevation(sky.sun_elevation_deg())
+			vehicle_lights.set_sun_elevation(sky.lamp_elevation_deg())
 		var fv := Fittings.new()
 		vis.add_child(fv)
 		fv.build(fit, spec.model_transform)
@@ -1717,6 +1726,16 @@ func _perf_log(delta: float) -> void:
 	_perf_gpu = 0.0
 
 
+## 船・飛行機・宇宙船の明かりを、空の暗さに合わせて点ける
+func _update_lamps() -> void:
+	var deg := sky.lamp_elevation_deg()
+	GlowMaterials.set_sun_elevation(deg)
+	if is_instance_valid(vehicle_lights):
+		vehicle_lights.set_sun_elevation(deg)
+	if flight and is_instance_valid(flight.lights):
+		flight.lights.set_sun_elevation(deg)
+
+
 ## 夜は建物の窓に明かりを点ける (日の入りから薄明の間に少しずつ)
 func _update_building_night() -> void:
 	var night := 1.0 - smoothstep(-6.0, 2.0, sky.sun_elevation_deg())
@@ -1727,7 +1746,6 @@ func _update_building_night() -> void:
 	if landmarks:
 		landmarks.set_night(night)
 	RenderingServer.global_shader_parameter_set("town_night", night)
-	GlowMaterials.set_sun_elevation(sky.sun_elevation_deg())
 	# 灯台・灯浮標は日没から日の出まで点く (昼は見えない)
 	Seamarks.set_on(night)
 

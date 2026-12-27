@@ -115,6 +115,11 @@ func _make_model_page() -> void:
 	_field(g, "roll", "軸まわりに回す °", -360.0, 360.0, 0.5)
 	for i in 3:
 		_all["sh%d" % i] = _all_spin(g, ["左右 m", "上下 m", "前後 m"][i], -1000.0, 1000.0, 0.01, func(v): c.shift[i] = v)
+	card = _card(vb, "モデルの明かり")
+	g = _grid(card)
+	_field(g, "lamp_k", "光る面の照明の強さ（1 = 自動の明るさ）", 0.05, 100.0, 0.05)
+	_field(g, "lamp_w", "エリアライト 1 つの強さ W（0 = 自動）", 0.0, 100000.0, 1.0)
+	_note(card, "モデルの光る材質（航行灯・窓など）と、名前に「エリア」「Light」「ライト」「Lamp」を含む Empty が、まわりを照らします。空の暗い宇宙ではいつも点き、空気のある所では夜だけ点きます")
 	card = _card(vb, "作り直す・種類")
 	_btn(card, "噴射口を、モデルの形から作り直す", func(): _turn(Basis.IDENTITY))
 	_btn(card, "飛行機として飛ばす", _change_kind.bind("plane"))

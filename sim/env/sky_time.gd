@@ -272,9 +272,15 @@ func sun_elevation_deg() -> float:
 	return rad_to_deg(asin(clampf(sun_dir.y, -1.0, 1.0)))
 
 
+## 明かりを点けるかどうかを決める太陽の高さ [度]。空の暗い所 (宇宙・大気の無い天体) では、日が当たっていても点ける
+func lamp_elevation_deg() -> float:
+	return lerpf(sun_elevation_deg(), -20.0, _deep_clear if deep else space_dark(altitude))
+
+
 ## 地球の空を使わない所 (SolarView が毎コマ渡す)。null でなければ、空は星と天の川だけにして、光は太陽の向きと強さのまま
 var deep := false
 var _deep_basis := Basis()
+var _deep_clear := 1.0       # 星の見え方 (1 = 空気が無い)
 var _deep_amb := []
 
 
@@ -282,6 +288,7 @@ var _deep_amb := []
 func set_deep(s: Vector3, col: Color, stars: Basis, up: Color, down: Color, dir: Vector3, spread: float, expo: float, clarity: float) -> void:
 	var first := not deep
 	deep = true
+	_deep_clear = clarity
 	sun_dir = s
 	light_dir = s
 	sun_color = col

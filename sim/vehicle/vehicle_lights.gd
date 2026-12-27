@@ -644,7 +644,8 @@ func _calibrate(world: World3D) -> PackedByteArray:
 
 func _process(_d: float) -> void:
 	if _overlay_on and is_inside_tree():
-		var t := Projection(global_transform.affine_inverse())
+		# 描かれる船と同じ、コマの間をならした位置で (速く動く宇宙船で、照らす所がずれないように)
+		var t := Projection(get_global_transform_interpolated().affine_inverse())
 		for o in _overlays:
 			o.set_shader_parameter("to_local", t)
 
