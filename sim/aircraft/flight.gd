@@ -37,6 +37,8 @@ var attitude := true
 ## 駐機ブレーキ (出力を上げるか、ブレーキを踏むと外れる)
 var park := false
 var view := 0              # 0 後ろから 1 操縦席 2 自由 3 機体固定
+var arms: SpaceArms        # 宇宙船の武装・演習
+var arms_eye := false      # 照準の視点
 var seat := 0              # 艦内の視点の番号 (seats)
 var hud: FlightHud
 ## 画面のスティック・ペダル (指)。触っていなければ 0
@@ -712,6 +714,7 @@ func _make() -> bool:
 		old.queue_free()
 	if p is Rocket:
 		main.space.watch(p)
+		_add_arms(p)
 	return true
 
 
@@ -1471,6 +1474,51 @@ func next_view() -> void:
 	set_view([3, 2, 0, 1][view])
 
 
+func _add_arms(r: Rocket) -> void:
+	drop_arms()
+	arms = SpaceArms.new()
+	arms.name = "SpaceArms"
+	main.add_child(arms)
+	arms.traffic = main.traffic
+	arms.sea_fx = main.blast_fx
+	arms.message.connect(func(t): message.emit(t))
+	arms.setup(r)
+
+
+func drop_arms() -> void:
+	arms_eye = false
+	if is_instance_valid(arms):
+		arms.queue_free()
+	arms = null
+
+
+## 照準を始める・やめる。射撃レーダー (無ければ船体の上) からの視点になる
+func toggle_arms() -> void:
+	if arms == null:
+		return
+	if arms.aiming:
+		arms.stop_aim()
+		set_view(0, true)
+		return
+	arms.start_aim()
+	if arms.aiming:
+		_look_from_arms()
+
+
+func _look_from_arms() -> void:
+	set_view(1)
+	arms_eye = true
+	for c in plane.get_children():
+		if c is Node3D:
+			c.visible = true
+	var cam: OrbitCamera = main.cam
+	cam.bridge_eye = arms.eye()
+	cam.eye_min = cam.bridge_eye.y - 20.0
+	cam.eye_max = cam.bridge_eye.y + 20.0
+	cam.set_look_dir(plane.global_basis.inverse() * arms.aim)
+	main.hud.set_view_name("照準", true)
+
+
 ## 艦内の視点 (宇宙船の設定で置いたもの)。無ければ操縦席だけ
 func seats() -> Array:
 	return plane.rs.views if plane is Rocket else []
@@ -1484,6 +1532,7 @@ func set_seat(i: int) -> void:
 ## 視点を替える (0 後ろから 1 操縦席 2 自由 3 機体固定)
 func set_view(i: int, reset := false) -> void:
 	view = i % 4
+	arms_eye = false
 	var cam: OrbitCamera = main.cam
 	cam.target = plane
 	cam.set_binoc(false)
@@ -1748,6 +1797,7 @@ func picked_rocket() -> bool:
 
 
 func _leave_space() -> void:
+	drop_arms()
 	if main.space:
 		main.space.leave()
 
@@ -1880,10 +1930,15 @@ func start_body(id: String, how: int) -> void:
 		else:
 			h = maxf(SolarView._first(b), 0.0) + SolarView._row_scale(b) * (1.4 if b.up else 6.0)
 		r.place_on_body(lat, lon, h)
+		if b.solid() and not r is GravityShip:
+			r._rest = [lat, lon, h]      # 噴射するまで、立ったまま
+			r.on_ground = true
 	r.set_physics_process(true)
 	_begin()
 	park = false
-	set_view(0 if r is GravityShip or how == At.ORBIT else 2, true)
+	set_view(0 if r is GravityShip and how != At.ORBIT else 2, true)
+	if how == At.ORBIT:
+		main.cam.pitch = -0.5      # 天体が見えるように、上から
 	message.emit(("%sの軌道の上です" if how == At.ORBIT else "%sに降りています" if b.solid() else "%sの雲の上です。「▼ 下降」で中へ入れます" if b.up else "%sの表面のすぐ上です。「▼ 下降」で中へ入れます") % b.name
 		+ ("" if b.note == "" else "（%s）" % b.note))
 
@@ -1991,7 +2046,8 @@ func _fly_rocket(delta: float) -> void:
 			r.throttle = clampf(r.throttle + _axis([KEY_CTRL, KEY_PAGEDOWN], [KEY_SHIFT, KEY_PAGEUP]) * delta * 0.55, 0.0, 1.0)
 	_keys = _keys.move_toward(k, delta * (3.0 if k != Vector2.ZERO else 6.0))
 	_key_pedal = move_toward(_key_pedal, ped, delta * 4.0)
-	r.stick = (_keys + touch_stick).clamp(-Vector2.ONE, Vector2.ONE)
+	var want := (_keys + touch_stick).clamp(-Vector2.ONE, Vector2.ONE)
+	r.stick = arms.steer(r.stick, want, delta) if arms else want
 	r.pedal = clampf(_key_pedal + touch_pedal, -1.0, 1.0)
 	if r is GravityShip:
 		r.climb = clampf(touch_climb + (_axis([KEY_Z], [KEY_X]) if free else 0.0), -1.0, 1.0)
@@ -2030,6 +2086,12 @@ func _show_rocket(delta: float) -> void:
 	if r.fx and r.height_now < 40000.0:
 		r.fx.update(delta, r, clampf(maxf(main.weather.cloud, main.weather.rain * 1.5), 0.0, 1.0))
 	r.show_fx(delta)
+	if arms_eye and arms:
+		# 目標がいれば追い、いなければ見ている向きを狙う
+		if arms.alive(arms.lock):
+			main.cam.set_look_dir(r.global_basis.inverse() * arms.aim)
+		else:
+			arms.aim = r.global_basis * main.cam.look_dir()
 	_camera(delta)
 	_sound(delta)
 
@@ -2050,6 +2112,9 @@ func _rocket_key(k: int) -> bool:
 		KEY_R: restart()
 		KEY_F: leave()
 		KEY_TAB: next_view()
+		KEY_G: toggle_arms()
+		KEY_H when arms: arms.fire()
+		KEY_J when arms: arms.next_target()
 		KEY_ENTER:
 			if not r.wrecked:
 				return false

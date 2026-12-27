@@ -7,7 +7,6 @@ extends Node3D
 ## - 日差しは、太陽からの距離・ほかの天体の影・大気で変わる
 
 const FIRST := -98               # いちばん遠い天体の描く順番 (星は -100)
-const FAR := 100000.0            # 描ける距離 [m] (宇宙にいる間のカメラの far)
 
 var sky: SkyTime
 var globe: Globe
@@ -31,6 +30,7 @@ var _flash_t := 2.0
 var _flash_dir := Vector3.DOWN
 var _expo := 1.0
 var list: Array = []                 # 今のコマの天体 [Body, 世界の向き, 距離, 半径の画素数]
+var clear := 1.0                     # 星と遠くの天体が見える割合 (雲や昼の空の中では 0)
 var where := {}                      # いる所のようす (HUD 用。Solar.inside と同じ)
 
 
@@ -46,7 +46,7 @@ func _ready() -> void:
 	_am.shader = preload("res://sim/space/body_air.gdshader")
 	_am.render_priority = -4
 	_am.set_shader_parameter("noise", BodyTerrain.grain())
-	_am.set_shader_parameter("steps", 10 if GraphicsQuality.is_compat() else 18)
+	_am.set_shader_parameter("steps", 9 if GraphicsQuality.is_compat() else 18)
 	_air.material_override = _am
 	_fix(_air)
 	add_child(_air)
@@ -283,8 +283,9 @@ func update(dt: float, cam: Camera3D, o: Orbit, ghost: bool) -> void:
 	if deep:
 		_light(b, h, w, sun, occ, a, under)
 	else:
+		clear = 1.0
 		sky.leave_deep()
-	_marks.visible = names
+	_marks.visible = names and clear > 0.25
 	if names:
 		_marks.queue_redraw()
 
@@ -412,11 +413,11 @@ func _ground(dt: float, cam: Camera3D, c: Solar.Body, w: Basis, back: Basis, p: 
 	if c == null:
 		return
 	if c == b:
-		terrain.update(dt, cam, cx, cy, cz, turn, FAR)
+		terrain.update(dt, cam, cx, cy, cz, turn, cam.far)
 	else:
 		var r := Solar.from_j2000(c, p[0] - c.x, p[1] - c.y, p[2] - c.z)
 		var a := Solar.spin_angle(c)
-		terrain.update(dt, cam, r[0] * cos(a) + r[1] * sin(a), -r[0] * sin(a) + r[1] * cos(a), r[2], _axes(c, w), FAR)
+		terrain.update(dt, cam, r[0] * cos(a) + r[1] * sin(a), -r[0] * sin(a) + r[1] * cos(a), r[2], _axes(c, w), cam.far)
 	if under and h < -600.0:
 		terrain.visible = false
 
@@ -493,6 +494,7 @@ func _fill(dt: float, b: Solar.Body, h: float, cx: float, cy: float, cz: float, 
 			top = (deck - h) / scale
 			bottom = top - 4.0
 			cover = 0.82
+			row = Solar.inside(b, _first(b))
 			fade = clampf(1.0 - (-top - 12.0) / 24.0, 0.0, 1.0)
 		else:
 			top = minf((deck - h) / scale, 8.0)
@@ -539,7 +541,7 @@ func _fill(dt: float, b: Solar.Body, h: float, cx: float, cy: float, cz: float, 
 		_am.set_shader_parameter("cloud", _v(col * sunc) + _v(col) * lamp)
 		_am.set_shader_parameter("shade", (_v(col.darkened(0.25)) * (se * lit * 0.15)) + _v(col) * lamp * 0.4)
 		_am.set_shader_parameter("hot", _v(col))
-		var glow: float = row.glow * (0.4 if b.kind == Solar.Kind.STAR else 1.0)
+		var glow: float = row.glow * (0.95 if b.kind == Solar.Kind.STAR else 1.0)
 		_am.set_shader_parameter("glow", glow)
 		_am.set_shader_parameter("veins", 1.0 if under else 0.0)
 		_am.set_shader_parameter("dense", 14.0 if under else 3.0)
@@ -630,12 +632,12 @@ func _light(b: Solar.Body, h: float, w: Basis, sun: Array, occ: float, a: Array,
 	# 暗い所では目が慣れる
 	var lum := maxf(c.g * maxf(occ, 0.3), maxf(up_c.g, down.g) * 1.4)
 	var want := clampf(1.05 / maxf(lum / 3.2, 0.04) * 0.9, 0.5, 2.6) if haze > 0.1 or b.kind == Solar.Kind.STAR else 0.95
-	if where.get("glow", 0.0) > 0.0:
+	if where.get("glow", 0.0) > 0.0 and (b.kind != Solar.Kind.STAR or h < 0.0):
 		want = clampf(1.6 / (1.0 + where.glow), 0.4, 1.6)
 	elif b.kind == Solar.Kind.STAR:
 		want = lerpf(0.45, 0.8, smoothstep(2.0e8, 5.0e9, h))
 	_expo = lerpf(_expo, want, 0.04) if absf(_expo - want) > 0.004 else want
-	var clear := clampf(1.0 - haze * 1.3 * (smoothstep(-0.15, 0.0, mu) if a[4] <= 0.0 else 1.0), 0.0, 1.0)
+	clear = clampf(1.0 - haze * 1.3 * (smoothstep(-0.15, 0.0, mu) if a[4] <= 0.0 else 1.0), 0.0, 1.0)
 	if under:
 		clear = 0.0
 	elif b.kind == Solar.Kind.STAR:
@@ -686,16 +688,23 @@ class Marks:
 		var rank := func(b: Solar.Body) -> float:
 			return 0.0 if b.id == view.target else 1.0 if b == m or b.up == m or m.up and b.up == m.up and m.up.id != "sun" or b == m.up else 2.0 if not b.std.is_empty() or b.id == "sun" else 3.0 if b.up and b.up.id == "sun" else 4.0
 		rows.sort_custom(func(a, b): return rank.call(a[0]) < rank.call(b[0]) or rank.call(a[0]) == rank.call(b[0]) and a[2] < b[2])
+		var home: Variant = null
+		for q in rows:
+			if q[0] == m:
+				home = q
 		for q in rows:
 			var b: Solar.Body = q[0]
 			var r: float = rank.call(b)
-			if r >= 4.0 or b == m and q[3] > 200.0:
+			if r >= 4.0 or b == m and q[3] > 200.0 or r == 3.0 and q[2] > 3.0e10:
+				continue
+			# 今の天体の陰
+			if b != m and home != null and q[2] > home[2] and (q[1] as Vector3).angle_to(home[1]) < asin(clampf(m.r / home[2], 0.0, 1.0)) + 0.01:
 				continue
 			var at := cam.global_position + (q[1] as Vector3) * 1000.0
 			if cam.is_position_behind(at):
 				continue
 			var p := cam.unproject_position(at)
-			if not Rect2(Vector2.ZERO, size).grow(-4.0).has_point(p):
+			if not get_viewport_rect().grow(-4.0).has_point(p):
 				continue
 			var rr := clampf(q[3], 5.0, 200.0) + 3.0
 			var text := "%s  %s" % [b.name, SolarView.far_text(q[2] - b.r)]

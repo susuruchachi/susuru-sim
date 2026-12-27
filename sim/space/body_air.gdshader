@@ -108,7 +108,7 @@ void fragment() {
 				if (fill > 0.7) lit *= exp(-max(top - q.y - 1.0, 0.0) * 0.4);
 				vec3 col = mix(shade, cloud, lit);
 				col += hot * glow * (0.3 + 2.4 * n * n);
-				if (veins > 0.0) col *= 0.55 + 0.9 * abs(fract(n * 5.0) - 0.5) * 2.0 * veins;
+				if (veins > 0.0) col *= 0.25 + 1.5 * pow(abs(fract(n * 4.0) - 0.5) * 2.0, 2.0) * veins;
 				if (flash > 0.0) col += vec3(0.75, 0.82, 1.0) * flash * pow(max(dot(d, flash_dir), 0.0), 5.0) * (0.3 + n);
 				float od = (den * dense + fog * edge) * ds;
 				float al = 1.0 - exp(-od);

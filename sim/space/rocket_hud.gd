@@ -25,6 +25,7 @@ func _init() -> void:
 
 
 func make(plain: Callable) -> void:
+	add_child(ArmsMarks.new(flight))
 	_dial = _canvas(_paint)
 	_map = _canvas(_paint_map)
 	box = GridContainer.new()
@@ -39,6 +40,8 @@ func make(plain: Callable) -> void:
 			["slow", "時間 ◀", func(r): r.next_warp(-1)], ["warp", "時間 ×1", func(r): r.next_warp(1)],
 			["rise", "▲ 上昇", func(_r): pass], ["sink", "▼ 下降", func(_r): pass],
 			["trip", "行き先", func(_r): _trip()], ["ghost", "中へ入る", func(r): _ghost(r)],
+			["arms", "兵装", func(_r): flight.main.hud.toggle_panel(flight.main.arms_panel)], ["lockon", "次の目標", func(_r): flight.arms.next_target()],
+			["aim_gun", "照準", func(_r): flight.toggle_arms()], ["shoot", "撃て", func(_r): flight.arms.fire()],
 			["view", "視点", func(_r): flight.next_view()], ["again", "もう一度", func(_r): flight.restart()]]:
 		var b: Button = plain.call(it[1])
 		b.pressed.connect(func():
@@ -152,6 +155,11 @@ func _process(dt: float) -> void:
 	_show("trip", "行き先", gs != null and pl is GravityPilot and (pl as GravityPilot).trip != null)
 	_show("ghost", "中へ入る", r.ghost)
 	var show := {"trip": r.in_space, "ghost": Solar.away() and Solar.main.solid() and r.in_space and r.height_now < 60000.0, "retro": gs != null or r.now().retro > 0.0, "stage": gs != null or r.next_stage() != null, "aim_dn": gs == null, "rise": gs != null, "sink": gs != null}
+	var am := flight.arms
+	var armed := am != null and am.has_guns()
+	show.merge({"arms": am != null, "aim_gun": armed, "shoot": armed and am.aiming, "lockon": armed and am.aiming})
+	if armed:
+		_show("aim_gun", "照準やめ" if am.aiming else "照準", am.aiming)
 	var moved := false
 	for k: String in show:
 		if _btns[k].visible != show[k]:

@@ -45,6 +45,7 @@ var air: AirGroup
 var blast_fx: BlastFx
 var weapon_panel: WeaponPanel
 var _weapon_btn: Button
+var arms_panel: ArmsPanel      # 宇宙船の兵装・演習
 var _helm_btn: Button
 ## ほかの船 (AI 船)
 var traffic: Traffic
@@ -1352,6 +1353,9 @@ func _make_flight() -> void:
 	space.name = "Space"
 	space.main = self
 	add_child(space)
+	arms_panel = ArmsPanel.new()
+	arms_panel.flight = flight
+	hud.add_panel(arms_panel)
 	var rp := RocketPanel.new()
 	rocket_panel = rp
 	rp.flight = flight
@@ -1614,7 +1618,7 @@ func _process(delta: float) -> void:
 		var alt := space.eye_alt() if space else cam.global_position.y
 		sky.set_viewer_altitude(alt)
 		# 見える所の遠さ: 海面近くは 60 km (遠くの山が見える)、高い所からは水平線 (√(2Rh)) の先まで
-		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 1500000.0) if not (space and space.active) else 100000.0
+		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 1500000.0) if not (space and space.active) else 200000.0 if Solar.away() else 100000.0
 		terrain.view_range = minf(cam.far, 250000.0)
 	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
 	if ship and cam:

@@ -55,6 +55,7 @@ var ground: BodyTerrain
 ## 地面を通り抜けて、岩の天体の中へも入る
 var ghost := false
 var _rest := []                  # 降りて止まっている所 [緯度, 経度, 高さ]
+var health := 1.0                # 機関の働き (演習で傷むと下がる)
 
 var _mass := 1.0
 var _cg := 0.0                   # 節の原点にしている重心 (モデルの座標の z)
@@ -252,6 +253,7 @@ func place_in_orbit(lat: float, lon: float, h: float, azimuth := 90.0) -> void:
 	high = true
 	met = 0.0
 	height_now = h
+	agl = 1.0e9
 	_hold = Basis.looking_at(d.normalized(), Vector3.UP)
 	_holding = true
 	global_basis = _hold
@@ -474,7 +476,7 @@ func _shed_extras(all := false) -> void:
 # ---------------------------------------------------------------- 進める
 
 func step(dt: float) -> void:
-	if spec == null or rs == null:
+	if spec == null or rs == null or is_queued_for_deletion():      # 入れ替えた前の船は、もう動かさない
 		return
 	if warp > 4.0 and not can_warp():
 		warp = 1.0
@@ -702,6 +704,7 @@ func _thrust_now() -> Array:
 
 ## 設定した加速の上限と、手で操縦しているときの速さの上限 (低い所だけ。軌道では効かない) に収める
 func _capped(t: float) -> float:
+	t *= 0.4 + 0.6 * health
 	if rs.acap > 0.0:
 		t = minf(t, rs.acap * _mass)
 	if rs.vcap > 0.0 and autopilot == null and height_now < 100000.0 and not (high and Solar.away()) and linear_velocity.length() > rs.vcap:
@@ -817,7 +820,7 @@ func _look() -> void:
 func _surface(p: Vector3) -> Array:
 	if Solar.away():
 		# 世界の原点は宇宙船に付いているので、宇宙船の高さからの差で返す
-		if not over_ground(INF) or ground == null:
+		if not over_ground(INF) or ground == null or ground.body != Solar.main:
 			return [-INF, 0, Vector3.UP, false]
 		return [ground.under(orbit, p), 0, Vector3.UP, false]
 	if pad.has("node") and is_instance_valid(pad.node):

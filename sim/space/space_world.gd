@@ -71,7 +71,7 @@ func enter() -> void:
 	_off.clear()
 	var keep := [main.sky, main.cam, main.hud, main.flight, main.flight.plane, self, main.clip]
 	for n in main.get_children():
-		if n in keep or n is RocketDebris or n is CanvasLayer or n is Control or n is Rocket or not (n is Node3D):
+		if n in keep or n is RocketDebris or n is CanvasLayer or n is Control or n is Rocket or n is SpaceArms or not (n is Node3D):
 			continue
 		_off.append([n, n.process_mode, n.visible])
 		n.process_mode = Node.PROCESS_MODE_DISABLED
@@ -108,6 +108,8 @@ func _process(dt: float) -> void:
 	if main.cam == null:
 		return
 	var r := rocket()
+	if r == null and Solar.away():
+		Solar.use(Solar.body("earth"))
 	if active and r:
 		view.names = GameSettings.value("names") > 0.5
 		view.update(dt, main.cam, r.orbit, r.ghost)

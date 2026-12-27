@@ -149,6 +149,8 @@ func update(dt: float, cam: Camera3D, cx: float, cy: float, cz: float, turn: Bas
 	# 見える一番遠い所が、描ける距離に収まるように縮める
 	var reach := minf(d + body.r, sqrt(maxf(d * d - body.r * body.r * 0.97, 0.0)) + sqrt(2.0 * body.r * maxf(body.r * 0.006, 3000.0)))
 	var k := minf(1.0, far * 0.92 / reach)
+	k = lerpf(1.0, k, smoothstep(4000.0, 15000.0, alt)) if body.r > 60000.0 else k
+	param("shrink", k)
 	_root.global_transform = Transform3D(turn.scaled(Vector3.ONE * k), cam.global_position)
 	_t -= dt
 	if _t <= 0.0:

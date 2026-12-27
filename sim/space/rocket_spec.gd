@@ -60,6 +60,8 @@ var vcap := 0.0                   # 手で操縦するときの、地面に対�
 var acap := 0.0                   # エンジンで出す加速の上限 [m/s²]
 var wmax := 0.0                   # 回る速さの上限 [rad/s]
 var views: Array = []             # 艦内の視点 {kind, name, pos, dir}
+var vitals: Array = []            # 重要区画 {kind, pos, r, group}
+var weapons := {}                 # 武装の設定 {mounts, groups} (SpaceArms)
 
 
 ## 重力場機関 (GravityShip): {type, accel [m/s²], vmax [m/s], turn [°/s], boundary (艦の中心から境界面の高さ) [m], ikn, compress, twist}。空なら化学ロケット

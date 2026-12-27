@@ -332,9 +332,9 @@ func _inner_step(dt: float) -> void:
 	orbit.y += float(d.y) * go
 	orbit.z += float(d.z) * go
 	if _near and go / dt < 1.0e6:      # 近づいている天体の動きに付いていく
-		var a := Solar.velocity(_near)
-		var c := Solar.velocity(Solar.main)
-		var w := Solar.from_j2000(Solar.main, a[0] - c[0], a[1] - c[1], a[2] - c[2])
+		var vn := Solar.velocity(_near)
+		var vm := Solar.velocity(Solar.main)
+		var w := Solar.from_j2000(Solar.main, vn[0] - vm[0], vn[1] - vm[1], vn[2] - vm[2])
 		orbit.x += w[0] * dt
 		orbit.y += w[1] * dt
 		orbit.z += w[2] * dt
@@ -414,7 +414,7 @@ func _turn(la: float, az: float) -> void:
 # ---------------------------------------------------------------- 進める
 
 func step(dt: float) -> void:
-	if spec == null or rs == null:
+	if spec == null or rs == null or is_queued_for_deletion():      # 入れ替えた前の船は、もう動かさない
 		return
 	if not lit:
 		# 低い所まで落ちてきたら、面が受け止める
@@ -448,8 +448,8 @@ func _ref() -> Vector3:
 func _far() -> float:
 	if not Solar.away():
 		return smoothstep(60000.0, 200000.0, height_now)
-	var h := maxf(Solar.main.top(), minf(Solar.main.r * 0.03, 60000.0))
-	return smoothstep(h, h * 3.0, height_now)
+	var h := maxf(Solar.main.top(), minf(Solar.main.r * 0.03, 60000.0) if Solar.main.solid() else Solar.main.r * 0.1)
+	return smoothstep(h, h * 3.0, minf(height_now, agl) if Solar.main.solid() else height_now)
 
 
 func rel_velocity() -> Vector3:
@@ -516,7 +516,7 @@ func _field(dt: float) -> void:
 
 ## 目標の速度へ向ける加速度 (世界の座標)
 func _want_accel(u: Vector3, dt: float) -> Vector3:
-	var most := float(gd.accel)
+	var most := float(gd.accel) * (0.4 + 0.6 * health)
 	if steer_on:
 		_depth = 0.0
 		var a := ((steer_v.limit_length(safe_speed()) - u) * 1.2).limit_length(most)
@@ -528,7 +528,7 @@ func _want_accel(u: Vector3, dt: float) -> Vector3:
 	var w := b * Vector3(angular_velocity.dot(b.x), angular_velocity.dot(b.y), 0.0)
 	var a := w.cross(u)                          # 旋回: 速さは変えず、速度の向きだけを艦と一緒に回す
 	var uf := u.dot(f)
-	var want := minf(lever_speed(), safe_speed())
+	var want := minf(lever_speed() * (0.4 + 0.6 * health), safe_speed())
 	if retro:
 		want = -minf(want, 60.0)
 	var af := clampf((want - uf) * 1.2, -most, most)
