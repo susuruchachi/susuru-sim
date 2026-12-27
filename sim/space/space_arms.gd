@@ -55,6 +55,8 @@ var _tracers: MultiMeshInstance3D
 var _glow: MultiMeshInstance3D
 var _pool: Array[MeshInstance3D] = []
 var _task := -1
+var _clear_task := -1
+var _clear: GunClear
 var _tris := PackedVector3Array()
 var _wait := 0.0             # 次の波まで
 var _main_cal := 0.0
@@ -208,9 +210,27 @@ func _make_grid() -> void:
 		return
 	_tris = DeckMap.triangles(r, vis, rig.turret_nodes())
 	_task = WorkerThreadPool.add_task(func(): grid.build(_tris), false, "船体の升目")
+	if has_guns():
+		GunClear.pair(rig.mounts)
+		_clear = GunClear.new()
+		_clear_task = _clear.start(_tris, GunClear.shapes(rig.mounts), get_tree(), _clear_done)
+
+
+## 砲身が船体やほかの砲塔に当たらない範囲ができた
+func _clear_done(c: GunClear) -> void:
+	if _clear_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_clear_task)
+		_clear_task = -1
+	for i in mini(c.gaps.size(), rig.mounts.size()):
+		GunClear.apply(rig.mounts[i], c.gaps[i])
 
 
 func _exit_tree() -> void:
+	if _clear:
+		_clear.stop = true
+	if _clear_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_clear_task)
+		_clear_task = -1
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
@@ -435,8 +455,9 @@ func _aim_guns(dt: float) -> void:
 				st = State.MOVING
 		var w: float = m.part.hp / m.part.max
 		var k := 0.0 if w < JAM else 0.5 + 0.5 * w
-		var ny := move_toward(m.yaw, yaw, deg_to_rad(traverse_of(m.c)) * dt * k)
-		var ne := move_toward(m.elev, elev, deg_to_rad(elev_rate_of(m.c)) * dt * k)
+		var to := GunClear.step(m, yaw, elev, deg_to_rad(traverse_of(m.c)) * k, deg_to_rad(elev_rate_of(m.c)) * k, dt)
+		var ny := to.x
+		var ne := to.y
 		if st == State.MOVING and absf(ny - yaw) < 0.009 and absf(ne - elev) < 0.009:
 			m.block_t -= dt
 			if m.block_t <= 0.0 and grid.ready():
@@ -445,6 +466,10 @@ func _aim_guns(dt: float) -> void:
 				if m.shut and alive(m.target) and m.g.mode > 0:
 					m.bad[m.target.id] = _t + 3.0
 			st = State.BLOCKED if m.shut else State.READY if _ready_barrel(m) >= 0 else State.RELOAD
+		elif st == State.MOVING and absf(ny - yaw) < 0.009 and not GunClear.fits(m, yaw, elev):
+			st = State.BLOCKED      # この向きでは、狙う仰角にすると砲身が何かに当たる
+			if alive(m.target) and m.g.mode > 0:
+				m.bad[m.target.id] = _t + 3.0
 		m.state = st
 		if m.hi - m.lo > TAU - 0.002 and absf(ny) > PI:
 			ny = wrapf(ny, -PI, PI)

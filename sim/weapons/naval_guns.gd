@@ -41,6 +41,8 @@ var _queue: Array = []   # [あと何秒, 砲, 砲口の番号]
 var _solve_t := 0.0
 var _busy := false
 var _task := -1
+var _clear_task := -1
+var _clear: GunClear
 var _pending: DeckMap
 var _auto_t := 0.0
 var _dots: MultiMeshInstance3D
@@ -75,10 +77,26 @@ func set_ship(s: Ship, cfg: Dictionary, model_xf: Transform3D) -> void:
 		_task = WorkerThreadPool.add_task(func():
 			d.build(tris, l, b)
 			_deck_done.call_deferred(d), false, "甲板の高さの図")
+		if has_guns():
+			GunClear.pair(rig.mounts)
+			for i in rig.mounts.size():
+				rig.mounts[i]["clear_i"] = i
+			_clear = GunClear.new()
+			_clear_task = _clear.start(tris, GunClear.shapes(rig.mounts), get_tree(), _clear_done)
 	changed.emit()
 
 
 func _wait_task() -> void:
+	if _clear:
+		_clear.stop = true
+		_clear = null
+	if _clear_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_clear_task)
+		_clear_task = -1
+	_wait_deck()
+
+
+func _wait_deck() -> void:
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
@@ -88,10 +106,24 @@ func _exit_tree() -> void:
 	_wait_task()
 
 
+## 砲身が船体やほかの砲塔に当たらない範囲ができた
+func _clear_done(c: GunClear) -> void:
+	if c != _clear:
+		return   # もう別の船
+	_clear = null
+	if _clear_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_clear_task)
+		_clear_task = -1
+	for m in rig.mounts:
+		if m.has("clear_i"):
+			m["gap"] = c.gaps[m.clear_i]
+			_limits(m)
+
+
 func _deck_done(d: DeckMap) -> void:
 	if _task < 0:
 		return   # もう別の船
-	_wait_task()
+	_wait_deck()
 	deck = d
 	for m in rig.mounts:
 		_limits(m)
@@ -139,6 +171,9 @@ func _limits(m: Dictionary) -> void:
 	m["lo"] = -float(m.yaw_r)
 	m["hi"] = float(m.yaw_l)
 	m["clear"] = deck.clearance(m) if deck.nx > 0 else [PackedFloat32Array(), PackedFloat32Array()]
+	if not (m.get("gap", {}) as Dictionary).is_empty():
+		GunClear.apply(m, m.gap)
+		return
 	if deck.nx == 0 or (m.axis as Vector3).y < 0.7:      # 甲板の図で決められるのは、上を向いた砲塔だけ
 		return
 	var y0 := _rest_yaw(m)
@@ -362,13 +397,18 @@ func _turn(m: Dictionary, xf: Transform3D, inv: Basis, goal: Vector3, gv: Vector
 			if yaw < m.lo or yaw > m.hi:
 				st = State.NONE
 				yaw = m.lo if absf(wrapf(yaw - m.lo, -PI, PI)) < absf(wrapf(yaw - m.hi, -PI, PI)) else m.hi
-	var ny := move_toward(float(m.yaw), yaw, float(m.trav) * dt)
-	var ne := move_toward(float(m.elev), elev, float(m.erate) * dt)
-	# 砲身が下の物に当たる所では上げておく
 	var y0 := _rest_yaw(m)
-	ne = maxf(ne, minf(DeckMap.sample(m.clear[0], y0 + ny), m.emax) if (m.clear[0] as PackedFloat32Array).size() > 0 and DeckMap.sample(m.clear[0], y0) < deg_to_rad(4.0) else -PI)
+	var to := GunClear.step(m, yaw, elev, m.trav, m.erate, dt)
+	var ny := to.x
+	var ne := to.y
+	var solid := not (m.get("gap", {}) as Dictionary).is_empty()
+	if not solid:
+		# 砲身が下の物に当たる所では上げておく
+		ne = maxf(ne, minf(DeckMap.sample(m.clear[0], y0 + ny), m.emax) if (m.clear[0] as PackedFloat32Array).size() > 0 and DeckMap.sample(m.clear[0], y0) < deg_to_rad(4.0) else -PI)
 	var err := maxf(absf(ny - yaw), absf(ne - elev))
-	if st == State.MOVING and err < 0.005:
+	if st == State.MOVING and absf(ny - yaw) < 0.005 and not GunClear.fits(m, yaw, elev):
+		st = State.BLOCKED     # この向きでは、狙う仰角にすると砲身が何かに当たる
+	elif st == State.MOVING and err < 0.005:
 		var need := DeckMap.sample(m.clear[1], y0 + ny)
 		st = State.BLOCKED if need > ne and need < 1.2 else (State.RELOAD if m.load > 0.0 else State.READY)
 	m.state = st
