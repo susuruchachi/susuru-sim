@@ -20,6 +20,9 @@ void fragment() {
 	float w = atan(at.y, at.x) / 6.2831853 * 12.0;
 	float ww = length(fwidth(at)) / max(r, 1e-4) / 6.2831853 * 12.0;
 	a += line(w, ww) * 0.13;
+#if CURRENT_RENDERER != RENDERER_COMPATIBILITY
+	a *= 0.5;     // Vulkan / Metal では同じ値が明るく出る
+#endif
 	float fade = clamp(1.0 - r / reach, 0.0, 1.0);
 	ALBEDO = col.rgb;
 	ALPHA = (a + 0.018) * fade * fade * col.a;

@@ -23,6 +23,9 @@ void fragment() {
 	vec3 dn = mix(vec3(0.34, 0.19, 0.07), vec3(0.08, 0.04, 0.02), smoothstep(0.0, 80.0, -el));
 	vec3 c = mix(dn, up, smoothstep(-w, w, el));
 	c = mix(c, vec3(0.03, 0.09, 0.16) * (el > 0.0 ? 1.5 : 0.8), dim * 0.7);
+#if CURRENT_RENDERER != RENDERER_COMPATIBILITY
+	c = c * c * 1.6 + c * 0.12;     // Vulkan / Metal では同じ値が明るく出る
+#endif
 	float g = line(el, 30.0, w) * 0.8 + line(el, 10.0, w * 0.7) * 0.3;
 	if (abs(el) < 80.0) g += line(az, 30.0, wa) * 0.55;
 	float hz = 1.0 - smoothstep(w, w * 2.6, abs(el));
