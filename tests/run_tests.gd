@@ -7917,6 +7917,12 @@ func test_solar() -> void:
 	a._shed_extras(true)
 	var h := t.height(0.7, 23.4)
 	a.place_on_body(0.7, 23.4, h + a.now().z1 - a._cg + 2.0)
+	var pose := a.global_basis
+	var pad := Rocket.new(r[1])
+	root.add_child(pad)
+	pad.place_on_pad(Vector3.ZERO, 0.0)
+	check("月面に立つ向きは、発射台と同じ (裏返しにならない)", pose.determinant() > 0.0 and pose.is_equal_approx(pad.global_basis), str(pose))
+	pad.free()
 	_fly_rocket(a, 12.0, func(): return false)
 	check("月面に立つ", a.landed() and not a.wrecked and absf(a.height_now - h - a.now().z1 + a._cg) < 1.5 and a.linear_velocity.length() < 0.05, "%.2f m %.3f m/s" % [a.height_now - h, a.linear_velocity.length()])
 	a.autopilot = RocketPilot.launch(a)

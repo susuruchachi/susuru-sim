@@ -280,8 +280,8 @@ func place_on_body(lat: float, lon: float, h: float) -> void:
 	high = true
 	met = 0.0
 	height_now = h
-	# 機首を上に、背中を西へ
-	global_basis = Basis(Vector3(0, 0, -1), Vector3(-1, 0, 0), Vector3(0, -1, 0))
+	# 機首を上に、背中を西へ (発射台と同じ向き)
+	global_basis = Basis(Vector3(0, 0, 1), Vector3(-1, 0, 0), Vector3(0, -1, 0))
 	_hold = global_basis
 	_holding = true
 	_from_orbit()
@@ -314,6 +314,8 @@ func restore(d: Dictionary) -> void:
 	orbit.set_local(la, lo, orbit.alt(), gv)
 	high = true
 	global_basis = d.basis
+	if global_basis.determinant() < 0.0:      # 月面などからの出発で、左右が裏返しのまま覚えていた飛行
+		global_basis = Basis(-global_basis.x, global_basis.y, global_basis.z)
 	_hold = global_basis
 	_holding = true
 	_from_orbit()
