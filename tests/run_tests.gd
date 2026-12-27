@@ -7278,6 +7278,8 @@ func test_space_arms() -> void:
 		b2._shots.clear()
 		var foe := b2._foe("bb", Vector3(12000, 0, 0))
 		foe.load = 1.0e9
+		foe.rel = 0.0
+		foe.turn = 0.0
 		b2.set_maneuver(how)
 		b2._t = 0.0
 		var hp2 := b2.hp
@@ -7296,7 +7298,7 @@ func test_space_arms() -> void:
 			check("自動操艦をやめると手の操縦に戻る", not g.steer_on and not g.guided)
 		b2.free()
 		g.free()
-	check("自動操艦で、まっすぐ飛んでくる弾をよける", hits.count("off") >= 3 and hits.count("keep") == 0, str(hits))
+	check("自動操艦で、まっすぐ飛んでくる弾をよける", hits.count("off") >= 4 and hits.count("keep") == 0, str(hits))
 
 
 ## 宇宙の港: 前のシムの書き出しから取り込み → 自動の入港 → 出港、横から・奥からの進入、港の壁
