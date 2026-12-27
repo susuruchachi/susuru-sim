@@ -20,12 +20,29 @@ var tower := Vector3.INF
 
 ## 砲塔 (skip) を除いた三角形を集める (主スレッドで)
 static func triangles(ship: Node3D, visual: Node3D, skip: Dictionary) -> PackedVector3Array:
-	var out := PackedVector3Array()
+	return join(pieces(ship, visual, skip))
+
+
+## 三角形のもと [[置き方, 点, 番号]…] だけを集める (主スレッドで)。大きなモデルでは、join を別スレッドで呼ぶと画面が止まらない
+static func pieces(ship: Node3D, visual: Node3D, skip: Dictionary) -> Array:
+	var out := []
 	_collect(visual, ShipAppendages.rel_xf(visual, ship), skip, out)
 	return out
 
 
-static func _collect(n: Node, xf: Transform3D, skip: Dictionary, out: PackedVector3Array) -> void:
+static func join(list: Array) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	for it: Array in list:
+		var v: PackedVector3Array = (it[0] as Transform3D) * (it[1] as PackedVector3Array)
+		if it[2] == null or (it[2] as PackedInt32Array).is_empty():
+			out.append_array(v)
+		else:
+			for i: int in it[2]:
+				out.append(v[i])
+	return out
+
+
+static func _collect(n: Node, xf: Transform3D, skip: Dictionary, out: Array) -> void:
 	if skip.has(n):
 		return
 	var mi := n as MeshInstance3D
@@ -34,12 +51,7 @@ static func _collect(n: Node, xf: Transform3D, skip: Dictionary, out: PackedVect
 			if mi.mesh is ArrayMesh and (mi.mesh as ArrayMesh).surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
 				continue
 			var arr := mi.mesh.surface_get_arrays(s)
-			var v: PackedVector3Array = xf * (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array)
-			if arr[Mesh.ARRAY_INDEX] == null or (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).is_empty():
-				out.append_array(v)
-			else:
-				for i: int in arr[Mesh.ARRAY_INDEX]:
-					out.append(v[i])
+			out.append([xf, arr[Mesh.ARRAY_VERTEX], arr[Mesh.ARRAY_INDEX]])
 	for c in n.get_children():
 		if c is Node3D:
 			_collect(c, xf * (c as Node3D).transform, skip, out)
