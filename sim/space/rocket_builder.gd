@@ -439,12 +439,14 @@ static func from_model(tris: PackedVector3Array, name: String, cfg: Dictionary) 
 			s.thrust *= m / s.dry
 			s.retro *= m / s.dry
 		s.dry = m
+		if is_tb3(name):
+			s.prop = m * NUCLEAR_FUEL
 	s.thrust_sl = s.thrust * SEA
 	rs.model_base = Transform3D(b, off)
 	rs.model_len = L
 	rs.model_width = width
 	rs.model_box = AABB(bb.position + off, bb.size)
-	var set: Dictionary = cfg.get("rocket", {})
+	var set := nuclear(cfg.get("rocket", {}), name)
 	return with_cfg(rs, title, set if not set.is_empty() else to_cfg(rs))
 
 
@@ -456,7 +458,7 @@ const SEA := 0.88     # 海面での推力 (真空に対する割合)
 ## 噴射口は {p: 位置 [m], d: 噴く向き, r: 口の半径 [m]}。座標は先端が -Z、いちばん後ろが Z = 0
 static func to_cfg(rs: RocketSpec) -> Dictionary:
 	var s := rs.stages[0]
-	var c := {"len": -rs.nose, "roll": 0.0, "shift": [0.0, 0.0, 0.0], "dry": s.dry, "prop": s.prop if s.prop > 0.0 else s.dry * 6.0, "endless": rs.endless,
+	var c := {"len": -rs.nose, "roll": 0.0, "shift": [0.0, 0.0, 0.0], "dry": s.dry, "prop": s.prop if s.prop > 0.0 else s.dry * (NUCLEAR_FUEL if s.isp >= 1.0e5 else 6.0), "endless": rs.endless,
 		"thrust": s.thrust, "isp": s.isp, "retro": s.retro, "gimbal": rad_to_deg(s.gimbal), "plume": s.plume, "rcs_accel": s.rcs_accel,
 		"r": s.r, "stand_r": rs.stand_r, "orbit_km": rs.orbit_alt / 1000.0, "max_g": rs.max_g,
 		"cog": [], "inertia": 0.0, "gyro": 0.0, "vcap": 0.0, "acap": 0.0, "wmax": 0.0, "views": [], "vitals": [], "weapons": {}, "dock": {}}
@@ -602,6 +604,23 @@ static func view_name(list: Array, v: Dictionary) -> String:
 	return VIEWS.get(k, "視点") + (str(same.find(v) + 1) if same.size() > 1 else "")
 
 
+## 原子力 (核融合) のロケット: 噴射の速さは光速の約 8 % で、核融合で届く上限の近く。重さの半分の燃料で、全力でも何十時間も噴射できる
+const NUCLEAR_ISP := 2.5e6
+const NUCLEAR_FUEL := 0.5
+
+
+## 3 号の設定の燃料を、原子力のものに。前の既定値 (比推力 1000 秒・重さの 6 倍の燃料) のまま保存してあるものだけを直す
+static func nuclear(c: Dictionary, name: String) -> Dictionary:
+	if not is_tb3(name) or c.is_empty():
+		return c
+	var out := c.duplicate()
+	if float(c.get("isp", 1000.0)) in [340.0, 1000.0]:
+		out["isp"] = NUCLEAR_ISP
+		if not c.has("prop") or float(c.prop) > float(c.get("dry", 562000.0)) * NUCLEAR_FUEL:
+			out["prop"] = float(c.get("dry", 562000.0)) * NUCLEAR_FUEL
+	return out
+
+
 ## サンダーバード 3 号。長さ 287 ft・562 トン・打ち上げ推力 450 万ポンド (設定資料 Agents' Technical Manual)。
 ## 主エンジンは腕の先の 3 基だけ。姿勢制御は先端に 20・中央の輪に 12・後ろに 24、逆噴射は後ろ。位置はモデルの寸法に合わせた割合
 static func _tb3(rs: RocketSpec, s: RocketSpec.Stage, L: float) -> void:
@@ -610,7 +629,8 @@ static func _tb3(rs: RocketSpec, s: RocketSpec.Stage, L: float) -> void:
 	s.r = 5.5 * u
 	s.dry = 562000.0
 	s.thrust = 20017000.0 / SEA     # 450 万ポンドは打ち上げ (海面) の値
-	s.isp = 1000.0
+	s.isp = NUCLEAR_ISP
+	s.prop = s.dry * NUCLEAR_FUEL
 	s.gimbal = deg_to_rad(6.0)
 	s.plume = 3.2
 	rs.max_g = 4.0

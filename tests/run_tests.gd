@@ -7517,6 +7517,37 @@ func test_thunderbird3() -> void:
 	var miss := Orbit.surface_dist(Geo.to_latlon(a.global_position), Vector2(28.6083, -80.6041))
 	check("噴射で、ねらった所に立って降りる", not a.wrecked and a.landed() and miss < 15.0 and -a.global_basis.z.y > 0.98, "ずれ %.1f m" % miss)
 	a.free()
+	# 前の既定値の燃料で保存した 3 号も、原子力の燃料に。火星まで行ってもほとんど減らない
+	var old := AircraftAnalyzer.default_cfg()
+	old["rocket"] = RocketBuilder.to_cfg(sp.rocket).merged({"endless": false, "isp": 1000.0, "prop": 3372000.0, "thrust": 55076000.0}, true)
+	var nu := RocketBuilder.from_model(tris, "Thunderbird3-1", old)
+	var ns := nu.rocket.stages[0]
+	check("3 号は全力で何十時間も噴射できる", not nu.rocket.endless and ns.prop / ns.flow() > 30.0 * 3600.0 and is_equal_approx(nu.mass, 843000.0), "%.0f 時間" % (ns.prop / ns.flow() / 3600.0))
+	old.rocket.isp = 900.0
+	check("自分で決めた比推力は変えない", RocketBuilder.from_model(tris, "Thunderbird3-1", old).rocket.stages[0].isp == 900.0)
+	Solar.setup()
+	Geo.origin_lat = 28.6083
+	Geo.origin_lon = -80.6041
+	a = _rocket_at(nu)
+	a.set_visual(Node3D.new())
+	a.place_in_orbit(28.5, -60.0, 300000.0, 90.0)
+	for id in ["mars", "saturn", "earth"]:
+		var got := [false]
+		var tp := TripPilot.go(a, Solar.body(id))
+		tp.done.connect(func(k, _t): got[0] = k)
+		a.autopilot = tp
+		for i in 60 * 1800:
+			if a.autopilot == null:
+				break
+			a.step(1.0 / 60.0)
+		check("燃料のある 3 号が%sへ着く" % Solar.body(id).name, got[0] and Solar.main.id == id and a.prop > 0.6 * ns.prop, "残り %.1f%%" % (100.0 * a.prop / ns.prop))
+	var kept := a.save_state()
+	kept.erase("isp")
+	kept.prop = 0.0
+	a.restore(kept)
+	check("前の燃料で空になった飛行の続きは、満タンから", a.prop == ns.prop)
+	a.free()
+	Solar.use(Solar.body("earth"))
 	# 燃料が減る 1 段の機体: 残りの少ない燃料で、止まりきって立って降りる
 	c.merge({"len": 60.0, "dry": 100000.0, "prop": 2000000.0, "thrust": 2000000.0 * 1.6 * 9.8, "isp": 400.0, "r": 3.0, "stand_r": 4.0, "retros": [], "rcs": []}, true)
 	Geo.origin_lat = 28.6083

@@ -380,6 +380,8 @@ func _read() -> Dictionary:
 	var d: Dictionary = flight.record.get("plane", {})
 	var made := RocketBuilder.to_cfg(flight._spec.rocket)
 	var out: Dictionary = (d.get("rocket", {}) as Dictionary).duplicate(true)
+	if made.isp >= 1.0e5:      # 3 号の燃料は、組み立てるときと同じに直す
+		out = RocketBuilder.nuclear(out, "tb3")
 	for k in made:
 		if not out.has(k):
 			out[k] = made[k]
@@ -776,6 +778,8 @@ func _refresh_all() -> void:
 	else:
 		var dv := float(c.isp) * RocketSpec.G0 * log(full / dry)
 		_notes.fuel.text = "燃料で出せる速さは %.1f km/s。高さ 200 km の軌道へは約 10.4 km/s、帰って立って降りるにはさらに 0.7 km/s ほど要ります%s" % [dv / 1000.0, "" if dv > 10400.0 else "。今のままでは軌道に届きません"]
+		if dv > 1.0e6:
+			_notes.fuel.text = "全力で %d 時間噴射でき、出せる速さは合わせて毎秒 %d km です。燃料を気にせず、太陽系のどこへでも行って帰れます" % [roundi(float(c.prop) * float(c.isp) * RocketSpec.G0 / maxf(float(c.thrust), 1.0) / 3600.0), roundi(dv / 1000.0)]
 
 
 func _show_fields() -> void:

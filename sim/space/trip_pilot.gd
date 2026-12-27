@@ -8,6 +8,7 @@ extends RocketPilot
 
 enum S { START, PLAN, WAIT, RAISE, TURN, LEAVE, DRIFT, FIX, NEAR, LOWER, BRAKE, ESCAPE, DASH, DROP }
 const TRIP := 100
+const LONG := 1.0e6             # 燃料で出せる速さがこれより大きければ (原子力)、加速し続けて行く [m/s]
 const TILT := 0.05               # 軌道の面が、出発の向きからこれだけずれていたら [rad]、高い所で面を直す
 const ENTRY_LOW := 48000.0       # 月などから帰るときの、大気の中のねらいの高さ [m]
 
@@ -50,7 +51,9 @@ static func go(r: Rocket, b: Solar.Body, down := false, at := Vector2(NAN, NAN))
 	p.trip = b
 	p.touchdown = down
 	p.goal = at
-	p._dash = r.rs.endless
+	p._dash = r.rs.endless or have(r) > LONG
+	if not r.rs.endless and p._dash:
+		p._cap = minf(p._cap, have(r) * 0.04)      # 1 回の旅で使うのは、残りの 1 割ほどまで
 	r.ghost = false
 	r.retro = false
 	if not r.high or r.landed() or r.clamped or r.orbit.elements().peri < r.warp_floor() and Solar.main.up:
