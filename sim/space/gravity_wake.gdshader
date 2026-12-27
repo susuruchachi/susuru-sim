@@ -24,6 +24,7 @@ uniform float u_smear = 0.0;     // 1 枚の間に模様が流れすぎて見分
 uniform float u_live = 1.0;
 uniform vec3 deep_col : source_color = vec3(0.03, 0.17, 0.32);
 uniform vec3 glow_col : source_color = vec3(0.20, 0.55, 0.95);
+uniform vec3 foam_col : source_color = vec3(1.0, 0.87, 0.33);   // 泡は黄色く光る (密な所ほど明るく)
 
 varying vec2 v_q;                // (y, s)
 varying vec2 v_k;                // (強さ, フルード数)
@@ -140,8 +141,8 @@ void fragment() {
 	// 高い所ほど光が透けて明るい
 	float thin = smoothstep(-0.25, 0.9, hh);
 	float steep = clamp(abs(hh) * 1.3 + length(g) * 2.0, 0.0, 1.0);
-	ALBEDO = mix(mix(deep_col, glow_col * 0.5, 0.5 * thin * steep + 0.5 * turb), vec3(0.84, 0.90, 0.95), foam);
-	EMISSION = glow_col * (0.05 + 0.5 * thin * thin * (0.6 + 4.0 * clamp(r1.x + r2.y, 0.0, 0.2) * vis) + 0.45 * fres + 0.25 * turb) * (1.0 - foam) * env + vec3(0.55, 0.75, 1.0) * foam * 0.3;
+	ALBEDO = mix(mix(deep_col, glow_col * 0.5, 0.5 * thin * steep + 0.5 * turb), foam_col * 0.6, foam);
+	EMISSION = glow_col * (0.05 + 0.5 * thin * thin * (0.6 + 4.0 * clamp(r1.x + r2.y, 0.0, 0.2) * vis) + 0.45 * fres + 0.25 * turb) * (1.0 - foam) * env + mix(foam_col, vec3(1.0, 0.80, 0.22), foam * foam * 0.6) * foam * (0.6 + 0.8 * foam);
 	ROUGHNESS = mix(0.16, 0.85, foam);
 	SPECULAR = 0.4;
 	METALLIC = 0.0;
