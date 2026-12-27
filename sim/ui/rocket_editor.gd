@@ -726,7 +726,7 @@ func _gun_set(k: String, v: Variant) -> void:
 		w["mounts"] = {}
 	var key: String = _rig.mounts[_gun].key
 	if not w.mounts.has(key):
-		w.mounts[key] = {}
+		w.mounts[key] = SpaceArms.own_cfg(w, _rig.mounts[_gun]).duplicate()
 	w.mounts[key][k] = v
 	_changed()
 

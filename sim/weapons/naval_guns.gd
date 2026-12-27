@@ -139,7 +139,7 @@ func _limits(m: Dictionary) -> void:
 	m["lo"] = -float(m.yaw_r)
 	m["hi"] = float(m.yaw_l)
 	m["clear"] = deck.clearance(m) if deck.nx > 0 else [PackedFloat32Array(), PackedFloat32Array()]
-	if deck.nx == 0:
+	if deck.nx == 0 or (m.axis as Vector3).y < 0.7:      # 甲板の図で決められるのは、上を向いた砲塔だけ
 		return
 	var y0 := _rest_yaw(m)
 	var body: PackedFloat32Array = m.clear[0]
