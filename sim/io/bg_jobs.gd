@@ -36,6 +36,14 @@ static func fire(work: Callable) -> void:
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree and not tree.process_frame.is_connected(reap):
 		tree.process_frame.connect(reap)
+		tree.root.tree_exiting.connect(finish)
+
+
+## アプリを閉じるとき: 計算の途中で GDScript が片付けられると落ちるので、残りが終わるのを待つ
+static func finish() -> void:
+	for id in _fired:
+		WorkerThreadPool.wait_for_task_completion(id)
+	_fired.clear()
 
 
 ## 終わった計算を片付ける。残りの数を返す
