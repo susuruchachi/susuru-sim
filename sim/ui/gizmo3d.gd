@@ -62,6 +62,17 @@ func _exit_tree() -> void:
 		dragging_any = false
 
 
+## 使う軸と、回せるかを替える
+func set_only(axes: Vector3i, rotate: bool) -> void:
+	if axes == axes_enabled and rotate == allow_rotate:
+		return
+	axes_enabled = axes
+	allow_rotate = rotate
+	_hover = -1
+	if _vis:
+		_build()
+
+
 ## 大きさの取っ手が無い物では、「大きさ」のときも移動の取っ手を出す
 static func basic_mode() -> String:
 	return "rotate" if edit_mode == "rotate" else "move"

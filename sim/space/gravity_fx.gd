@@ -6,6 +6,9 @@ const LEN := {"gravity3": 14.0, "gwave": 32.0}   # 口の直径の何倍か
 const FR_MAX := 0.34             # 波長の頭打ち (フルード数)。これより速くても、海を行く速い船と同じ波の並びのまま
 const REACH := 6.0               # 引き波の長さ (船体の何倍か)。gravity_wake.gdshader と同じ
 const PATH_N := 24
+const FULL := REACH + 0.2        # 航跡の残っている長さ (船尾から、船体の何倍か) のいちばん長いとき
+const SOFT := 1.2                # 残っている長さの端を、これだけかけて薄くする
+const CALM := 24.0               # 止まってから、航跡が後ろの端から船尾まで消えるまで [秒]
 const WAVE := preload("res://assets/space/field_wake.res")
 const FLAME := preload("res://sim/space/gravity_flame.gdshader")
 
@@ -20,6 +23,8 @@ var _beam := 0.1
 var _run := 0.0
 ## 船尾が通った点 (新しい順、今の船からの差): [位置, 面の右向き, 強さ, フルード数]
 var _path: Array = []
+var _left := 0.0                 # 航跡の残っている長さ (船体の何倍か)
+var _way := 1.0                  # 1 = 前へ進んだ航跡、-1 = 後ろへ進んだ航跡 (船首の先へ伸びる)
 
 
 func setup(r: GravityShip) -> void:
@@ -217,26 +222,38 @@ func update(dt: float, r: GravityShip) -> void:
 		play(j, k * float(r.retro), _t)
 	var L := r.active_length()
 	var u := r.ship_v if r.inner else -r.global_basis.z.dot(r.rel_velocity())
-	var fr := u / sqrt(9.81 * L)
+	# 前後の向きを変えたときは、今の航跡が消えてから、反対側に新しく引く
+	if _path.is_empty() and u * _way < 0.0:
+		_way = -_way
+	u *= _way
+	var fr := maxf(u, 0.0) / sqrt(9.81 * L)
 	var k_now := smoothstep(0.08, 0.3, fr) * float(r.lit and not r.wrecked)
 	_trail(dt, r, u, L, k_now, minf(fr, FR_MAX))
 	_wake.visible = not _path.is_empty() and not (r.splashed or r.on_water)
 
 
-## 船尾の通った道を残し、面の形をシェーダーへ渡す
+## 船尾の通った道を残し、面の形をシェーダーへ渡す。u = 航跡を引く向きの速さ (戻っているときはマイナス)。
+## 後ろへ進んでいるときは、船首と船尾を入れ替えて考える
 func _trail(dt: float, r: GravityShip, u: float, L: float, k: float, fr: float) -> void:
 	var xf := r.get_global_transform_interpolated()
 	var b := r.field_basis
-	var v := -xf.basis.z * u if r.inner else r.rel_velocity()
+	var v := -xf.basis.z * u * _way if r.inner else r.rel_velocity()
 	var go := v * dt
 	var up := xf.basis.y * r.boundary()
-	var side := b.x
-	var stern := up + xf.basis.z * L * 0.5
-	var bow := up - xf.basis.z * L * 0.5
+	var aft := xf.basis.z * _way
+	var side := b.x * _way
+	var stern := up + aft * L * 0.5
+	var bow := up - aft * L * 0.5
 	for p in _path:
 		p[0] -= go
+	# 進んだぶん長くなり、遅いとき・止まったときは後ろの端から消えていく。戻るときは早めに消す
+	_left = clampf(_left + minf(u * dt / L, FULL) - FULL / CALM * (1.0 - k) * (2.5 if u < -1.0 else 1.0) * dt, 0.0, FULL)
+	if u < 0.0:
+		# 自分の航跡の上へ戻る: 船尾が通り過ぎた点を外す (残すと、面が折り畳まれる)
+		while not _path.is_empty() and ((_path[0][0] as Vector3) - stern).dot(aft) < 0.05 * L:
+			_path.pop_front()
 	var gap := L * (REACH - 1.0) / (PATH_N - 1)
-	if k > 0.01 or not _path.is_empty():
+	if k > 0.01 or not _path.is_empty() and u > 0.0:
 		if _path.is_empty() or (stern - (_path[0][0] as Vector3)).length() > gap * 0.7:
 			# 1 枚の間に何点分も進んだときは、間をまっすぐ埋める
 			var from: Vector3 = _path[0][0] if not _path.is_empty() else stern
@@ -270,19 +287,22 @@ func _trail(dt: float, r: GravityShip, u: float, L: float, k: float, fr: float) 
 		done += seg
 		last = p
 	# 道がまだ短いときは、まっすぐ後ろへ延ばして薄く消す
-	var back := xf.basis.z if pts.size() < 2 else Vector3(pts[-1].x - pts[-2].x, pts[-1].y - pts[-2].y, pts[-1].z - pts[-2].z).normalized()
+	var back := aft if pts.size() < 2 else Vector3(pts[-1].x - pts[-2].x, pts[-1].y - pts[-2].y, pts[-1].z - pts[-2].z).normalized()
 	while pts.size() < PATH_N:
 		var e := pts[-1]
 		pts.append(Vector4(e.x + back.x * gap, e.y + back.y * gap, e.z + back.z * gap, 0.0))
 		sds.append(sds[-1])
-	if alive < 0.01:
+	for i in PATH_N:
+		pts[i].w *= 1.0 - smoothstep(_left - SOFT, _left, gap * i / L)
+	if alive < 0.01 or _left <= 0.0 and k < 0.01:
 		_path.clear()
+		_left = 0.0
 		return
-	_run = fposmod(_run + minf(u / L, 1.5) * dt, 1000.0)     # 速すぎると模様が見えないので頭打ち
+	_run = fposmod(_run + clampf(u / L, -1.5, 1.5) * dt, 1000.0)     # 速すぎると模様が見えないので頭打ち
 	_wake.global_transform = Transform3D(Basis.IDENTITY, xf.origin)
 	_wmat.set_shader_parameter("u_path", pts)
 	_wmat.set_shader_parameter("u_side", sds)
 	_wmat.set_shader_parameter("u_bow", bow)
 	_wmat.set_shader_parameter("u_height", 0.032 * L * clampf(_beam / 0.12, 0.5, 1.8))
 	_wmat.set_shader_parameter("u_run", _run)
-	_wmat.set_shader_parameter("u_smear", smoothstep(0.03, 0.2, minf(u / L, 1.5) * dt))
+	_wmat.set_shader_parameter("u_smear", smoothstep(0.03, 0.2, minf(absf(u) / L, 1.5) * dt))
