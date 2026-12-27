@@ -4769,10 +4769,23 @@ func test_field_wake() -> void:
 	var w := func(i: int) -> float: return g._wmat.get_shader_parameter("u_path")[i].w
 	fly.call(120.0, 20.0)
 	check("走ると航跡が端まで伸びる", w.call(1) > 0.9 and w.call(20) > 0.9, "%.2f %.2f" % [w.call(1), w.call(20)])
+	fly.call(0.0, 0.3)
+	check("止まっても、船体のまわりの波はぷつりと切れない", w.call(0) > 0.6 and w.call(0) < 0.95, "%.2f" % w.call(0))
+	fly.call(0.0, 4.2)
+	check("止まると、薄れながら後ろの方から消える", w.call(3) > 0.3 and w.call(3) < 0.6 and w.call(15) < 0.01, "%.2f %.2f" % [w.call(3), w.call(15)])
+	fly.call(120.0, 0.5)
+	check("また走り出しても、薄れた航跡は濃く戻らない", w.call(4) < 0.6, "%.2f" % w.call(4))
 	fly.call(0.0, 10.0)
-	check("止まると後ろの方から消える", w.call(3) > 0.9 and w.call(20) < 0.01, "%.2f %.2f" % [w.call(3), w.call(20)])
-	fly.call(0.0, 16.0)
-	check("しばらくすると全部消える", not g._wake.visible)
+	check("止まって 10 秒で全部消える", not g._wake.visible)
+	# 内空航行 (光より速い) から、いきなり止まったとき
+	a.inner = true
+	a.ship_v = 1.0e7
+	fly.call(0.0, 2.0)
+	check("内空航行の航跡", g._wake.visible and w.call(15) > 0.9)
+	a.ship_v = 0.0
+	fly.call(0.0, 10.0)
+	check("内空航行で止まっても、10 秒で全部消える", not g._wake.visible)
+	a.inner = false
 	fly.call(120.0, 20.0)
 	var bad := 0
 	for v: float in [60.0, 20.0, 5.0, 0.0, -5.0, -20.0, -60.0]:

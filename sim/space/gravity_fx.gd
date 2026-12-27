@@ -8,7 +8,8 @@ const REACH := 6.0               # 引き波の長さ (船体の何倍か)。gra
 const PATH_N := 24
 const FULL := REACH + 0.2        # 航跡の残っている長さ (船尾から、船体の何倍か) のいちばん長いとき
 const SOFT := 1.2                # 残っている長さの端を、これだけかけて薄くする
-const CALM := 24.0               # 止まってから、航跡が後ろの端から船尾まで消えるまで [秒]
+const CALM := 9.0                # 止まってから、航跡が薄れながら後ろの端から船尾まで消えるまで [秒]
+const HULL_CALM := 1.5           # 止まったとき、船体のまわりの波が消えるまで [秒]
 const WAVE := preload("res://assets/space/field_wake.res")
 const FLAME := preload("res://sim/space/gravity_flame.gdshader")
 
@@ -24,6 +25,7 @@ var _run := 0.0
 ## 船尾が通った点 (新しい順、今の船からの差): [位置, 面の右向き, 強さ, フルード数]
 var _path: Array = []
 var _left := 0.0                 # 航跡の残っている長さ (船体の何倍か)
+var _bow_k := 0.0                # 船体のまわりの波の強さ (止まっても、ぷつりと切れないように追いかける)
 var _way := 1.0                  # 1 = 前へ進んだ航跡、-1 = 後ろへ進んだ航跡 (船首の先へ伸びる)
 
 
@@ -272,8 +274,12 @@ func _trail(dt: float, r: GravityShip, u: float, L: float, k: float, fr: float) 
 	var side := b.x * _way
 	var stern := up + aft * L * 0.5
 	var bow := up - aft * L * 0.5
+	# 止まったら、残っている航跡を全体に薄くする (また走り出しても、薄れた所は戻らない)
+	var calm := (1.0 - k) * dt / CALM
 	for p in _path:
 		p[0] -= go
+		p[2] = maxf(p[2] - calm, 0.0)
+	_bow_k = maxf(k, _bow_k - dt / HULL_CALM) if u > -1.0 else k
 	# 進んだぶん長くなり、遅いとき・止まったときは後ろの端から消えていく。戻るときは早めに消す
 	_left = clampf(_left + minf(u * dt / L, FULL) - FULL / CALM * (1.0 - k) * (2.5 if u < -1.0 else 1.0) * dt, 0.0, FULL)
 	if u < 0.0:
@@ -297,11 +303,11 @@ func _trail(dt: float, r: GravityShip, u: float, L: float, k: float, fr: float) 
 	var pts := PackedVector4Array()
 	var sds := PackedVector4Array()
 	var at := stern
-	var last := [stern, side, k, fr]
-	pts.append(Vector4(at.x, at.y, at.z, k))
+	var last := [stern, side, _bow_k, fr]
+	pts.append(Vector4(at.x, at.y, at.z, _bow_k))
 	sds.append(Vector4(side.x, side.y, side.z, fr))
 	var done := 0.0
-	var alive := k
+	var alive := _bow_k
 	for p in _path:
 		var seg := ((p[0] as Vector3) - (last[0] as Vector3)).length()
 		while pts.size() < PATH_N and seg > 0.001 and done + seg >= gap * pts.size():
