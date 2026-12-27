@@ -3,8 +3,10 @@ extends Node3D
 ## 重力場機関の見た目: 三段圧縮 (鋭い炎と 3 つの輪)、重力波共振 (鋭い炎と 3 本の螺旋)、密度境界面の引き波。
 
 const LEN := {"gravity3": 14.0, "gwave": 32.0}   # 口の直径の何倍か
-const FR_MAX := 0.45             # 波長の頭打ち (フルード数)。これより速いと、波は船の長さの約 1.3 倍のまま
-const REACH := 5.0
+const FR_MAX := 0.34             # 波長の頭打ち (フルード数)。これより速くても、海を行く速い船と同じ波の並びのまま
+const REACH := 6.0               # 引き波の長さ (船体の何倍か)。gravity_wake.gdshader と同じ
+const PATH_N := 24
+const WAVE := preload("res://assets/space/field_wake.res")
 const FLAME := preload("res://sim/space/gravity_flame.gdshader")
 
 static var _mesh := {}
@@ -13,6 +15,10 @@ var _jets: Array = []
 var _wake: MeshInstance3D
 var _wmat: ShaderMaterial
 var _t := 0.0
+var _beam := 0.1
+var _run := 0.0
+## 船尾が通った点 (新しい順、今の船からの差): [位置, 面の右向き, 強さ, フルード数]
+var _path: Array = []
 
 
 func setup(r: GravityShip) -> void:
@@ -25,14 +31,20 @@ func setup(r: GravityShip) -> void:
 	var L := r.active_length()
 	_wmat = ShaderMaterial.new()
 	_wmat.shader = preload("res://sim/space/gravity_wake.gdshader")
-	_wmat.set_shader_parameter("reach", REACH)
-	_wmat.set_shader_parameter("beam", minf(r.rs.hull.size.x * 0.5 / L, 0.3))
+	_wmat.render_priority = -1
+	_wmat.set_shader_parameter("u_wave", WAVE)
+	if r.ocean:
+		_wmat.set_shader_parameter("foam_tex", r.ocean.foam_texture())
+		_wmat.set_shader_parameter("detail_normal", r.ocean.detail_texture())
+	_beam = clampf(r.rs.hull.size.x * 0.62 / L, 0.03, 0.4)     # 翼の分を引いた、おおよその船体の幅
+	_wmat.set_shader_parameter("u_len", L)
+	_wmat.set_shader_parameter("u_beam", _beam)
 	_wake = MeshInstance3D.new()
 	_wake.mesh = _sheet()
 	_wake.material_override = _wmat
 	_wake.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_wake.top_level = true
-	_wake.scale = Vector3.ONE * L
+	_wake.custom_aabb = AABB(Vector3.ONE * -L * (REACH + 1.0), Vector3.ONE * 2.0 * L * (REACH + 1.0))
 	add_child(_wake)
 
 
@@ -166,17 +178,27 @@ static func _helix(i: int, twist: int) -> ArrayMesh:
 		return [c * r + Vector3(0, 0, u * LEN.gwave) + n * 0.04, n, Vector2(v, u)])
 
 
-## 引き波を描く面 (船体の長さ = 1、船首の下が原点、+Z が後ろ)
+## 引き波を描く格子。UV2 = (横 -1〜1, 船首から後ろへの道のり [船体の長さ])。船に近いほど細かい
 static func _sheet() -> ArrayMesh:
 	if _mesh.has("sheet"):
 		return _mesh["sheet"]
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for p in [Vector2(-1, 0), Vector2(1, 0), Vector2(1, 1), Vector2(-1, 0), Vector2(1, 1), Vector2(-1, 1)]:
-		var q := Vector2(p.x * REACH * 0.55, -0.1 + p.y * (REACH + 0.1))
-		st.set_normal(Vector3.UP)
-		st.set_uv2(q)
-		st.add_vertex(Vector3(q.x, 0.0, q.y))
+	var ni := 150
+	var nj := 56
+	for i in ni + 1:
+		var t := float(i) / ni
+		var s := -0.08 + (REACH + 0.07) * (0.55 * t + 0.45 * t * t)
+		for j in nj + 1:
+			var u := 2.0 * j / nj - 1.0
+			st.set_normal(Vector3.UP)
+			st.set_uv2(Vector2(u, s))
+			st.add_vertex(Vector3(u, 0.0, s))
+	for i in ni:
+		for j in nj:
+			var a := i * (nj + 1) + j
+			for q in [a, a + 1, a + nj + 1, a + 1, a + nj + 2, a + nj + 1]:
+				st.add_index(q)
 	_mesh["sheet"] = st.commit()
 	return _mesh["sheet"]
 
@@ -188,12 +210,72 @@ func update(dt: float, r: GravityShip) -> void:
 		play(j, k, _t)
 	var L := r.active_length()
 	var u := r.ship_v if r.inner else -r.global_basis.z.dot(r.rel_velocity())
-	var p := smoothstep(1.0, 12.0, u) * float(r.lit and not r.wrecked)
-	_wake.visible = p > 0.01 and not (r.splashed or r.on_water)
-	if _wake.visible:
-		var xf := r.get_global_transform_interpolated()
-		var b := r.field_basis
-		_wake.global_transform = Transform3D(b * Basis.from_scale(Vector3.ONE * L), xf.origin + xf.basis.y * r.boundary() - b.z * L * 0.5)
-		_wmat.set_shader_parameter("k0", L * maxf(9.81 / maxf(u * u, 1.0), 1.0 / (FR_MAX * FR_MAX * L)))
-		_wmat.set_shader_parameter("bend", clampf(-0.5 * r.angular_velocity.dot(b.y) * L / maxf(u, 20.0), -0.12, 0.12))
-		_wmat.set_shader_parameter("power", 0.55 * p)
+	var fr := u / sqrt(9.81 * L)
+	var k_now := smoothstep(0.08, 0.3, fr) * float(r.lit and not r.wrecked)
+	_trail(dt, r, u, L, k_now, minf(fr, FR_MAX))
+	_wake.visible = not _path.is_empty() and not (r.splashed or r.on_water)
+
+
+## 船尾の通った道を残し、面の形をシェーダーへ渡す
+func _trail(dt: float, r: GravityShip, u: float, L: float, k: float, fr: float) -> void:
+	var xf := r.get_global_transform_interpolated()
+	var b := r.field_basis
+	var v := -xf.basis.z * u if r.inner else r.rel_velocity()
+	var go := v * dt
+	var up := xf.basis.y * r.boundary()
+	var side := b.x
+	var stern := up + xf.basis.z * L * 0.5
+	var bow := up - xf.basis.z * L * 0.5
+	for p in _path:
+		p[0] -= go
+	var gap := L * (REACH - 1.0) / (PATH_N - 1)
+	if k > 0.01 or not _path.is_empty():
+		if _path.is_empty() or (stern - (_path[0][0] as Vector3)).length() > gap * 0.7:
+			# 1 枚の間に何点分も進んだときは、間をまっすぐ埋める
+			var from: Vector3 = _path[0][0] if not _path.is_empty() else stern
+			var n := clampi(floori((stern - from).length() / gap), 1, PATH_N)
+			if n == PATH_N:
+				_path.clear()
+				from = stern - v.normalized() * gap * n
+			for i in n:
+				_path.push_front([from.lerp(stern, (i + 1.0) / n), side, k, fr])
+			if _path.size() > PATH_N * 2:
+				_path.resize(PATH_N * 2)
+	# 船尾から道のりで等しい間隔に取り直す
+	var pts := PackedVector4Array()
+	var sds := PackedVector4Array()
+	var at := stern
+	var last := [stern, side, k, fr]
+	pts.append(Vector4(at.x, at.y, at.z, k))
+	sds.append(Vector4(side.x, side.y, side.z, fr))
+	var done := 0.0
+	var alive := k
+	for p in _path:
+		var seg := ((p[0] as Vector3) - (last[0] as Vector3)).length()
+		while pts.size() < PATH_N and seg > 0.001 and done + seg >= gap * pts.size():
+			var t := clampf((gap * pts.size() - done) / seg, 0.0, 1.0)
+			var q: Vector3 = (last[0] as Vector3).lerp(p[0], t)
+			var sd: Vector3 = (last[1] as Vector3).lerp(p[1], t)
+			var kk := lerpf(last[2], p[2], t)
+			alive = maxf(alive, kk)
+			pts.append(Vector4(q.x, q.y, q.z, kk))
+			sds.append(Vector4(sd.x, sd.y, sd.z, lerpf(last[3], p[3], t)))
+		done += seg
+		last = p
+	# 道がまだ短いときは、まっすぐ後ろへ延ばして薄く消す
+	var back := xf.basis.z if pts.size() < 2 else Vector3(pts[-1].x - pts[-2].x, pts[-1].y - pts[-2].y, pts[-1].z - pts[-2].z).normalized()
+	while pts.size() < PATH_N:
+		var e := pts[-1]
+		pts.append(Vector4(e.x + back.x * gap, e.y + back.y * gap, e.z + back.z * gap, 0.0))
+		sds.append(sds[-1])
+	if alive < 0.01:
+		_path.clear()
+		return
+	_run = fposmod(_run + minf(u / L, 1.5) * dt, 1000.0)     # 速すぎると模様が見えないので頭打ち
+	_wake.global_transform = Transform3D(Basis.IDENTITY, xf.origin)
+	_wmat.set_shader_parameter("u_path", pts)
+	_wmat.set_shader_parameter("u_side", sds)
+	_wmat.set_shader_parameter("u_bow", bow)
+	_wmat.set_shader_parameter("u_height", 0.032 * L * clampf(_beam / 0.12, 0.5, 1.8))
+	_wmat.set_shader_parameter("u_run", _run)
+	_wmat.set_shader_parameter("u_smear", smoothstep(0.03, 0.2, minf(u / L, 1.5) * dt))
