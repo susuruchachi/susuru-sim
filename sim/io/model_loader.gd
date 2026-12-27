@@ -212,11 +212,25 @@ static func _gltf(doc: GLTFDocument, state: GLTFState, path: String, bytes: Pack
 		return null
 	for m: GLTFMesh in state.meshes:
 		_join_surfaces(m.mesh)
+		_light_unlit(m.mesh)
 	var scene := doc.generate_scene(state) as Node3D
 	if scene:
 		scene.set_meta("source_format", "gltf")
 		_ensure_mipmaps(scene)
 	return scene
+
+
+## 「陰影なし」(KHR_materials_unlit) の材質も、光を受けるようにする。Blender で画像を材質の出力に直接つなぐと
+## こう書き出され、日陰でも夜でもその面だけ明るく見えてしまう
+static func _light_unlit(im: ImporterMesh) -> void:
+	if im == null:
+		return
+	for s in im.get_surface_count():
+		var m := im.get_surface_material(s) as BaseMaterial3D
+		if m and m.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED and im.get_surface_arrays(s)[Mesh.ARRAY_NORMAL] != null:
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+			m.metallic = 0.0
+			m.roughness = 0.9
 
 
 ## Godot のメッシュは 256 面 (サーフェス) までで、それより後ろは黙って捨てられる。細かく分かれたモデルでは

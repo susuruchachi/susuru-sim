@@ -20,6 +20,7 @@ const SETTINGS := "user://flight.cfg"
 
 var main: Node3D
 var plane: Airplane
+var lights: VehicleLights     # 宇宙船のモデルの光る面・ライトによる照明 (無ければ null)
 var active := false
 ## 音速近くより速く飛んでいる。そばの細かい物は読み込む前に通り過ぎるので、読まない・出さない (画面がつかえるもと)
 static var rush := false
@@ -655,6 +656,7 @@ func save_model(nm: String) -> bool:
 
 
 func _build() -> Array:
+	lights = null
 	if RocketBuilder.TYPES.has(type):
 		return RocketBuilder.build(type)
 	if type != "":
@@ -666,6 +668,12 @@ func _build() -> Array:
 	m.transform = _spec.model_transform
 	GlowMaterials.register(m, true)
 	vis.add_child(m)
+	if _spec.rocket:
+		# 船と同じように、光る面 (航行灯・窓) とエリアライトの Empty が、まわりを照らす
+		lights = VehicleLights.attach(m, vis, GraphicsQuality.value("lights"))
+		if lights:
+			lights.set_strength(_spec.rocket.lamp_w, _spec.rocket.lamp_k)
+			lights.set_sun_elevation(main.sky.lamp_elevation_deg())
 	return [vis, _spec]
 
 

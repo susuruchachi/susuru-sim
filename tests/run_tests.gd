@@ -6607,6 +6607,28 @@ func test_day_lights() -> void:
 	VehicleLights._brightness = b
 	GlowMaterials.set_sun_elevation(-10.0)
 	model.get_parent().queue_free()
+	# 宇宙では、日が当たっていても点ける。「陰影なし」の材質も、光を受ける
+	var sky := SkyTime.new()
+	sky.sun_dir = Vector3(0, 1, 0)
+	sky.altitude = 5000.0
+	check("明かり: 昼の空では消したまま", GlowMaterials.night_of(sky.lamp_elevation_deg()) == 0.0)
+	sky.altitude = 400000.0
+	check("明かり: 宇宙では日なたでも点く", GlowMaterials.night_of(sky.lamp_elevation_deg()) == 1.0)
+	sky.altitude = 0.0
+	sky.deep = true
+	sky._deep_clear = 1.0
+	check("明かり: 大気の無い天体でも点く", GlowMaterials.night_of(sky.lamp_elevation_deg()) == 1.0)
+	sky._deep_clear = 0.0
+	check("明かり: 空の明るい天体の昼は消える", GlowMaterials.night_of(sky.lamp_elevation_deg()) == 0.0)
+	sky.free()
+	var flat := StandardMaterial3D.new()
+	flat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var im := ImporterMesh.new()
+	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, BoxMesh.new().get_mesh_arrays(), [], {}, flat)
+	ModelLoader._light_unlit(im)
+	check("モデル: 陰影なしの材質も光を受ける", flat.shading_mode == BaseMaterial3D.SHADING_MODE_PER_PIXEL)
+	var lc := RocketBuilder.to_cfg(RocketBuilder.build("cruiser")[1].rocket)
+	check("明かり: 宇宙船の強さの設定", lc.lamp_k == 1.0 and lc.lamp_w == 0.0)
 	await process_frame
 
 
