@@ -1463,7 +1463,7 @@ func _camera(delta: float) -> void:
 		cam.chase = OrbitCamera.chase_start(-b.z)
 		_follow = _pitch_follow()
 	_follow = move_toward(_follow, _pitch_follow(), delta)
-	cam.chase = OrbitCamera.chase_step(cam.chase, b, _follow, delta)
+	cam.chase = OrbitCamera.chase_step(cam.chase, b, _follow, delta, _follow if OrbitCamera.chase_roll else 0.0)
 
 
 ## 機首の上げ下げに視点が付いていく割合。地面の近くではカメラが地面に潜るので付いていかない。

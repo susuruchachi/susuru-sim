@@ -326,6 +326,25 @@ func test_steady_views() -> void:
 	for i in 240:
 		c = OrbitCamera.chase_step(c, Basis(Vector3.BACK, TAU * i / 240.0), 1.0, dt)
 	check("追尾: 横転では地平線が水平のまま", c.y.y > 0.999, str(c.y))
+	# ロールにも付いていく設定: 傾けたまま・速い横転・宙返りで、画面の上がいつも機体の上
+	var bank := Basis(Vector3.BACK, 1.0)
+	for i in 120:
+		c = OrbitCamera.chase_step(c, bank, 1.0, dt, 1.0)
+	check("追尾: ロールに付いていく", c.y.distance_to(bank.y) < 0.01, str(c.y))
+	off = 0.0
+	for i in 240:
+		var b := Basis(Vector3.BACK, 1.0 + TAU * i / 60.0)
+		c = OrbitCamera.chase_step(c, b, 1.0, dt, 1.0)
+		off = maxf(off, rad_to_deg(c.y.angle_to(b.y)))
+	check("追尾: 1 秒 1 回転の横転にも遅れすぎない", off < 60.0, "%.0f 度" % off)
+	c = Basis.IDENTITY
+	off = 0.0
+	for i in 720:
+		var b := Basis(Vector3.RIGHT, TAU * i / 720.0)
+		c = OrbitCamera.chase_step(c, b, 1.0, dt, 1.0)
+		off = maxf(off, rad_to_deg(c.y.angle_to(b.y)))
+	check("追尾: ロールに付いていく設定の宙返り", off < 15.0, "%.1f 度" % off)
+	c = Basis.IDENTITY
 	# 地面の近く (follow 0): 上げ下げに付いていかず、左右には付いていく
 	var up := Basis(Vector3.UP, 1.0) * Basis(Vector3.RIGHT, 0.5)
 	for i in 300:

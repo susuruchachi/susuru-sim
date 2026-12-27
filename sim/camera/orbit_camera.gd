@@ -47,6 +47,8 @@ var _base_fov := 75.0
 static var sensitivity := 1.0
 ## 船の上からの視点で、船の傾きのうち打ち消す割合と、打ち消す角度の上限 [rad] (設定画面)
 static var steady := 0.75
+## 追尾の視点が、機体の横の傾き (ロール) にも付いていくか (設定画面)
+static var chase_roll := true
 static var steady_max := deg_to_rad(12.0)
 signal binoc_changed
 
@@ -199,9 +201,9 @@ static func chase_start(nose: Vector3) -> Basis:
 
 ## 追尾の枠 c を dt 秒進める。body = 機体の姿勢、follow = 機首の上げ下げに付いていく割合 (0 = 左右だけ)。
 ## 前の向きは最短の回り方で機首を追うので、真上・真下を通っても急に振り返らない。
-## 画面の傾きは地平線に合わせて戻す。真上・真下の近くではゆっくり、
+## roll = 機体の横の傾き (ロール) に付いていく割合。付いていかない分は、画面の傾きを地平線に合わせて戻す。真上・真下の近くではゆっくり、
 ## 宙返りで背面の間は戻さない (戻すと画面が半回転してしまう)
-static func chase_step(c: Basis, body: Basis, follow: float, dt: float) -> Basis:
+static func chase_step(c: Basis, body: Basis, follow: float, dt: float, roll := 0.0) -> Basis:
 	var nose := -body.z
 	var flat := Vector2(nose.x, nose.z).length()
 	var goal := nose
@@ -218,13 +220,20 @@ static func chase_step(c: Basis, body: Basis, follow: float, dt: float) -> Basis
 	if a > 1e-6:
 		c = Basis(axis.normalized() if axis.length() > 1e-5 else c.x, a) * c
 	f = -c.z
+	var level := 0.0       # 地平線を水平にするのに要る回り
+	var rate := 0.0
 	var up := Vector3.UP - f * f.y
 	if up.length() > 0.05:
-		var roll := c.y.signed_angle_to(up.normalized(), f)
-		var rate := 2.5 * up.length_squared()
+		level = c.y.signed_angle_to(up.normalized(), f)
+		rate = 2.5 * up.length_squared()
 		if c.y.y < 0.0 and body.y.dot(c.y) > 0.0:
 			rate *= clampf(1.0 - a / maxf(dt, 1e-4) / 0.15, 0.0, 1.0)   # 背面のまままっすぐ飛び続けるなら戻す
-		c = Basis(f, clampf(roll * (1.0 - exp(-rate * dt)), -dt, dt)) * c   # 画面が回る速さは 1 rad/秒まで
+	var turn := clampf(level * (1.0 - exp(-rate * dt)), -dt, dt)   # 水平へ戻す速さは 1 rad/秒まで
+	var top := body.y - f * f.dot(body.y)
+	if roll > 0.0 and top.length() > 0.05:
+		# 速い横転でも遅れて逆に回らないよう、上げ下げより早く追う
+		turn = lerpf(turn, c.y.signed_angle_to(top.normalized(), f) * (1.0 - exp(-8.0 * dt)), roll)
+	c = Basis(f, turn) * c
 	return c.orthonormalized()
 
 
