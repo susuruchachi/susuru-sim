@@ -1,16 +1,16 @@
 class_name SpaceFoes
 extends RefCounted
 ## 演習の敵の、種類ごとの性能と形。数字は前の宇宙船シム (29-weapons.js ENEMY_CLASSES・PRACTICE_DIFFICULTIES) と同じ。
-## size: 長さ・幅・高さ [m]、cal: 口径 [mm]、range・standoff [m]、rel: 自艦に対する速さ [m/s]、tau: 向きを変えるのにかかる時間 [s]
+## size: 長さ・幅・高さ [m]、cal: 口径 [mm]、range・standoff [m]、ikn: 最高の速さ [IKn]、rel: 近づく・回る速さ [m/s]、tau: 向きを変えるのにかかる時間 [s]
 
 const CLASSES := {
-	"bb": {"label": "戦艦", "size": [250.0, 34.0, 30.0], "color": Color("c0392b"), "hp": 900.0, "guns": 6, "cal": [356, 460], "types": ["ap", "he"], "reload": [22, 30], "range": 40000.0, "rel": 600.0, "tau": 3.0, "standoff": [15000, 25000]},
-	"cv": {"label": "空母", "size": [280.0, 42.0, 26.0], "color": Color("3f8cff"), "hp": 700.0, "guns": 2, "cal": [100, 130], "types": ["he", "pulse"], "reload": [5, 7], "range": 14000.0, "rel": 600.0, "tau": 3.0, "standoff": [22000, 30000], "planes": 10},
-	"ca": {"label": "重巡洋艦", "size": [195.0, 22.0, 20.0], "color": Color("e67e22"), "hp": 450.0, "guns": 4, "cal": [203, 254], "types": ["ap", "he", "rail"], "reload": [12, 16], "range": 30000.0, "rel": 800.0, "tau": 2.5, "standoff": [10000, 18000], "missile": [70, 100, 2, 28000]},
-	"cl": {"label": "軽巡洋艦", "size": [165.0, 17.0, 16.0], "color": Color("f1c40f"), "hp": 260.0, "guns": 4, "cal": [140, 155], "types": ["he", "coil", "pulse"], "reload": [7, 10], "range": 25000.0, "rel": 1000.0, "tau": 2.0, "standoff": [7000, 13000], "missile": [60, 90, 1, 24000]},
-	"dd": {"label": "駆逐艦", "size": [118.0, 11.0, 10.0], "color": Color("1abc9c"), "hp": 140.0, "guns": 2, "cal": [100, 130], "types": ["he", "coil", "pulse"], "reload": [4, 6], "range": 16000.0, "rel": 1300.0, "tau": 1.5, "standoff": [4000, 8000], "missile": [50, 80, 1, 20000]},
-	"ac": {"label": "対艦攻撃機", "size": [20.0, 15.0, 4.0], "color": Color("d35eff"), "hp": 30.0, "guns": 1, "cal": [75, 120], "types": ["rail", "xray"], "reload": [3, 5], "range": 6000.0, "rel": 4000.0, "tau": 0.4, "standoff": [1000, 3000], "missile": [40, 60, 1, 9000]},
-	"ms": {"label": "ミサイル", "size": [9.0, 1.2, 1.2], "color": Color("ffa040"), "hp": 14.0, "guns": 0, "cal": [0, 0], "types": ["he"], "reload": [1, 1], "range": 0.0, "rel": 1800.0, "tau": 0.9, "standoff": [0, 0]},
+	"bb": {"label": "戦艦", "size": [250.0, 34.0, 30.0], "color": Color("c0392b"), "hp": 900.0, "guns": 6, "cal": [356, 460], "types": ["ap", "he"], "reload": [22, 30], "range": 40000.0, "ikn": [32, 36], "rel": 600.0, "tau": 3.0, "standoff": [15000, 25000]},
+	"cv": {"label": "空母", "size": [280.0, 42.0, 26.0], "color": Color("3f8cff"), "hp": 700.0, "guns": 2, "cal": [100, 130], "types": ["he", "pulse"], "reload": [5, 7], "range": 14000.0, "ikn": [32, 36], "rel": 600.0, "tau": 3.0, "standoff": [22000, 30000], "planes": 10},
+	"ca": {"label": "重巡洋艦", "size": [195.0, 22.0, 20.0], "color": Color("e67e22"), "hp": 450.0, "guns": 4, "cal": [203, 254], "types": ["ap", "he", "rail"], "reload": [12, 16], "range": 30000.0, "ikn": [35, 40], "rel": 800.0, "tau": 2.5, "standoff": [10000, 18000], "missile": [70, 100, 2, 28000]},
+	"cl": {"label": "軽巡洋艦", "size": [165.0, 17.0, 16.0], "color": Color("f1c40f"), "hp": 260.0, "guns": 4, "cal": [140, 155], "types": ["he", "coil", "pulse"], "reload": [7, 10], "range": 25000.0, "ikn": [38, 44], "rel": 1000.0, "tau": 2.0, "standoff": [7000, 13000], "missile": [60, 90, 1, 24000]},
+	"dd": {"label": "駆逐艦", "size": [118.0, 11.0, 10.0], "color": Color("1abc9c"), "hp": 140.0, "guns": 2, "cal": [100, 130], "types": ["he", "coil", "pulse"], "reload": [4, 6], "range": 16000.0, "ikn": [42, 50], "rel": 1300.0, "tau": 1.5, "standoff": [4000, 8000], "missile": [50, 80, 1, 20000]},
+	"ac": {"label": "対艦攻撃機", "size": [20.0, 15.0, 4.0], "color": Color("d35eff"), "hp": 30.0, "guns": 1, "cal": [75, 120], "types": ["rail", "xray"], "reload": [3, 5], "range": 6000.0, "ikn": [90, 110], "rel": 4000.0, "tau": 0.4, "standoff": [1000, 3000], "missile": [40, 60, 1, 9000]},
+	"ms": {"label": "ミサイル", "size": [9.0, 1.2, 1.2], "color": Color("ffa040"), "hp": 14.0, "guns": 0, "cal": [0, 0], "types": ["he"], "reload": [1, 1], "range": 0.0, "ikn": [150, 150], "rel": 1800.0, "tau": 0.9, "standoff": [0, 0]},
 }
 const LEVELS := {
 	"easy": {"label": "やさしい", "weights": {"ca": 1.0, "cl": 3.0, "dd": 5.0, "ac": 3.0}, "dmg": 0.6, "count": 30},

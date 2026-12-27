@@ -10,13 +10,16 @@ const TF := 9806.65          # 1 t の力 [N]
 ## 向きを変えて形から作り直しても残す数字
 const FIELD := "field"        # 密度境界面を選んでいるときの sel
 const FIELD_TAB := "機関"
-const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "inertia", "gyro", "vcap", "acap", "wmax", "weapons", "dock"]
+## 速さの単位: 名前、1 の速さ [m/s]、刻み、矢印で動く量
+const UNITS := {"km": ["km/s", 1000.0, 0.01, 1.0], "ikn": ["IKn", GravityShip.IKN, 0.0001, 0.1], "c": ["光速", 299792458.0, 0.000001, 0.001]}
+const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "units", "inertia", "gyro", "vcap", "acap", "wmax", "weapons", "dock"]
 
 var _group := "engines"
 var _pick_group: OptionButton
 var _count: SpinBox
 var _endless: CheckBox
 var _drive: OptionButton
+var _units := {}
 var _twist: OptionButton
 var _field_cards: Array[Control] = []     # 重力場機関のときだけ出すカード
 var _fuel_cards: Array[Control] = []      # 化学ロケットのときだけ出すカード
@@ -120,9 +123,10 @@ func _make_drive_page() -> void:
 	card = _card(vb, "通常航行")
 	_field_cards.append(card.get_parent())
 	var g := _grid(card)
-	_field(g, "g_vmax", "最高速 km/s", 0.05, 100000.0, 0.05, 1000.0)
+	_speed_field(g, "g_vmax", "最高速", 1.0, 50.0, 1.0e8)
 	_field(g, "g_accel", "加速 m/s²", 1.0, 10000.0, 0.5)
 	_field(g, "g_turn", "旋回 °/秒", 0.5, 180.0, 0.5)
+	_notes["vmax"] = _note(card, "")
 	_note(card, "艦ごと場に包んで動かすので、強く加速しても中の人は重さを感じません")
 	card = _card(vb, "密度境界面")
 	_field_cards.append(card.get_parent())
@@ -132,7 +136,7 @@ func _make_drive_page() -> void:
 	card = _card(vb, "内空航行")
 	_field_cards.append(card.get_parent())
 	g = _grid(card)
-	_field(g, "g_ikn", "船速の最大 IKn", 0.1, 10000.0, 0.1)
+	_speed_field(g, "g_ikn", "船速の最大", GravityShip.IKN, GravityShip.IKN * 0.1, GravityShip.IKN * 1.0e4)
 	_field(g, "g_comp", "圧縮比の最大（倍）", 1.0, 1.0e9, 1.0)
 	_notes["inner"] = _note(card, "")
 	card = _card(vb, "噴流の螺旋")
@@ -297,9 +301,39 @@ func _make_flight_page() -> void:
 
 ## 設定 key の欄。unit: 欄の 1 が、設定ではいくつか
 func _field(g: GridContainer, key: String, t: String, lo: float, hi: float, step: float, unit := 1.0) -> void:
-	var s := _all_spin(g, t, lo, hi, step, func(v): c[key] = v * unit)
+	var s := _all_spin(g, t, lo, hi, step, func(v): c[key] = v * float(_all[key].get_meta("unit")))
 	s.set_meta("unit", unit)
 	_all[key] = s
+
+
+## 単位を選べる速さの欄。base: 保存している値 1 の速さ [m/s]、lo・hi [m/s]
+func _speed_field(g: GridContainer, key: String, t: String, base: float, lo: float, hi: float) -> void:
+	_field(g, key, t, 0.0, 1.0, 0.01)
+	var l := Label.new()
+	l.text = t + "の単位"
+	l.add_theme_font_size_override("font_size", 14)
+	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	g.add_child(l)
+	_units[key] = {"box": _choice(g, UNITS.values().map(func(u): return u[0]), func(i):
+		var all: Dictionary = c.get("units", {})
+		all[key] = UNITS.keys()[i]
+		c["units"] = all
+		_changed()
+		_refresh_all()), "base": base, "lo": lo, "hi": hi}
+
+
+## 選んだ単位を、欄の範囲と刻みに
+func _set_unit(key: String) -> void:
+	var u: Dictionary = _units[key]
+	var k := String((c.get("units", {}) as Dictionary).get(key, "ikn" if key == "g_ikn" else "km"))
+	k = k if UNITS.has(k) else "km"
+	u.box.select(UNITS.keys().find(k))
+	var s: SpinBox = _all[key]
+	s.set_meta("unit", float(UNITS[k][1]) / float(u.base))
+	s.step = UNITS[k][2]
+	s.custom_arrow_step = UNITS[k][3]
+	s.min_value = snappedf(maxf(u.lo / UNITS[k][1], s.step), s.step)
+	s.max_value = u.hi / UNITS[k][1]
 
 
 # ---------------------------------------------------------------- 機体が替わった
@@ -359,7 +393,8 @@ func _turn(r: Basis) -> void:
 		return
 	var keep := {}
 	for k in KEEP:
-		keep[k] = c[k]
+		if c.has(k):
+			keep[k] = c[k]
 	var old := c
 	var d: Dictionary = flight.record.get("plane", {})
 	d["rotation"] = ModelPanel._basis_to_array(r * (Flight.cfg_from(d)["rotation"] as Basis))
@@ -698,6 +733,8 @@ func _refresh_all() -> void:
 	if c.is_empty():
 		return
 	_busy = true
+	for k: String in _units:
+		_set_unit(k)
 	for k: String in _all:
 		var s: SpinBox = _all[k]
 		if k.begins_with("sh"):
@@ -725,6 +762,7 @@ func _refresh_all() -> void:
 	_notes.drive.text = {"": "燃料を燃やして進みます。重さと推力は「重さ・推力」のページで決めます",
 		"gravity3": "重力場を 3 段に圧縮して推力にします。鋭い噴流と 3 つの輪が出ます。止まったまま空にも宇宙にも浮いていられます",
 		"gwave": "重力波を共振させます。長い噴流に 3 本の螺旋が巻き付きます。内空航行がいちばん速い機関です"}[drive]
+	_notes.vmax.text = "%s = 毎秒 %s km。1 IKn= 毎秒 525 km" % [GravityShip.ikn(float(c.g_vmax)), String.num(float(c.g_vmax) / 1000.0, 2)]
 	_notes.inner.text = "実効の速さは最大で光速の %d 倍。1 IKn = 毎秒 525 km" % roundi(float(c.g_ikn) * GravityShip.IKN * float(c.g_comp) / 299792458.0)
 	_busy = false
 	var dry := float(c.dry)

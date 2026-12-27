@@ -289,6 +289,8 @@ static func to_plane(d: Dictionary) -> Dictionary:
 		c["g_ikn"] = num(inner.get("maxIKn")) if num(inner.get("maxIKn")) > 0.0 else float(RocketBuilder.INNER[drive][0])
 		c["g_comp"] = num(inner.get("maxCompression")) if num(inner.get("maxCompression")) >= 1.0 else float(RocketBuilder.INNER[drive][1])
 		c["g_twist"] = 1
+		var u := _sub(d, "speedUnits")
+		c["units"] = {"g_vmax": {"ikn": "ikn", "c": "c"}.get(u.get("maxSpeed"), "km"), "g_ikn": {"ms": "km", "c": "c"}.get(u.get("interspace"), "ikn")}
 	c["views"] = _list(d, "viewpoints").map(func(w): return {"p": at.call(w.get("position")), "d": [0.0, 0.0, -1.0], "r": 0.004 * size.z,
 		"kind": w.get("kind") if w.get("kind") in RocketBuilder.VIEWS else "normal", "name": String(w.get("name")) if w.get("name") else ""})
 	c["vitals"] = _list(d, "vitals").filter(func(w): return SpaceArms.VITALS.has(w.get("kind", ""))).map(func(w): return {"p": at.call(w.get("position")), "d": [0.0, 1.0, 0.0],

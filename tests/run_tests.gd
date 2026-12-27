@@ -7190,6 +7190,17 @@ func test_space_arms() -> void:
 	check("艦が加速しても、敵は付いてこない", push.length() > 1.0 and (one.v + push).length() < 0.2 and (one.p - Vector3(5000, 0, 0)).dot(push.normalized()) < -push.length() * 2.0, "艦 %s 敵 %s %s" % [push, one.v, one.p])
 	check("飛んでいる弾も、艦の動きに引っ張られない", a._shots.size() == 1 and (a._shots[0].v - (Vector3.UP * 100.0 - push)).length() < 0.1)
 	r.nudge = Vector3.ZERO
+	# 艦が 5 IKn まで一気に加速すると置いていかれ、自分の機関で追いついて間合いの近くに来る
+	one.rel = 600.0
+	one.far = 20000.0
+	one.p = Vector3(15000, 0, 0)
+	a._own_motion()
+	r.pushed.x -= 5.0 * GravityShip.IKN
+	run.call(1.0)
+	var left: float = one.p.length()
+	run.call(60.0)
+	check("離された敵は、自分の機関で追いついてくる", left > 1.0e6 and one.p.length() < 50000.0, "%.0f km → %.1f km" % [left / 1000.0, one.p.length() / 1000.0])
+	check("IKn の表示", GravityShip.ikn(12000.0) == "0.023 IKn" and GravityShip.ikn(525000.0 * 22.0) == "22.0 IKn")
 	a.stop_practice()
 	check("やめると、砲身と船体が元に戻る", not k.has("cut") and int(tris.call()) == long and a.maneuver == "off" and r.nudge == Vector3.ZERO)
 	check("演習をやめると元通り", a.foes.is_empty() and r.health == 1.0 and a.works("bridge") == 1.0)
