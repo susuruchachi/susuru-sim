@@ -13,11 +13,13 @@ const HIGH_ON := 20000.0
 const HIGH_OFF := 18000.0
 const SPACE_ON := 50000.0
 const SPACE_OFF := 45000.0
-const WARPS: Array[float] = [1.0, 2.0, 4.0, 10.0, 50.0, 100.0, 1000.0]
+const WARPS: Array[float] = [1.0, 2.0, 4.0, 10.0, 50.0, 100.0, 1000.0, 10000.0, 100000.0]
 const LEG_SPEED := 7.0           # 足で受け止められる、降りる速さ [m/s]
 
 signal staged(name: String)
 signal space_changed(on: bool)
+## 重力の中心にする天体が替わった。turn: 前の世界の座標の向き → 新しい向き
+signal body_changed(turn: Basis)
 
 var rs: RocketSpec
 var orbit := Orbit.new()
@@ -48,6 +50,11 @@ var landed_t := 0.0
 var rcs_cmd := Vector3.ZERO      # 姿勢制御の噴射の強さ (機体の座標のモーメント、-1〜1)
 var pad := {}                    # 発射台 {lat, lon, r, y}
 var debris: Array = []
+## ほかの天体の地面 (BodyTerrain)。岩の天体に降りるときに使う
+var ground: BodyTerrain
+## 地面を通り抜けて、岩の天体の中へも入る
+var ghost := false
+var _rest := []                  # 降りて止まっている所 [緯度, 経度, 高さ]
 
 var _mass := 1.0
 var _cg := 0.0                   # 節の原点にしている重心 (モデルの座標の z)
@@ -82,6 +89,23 @@ func set_visual(n: Node3D) -> void:
 
 func alt() -> float:
 	return height_now
+
+
+static func density(h: float) -> float:
+	return Solar.density(h) if Solar.away() else Airplane.density(h)
+
+
+static func sound(h: float) -> float:
+	return Solar.sound(h) if Solar.away() else Airplane.sound(h)
+
+
+func wind_at(p: Vector3) -> Vector3:
+	return Vector3.ZERO if Solar.away() else super(p)
+
+
+## 地面のある天体の、大気や地面のそば (高さ [m] まで) か
+func over_ground(h: float) -> bool:
+	return Solar.away() and Solar.main.solid() and not ghost and height_now < h
 
 
 func now() -> RocketSpec.Stage:
@@ -191,6 +215,7 @@ func place_on_pad(p: Vector3, y: float, head := PI * 0.5) -> void:
 ## 円い軌道に置く。azimuth: 進む方位 [度]
 func place_in_orbit(lat: float, lon: float, h: float, azimuth := 90.0) -> void:
 	_start()
+	orbit.ang = Solar.spin_angle(Solar.main)
 	var a := deg_to_rad(azimuth)
 	orbit.set_local(lat, lon, h, Vector3.ZERO)
 	var d := Vector3(sin(a), 0.0, -cos(a)) * Orbit.circular(h)
@@ -208,6 +233,22 @@ func place_in_orbit(lat: float, lon: float, h: float, azimuth := 90.0) -> void:
 	reset_physics_interpolation()
 
 
+## 今の中心の天体の、地面 (ガスの天体なら雲の上) に置く
+func place_on_body(lat: float, lon: float, h: float) -> void:
+	_start()
+	orbit.ang = Solar.spin_angle(Solar.main)
+	orbit.set_local(lat, lon, h, Vector3.ZERO)
+	high = true
+	met = 0.0
+	height_now = h
+	# 機首を上に、背中を西へ
+	global_basis = Basis(Vector3(0, 0, -1), Vector3(-1, 0, 0), Vector3(0, -1, 0))
+	_hold = global_basis
+	_holding = true
+	_from_orbit()
+	reset_physics_interpolation()
+
+
 ## 覚えておいた状態から (FlightMemory)
 func restore(d: Dictionary) -> void:
 	_start()
@@ -217,10 +258,17 @@ func restore(d: Dictionary) -> void:
 	if int(d.get("stage", 0)) > 0 or float(d.get("met", 0.0)) > 200.0:
 		_shed_extras(true)
 	met = float(d.get("met", 0.0))
+	Solar.use(Solar.by.get(d.get("body", "earth"), Solar.body("earth")))
 	var o: Array = d.orbit
 	orbit.x = o[0]; orbit.y = o[1]; orbit.z = o[2]
 	orbit.vx = o[3]; orbit.vy = o[4]; orbit.vz = o[5]
 	orbit.ang = o[6]
+	# 閉じている間に進んだ自転の分だけ回して、同じ所の上に
+	var la := orbit.lat()
+	var lo := orbit.lon()
+	var gv := orbit.ground_velocity()
+	orbit.ang = Solar.spin_angle(Solar.main)
+	orbit.set_local(la, lo, orbit.alt(), gv)
 	high = true
 	global_basis = d.basis
 	_hold = global_basis
@@ -231,7 +279,7 @@ func restore(d: Dictionary) -> void:
 
 func save_state() -> Dictionary:
 	return {"stage": stage, "prop": prop, "met": met, "basis": global_basis,
-		"orbit": [orbit.x, orbit.y, orbit.z, orbit.vx, orbit.vy, orbit.vz, orbit.ang]}
+		"body": Solar.main.id, "orbit": [orbit.x, orbit.y, orbit.z, orbit.vx, orbit.vy, orbit.vz, orbit.ang]}
 
 
 func _start() -> void:
@@ -241,6 +289,7 @@ func _start() -> void:
 	clamped = false
 	high = false
 	splashed = false
+	_rest = []
 	aim = Aim.MANUAL
 	aim_up = Vector3.ZERO
 	met = -1.0
@@ -319,15 +368,20 @@ func next_warp(d: int) -> void:
 func set_warp(w: float, tell := false) -> void:
 	if w > 4.0 and not can_warp():
 		if tell:
-			message.emit("時間を 4 倍より速くできるのは、噴射を止めて高さ 110 km より上にいるときだけです")
+			message.emit("時間を 4 倍より速くできるのは、噴射を止めて高さ %s より上にいるときだけです" % RocketHud.dist(warp_floor()))
 		w = 4.0
 	if w > 1.0 and (clamped or landed()):
 		w = 1.0
 	warp = w
 
 
+## 早送りできる高さの下限 [m]
+func warp_floor() -> float:
+	return maxf(Solar.main.top(), minf(Solar.main.r * 0.02, 20000.0)) if Solar.away() else 110000.0
+
+
 func can_warp() -> bool:
-	return high and height_now > 110000.0 and not lit and not retro and spool < 0.02
+	return high and height_now > warp_floor() and not lit and not retro and spool < 0.02
 
 
 func landed() -> bool:
@@ -347,6 +401,7 @@ func _drop(show: bool) -> void:
 		var o := orbit.copy()
 		if not high:
 			var ll := Geo.to_latlon(global_position)
+			o.ang = Solar.spin_angle(Solar.main)
 			o.set_local(ll.x, ll.y, height_now, linear_velocity)
 		var mid := Vector3(0, 0, 0.5 * (s.z0 + s.z1) - _cg)
 		var d := RocketDebris.new()
@@ -415,11 +470,13 @@ func step(dt: float) -> void:
 func _coast(t: float) -> void:
 	met += t
 	elapsed += t
+	Solar.t += t
 	stage_t += t
 	var la := deg_to_rad(orbit.lat())
 	var az := deg_to_rad(orbit.lon()) + orbit.ang
 	orbit.step(t)
 	_turn(la, az)
+	_check_body()
 	angular_velocity = Vector3.ZERO
 	rcs_cmd = Vector3.ZERO
 	if aim != Aim.MANUAL:
@@ -436,6 +493,7 @@ func _sub(dt: float) -> void:
 	if met >= 0.0:
 		met += dt
 		elapsed += dt
+	Solar.t += dt
 	_auto_parts()
 	_engine(dt)
 	_mass = mass()
@@ -458,15 +516,23 @@ func _sub(dt: float) -> void:
 			_low(f, m, I, dt / n)
 		if height_now > HIGH_ON:
 			var ll := Geo.to_latlon(global_position)
+			orbit.ang = Solar.spin_angle(Solar.main)
 			orbit.set_local(ll.x, ll.y, global_position.y, linear_velocity)
 			high = true
+	elif _resting(dt, thrust[0]):
+		return
 	else:
+		if over_ground(40000.0) and (agl < 60.0 or linear_velocity.y * -0.2 > agl):
+			var c := _touch(dt)
+			f += c[0]
+			m += c[1]
 		var la := deg_to_rad(orbit.lat())
 		var az := deg_to_rad(orbit.lon()) + orbit.ang
 		orbit.step(dt, f / _mass)
 		_spin(m, I, dt)
 		_turn(la, az)
 		_from_orbit()
+		_check_body()
 		if height_now < HIGH_OFF and not in_space:
 			high = false
 	if not global_position.is_finite() or not linear_velocity.is_finite():
@@ -476,6 +542,53 @@ func _sub(dt: float) -> void:
 		angular_velocity = Vector3.ZERO
 		global_transform = Transform3D(Basis.IDENTITY, Vector3(0, 1000, 0))
 		high = false
+
+
+## 地面に降りて止まったら、その場所に留める (力の計算の細かな揺れで動かないように)
+func _resting(dt: float, thrust: float) -> bool:
+	if not Solar.away():
+		return false
+	if _rest.is_empty():
+		if on_ground and not lit and stage_t > 1.0 and linear_velocity.length() < 0.15 and angular_velocity.length() < 0.02:
+			_rest = [orbit.lat(), orbit.lon(), orbit.alt()]
+		else:
+			return false
+	if thrust > _mass * Orbit.gravity(0.0) * 0.5 or ghost:
+		_rest = []
+		return false
+	orbit.ang += Orbit.OMEGA * dt
+	orbit.set_local(_rest[0], _rest[1], _rest[2], Vector3.ZERO)
+	angular_velocity = Vector3.ZERO
+	_from_orbit()
+	_check_body()
+	accel_g = Orbit.gravity(0.0) / G
+	return true
+
+
+## 重力の中心にする天体を選び直す
+func _check_body() -> void:
+	if not in_space:
+		return
+	var b := Solar.dominant(Solar.ship(orbit))
+	if b != Solar.main:
+		_rebody(Solar.switch_to(orbit, b))
+		_from_orbit()
+
+
+## 世界の座標の向きが r だけ回った
+func _rebody(r: Basis) -> void:
+	global_basis = (r * global_basis).orthonormalized()
+	_hold = (r * _hold).orthonormalized()
+	angular_velocity = r * angular_velocity
+	aim_dir = r * aim_dir
+	aim_up = r * aim_up
+	_rest = []
+	for d in debris:
+		if is_instance_valid(d):
+			d.queue_free()
+	debris.clear()
+	body_changed.emit(r)
+	reset_physics_interpolation()
 
 
 ## 世界の座標の向きは、進むと地球の丸みと自転のぶん回る。回らない機体はその逆に回って見える
@@ -493,7 +606,7 @@ func _turn(la: float, az: float) -> void:
 func _from_orbit() -> void:
 	height_now = orbit.alt()
 	linear_velocity = orbit.ground_velocity()
-	var want := height_now > (SPACE_OFF if in_space else SPACE_ON)
+	var want := Solar.away() or height_now > (SPACE_OFF if in_space else SPACE_ON)
 	if want != in_space:
 		in_space = want
 		space_changed.emit(want)
@@ -553,13 +666,13 @@ func _thrust_now() -> Array:
 	var k := 1.0
 	if not group_on[2] and not s.nozzles.is_empty():
 		k = 1.0 - float(s.nozzles.filter(func(n): return int(n.get("group", 1)) == 2).size()) / s.nozzles.size()
-	var p := pow(density(height_now) / RHO0, 1.19) if height_now < 90000.0 else 0.0
+	var p := minf(pow(density(height_now) / RHO0, 1.19), 1.0) if height_now < 90000.0 else 0.0
 	return [lerpf(s.thrust, s.thrust_sl, p) * spool * k, 0.0]
 
 
 func full_thrust() -> float:
 	var s := now()
-	var p := pow(density(height_now) / RHO0, 1.19) if height_now < 90000.0 else 0.0
+	var p := minf(pow(density(height_now) / RHO0, 1.19), 1.0) if height_now < 90000.0 else 0.0
 	return lerpf(s.thrust, s.thrust_sl, p)
 
 
@@ -647,18 +760,25 @@ func _look() -> void:
 	var flux := 1.7415e-4 * sqrt(rho / maxf(now().r, 0.5)) * pow(airspeed, 3.0) if airspeed > 1000.0 and height_now < 200000.0 else 0.0
 	var to := pow(flux / (0.85 * 5.67e-8) + pow(288.0, 4.0), 0.25) - 273.0
 	heat = lerpf(heat, to, 0.02)
-	if height_now > 30000.0:
+	if height_now > 30000.0 or Solar.away() and not over_ground(INF):
 		ground_h = 0.0
 		over_water = false
-		agl = height_now
+		agl = height_now if not Solar.away() else 1.0e9
 		return
 	var sf := _surface(global_position)
 	ground_h = sf[0]
 	over_water = sf[1] == 1
 	agl = maxf(global_position.y - ground_h - (now().z1 - _cg) * maxf(-global_basis.z.y, 0.0), 0.0)
+	if in_space:
+		ground_h += height_now
 
 
 func _surface(p: Vector3) -> Array:
+	if Solar.away():
+		# 世界の原点は宇宙船に付いているので、宇宙船の高さからの差で返す
+		if not over_ground(INF) or ground == null:
+			return [-INF, 0, Vector3.UP, false]
+		return [ground.under(orbit, p), 0, Vector3.UP, false]
 	if pad.has("node") and is_instance_valid(pad.node):
 		var o: Vector3 = pad.node.global_position
 		if Vector2(p.x - o.x, p.z - o.z).length() < float(pad.r):
@@ -668,7 +788,7 @@ func _surface(p: Vector3) -> Array:
 
 ## 空気の力 [力, 重心まわりのモーメント] (世界の座標)
 func _air(b: Basis) -> Array:
-	if q_dyn < 0.01:
+	if q_dyn < 0.01 and not (Solar.away() and density(height_now) > 1.0):
 		return [Vector3.ZERO, Vector3.ZERO]
 	var s := now()
 	var va := linear_velocity - (Vector3.ZERO if height_now > 30000.0 else wind_at(global_position))
@@ -706,7 +826,10 @@ func _air(b: Basis) -> Array:
 			M *= 1.0 - 0.9 * smoothstep(0.25, 0.6, vl.length() / maxf(v, 1.0))
 	var w := b.inverse() * angular_velocity
 	M -= w * (k * v * L * L * L * s.r * 0.15)
-	return [b * F, b * M]
+	var out := b * F
+	if rho > 1.0 and Solar.away():
+		out.y += minf(rho * A * L * Orbit.gravity(height_now), _mass * 20.0 * G)      # 濃いガスの中では浮く
+	return [out.limit_length(_mass * 60.0 * G), b * M]
 
 
 # ---------------------------------------------------------------- 姿勢

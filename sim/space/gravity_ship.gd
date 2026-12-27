@@ -24,7 +24,7 @@ const Q_MAX := 150000.0          # 大気の中で、これより風圧が上が
 const IS_UP := 3.0               # 船速の上がり方・下がり方 [IKn/s]
 const IS_DOWN := 8.0
 const IS_FLOOR := 150000.0       # 内空へ入れる高さの下限
-const IS_FAR := 5.0e9            # 行き先の天体がまだ無いので、ここで止める [m]
+const IS_FAR := 1.6e13           # 太陽系の端。ここで止める [m]
 const CLIMB_MAX := 400.0
 
 var gd: Dictionary               # 機関の性能 (RocketSpec.gravity)
@@ -132,6 +132,16 @@ func place_in_orbit(lat: float, lon: float, h: float, azimuth := 90.0) -> void:
 	field_basis = global_basis
 
 
+func place_on_body(lat: float, lon: float, h: float) -> void:
+	super(lat, lon, h)
+	global_basis = Basis(Vector3.UP, -PI * 0.5)
+	field_basis = global_basis
+	_hold = global_basis
+	lit = true
+	throttle = 0.0
+	reset_physics_interpolation()
+
+
 func restore(d: Dictionary) -> void:
 	super(d)
 	field_basis = global_basis
@@ -206,7 +216,11 @@ func separate() -> void:
 func can_warp() -> bool:
 	if not lit:
 		return super()
-	return high and height_now > 110000.0 and not inner and throttle_still()
+	return high and height_now > warp_floor() and not inner and throttle_still()
+
+
+func warp_floor() -> float:
+	return maxf(super(), inner_floor(Solar.main)) if Solar.away() else super()
 
 
 func throttle_still() -> bool:
@@ -232,6 +246,10 @@ func lever_speed() -> float:
 
 ## 空気が濃いほど遅く
 func safe_speed() -> float:
+	if Solar.away():
+		var rho := density(height_now)
+		# 天体の中では、場が押しのけて進む
+		return maxf(sqrt(2.0 * Q_MAX / maxf(rho, 1.0e-12)), 300.0 if rho < 100.0 else 1500.0)
 	return sqrt(2.0 * Q_MAX / maxf(density(height_now), 1.0e-12)) if height_now < 150000.0 else INF
 
 
@@ -242,8 +260,9 @@ func toggle_inner() -> void:
 		leave_inner()
 		message.emit("内空から出ました")
 		return
-	if height_now < IS_FLOOR + 30000.0:
-		message.emit("内空航行は、高さ %d km より上で使えます" % roundi((IS_FLOOR + 30000.0) / 1000.0))
+	var low := inner_floor(Solar.main) * 1.2
+	if height_now < low and not open_inside():
+		message.emit("内空航行は、高さ %s より上で使えます" % RocketHud.dist(low))
 		return
 	enter_inner()
 	message.emit("内空航行に入りました。航路を圧縮して進みます（レバーで速さ、操縦で向き）")
@@ -285,7 +304,7 @@ func _inner_step(dt: float) -> void:
 	var f := -global_basis.z
 	var up := maxf(f.y, 0.0)
 	# 天体の近くでは、表面までの距離に応じて圧縮を弱める
-	var lim := maxf(height_now - IS_FLOOR, 0.0) * 0.5 * (1.0 + 2.0 * up * up)
+	var lim := _inner_limit(f, up)
 	var top := float(gd.ikn) * IKN
 	var want := minf(pow(throttle, 2.0) * top * float(gd.compress), lim)
 	ship_v = minf(ship_v + clampf(minf(want, top) - ship_v, -IS_DOWN * IKN * dt, IS_UP * IKN * dt), maxf(want, 0.0))
@@ -302,13 +321,62 @@ func _inner_step(dt: float) -> void:
 	orbit.ang += Orbit.OMEGA * dt
 	_turn(la, az)
 	_set_inertial(-global_basis.z * minf(ship_v, top_speed()))
-	if height_now < IS_FLOOR + 3000.0 and f.y < 0.0:
+	_check_body()
+	f = -global_basis.z
+	if not open_inside() and height_now < inner_floor(Solar.main) * 1.02 and f.y < 0.0:
 		leave_inner()
-		message.emit("地球のすぐ近くまで来たので、内空から出ました")
+		message.emit("%sのすぐ近くまで来たので、内空から出ました" % Solar.main.name)
 	elif height_now > IS_FAR and f.y > 0.0:
 		leave_inner()
 		throttle = 0.0
-		message.emit("地球から %d 万 km。行ける天体がまだ無いので、ここで内空から出ました" % roundi(IS_FAR / 1.0e7))
+		message.emit("太陽系の端まで来ました。この先の星々はまだ無いので、ここで内空から出ました")
+
+
+## 内空へ入れる高さの下限 [m]
+static func inner_floor(b: Solar.Body) -> float:
+	if b.id == "earth":
+		return IS_FLOOR
+	return maxf(b.top(), minf(b.r * 0.08, IS_FLOOR))
+
+
+## 今の天体の中へ、内空航行のまま入れるか (ガスの惑星・太陽はいつでも、岩の天体は「地中へ」のとき)
+func open_inside() -> bool:
+	return Solar.away() and (ghost or not Solar.main.solid())
+
+
+## いちばん近い天体までの距離で決まる、実効の速さの上限 [m/s]
+func _inner_limit(f: Vector3, up: float) -> float:
+	var m := Solar.main
+	var lim: float
+	if open_inside():
+		# 表面のそばではゆっくり、中では中心まで 1 分ほどの速さで
+		lim = maxf(absf(height_now) * 0.5, minf(m.r * 0.0008, 6000.0)) if height_now > 0.0 else minf(maxf(-height_now * 0.4, minf(m.r * 0.0008, 6000.0)), m.r * 0.03)
+		if height_now > 0.0:
+			lim *= 1.0 + 2.0 * up * up
+	else:
+		lim = maxf(height_now - inner_floor(m), 0.0) * 0.5 * (1.0 + 2.0 * up * up)
+	var o := Solar.world_from_j2000(orbit)
+	var p := Solar.ship(orbit)
+	for b in Solar.bodies:
+		if b == m:
+			continue
+		if b.up != m and b != m.up and b.up != m.up and b.r < 1.0e6:
+			continue      # 遠い小さな天体は気にしない
+		Solar.refresh(b)
+		var d := Solar.dist(b, p) - b.r
+		if d * 0.5 > lim:
+			continue
+		var c := (o * Vector3(b.x - p[0], b.y - p[1], b.z - p[2])).normalized().dot(f)
+		lim = minf(lim, maxf(d - inner_floor(b), 1000.0) * 0.5 * (1.0 + 2.0 * pow(maxf(-c, 0.0), 2.0)))
+	return lim
+
+
+func _rebody(r: Basis) -> void:
+	super(r)
+	field_basis = (r * field_basis).orthonormalized()
+	steer_v = r * steer_v
+	steer_dir = r * steer_dir
+	_depth = 0.0
 
 
 ## 回らない座標での向きを保つ。境界面も一緒に
@@ -325,7 +393,7 @@ func step(dt: float) -> void:
 		return
 	if not lit:
 		# 低い所まで落ちてきたら、面が受け止める
-		if not wrecked and not landed() and agl < 3000.0 + maxf(-linear_velocity.y, 0.0) * 6.0 and height_now < 30000.0:
+		if not wrecked and not landed() and agl < 3000.0 + maxf(-linear_velocity.y, 0.0) * 6.0 and (height_now < 30000.0 or Solar.away()):
 			ignite()
 		else:
 			super(dt)
@@ -348,7 +416,15 @@ func step(dt: float) -> void:
 func _ref() -> Vector3:
 	if not high:
 		return Vector3.ZERO
-	return Vector3(Orbit.OMEGA * orbit.radius() * cos(deg_to_rad(orbit.lat())) * (1.0 - smoothstep(60000.0, 200000.0, height_now)), 0.0, 0.0)
+	return Vector3(Orbit.OMEGA * orbit.radius() * cos(deg_to_rad(orbit.lat())) * (1.0 - _far()), 0.0, 0.0)
+
+
+## 地面と一緒に回る高さ (0) から、回らない高さ (1) へ
+func _far() -> float:
+	if not Solar.away():
+		return smoothstep(60000.0, 200000.0, height_now)
+	var h := maxf(Solar.main.top(), minf(Solar.main.r * 0.03, 60000.0))
+	return smoothstep(h, h * 3.0, height_now)
 
 
 func rel_velocity() -> Vector3:
@@ -359,6 +435,7 @@ func _field(dt: float) -> void:
 	stage_t += dt
 	met = maxf(met, 0.0) + dt
 	elapsed += dt
+	Solar.t += dt
 	_look()
 	agl = maxf(agl - _half, 0.0)
 	if wrecked:
@@ -382,6 +459,7 @@ func _field(dt: float) -> void:
 		height_now = global_position.y
 		if height_now > HIGH_ON:
 			var ll := Geo.to_latlon(global_position)
+			orbit.ang = Solar.spin_angle(Solar.main)
 			orbit.set_local(ll.x, ll.y, global_position.y, linear_velocity)
 			high = true
 	else:
@@ -390,13 +468,22 @@ func _field(dt: float) -> void:
 		var r := orbit.radius()
 		var t := tan(deg_to_rad(clampf(orbit.lat(), -85.0, 85.0)))
 		var c := Vector3(-v.x * v.y - v.x * v.z * t, v.x * v.x + v.z * v.z, -v.z * v.y + v.x * v.x * t) / r
-		c.y -= Orbit.MU / (r * r)
+		c.y -= Orbit.MU / (r * r) * Solar.pull(Solar.main, r)
 		orbit.step(dt, a - c)
 		var d := orbit.frame() * shift
 		orbit.x += float(d.x)
 		orbit.y += float(d.y)
 		orbit.z += float(d.z)
 		_from_orbit()
+		if over_ground(40000.0):
+			var was := linear_velocity
+			_ground(dt)
+			if linear_velocity != was:
+				orbit.set_local(orbit.lat(), orbit.lon(), orbit.alt(), linear_velocity)
+		else:
+			on_ground = false
+			splashed = false
+		_check_body()
 		if height_now < HIGH_OFF and not in_space:
 			high = false
 	_mass = mass()
