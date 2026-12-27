@@ -44,6 +44,7 @@ var air: AirGroup
 var blast_fx: BlastFx
 var weapon_panel: WeaponPanel
 var _weapon_btn: Button
+var arms_panel: ArmsPanel      # 宇宙船の兵装・演習
 var _helm_btn: Button
 ## ほかの船 (AI 船)
 var traffic: Traffic
@@ -1351,6 +1352,9 @@ func _make_flight() -> void:
 	space.name = "Space"
 	space.main = self
 	add_child(space)
+	arms_panel = ArmsPanel.new()
+	arms_panel.flight = flight
+	hud.add_panel(arms_panel)
 	var rp := RocketPanel.new()
 	rp.flight = flight
 	rp.panel = model_panel

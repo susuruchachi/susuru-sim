@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_space_sim_carry", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_space_sim_carry", "test_space_arms", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -6705,6 +6705,88 @@ func test_space_sim_carry() -> void:
 
 
 ## 重力場機関の宇宙船: 水に浮き、面に支えられて飛び、軌道・内空航行・帰還ができる
+## 宇宙船の武装: 設定の引き継ぎ → 照準 → 実弾とレーザーの命中 → 演習の被弾と修理
+func test_space_arms() -> void:
+	var m := _gun_ship_model()
+	var d := {"hull": {"hasModel": true, "scale": 1.0, "dims": {"x": 16, "y": 33, "z": 160}}, "mass": 1.0e7,
+		"mains": [{"position": {"x": 0, "y": 0, "z": 80}, "thrust": 1.0e8, "diameter": 5}],
+		"weapons": {"mounts": {"1番主砲": {"kind": "kinetic", "type": "ap", "caliber": 460, "reload": 4, "group": "g1"}, "2番主砲": {"kind": "laser", "type": "pulse", "caliber": 300, "color": "#00ff00", "group": "g2"}},
+			"groups": [{"id": "g1", "name": "主砲群", "autoFire": false, "autoPower": 50}, {"id": "g2", "name": "光線", "autoFire": true, "autoPower": 25}]},
+		"vitals": [{"kind": "engine", "position": {"x": 0, "y": 0, "z": 60}, "radius": 8}, {"kind": "bridge", "position": {"x": 0, "y": 13, "z": 0}, "radius": 6}]}
+	var c := Flight.cfg_from(SpaceSimPack.to_plane(d))
+	var sp := RocketBuilder.from_model(AircraftAnalyzer.from_model(m)._tris, "武装艦", c)
+	check("武装と重要区画が設定に残る", sp.rocket.vitals.size() == 2 and sp.rocket.weapons.mounts.size() == 2)
+	var r := Rocket.new(sp)
+	root.add_child(r)
+	r.set_physics_process(false)
+	r.set_visual(m)
+	var a := SpaceArms.new()
+	root.add_child(a)
+	a.set_process(false)
+	a.setup(r)
+	var run := func(t: float):
+		for i in roundi(t * 60.0):
+			a._process(1.0 / 60.0)
+	check("砲塔 2 基に設定が付く", a.rig.mounts.size() == 2 and a.has_guns(), str(a.rig.mounts.size()))
+	if a.rig.mounts.size() != 2:
+		return
+	var k := a.rig.mounts[0]
+	var l := a.rig.mounts[1]
+	check("実弾砲とレーザーの設定", k.cal == 460.0 and k.reload_s == 4.0 and not k.laser and l.laser and (l.color as Color).is_equal_approx(Color.GREEN) and k.g.name == "主砲群" and k.g.mode == 0 and l.g.mode == 25)
+	# 右前 4 km を横切る目標。両方の砲塔が向けられる
+	var t := a._foe("bb", Vector3(4000, 300, -200), Vector3(0, 0, -60))
+	var hp0: float = t.hp
+	l.g.mode = 0
+	a.start_aim()
+	check("目標を捉える", is_same(a.lock, t))
+	var ready := 0.0
+	while ready < 60.0 and not (k.state == SpaceArms.State.READY and l.state == SpaceArms.State.READY):
+		run.call(0.5)
+		ready += 0.5
+	check("砲塔が旋回して撃てるようになる", ready < 60.0, "%.1f 秒 状態 %d %d" % [ready, k.state, l.state])
+	l.g.mode = 100
+	run.call(0.1)
+	var hp1: float = t.hp
+	check("自動のレーザーがすぐ当たる", hp1 < hp0, "%.0f → %.0f" % [hp0, hp1])
+	l.g.mode = 0
+	t.hp = t.max
+	var n := a.fire()
+	check("撃てと言うと実弾の 2 門が撃つ", n >= 2 and k.load[0] > 3.5, str(n))
+	hp1 = t.hp
+	t.p += Vector3.ZERO
+	for i in 60 * 12:
+		t.p += t.v / 60.0
+		a._process(1.0 / 60.0)
+	check("動く目標に実弾が当たる", t.hp < hp1, "%.0f → %.0f" % [hp1, t.hp])
+	t.hp = 1.0
+	a._strike(t, t.p, 10.0, Vector3.RIGHT, 100.0)
+	check("撃破すると目標から外れる", a.lock.is_empty() and a.targets().is_empty())
+	# 演習: 敵が来る、当たると区画が傷み、直る
+	a.start_practice("easy")
+	check("演習で敵が出る", a.foes.size() >= 3 and a.wave == 1, str(a.foes.size()))
+	while a._task >= 0:
+		run.call(0.1)
+		OS.delay_msec(2)
+	check("敵の弾が船体に当たる", a._own_hit(r.global_basis * Vector3(300, 0, 0), r.global_basis * Vector3(-300, 0, 0)) != Vector3.INF)
+	for f in a.foes:       # 修理だけを見る
+		f.load = 1.0e9
+		f.ms_t = 1.0e9
+		f.fly_t = 1.0e9
+	var e: Dictionary = a.parts.filter(func(x): return x.kind == "engine")[0]
+	a._hurt(r.global_basis * e.pos, e.max * 0.7)
+	run.call(0.1)
+	check("機関が傷むと推力が落ちる", r.health < 0.5 and a.hp < a.hp_max, "%.2f" % r.health)
+	run.call(40.0)
+	check("応急修理で元に戻る", is_equal_approx(r.health, 1.0), "%.2f" % r.health)
+	var b: Dictionary = a.parts.filter(func(x): return x.kind == "bridge")[0]
+	b.hp = 0.0
+	check("艦橋が傷むと舵が遅れる", a.steer(Vector2.ZERO, Vector2.RIGHT, 0.1).x < 0.1)
+	a.stop_practice()
+	check("演習をやめると元通り", a.foes.is_empty() and r.health == 1.0 and a.works("bridge") == 1.0)
+	a.free()
+	r.free()
+
+
 func test_gravity_ship() -> void:
 	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
 	Geo.origin_lat = 34.0
