@@ -12,6 +12,7 @@ const FLAME := preload("res://sim/space/gravity_flame.gdshader")
 static var _mesh := {}
 
 var _jets: Array = []
+var _back: Array = []            # 逆噴射の口の炎
 var _wake: MeshInstance3D
 var _wmat: ShaderMaterial
 var _t := 0.0
@@ -23,11 +24,15 @@ var _path: Array = []
 
 func setup(r: GravityShip) -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-	for n: Dictionary in r.now().nozzles:
-		var j := flame(String(r.gd.type), int(r.gd.twist) * (-1 if n.pos.x < -0.01 else 1))
+	for n: Dictionary in r.now().nozzles + r.now().retros:
+		var type := String(n.get("type", r.gd.type))
+		if not LEN.has(type):
+			continue      # ふつうのロケットの炎は PlaneExtras が描く
+		var tw := int(n.get("twist", 0))
+		var j := flame(type, tw if tw != 0 else int(r.gd.twist) * (-1 if n.pos.x < -0.01 else 1))
 		add_child(j)
 		j.transform = Transform3D(_aim(-(n.dir as Vector3)) * Basis.from_scale(Vector3.ONE * float(n.r) * 2.0), (n.pos as Vector3) - Vector3(0.0, r._cy, r._cg))
-		_jets.append(j)
+		(_jets if n in r.now().nozzles else _back).append(j)
 	var L := r.active_length()
 	_wmat = ShaderMaterial.new()
 	_wmat.shader = preload("res://sim/space/gravity_wake.gdshader")
@@ -207,7 +212,9 @@ func update(dt: float, r: GravityShip) -> void:
 	_t = fmod(_t + dt, 1000.0)
 	var k := r.out_k if r.lit and not r.wrecked else 0.0
 	for j in _jets:
-		play(j, k, _t)
+		play(j, k * float(not r.retro), _t)
+	for j in _back:
+		play(j, k * float(r.retro), _t)
 	var L := r.active_length()
 	var u := r.ship_v if r.inner else -r.global_basis.z.dot(r.rel_velocity())
 	var fr := u / sqrt(9.81 * L)

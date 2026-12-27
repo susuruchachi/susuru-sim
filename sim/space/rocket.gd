@@ -51,6 +51,8 @@ var debris: Array = []
 
 var _mass := 1.0
 var _cg := 0.0                   # 節の原点にしている重心 (モデルの座標の z)
+var _cxy := Vector3.ZERO         # 同じく x と y (重心を決めてある機体だけ)
+var _push := Vector3.ZERO        # 主エンジンの推力の中心の、重心からのずれ (エンジンの出力差では消せない分)
 var _hold := Basis.IDENTITY
 var _holding := false
 var _ignite_at := -1.0
@@ -101,6 +103,8 @@ func mass() -> float:
 
 ## 今の段と、その上に載っている物の重心 (モデルの座標の z)
 func cg_z() -> float:
+	if rs.cog.size() == 3:
+		return rs.cog[2]
 	var m := 0.0
 	var s := 0.0
 	for i in range(stage, rs.stages.size()):
@@ -121,16 +125,21 @@ func _recenter(first := false) -> void:
 	var d := z - _cg
 	_cg = z
 	var vis := get_node_or_null("Visual") as Node3D
+	if first and rs.cog.size() == 3:
+		_cxy = Vector3(rs.cog[0], rs.cog[1], 0.0)
 	if vis:
 		vis.position.z -= d
+		if first:
+			vis.position -= _cxy
 	if not first:
 		global_position += global_basis.z * d
 	var s := now()
 	spec.engines.clear()
 	for n: Dictionary in s.nozzles:
-		spec.engines.append(_motor(n, s.thrust / maxf(s.nozzles.size(), 1), s.plume, int(n.get("group", 1)), s.tint))
+		spec.engines.append(_motor(n, s.thrust * float(n.get("share", 1.0 / s.nozzles.size())), s.plume, int(n.get("group", 1)), s.tint))
 	for n: Dictionary in s.retros:
 		spec.engines.append(_motor(n, s.retro / s.retros.size(), 1.6, 4, Color(0, 0, 0, 0)))
+	_push = _off_axis()
 	group_on = [true, true, true, true, false]
 	spec.length = active_length()
 	for c in [extras, fx]:
@@ -151,13 +160,14 @@ func _recenter(first := false) -> void:
 	jets.name = "Rcs"
 	add_child(jets)
 	jets.setup(s.rcs, _cg)
+	jets.position = -_cxy
 	_mass = mass()
 	reset_physics_interpolation()
 
 
 func _motor(n: Dictionary, thrust: float, plume: float, group: int, tint: Color) -> AircraftSpec.Motor:
 	var e := AircraftSpec.Motor.new()
-	e.pos = (n.pos as Vector3) - Vector3(0, 0, _cg)
+	e.pos = (n.pos as Vector3) - Vector3(0, 0, _cg) - _cxy
 	e.dir = n.get("dir", Vector3.FORWARD)
 	e.thrust = thrust
 	e.kind = Power_ROCKET
@@ -165,7 +175,22 @@ func _motor(n: Dictionary, thrust: float, plume: float, group: int, tint: Color)
 	e.plume_len = plume
 	e.group = group
 	e.tint = tint
+	if n.get("type", "") == "nuclear":
+		e.tint = RocketBuilder.NUCLEAR
+		e.plume_len *= 1.2
 	return e
+
+
+## 主エンジンが重心を囲んでいれば、出力差で釣り合わせられる。囲んでいなければ、いちばん近い所までの差が残る
+func _off_axis() -> Vector3:
+	if rs.cog.is_empty() or now().nozzles.is_empty():
+		return Vector3.ZERO
+	var bb := AABB(now().nozzles[0].pos, Vector3.ZERO)
+	for n: Dictionary in now().nozzles:
+		bb = bb.expand(n.pos)
+	var g := RocketBuilder.vec(rs.cog)
+	var p := g.clamp(bb.position, bb.end) - g
+	return Vector3(p.x, p.y, 0.0)
 
 
 const Power_ROCKET := AircraftSpec.Power.ROCKET
@@ -450,7 +475,8 @@ func _sub(dt: float) -> void:
 	f += air[0]
 	accel_g = f.length() / (_mass * G)
 	load_factor = accel_g
-	var m: Vector3 = _control_torque(dt, b, thrust[0], air[1]) + air[1]
+	var turn: Vector3 = air[1] + b * _push.cross(Vector3(0, 0, -thrust[0]))
+	var m: Vector3 = _control_torque(dt, b, thrust[0], turn) + turn
 	var I := _inertia()
 	if not high:
 		var n := maxi(ceili(dt * HZ - 0.01), 1)
@@ -539,6 +565,9 @@ func _low(f: Vector3, m: Vector3, I: Vector3, h: float) -> void:
 
 
 func _inertia() -> Vector3:
+	if rs.inertia > 0.0:
+		var h := rs.hull.size * 0.5
+		return (_mass * rs.inertia / 5.0 * Vector3(h.y * h.y + h.z * h.z, h.x * h.x + h.z * h.z, h.x * h.x + h.y * h.y)).max(Vector3.ONE)
 	var L := active_length()
 	var r := now().r
 	var t := _mass * (L * L / 12.0 + r * r * 0.25) * 0.8
@@ -549,12 +578,23 @@ func _inertia() -> Vector3:
 func _thrust_now() -> Array:
 	var s := now()
 	if retro:
-		return [0.0, s.retro * spool]
+		return [0.0, _capped(s.retro * spool)]
 	var k := 1.0
 	if not group_on[2] and not s.nozzles.is_empty():
 		k = 1.0 - float(s.nozzles.filter(func(n): return int(n.get("group", 1)) == 2).size()) / s.nozzles.size()
 	var p := pow(density(height_now) / RHO0, 1.19) if height_now < 90000.0 else 0.0
-	return [lerpf(s.thrust, s.thrust_sl, p) * spool * k, 0.0]
+	return [_capped(lerpf(s.thrust, s.thrust_sl, p) * spool * k), 0.0]
+
+
+## 設定した加速の上限と、手で操縦しているときの速さの上限 (低い所だけ。軌道では効かない) に収める
+func _capped(t: float) -> float:
+	if rs.acap > 0.0:
+		t = minf(t, rs.acap * _mass)
+	if rs.vcap > 0.0 and autopilot == null and height_now < 100000.0 and linear_velocity.length() > rs.vcap:
+		var d := global_basis.z * (1.0 if retro else -1.0)
+		if linear_velocity.dot(d) > 0.0:
+			t = 0.0
+	return t
 
 
 func full_thrust() -> float:
@@ -755,13 +795,16 @@ func _control_torque(dt: float, b: Basis, thrust: float, air: Vector3) -> Vector
 	var arm := maxf(s.z1 - cg_z(), 1.0)
 	var rot := s.nozzles.size() > 1
 	var gim := thrust * sin(s.gimbal)
-	var most := Vector3(gim * arm, gim * arm, gim * s.r * 0.6 if rot else 0.0) + I * s.rcs_accel * (6.0 if chute > 0 else 1.0)
+	var part := (s.rcs_torque if s.rcs_torque != Vector3.ZERO else I * s.rcs_accel) + Vector3.ONE * rs.gyro
+	var most := Vector3(gim * arm, gim * arm, gim * s.r * 0.6 if rot else 0.0) + part * (6.0 if chute > 0 else 1.0)
 	var amax := most / I
 	var rmax := 0.05 if _mass > 1.0e6 else 0.1 if _mass > 2.0e5 else 0.22
+	if rs.wmax > 0.0:
+		rmax = rs.wmax
 	var want := Vector3.ZERO
 	var free := aim == Aim.MANUAL and (stick.length() > 0.03 or absf(pedal) > 0.03)
 	if free:
-		want = Vector3(stick.y, -stick.x, -pedal) * rmax * 1.6
+		want = Vector3(stick.y, -stick.x, -pedal) * rmax * (1.6 if rs.wmax <= 0.0 else 1.0)
 		_hold = b
 		_holding = false
 	else:
@@ -780,11 +823,11 @@ func _control_torque(dt: float, b: Basis, thrust: float, air: Vector3) -> Vector
 	var t := I * acc - ff
 	for i in 3:
 		t[i] = clampf(t[i], -most[i], most[i])
-	var part := I * s.rcs_accel
 	if thrust < 1.0 or not rot:
 		for i in 3:
 			if thrust < 1.0 or i == 2:
-				rcs_cmd[i] = clampf(t[i] / maxf(part[i], 1.0) * 1.6, -1.0, 1.0)
+				# ジャイロで足りる分は、噴射しない
+				rcs_cmd[i] = clampf((t[i] - clampf(t[i], -rs.gyro, rs.gyro)) / maxf(part[i], 1.0) * 1.6, -1.0, 1.0)
 				if absf(rcs_cmd[i]) < 0.06:
 					rcs_cmd[i] = 0.0
 	return b * t
@@ -807,7 +850,7 @@ func _touch(h: float) -> Array:
 	var kn := _mass * G / 0.12 / legs * 1.0
 	var cn := 2.0 * sqrt(kn * _mass / legs) * 0.55
 	for i in pts.size():
-		var o := b * pts[i]
+		var o := b * (pts[i] - _cxy)
 		var p := global_position + o
 		var sf := _surface(p)
 		var pen: float = sf[0] - p.y

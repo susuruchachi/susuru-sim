@@ -37,6 +37,7 @@ var attitude := true
 ## 駐機ブレーキ (出力を上げるか、ブレーキを踏むと外れる)
 var park := false
 var view := 0              # 0 後ろから 1 操縦席 2 自由 3 機体固定
+var seat := 0              # 艦内の視点の番号 (seats)
 var hud: FlightHud
 ## 画面のスティック・ペダル (指)。触っていなければ 0
 var touch_stick := Vector2.ZERO
@@ -462,6 +463,7 @@ static func cfg_from(d: Dictionary) -> Dictionary:
 	c["power"] = String(d.get("power", "auto"))
 	c["rotation"] = ModelPanel._array_to_basis(d.get("rotation", []))
 	c["rocket"] = (d.get("rocket", {}) as Dictionary).duplicate(true)
+	c["as_is"] = bool(d.get("as_is", false))
 	return c
 
 
@@ -1462,7 +1464,21 @@ func _camera(_delta: float) -> void:
 
 ## 視点を順に替える: 追尾 → 機体固定 → 操縦席 → 自由
 func next_view() -> void:
+	if view == 1 and seat + 1 < seats().size():
+		set_seat(seat + 1)
+		return
+	seat = 0
 	set_view([3, 2, 0, 1][view])
+
+
+## 艦内の視点 (宇宙船の設定で置いたもの)。無ければ操縦席だけ
+func seats() -> Array:
+	return plane.rs.views if plane is Rocket else []
+
+
+func set_seat(i: int) -> void:
+	seat = i
+	set_view(1)
 
 
 ## 視点を替える (0 後ろから 1 操縦席 2 自由 3 機体固定)
@@ -1475,9 +1491,10 @@ func set_view(i: int, reset := false) -> void:
 	cam.rigid = view == 3
 	cam.look_top = 1.48
 	# 胴体の内側で前が見えなくなるので、操縦席からは機体を消す
+	var st: Dictionary = seats()[seat] if view == 1 and seat < seats().size() else {}
 	for c in plane.get_children():
 		if c is Node3D:
-			c.visible = view != 1
+			c.visible = view != 1 or not st.is_empty()
 	if view == 1:
 		cam.eye_level = false
 		cam.eye_min = -20.0
@@ -1485,6 +1502,12 @@ func set_view(i: int, reset := false) -> void:
 		cam.bridge_eye = plane.spec.pilot
 		cam.look_yaw = 0.0
 		cam.look_pitch = -0.04
+		if not st.is_empty():
+			var r := plane as Rocket
+			cam.bridge_eye = (st.pos as Vector3) - Vector3(0, 0, r._cg) - r._cxy
+			cam.eye_min = cam.bridge_eye.y - 20.0
+			cam.eye_max = cam.bridge_eye.y + 20.0
+			cam.set_look_dir((st.dir as Vector3).normalized())
 	elif view == 3:
 		cam.yaw = 0.0
 		cam.pitch = -0.28
@@ -1496,7 +1519,7 @@ func set_view(i: int, reset := false) -> void:
 		cam.pitch = -0.2
 		if reset:
 			cam.distance = maxf(plane.spec.length, plane.spec.span) * 1.5 + 4.0
-	main.hud.set_view_name(["追尾", "操縦席", "自由", "機体固定"][view], view == 1)
+	main.hud.set_view_name(["追尾", st.get("name", "操縦席"), "自由", "機体固定"][view], view == 1)
 
 
 func _sound(delta: float) -> void:
