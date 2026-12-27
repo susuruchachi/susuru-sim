@@ -11,7 +11,7 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_steady_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
@@ -299,6 +299,55 @@ func test_views() -> void:
 	p.model = null
 	p.queue_free()
 	await process_frame
+
+
+## 上げ下げ (ピッチ) の大きい動きでも、追尾の視点が急に振り返らず、船の上の視点が揺れすぎない
+func test_steady_views() -> void:
+	var dt := 1.0 / 60.0
+	# 宙返り (12 秒で 1 周)
+	var c := OrbitCamera.chase_start(Vector3.FORWARD)
+	var worst := 0.0
+	var off := 0.0
+	for i in 720:
+		var b := Basis(Vector3.RIGHT, TAU * i / 720.0)
+		var n := OrbitCamera.chase_step(c, b, 1.0, dt)
+		worst = maxf(worst, rad_to_deg((n * c.inverse()).get_rotation_quaternion().get_angle()) / dt)
+		off = maxf(off, rad_to_deg((-n.z).angle_to(-b.z)))
+		c = n
+	check("追尾: 宙返りで視点が急に回らない", worst < 80.0, "%.0f 度/秒" % worst)
+	check("追尾: 宙返りの間も後ろから見ている", off < 15.0, "%.1f 度" % off)
+	for i in 300:
+		c = OrbitCamera.chase_step(c, Basis.IDENTITY, 1.0, dt)
+	check("追尾: 終われば地平線が水平", c.y.y > 0.999, str(c.y))
+	for i in 600:
+		c = OrbitCamera.chase_step(c, Basis(Vector3.BACK, PI) * Basis(Vector3.RIGHT, 0.05), 1.0, dt)
+	check("追尾: 背面飛行を続けても地平線は水平", c.y.y > 0.99, str(c.y))
+	# 横転しても画面は傾かない
+	for i in 240:
+		c = OrbitCamera.chase_step(c, Basis(Vector3.BACK, TAU * i / 240.0), 1.0, dt)
+	check("追尾: 横転では地平線が水平のまま", c.y.y > 0.999, str(c.y))
+	# 地面の近く (follow 0): 上げ下げに付いていかず、左右には付いていく
+	var up := Basis(Vector3.UP, 1.0) * Basis(Vector3.RIGHT, 0.5)
+	for i in 300:
+		c = OrbitCamera.chase_step(c, up, 0.0, dt)
+	check("追尾: 地面の近くでは水平に追う", absf(c.z.y) < 0.01 and absf(atan2(c.z.x, c.z.z) - 1.0) < 0.01, str(c.z))
+	var cam := OrbitCamera.new()
+	cam.chasing = true
+	cam.chase = up
+	cam.yaw = 0.3
+	var was := up * cam._offset()
+	cam.to_free()
+	check("追尾から自由へ: 見ている所が変わらない", cam._offset().distance_to(was) < 0.001 and not cam.chasing)
+	cam.free()
+	# 船橋: 5 度の縦揺れは 1.25 度に。向きは変わらない
+	var s := Basis(Vector3.UP, 0.7) * Basis(Vector3.RIGHT, deg_to_rad(5.0))
+	var st := OrbitCamera.steady_basis(s, 0.75, deg_to_rad(12.0))
+	check("船上の視点: 縦揺れをやわらげる", absf(rad_to_deg(asin(-st.z.y)) - 1.25) < 0.05, str(rad_to_deg(asin(-st.z.y))))
+	check("船上の視点: 向きは船のまま", absf(atan2(st.z.x, st.z.z) - 0.7) < 0.001)
+	check("船上の視点: 「船と一緒」なら船の傾きのまま", OrbitCamera.steady_basis(s, 0.0, 1.0).is_equal_approx(s))
+	var sink := Basis(Vector3.BACK, deg_to_rad(40.0))
+	st = OrbitCamera.steady_basis(sink, 0.75, deg_to_rad(12.0))
+	check("船上の視点: 大きな傾きは見える", absf(rad_to_deg(st.y.angle_to(Vector3.UP)) - 28.0) < 0.1)
 
 
 ## 保存データ: 地図は上限を超えたら古い順に消し、乗り物と記録が指す写しは残す
