@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -4570,6 +4570,39 @@ func _gun_ship_model() -> Node3D:
 
 
 ## 舷側・艦底の砲塔 (「砲塔」の Y 軸が横・下向き) は、その軸で回る。砲身と平行な軸なら真上のまま
+## 突入の光る膜が、機体の形に沿う
+func test_entry_shell() -> void:
+	var b := RocketBuilder.build("cruiser")
+	var a := GravityShip.new(b[1])
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.set_visual(b[0])
+	a.heat = 1800.0
+	var hull := DeckMap.triangles(a, b[0], {})
+	var bb := AABB(hull[0], Vector3.ZERO)
+	for p in hull:
+		bb = bb.expand(p)
+	# 進む向きを変えるたびに作り直されるまで待ち、膜の箱 (船の座標) を返す
+	var wait := func(v: Vector3) -> AABB:
+		a.linear_velocity = a.global_basis * v * 7000.0
+		for i in 400:
+			a.show_fx(0.016)
+			if a._rfx._along.dot(v) > 0.999 and a._rfx._job.is_empty():
+				break
+			OS.delay_msec(5)
+			await process_frame
+		return a._rfx._shell.transform * (a._rfx._shell.mesh.get_aabb() if a._rfx._shell.mesh else AABB())
+	var f: AABB = await wait.call(Vector3.FORWARD)
+	var bow := bb.position.z - f.position.z
+	check("膜は船首のすぐ前から始まる", bow > 0.0 and bow < 0.03 * bb.size.z, "%.2f m" % bow)
+	check("膜の幅は船体とほぼ同じ", f.size.x > bb.size.x and f.size.x < bb.size.x * 1.25, "船 %.1f 膜 %.1f" % [bb.size.x, f.size.x])
+	check("尾は船尾より後ろへ伸びる", f.end.z > bb.end.z + 0.2 * bb.size.z, "%.1f / %.1f" % [f.end.z, bb.end.z])
+	f = await wait.call(Vector3.DOWN)
+	check("腹から落ちると、膜は船底の前にでき、上へ流れる", bb.position.y - f.position.y < 0.2 * bb.size.y and f.end.y > bb.end.y + bb.size.y and absf(f.size.z / bb.size.z - 1.0) < 0.15, "%s / %s" % [f, bb])
+	check("点のない機体では作らない", EntryShell.build(PackedVector3Array(), Vector3.FORWARD).is_empty())
+	a.free()
+
+
 func test_side_turrets() -> void:
 	var ship := Node3D.new()
 	root.add_child(ship)
