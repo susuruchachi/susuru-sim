@@ -61,7 +61,7 @@ func make(plain: Callable) -> void:
 ## 選んである天体へ。まだ選んでいなければ「宇宙船」の画面で選ぶ
 func _trip() -> void:
 	var r := rocket()
-	if r is GravityShip and r.autopilot is GravityPilot and r.autopilot.trip:
+	if (r.autopilot is GravityPilot or r.autopilot is TripPilot) and r.autopilot.trip:
 		flight.rocket_auto("")
 		return
 	flight.main.hud.toggle_panel(flight.main.rocket_panel)
@@ -149,13 +149,14 @@ func _process(dt: float) -> void:
 	var pl := r.autopilot
 	_show("up", "自動で軌道へ", pl != null and pl.phase <= RocketPilot.Phase.GUIDE)
 	_show("circ", "軌道を円く", pl != null and pl.phase == RocketPilot.Phase.CIRCLE)
-	_show("home", "自動で帰還", pl != null and pl.phase >= RocketPilot.Phase.WAIT)
+	_show("home", "自動で帰還", pl != null and pl.phase >= RocketPilot.Phase.WAIT and (not pl is TripPilot or pl.touchdown))
 	if gs:
 		_show("aim", "水平に戻す", gs.level)
 	else:
 		_show("aim", "向き：" + Rocket.AIM_NAMES[r.aim], r.aim != Rocket.Aim.MANUAL)
 	_show("warp", "時間 ×%d" % int(r.warp), r.warp > 1.0)
-	_show("trip", "行き先", gs != null and pl is GravityPilot and (pl as GravityPilot).trip != null)
+	var trip: Solar.Body = pl.trip if pl is GravityPilot or pl is TripPilot else null
+	_show("trip", "行き先" if trip == null or trip.id == "earth" else "%sへ" % trip.name, trip != null and trip.id != "earth")
 	_show("ghost", "中へ入る", r.ghost)
 	var show := {"trip": r.in_space, "ghost": Solar.away() and Solar.main.solid() and r.in_space and r.height_now < 60000.0, "retro": gs != null or r.now().retro > 0.0, "stage": gs != null or r.next_stage() != null, "aim_dn": gs == null, "rise": gs != null, "sink": gs != null}
 	var am := flight.arms

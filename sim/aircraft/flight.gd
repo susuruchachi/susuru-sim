@@ -1888,7 +1888,7 @@ func start_pad(lat: float, lon: float, nm := "", ground := 0.0) -> void:
 
 
 ## 高さ h [m] の円い軌道の上から
-func start_orbit(h := 400000.0) -> void:
+func start_orbit(h := 400000.0, for_trip := false) -> void:
 	if not picked_rocket():
 		start_pad(Geo.origin_lat, Geo.origin_lon)
 		return
@@ -1904,9 +1904,11 @@ func start_orbit(h := 400000.0) -> void:
 	r.set_physics_process(false)
 	# 打ち上げの段は使い終えた所から
 	if r.rs.stages.size() > 3:
-		while r.stage < r.rs.stages.size() - 2:
+		while r.stage < r.rs.stages.size() - (3 if for_trip else 2):
 			r._drop(false)
 		r._shed_extras(true)
+		if for_trip:
+			r.prop *= PARKED
 	r.place_in_orbit(lat, ll.y, h, 90.0)
 	r.set_physics_process(true)
 	_begin()
@@ -1915,6 +1917,7 @@ func start_orbit(h := 400000.0) -> void:
 
 
 enum At { ORBIT, GROUND, GO }
+const PARKED := 0.7      # 旅に出る前の軌道で、最後の打ち上げの段に残っている燃料の割合 (サターンVの 3 段目の実物は約 7 割)
 
 
 ## ほかの天体から始める。how: ORBIT 軌道の上、GROUND 地面 (ガスの惑星・太陽は雲や光球のすぐ上)、GO 今の船で向かう
@@ -1975,12 +1978,14 @@ func travel_to(id: String) -> void:
 	var b := Solar.body(id)
 	main.space.view.target = id
 	var r := rocket()
-	if r == null:
-		message.emit("先に宇宙船で飛び立ってください")
-		return
-	if not r is GravityShip:
-		message.emit("自動で向かえるのは、重力場機関の宇宙船（宇宙巡洋艦など）だけです。ふつうのロケットは「軌道の上から」で始められます")
-		return
+	if r == null or r.wrecked:      # まだ飛んでいなければ、地球の軌道から
+		if not picked_rocket():
+			return
+		start_orbit(200000.0, true)
+		r = rocket()
+		if r == null:
+			return
+		_again = travel_to.bind(id)
 	if b == Solar.main:
 		if b.id != "earth":
 			message.emit("もう%sのそばにいます" % b.name)
@@ -1990,7 +1995,10 @@ func travel_to(id: String) -> void:
 	if dock and dock.phase == SpaceDock.Phase.DOCKED:
 		message.emit("先に「出港」で港を離れてください")
 		return
-	_pilot(r, GravityPilot.travel(r, b))
+	if r is GravityShip:
+		_pilot(r, GravityPilot.travel(r, b))
+	else:
+		_pilot(r, TripPilot.go(r, b))
 	message.emit("%sへ向かいます" % b.name)
 
 
@@ -2031,7 +2039,7 @@ func rocket_auto(what: String) -> void:
 	if r == null or r.wrecked:
 		return
 	if r.autopilot and (what == "" or what == "orbit" and r.autopilot.phase <= RocketPilot.Phase.GUIDE
-			or what == "circle" and r.autopilot.phase == RocketPilot.Phase.CIRCLE or what == "home" and r.autopilot.phase >= RocketPilot.Phase.WAIT):
+			or what == "circle" and r.autopilot.phase == RocketPilot.Phase.CIRCLE or what == "home" and r.autopilot.phase >= RocketPilot.Phase.WAIT and (not r.autopilot is TripPilot or r.autopilot.touchdown)):
 		r.autopilot = null
 		r.aim = Rocket.Aim.MANUAL
 		r._holding = false
@@ -2061,11 +2069,8 @@ func rocket_auto(what: String) -> void:
 				message.emit("「軌道を円く」は、高さ %d km より上で、エンジンのある間に使えます" % roundi(floor_h / 1000.0))
 				return
 			p = RocketPilot.circularize(r) if not r is GravityShip else GravityPilot.fly(r, what)
-		"home" when away and not r is GravityShip:
-			message.emit("ふつうのロケットの自動帰還は、地球のそばだけです。ほかの天体からは、重力場機関の船なら帰れます")
-			return
 		"home":
-			if not r is GravityShip and (not r.high or r.height_now < 60000.0):
+			if not r is GravityShip and not away and (not r.high or r.height_now < 60000.0):
 				message.emit("「自動で帰還」は、軌道に乗ってから使えます")
 				return
 			var at := Vector2(NAN, NAN)
@@ -2077,7 +2082,7 @@ func rocket_auto(what: String) -> void:
 					at = Geo.to_latlon(w.end(0).lerp(w.end(1), 0.5))
 				elif not r.pad.is_empty():
 					at = Vector2(r.pad.lat, r.pad.lon)
-			p = RocketPilot.land(r, at) if not r is GravityShip else GravityPilot.fly(r, what, at)
+			p = GravityPilot.fly(r, what, at) if r is GravityShip else TripPilot.go(r, Solar.body("earth"), true, at) if away else RocketPilot.land(r, at)
 	_pilot(r, p)
 
 

@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_space_sim_carry", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -7142,6 +7142,66 @@ func test_thunderbird3() -> void:
 ## 星は OpenGL でも一番遠くに描く (前は手前に出て、船や機体に重なって見えた)
 func test_stars_far() -> void:
 	check("星は一番遠く", (load("res://sim/env/stars.gdshader") as Shader).code.contains("CLIP_SPACE_FAR"))
+
+
+## ふつうのロケットの自動の旅: サターンVで発射台 → 月の軌道 → 地球の海。燃料が減らない機体で火星 → 木星
+func test_trip() -> void:
+	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
+	Solar.setup()
+	Solar.use(Solar.body("earth"))
+	Solar.set_jd(Solar.EPOCH + 0.3)
+	var o := Orbit.new()
+	o.set_local(28.5, -80.0, 185000.0, Vector3(9900.0, 0, 0))
+	var q := o.copy()
+	o.step(9000.0, Vector3.ZERO, 1.0)
+	q.coast(9000.0)
+	check("重力だけの飛行は、刻んで求めても一度に求めても同じ", absf(o.x - q.x) + absf(o.y - q.y) + absf(o.z - q.z) < 2.0, "%.4f m" % absf(o.x - q.x))
+	Geo.origin_lat = 28.6083
+	Geo.origin_lon = -80.6041
+	var m := RocketBuilder.build("saturn5")
+	var a := _rocket_at(m[1])
+	a.set_visual(m[0])
+	a.place_on_pad(Vector3.ZERO, 12.0)
+	var say := []
+	var fly := func(r: Rocket, id: String, down: bool) -> bool:
+		var ok := [false]
+		var p := TripPilot.go(r, Solar.body(id), down)
+		p.done.connect(func(k, t):
+			ok[0] = k
+			say.append(t))
+		r.autopilot = p
+		for i in 60 * 1800:
+			if r.autopilot == null:
+				break
+			r.step(1.0 / 60.0)
+			var at := r.global_position
+			if not r.in_space and Vector2(at.x, at.z).length() > 4000.0:
+				r.geo_rebase(Geo.rebase(at))
+		return ok[0]
+	var ok: bool = fly.call(a, "moon", false)
+	var e := a.orbit.elements()
+	check("サターンVが、発射台から月の軌道まで自動で行く", ok and Solar.main.id == "moon" and float(e.peri) > 50000.0 and float(e.apo) < 2.0e6, "%s 残り %.0f m/s %s" % [Solar.main.name, TripPilot.have(a), str(say)])
+	fly.call(a, "jupiter", false)
+	check("燃料が足りない行き先は、出発せずに知らせる", Solar.main.id == "moon" and String(say[-1]).begins_with("燃料が足りません"), str(say[-1]))
+	ok = fly.call(a, "earth", true)
+	check("月から地球へ帰り、着水する", ok and a.splashed and not a.wrecked and a.rs.stages[a.stage].capsule and RocketPilot.new()._is_sea(Vector2(Geo.origin_lat, Geo.origin_lon)), "%s %.1f, %.1f" % [str(say[-1]), Geo.origin_lat, Geo.origin_lon])
+	a.free()
+	m = RocketBuilder.build("saturn5")
+	(m[1] as AircraftSpec).rocket.endless = true
+	a = _rocket_at(m[1])
+	a.set_visual(m[0])
+	while a.stage < 2:
+		a._drop(false)
+	a.place_in_orbit(28.5, -60.0, 190000.0, 90.0)
+	for id in ["mars", "jupiter", "itokawa"]:
+		var t0 := Solar.t
+		ok = fly.call(a, id, false)
+		e = a.orbit.elements()
+		check("燃料が減らない機体で%sの軌道に着く" % Solar.body(id).name, ok and Solar.main.id == id and float(e.ecc) < 0.1 and float(e.peri) > 0.0, "%.1f 日 %s" % [(Solar.t - t0) / 86400.0, str(say[-1])])
+	a.free()
+	Solar.use(Solar.body("earth"))
+	Geo.origin_lat = was.x
+	Geo.origin_lon = was.y
 
 
 ## 太陽系: 天体の場所と向き、重力の中心の替わり方、月面への着陸と離陸、天体の間の自動の旅

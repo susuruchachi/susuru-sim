@@ -481,6 +481,9 @@ func _shed_extras(all := false) -> void:
 func step(dt: float) -> void:
 	if spec == null or rs == null or is_queued_for_deletion():      # 入れ替えた前の船は、もう動かさない
 		return
+	if autopilot is TripPilot and autopilot.flying():
+		autopilot.fly(self, dt)
+		return
 	if warp > 4.0 and not can_warp():
 		warp = 1.0
 	if warp > 4.0:
@@ -505,18 +508,44 @@ func _coast(t: float) -> void:
 	stage_t += t
 	var la := deg_to_rad(orbit.lat())
 	var az := deg_to_rad(orbit.lon()) + orbit.ang
-	orbit.step(t)
+	orbit.coast(t)
 	_turn(la, az)
 	_check_body()
 	angular_velocity = Vector3.ZERO
 	rcs_cmd = Vector3.ZERO
-	if aim != Aim.MANUAL:
+	if aim != Aim.MANUAL and not (autopilot is TripPilot and autopilot.flying()):
 		global_basis = _target()
 		_hold = global_basis
 	_from_orbit()
 	accel_g = 0.0
 	q_dyn = 0.0
 	spool = 0.0
+
+
+## 宇宙で、機体の向きの計算を省いて t 秒噴射する (TripPilot)。acc: 噴射の加速 (世界の座標)
+func burn(t: float, acc: Vector3) -> void:
+	met = maxf(met, 0.0) + t
+	elapsed += t
+	Solar.t += t
+	stage_t += t
+	var s := now()
+	var f := acc.length() * _mass
+	if not rs.endless and s.isp > 0.0:
+		prop = maxf(prop - f / (s.isp * RocketSpec.G0) * t, 0.0)
+	lit = true
+	retro = false
+	spool = clampf(f / maxf(s.thrust, 1.0), 0.05, 1.0)
+	throttle = spool
+	accel_g = acc.length() / G
+	angular_velocity = Vector3.ZERO
+	rcs_cmd = Vector3.ZERO
+	var la := deg_to_rad(orbit.lat())
+	var az := deg_to_rad(orbit.lon()) + orbit.ang
+	orbit.step(t, acc)
+	_turn(la, az)
+	_from_orbit()
+	_check_body()
+	_mass = mass()
 
 
 func _sub(dt: float) -> void:

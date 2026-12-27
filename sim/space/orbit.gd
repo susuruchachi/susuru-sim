@@ -169,6 +169,75 @@ func step(dt: float, a := Vector3.ZERO, longest := INF) -> void:
 	ang += OMEGA * dt
 
 
+## 重力だけで dt 秒進める。長い時間は、刻まずに Kepler の式で一度に求める (天体の中は通らないとき)
+func coast(dt: float) -> void:
+	var r0 := radius()
+	if dt < 60.0 * 0.01 * sqrt(r0 * r0 * r0 / MU) or r0 < R:
+		step(dt)
+		return
+	var v2 := vx * vx + vy * vy + vz * vz
+	var rv := x * vx + y * vy + z * vz
+	var h2 := r0 * r0 * v2 - rv * rv
+	if h2 / MU / (1.0 + sqrt(maxf(1.0 + (v2 - 2.0 * MU / r0) * h2 / (MU * MU), 0.0))) < R:
+		step(dt)
+		return
+	var k := sqrt(MU)
+	var al := 2.0 / r0 - v2 / MU
+	var t := fmod(dt, TAU / (k * pow(al, 1.5))) if al > 0.0 else dt
+	var s0 := rv / k
+	# 範囲で挟んだ Newton 法
+	var lo := 0.0
+	var hi := TAU / sqrt(al) if al > 0.0 else k * t / r0
+	var f := func(q: float) -> PackedFloat64Array:
+		var c := _stumpff(al * q * q)
+		return PackedFloat64Array([s0 * q * q * c[0] + (1.0 - al * r0) * q * q * q * c[1] + r0 * q - k * t,
+			s0 * q * (1.0 - al * q * q * c[1]) + (1.0 - al * r0) * q * q * c[0] + r0, c[0], c[1]])
+	if al <= 0.0:
+		hi = maxf(hi, 1.0)
+		for i in 60:
+			if f.call(hi)[0] > 0.0:
+				break
+			lo = hi
+			hi *= 1.6
+	var q := 0.5 * (lo + hi)
+	var o: PackedFloat64Array
+	for i in 80:
+		o = f.call(q)
+		if o[0] > 0.0:
+			hi = q
+		else:
+			lo = q
+		var n := q - o[0] / o[1]
+		if n <= lo or n >= hi:
+			n = 0.5 * (lo + hi)
+		if absf(n - q) < 1.0e-13 * hi:
+			break
+		q = n
+	o = f.call(q)
+	var a := 1.0 - q * q / r0 * o[2]
+	var b := t - q * q * q / k * o[3]
+	var r1 := o[1]
+	var c := k / (r1 * r0) * (al * q * q * q * o[3] - q)
+	var d := 1.0 - q * q / r1 * o[2]
+	var p := [x, y, z]
+	x = a * p[0] + b * vx
+	y = a * p[1] + b * vy
+	z = a * p[2] + b * vz
+	vx = c * p[0] + d * vx
+	vy = c * p[1] + d * vy
+	vz = c * p[2] + d * vz
+	ang += OMEGA * dt
+
+
+static func _stumpff(q: float) -> PackedFloat64Array:
+	if absf(q) < 1.0e-3:
+		return PackedFloat64Array([0.5 - q / 24.0 + q * q / 720.0, 1.0 / 6.0 - q / 120.0 + q * q / 5040.0])
+	var s := sqrt(absf(q))
+	if q > 0.0:
+		return PackedFloat64Array([(1.0 - cos(s)) / q, (s - sin(s)) / (s * q)])
+	return PackedFloat64Array([(1.0 - cosh(s)) / q, (s - sinh(s)) / (s * q)])
+
+
 ## 軌道の形: 遠地点・近地点の高さ [m]、離心率、傾き [度]、周期 [s] (離れていく軌道は INF)、遠地点・近地点までの時間 [s]
 func elements() -> Dictionary:
 	var r := radius()
