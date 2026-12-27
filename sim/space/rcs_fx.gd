@@ -52,10 +52,10 @@ static func _cone() -> ArrayMesh:
 	return st.commit()
 
 
-func update(cmd: Vector3) -> void:
+func update(cmd: Vector3, push := Vector3.ZERO) -> void:
 	if _nz.is_empty():
 		return
-	visible = cmd.length() > 0.05
+	visible = cmd.length() > 0.05 or push.length() > 0.03
 	if not visible:
 		return
 	for i in _nz.size():
@@ -64,6 +64,7 @@ func update(cmd: Vector3) -> void:
 		var k := clampf(t.dot(cmd) / (_arm * maxf(cmd.length(), 0.01)), 0.0, 1.0)
 		# 横を向いた噴射口は効きが小さいので噴かない
 		k = (k if k > 0.35 else 0.0) * minf(cmd.length() * 1.5, 1.0)
+		k = maxf(k, clampf(-(n[1] as Vector3).dot(push), 0.0, 1.0))
 		var L: float = maxf(float(n[3]) * 24.0 * k * randf_range(0.8, 1.1), 0.001)
 		var d: Vector3 = n[1]
 		var b := Basis.looking_at(-d, Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT)

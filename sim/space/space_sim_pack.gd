@@ -45,12 +45,17 @@ static func read(bytes: PackedByteArray) -> Dictionary:
 	return {"data": j.data if j.parse(out.get_string_from_utf8()) == OK else null, "cuts": cuts}
 
 
+## 直前に読んだファイルの、艦のほかのもの {x: 港・成績など, cuts}
+static var extras := {}
+
+
 ## 引き継ぎの一覧の行
 static func entries_in(bytes: PackedByteArray) -> Array:
 	var r := read(bytes)
 	var out := []
 	if not r.data is Dictionary or r.data.get("format", "") != FORMAT or not r.data.get("items") is Array:
 		return out
+	extras = {"x": r.data.get("extras"), "cuts": r.cuts}
 	for it in r.data.items:
 		if it is Dictionary and it.get("design") is Dictionary:
 			var d: Dictionary = it.design
@@ -89,13 +94,19 @@ static func _raw(v: Variant, bytes: PackedByteArray, cuts: Array) -> PackedByteA
 
 ## 行 e のモデルを「乗り物」の置き場に入れて、記録の model を返す (無い・読めないときは {})
 static func store_model(e: Dictionary, bytes: PackedByteArray) -> Dictionary:
+	var m := model_bytes(e, bytes)
+	return VehicleLibrary.store_model(m.name, "", m.bytes) if not m.is_empty() else {}
+
+
+## 行 e のモデルのファイル {name, bytes} (無い・読めないときは {})
+static func model_bytes(e: Dictionary, bytes: PackedByteArray) -> Dictionary:
 	if not e.get("model") is Dictionary:
 		return {}
 	var m: Dictionary = e.model
 	var file := String(m.get("fileName") if m.get("fileName") else "model")
 	if m.get("glbDataUrl"):
 		var glb := _raw(m.glbDataUrl, bytes, e.cuts)
-		return VehicleLibrary.store_model(file.get_file().get_basename() + ".glb", "", glb) if glb.size() > 12 else {}
+		return {"name": file.get_file().get_basename() + ".glb", "bytes": glb} if glb.size() > 12 else {}
 	var obj := _text(m.get("objText"), bytes, e.cuts)
 	if obj == "":
 		return {}
@@ -135,7 +146,7 @@ static func store_model(e: Dictionary, bytes: PackedByteArray) -> Dictionary:
 	z.close()
 	var b := FileAccess.get_file_as_bytes(tmp)
 	DirAccess.remove_absolute(tmp)
-	return VehicleLibrary.store_model(stem + ".zip", "", b)
+	return {"name": stem + ".zip", "bytes": b}
 
 
 ## モデルの無い設計は、前のシムと同じ箱の船体にする
@@ -283,4 +294,7 @@ static func to_plane(d: Dictionary) -> Dictionary:
 	c["vitals"] = _list(d, "vitals").filter(func(w): return SpaceArms.VITALS.has(w.get("kind", ""))).map(func(w): return {"p": at.call(w.get("position")), "d": [0.0, 1.0, 0.0],
 		"r": num(w.get("radius")) if num(w.get("radius")) > 0.0 else maxf(1.0, 0.04 * size[size.max_axis_index()]), "kind": w.kind, "group": w.get("group") if w.get("group") is String else ""})
 	c["weapons"] = weapons(_sub(d, "weapons"))
+	var f := _sub(d, "dockingFace")
+	if SpaceDock.FACES.has(f.get("axis", "")):
+		c["dock"] = {"axis": f.axis, "u": num(f.get("offsetU")), "v": num(f.get("offsetV")), "tilt_u": num(_sub(f, "tiltDeg").get("u")), "tilt_v": num(_sub(f, "tiltDeg").get("v"))}
 	return {"craft": "rocket", "as_is": true, "rotation": ModelPanel._basis_to_array(base), "rocket": c, "sim": d}

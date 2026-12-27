@@ -459,7 +459,7 @@ static func to_cfg(rs: RocketSpec) -> Dictionary:
 	var c := {"len": -rs.nose, "roll": 0.0, "shift": [0.0, 0.0, 0.0], "dry": s.dry, "prop": s.prop if s.prop > 0.0 else s.dry * 6.0, "endless": rs.endless,
 		"thrust": s.thrust, "isp": s.isp, "retro": s.retro, "gimbal": rad_to_deg(s.gimbal), "plume": s.plume, "rcs_accel": s.rcs_accel,
 		"r": s.r, "stand_r": rs.stand_r, "orbit_km": rs.orbit_alt / 1000.0, "max_g": rs.max_g,
-		"cog": [], "inertia": 0.0, "gyro": 0.0, "vcap": 0.0, "acap": 0.0, "wmax": 0.0, "views": [], "vitals": [], "weapons": {}}
+		"cog": [], "inertia": 0.0, "gyro": 0.0, "vcap": 0.0, "acap": 0.0, "wmax": 0.0, "views": [], "vitals": [], "weapons": {}, "dock": {}}
 	c.merge(drive_cfg(rs))
 	for it in [["engines", s.nozzles, -1.0], ["retros", s.retros, -1.0], ["rcs", s.rcs, 1.0]]:
 		c[it[0]] = it[1].map(func(n): return {"p": _arr(n.pos), "d": _arr(n.dir * it[2]), "r": float(n.r)})
@@ -524,7 +524,7 @@ static func with_cfg(from: RocketSpec, title: String, c: Dictionary) -> Aircraft
 	s.r = maxf(num.call("r", o.r), 0.1)
 	for it in [["engines", s.nozzles, -1.0], ["retros", s.retros, -1.0], ["rcs", s.rcs, 1.0]]:
 		for n: Dictionary in c.get(it[0], []):
-			it[1].append({"pos": vec(n.get("p")), "dir": vec(n.get("d"), Vector3.BACK).normalized() * it[2], "r": float(n.get("r", 0.1)), "group": 1,
+			it[1].append({"pos": vec(n.get("p")), "dir": vec(n.get("d"), Vector3.BACK).normalized() * it[2], "r": float(n.get("r", 0.1)), "group": 1, "t": float(n.get("t", 0.0)),
 				"type": String(n.get("type", c.get("drive", ""))), "twist": int(n.get("twist", 0))})
 	# 主エンジンの推力は、1 基ごとの t の比で分ける (決めていない口は平均)
 	var share := shares(c.get("engines", []))
@@ -545,6 +545,7 @@ static func with_cfg(from: RocketSpec, title: String, c: Dictionary) -> Aircraft
 		if SpaceArms.VITALS.has(v.get("kind", "")):
 			rs.vitals.append({"kind": v.kind, "pos": vec(v.get("p")), "r": float(v.get("r", 0.0)), "group": String(v.get("group", ""))})
 	rs.weapons = (c.get("weapons", {}) as Dictionary).duplicate(true)
+	rs.dock = (c.get("dock", {}) as Dictionary).duplicate()
 	s.rcs_torque = rcs_torque(c, vec(rs.cog, Vector3(0, 0, -0.5 * L)))
 	var t := String(c.get("drive", ""))
 	if INNER.has(t):
