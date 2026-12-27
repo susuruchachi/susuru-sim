@@ -61,6 +61,7 @@ var _material: ShaderMaterial
 # 船のまわりだけの細かい海面 (船首波・喫水線の波を描く)。同じシェーダーで u_is_near = true
 var _near_material: ShaderMaterial
 var _foam_tex: Texture2D
+var _detail_tex: Texture2D
 var _near_instance: MeshInstance3D
 ## 噴射・風で凹む水面。blast.push() で知らせる
 var blast: WaterBlast
@@ -109,7 +110,8 @@ func _ready() -> void:
 	_near_material = ShaderMaterial.new()
 	_near_material.set_shader_parameter("u_is_near", true)
 	_build_shader()
-	_param("detail_normal", _make_detail_normal())
+	_detail_tex = _make_detail_normal()
+	_param("detail_normal", _detail_tex)
 	_foam_tex = _make_foam_texture()
 	_param("foam_tex", _foam_tex)
 	_mesh_instance = MeshInstance3D.new()
@@ -233,6 +235,10 @@ func dent_marks() -> int:
 ## 泡の模様 (甲板の水などでも使う)
 func foam_texture() -> Texture2D:
 	return _foam_tex
+
+
+func detail_texture() -> Texture2D:
+	return _detail_tex
 
 
 ## 画質ごとの波の源の数 (シェーダーの SRC_MAX と同じ)
