@@ -134,9 +134,10 @@ func _travel(r: GravityShip) -> void:
 					goal = Vector2(r.orbit.lat(), r.orbit.lon())
 				trip = null
 				return
-			phase = Phase.CIRCLE
-			target_alt = maxf(r.height_now, trip.orbit_h())
-			_way = Vector3.RIGHT
+			_say = "着きました。止まるところです"
+			if r.rel_velocity().length() < 30.0:
+				phase = Phase.DONE
+				_finish(r, true, "%sに着きました。場に支えられて止まっています。「▼ 下降」で近づけます" % trip.name if trip.r > 3.0e4 else "%sに着きました" % trip.name)
 			return
 	var f := to / maxf(to.length(), 1.0)
 	# 途中の天体をよける

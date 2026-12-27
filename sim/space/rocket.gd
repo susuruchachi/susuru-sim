@@ -70,6 +70,7 @@ var _coast_auto := false
 
 
 func _init(s: AircraftSpec = null) -> void:
+	Solar.setup()
 	super(s)
 	if s == null:
 		return

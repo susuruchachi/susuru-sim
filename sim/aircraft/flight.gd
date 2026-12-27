@@ -1876,7 +1876,7 @@ func start_body(id: String, how: int) -> void:
 		if b.solid():
 			main.space.view.terrain.ensure(b)
 			h = main.space.view.terrain.height(lat, lon)
-			h += 40.0 if r is GravityShip else r.rs.tail - r._cg + 0.3
+			h += 40.0 if r is GravityShip else r.now().z1 - r._cg + 0.1
 		else:
 			h = maxf(SolarView._first(b), 0.0) + SolarView._row_scale(b) * (1.4 if b.up else 6.0)
 		r.place_on_body(lat, lon, h)

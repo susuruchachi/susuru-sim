@@ -297,6 +297,8 @@ func leave_inner() -> void:
 		return
 	inner = false
 	var v := minf(ship_v, top_speed())
+	if Solar.away():      # 天体のそばに出たら、表面までに止まれる速さから
+		v = minf(v, sqrt(0.4 * float(gd.accel) * maxf(absf(height_now), 1000.0)))
 	_set_inertial(-global_basis.z * v)
 	throttle = lever_for(v)
 	_depth = 0.0
@@ -329,6 +331,13 @@ func _inner_step(dt: float) -> void:
 	orbit.x += float(d.x) * go
 	orbit.y += float(d.y) * go
 	orbit.z += float(d.z) * go
+	if _near and go / dt < 1.0e6:      # 近づいている天体の動きに付いていく
+		var a := Solar.velocity(_near)
+		var c := Solar.velocity(Solar.main)
+		var w := Solar.from_j2000(Solar.main, a[0] - c[0], a[1] - c[1], a[2] - c[2])
+		orbit.x += w[0] * dt
+		orbit.y += w[1] * dt
+		orbit.z += w[2] * dt
 	orbit.ang += Orbit.OMEGA * dt
 	_turn(la, az)
 	_set_inertial(-global_basis.z * minf(ship_v, top_speed()))
@@ -355,10 +364,14 @@ func open_inside() -> bool:
 	return Solar.away() and (ghost or not Solar.main.solid())
 
 
+var _near: Solar.Body            # 速さを決めている、中心でない天体
+
+
 ## いちばん近い天体までの距離で決まる、実効の速さの上限 [m/s]
 func _inner_limit(f: Vector3, up: float) -> float:
 	var m := Solar.main
 	var lim: float
+	_near = null
 	if open_inside():
 		# 表面のそばではゆっくり、中では中心まで 1 分ほどの速さで
 		lim = maxf(absf(height_now) * 0.5, minf(m.r * 0.0008, 6000.0)) if height_now > 0.0 else minf(maxf(-height_now * 0.4, minf(m.r * 0.0008, 6000.0)), m.r * 0.03)
@@ -378,6 +391,7 @@ func _inner_limit(f: Vector3, up: float) -> float:
 		if d * 0.5 > lim:
 			continue
 		var c := (o * Vector3(b.x - p[0], b.y - p[1], b.z - p[2])).normalized().dot(f)
+		_near = b
 		lim = minf(lim, maxf(d - inner_floor(b), 1000.0) * 0.5 * (1.0 + 2.0 * pow(maxf(-c, 0.0), 2.0)))
 	return lim
 

@@ -39,7 +39,7 @@ var _sea: Image
 static func launch(r: Rocket) -> RocketPilot:
 	var p := RocketPilot.new()
 	p.phase = Phase.ASCENT
-	p.target_alt = r.rs.orbit_alt if not Solar.away() else Solar.main.orbit_h()
+	p.target_alt = r.rs.orbit_alt if not Solar.away() else maxf(Solar.main.top() * 1.2, clampf(Solar.main.r * 0.06, 3000.0, 200000.0))
 	if r.clamped or r.landed():
 		r.ignite()
 		if not r.clamped:
@@ -133,7 +133,7 @@ func _ascent(r: Rocket) -> void:
 	var f := Vector3.RIGHT
 	var k := clampf((h - maxf(r.pad.get("y0", 0.0), 0.0) - 400.0) / 67000.0, 0.0, 1.0)
 	if Solar.away():      # 空気の薄い所では、早めに倒す
-		k = clampf((h - r.ground.under_h - 150.0) / maxf(Solar.main.top() * 0.6, target_alt * 0.25), 0.0, 1.0)
+		k = clampf((h - r.ground.under_h - 150.0) / maxf(Solar.main.top() * 0.6, target_alt * 0.08), 0.0, 1.0)
 	var path := deg_to_rad(90.0 - 70.0 * sqrt(k))
 	var v := r.linear_velocity
 	var act := atan2(v.y, maxf(Vector2(v.x, v.z).length(), 0.01)) if v.length() > 40.0 else PI * 0.5
@@ -142,7 +142,7 @@ func _ascent(r: Rocket) -> void:
 	_point(r, f * cos(pit) + Vector3.UP * sin(pit))
 	_limit(r, 2.4 if h < 15000.0 else 3.0, 38000.0)
 	if Solar.away():
-		if h > maxf(Solar.main.top() * 0.6, target_alt * 0.3):
+		if h > maxf(Solar.main.top() * 0.6, target_alt * 0.1):
 			phase = Phase.GUIDE
 	elif h > 55000.0 and r.high and (r.stage > 0 or r.rs.stages.size() < 3 or h > 90000.0):
 		phase = Phase.GUIDE
