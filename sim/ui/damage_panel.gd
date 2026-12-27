@@ -146,8 +146,11 @@ func _refresh() -> void:
 		c = Color(1.0, 0.45, 0.4)
 	elif f.active:
 		var bad := f.doomed()
+		var over := 0.0
+		for l in f.spills():
+			over += absf(l.flow)
 		var spread := f.comps.any(func(k): return not k.holed and k.ratio() > 0.02)
-		t = "このままでは沈みます" if bad else ("水が隣の区画へ広がっています" if spread else "穴のあいた区画だけに収まっていて、浮いていられます")
+		t = "このままでは沈みます" if bad else ("水が隔壁を乗り越えて、隣の区画へ広がっています (毎時 %s トン)" % _ton(over * 3600.0) if over > 0.0 else "水が隣の区画へ広がっています" if spread else "穴のあいた区画だけに収まっていて、浮いていられます")
 		bad = bad or spread
 		c = Color(1.0, 0.45, 0.4) if bad else Color(1.0, 0.9, 0.5)
 	var i := s.info()
@@ -206,6 +209,12 @@ static func draw_rooms(view: Control, f: ShipFlooding, wl_y: float, sel: int) ->
 			view.draw_line(pt.call(r.z0, lo), pt.call(r.z0, top), Color(0.85, 0.95, 1.0), 2.5)
 		if r.lid:
 			view.draw_line(pt.call(r.z0, r.h), pt.call(r.z1, r.h), Color(1.0, 0.85, 0.3), 3.5)
+	# 隔壁を乗り越えている水: 越える向きの矢印
+	for l in f.spills():
+		var p: Vector2 = pt.call(l.pos.z, l.pos.y)
+		var d := 11.0 * signf(l.flow)
+		view.draw_polyline(PackedVector2Array([p + Vector2(-d, -5), p + Vector2(0, -8), p + Vector2(d, -2)]), Color(0.5, 0.9, 1.0), 3.0)
+		view.draw_colored_polygon(PackedVector2Array([p + Vector2(d * 1.5, 3), p + Vector2(d * 0.6, 1), p + Vector2(d * 1.3, -7)]), Color(0.5, 0.9, 1.0))
 	var wl: Vector2 = pt.call(a.z0, wl_y)
 	view.draw_dashed_line(wl, wl + Vector2(w, 0), Color(0.5, 0.9, 1.0, 0.7), 1.0, 6.0)
 	for h in f.holes:
