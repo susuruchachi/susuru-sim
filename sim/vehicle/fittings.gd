@@ -18,6 +18,7 @@ const KINDS := {
 	"bitt": {"name": "ビット (柱が 2 本)", "rot": Vector3i(0, 1, 0), "scale": Vector3i.ONE, "sym": true, "col": Color(0.6, 0.8, 1.0)},
 	"bollard": {"name": "ボラード (柱が 1 本)", "rot": Vector3i(0, 1, 0), "scale": Vector3i.ONE, "sym": true, "col": Color(0.6, 0.8, 1.0)},
 	"cleat": {"name": "クリート", "rot": Vector3i(0, 1, 0), "scale": Vector3i.ONE, "sym": true, "col": Color(0.6, 0.8, 1.0)},
+	"silo": {"name": "ミサイル発射サイロ (ふた)", "rot": Vector3i.ONE, "scale": Vector3i(1, 0, 0), "sym": true, "col": Color(1.0, 0.5, 0.35)},
 	"halyard": {"name": "旗のワイヤー", "rot": Vector3i.ZERO, "scale": Vector3i.ONE, "sym": false, "col": Color(1.0, 0.9, 0.35)},
 	"horn": {"name": "汽笛の位置", "one": true, "rot": Vector3i.ZERO, "col": Color(1.0, 0.6, 0.9)},
 	"engine": {"name": "機関室の位置 (機関音)", "one": true, "rot": Vector3i.ZERO, "col": Color(1.0, 0.45, 0.3)},
@@ -107,7 +108,13 @@ static func lights(items: Array, mt: Transform3D) -> Array:
 	return out
 
 
+static func silo(it: Dictionary, xf: Transform3D) -> MeshInstance3D:
+	return Silos.node(xf, Silos.side(it.get("nx", 1)), Silos.side(it.get("ny", 1)), maxf(float(it.get("a", 0.7)), 0.05), color(it))
+
+
 static func color(it: Dictionary) -> Color:
+	if it.get("kind") == "silo":
+		return Color.from_string(String(it.get("color", "")), Silos.HUE)
 	return Color.from_string(String(it.get("color", "")), Color(1.0, 0.86, 0.66) if it.get("kind") in LIGHTS else Color(0.11, 0.11, 0.12))
 
 
@@ -140,6 +147,9 @@ func build(items: Array, mt: Transform3D) -> void:
 					TrafficLights._add(st, p, -xf.basis.z, cos(deg_to_rad(float(it.get("angle", 50.0)))), color(it) * 0.8)
 				"bitt", "bollard", "cleat":
 					add_child(moor_mesh(k, xf, float(it.get("size", 1.0)), color(it)))
+					continue
+				"silo":
+					add_child(silo(it, xf))
 					continue
 				_:
 					continue

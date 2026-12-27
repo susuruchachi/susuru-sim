@@ -1184,7 +1184,7 @@ func _grid(vb: Control) -> GridContainer:
 	return g
 
 
-func _note(vb: VBoxContainer, text: String) -> Label:
+func _note(vb: Container, text: String) -> Label:
 	var l := Label.new()
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.custom_minimum_size = Vector2(180, 0)

@@ -87,7 +87,7 @@ func _init(p: ModelPanel) -> void:
 	for d in [["fwd", "前後 [m]\n(+ = 船首側)", -3000.0, 3000.0, 0.05], ["side", "左右 [m]\n(+ = 右舷)", -500.0, 500.0, 0.05],
 			["y", "高さ [m]\n(喫水線から)", -100.0, 500.0, 0.05], ["yaw", "向き [度]\n(0 = 船首、+ = 右)", -180.0, 180.0, 1.0],
 			["pitch", "上下の向き [度]\n(+ = 上)", -90.0, 90.0, 1.0], ["a", "幅 [m]", 0.05, 200.0, 0.05], ["b", "長さ [m]", 0.05, 200.0, 0.05],
-			["size", "大きさ [倍]\n(1 = 実物の大きさ)", 0.1, 20.0, 0.05], ["w", "明るさ [W]", 0.0, 100000.0, 5.0], ["angle", "光の広がり [度]", 5.0, 85.0, 1.0]]:
+			["nx", "ふたの数 (横)", 1.0, Silos.MAX_SIDE, 1.0], ["ny", "ふたの数 (縦)", 1.0, Silos.MAX_SIDE, 1.0], ["size", "大きさ [倍]\n(1 = 実物の大きさ)", 0.1, 20.0, 0.05], ["w", "明るさ [W]", 0.0, 100000.0, 5.0], ["angle", "光の広がり [度]", 5.0, 85.0, 1.0]]:
 		var at := _grid.get_child_count()
 		var s: SpinBox = panel._spin(_grid, d[1], d[2], d[3], d[4])
 		s.value_changed.connect(func(_v): _edited())
@@ -304,7 +304,7 @@ func _fill_menu() -> void:
 	m.add_item("航海灯を標準の位置に一式", 1000)
 	var i := 0
 	for k: String in Fittings.KINDS:
-		if k in ["nav_side", "lamp", "bitt", "halyard", "horn", "prop", "rf", "cg"]:
+		if k in ["nav_side", "lamp", "bitt", "silo", "halyard", "horn", "prop", "rf", "cg"]:
 			m.add_separator()
 		if _usable(k):
 			m.add_item(Fittings.KINDS[k].name, i)
@@ -334,6 +334,7 @@ func auto_pos(k: String) -> Vector3:
 		"flood": return Vector3(0.3 * s.beam, F + 1.0, -0.05 * L)
 		"panel": return Vector3(0.0, F + 3.0, 0.0)
 		"bitt", "bollard", "cleat": return Vector3(0.38 * s.beam, F, -0.35 * L)
+		"silo": return Vector3(0.0, F, -0.25 * L)
 		"horn": return Vector3(0.0, F + 0.1 * L, 0.0)
 		"engine": return Vector3(0.0, 0.0, 0.12 * s.length)
 		"prop": return s.prop_center if s.prop_from_model else Vector3(0.0, -0.55 * s.draft, 0.46 * s.length)
@@ -359,6 +360,7 @@ func add(k: String, at := Vector3.INF) -> void:
 		"flood": it.merge({"w": 80.0, "angle": 35.0})
 		"panel": it.merge({"w": 200.0, "a": 1.0, "b": 2.0})
 		"bitt", "bollard", "cleat": it["size"] = 1.0
+		"silo": it.merge({"a": 0.7, "nx": 4, "ny": 2, "sym": false}, true)
 		"halyard":
 			it["size"] = 1.0
 			var l := auto_halyard()
@@ -375,11 +377,11 @@ func add(k: String, at := Vector3.INF) -> void:
 	Fittings.set_pose(it, Transform3D(b, at if at.is_finite() else auto_pos(k)), mt)
 	items.append(it)
 	sel = "i:%d" % (items.size() - 1)
-	if k in Fittings.MOOR or k in ["lamp", "flood", "panel"]:
+	if k in Fittings.MOOR or k in ["lamp", "flood", "panel", "silo"]:
 		var y := deck_below(Fittings.pose(it, mt).origin + Vector3(0, 0.5 * box.size.y, 0))
 		if not is_nan(y):
 			var xf := Fittings.pose(it, mt)
-			xf.origin.y = y + (0.0 if k in Fittings.MOOR else 2.2)
+			xf.origin.y = y + (0.0 if k in Fittings.MOOR or k == "silo" else 2.2)
 			Fittings.set_pose(it, xf, mt)
 	_done(true)
 
@@ -606,7 +608,8 @@ func giz_apply(xf: Transform3D, f: Vector3, save: bool) -> void:
 			it["size"] = clampf(float(_start.get("size", 1.0)) * f.x * f.y * f.z, 0.1, 20.0)
 		if it.has("a"):
 			it["a"] = clampf(float(_start.get("a", 1.0)) * f.x, 0.05, 200.0)
-			it["b"] = clampf(float(_start.get("b", 1.0)) * f.z, 0.05, 200.0)
+			if it.has("b"):
+				it["b"] = clampf(float(_start.get("b", 1.0)) * f.z, 0.05, 200.0)
 		if it.kind == "cg":
 			_cg_moved(xf.origin, save)
 	if save:
@@ -646,6 +649,9 @@ func build_view() -> Node3D:
 				continue
 			if it.kind in Fittings.MOOR:
 				root.add_child(Fittings.moor_mesh(it.kind, xf, float(it.get("size", 1.0)), Fittings.color(it)))
+			if it.kind == "silo":
+				root.add_child(Fittings.silo(it, xf))
+				_beam(root, it, xf, 10.0 * r)
 			if it.kind == "panel":
 				var m := PlaneMesh.new()
 				m.size = Vector2(it.a, it.b)
@@ -736,7 +742,7 @@ func _beam(root: Node3D, it: Dictionary, xf: Transform3D, len: float) -> void:
 	c.top_radius = len * tan(deg_to_rad(minf(float(it.get("angle", 20.0)), 60.0)))
 	c.radial_segments = 16
 	c.rings = 1
-	var b := Basis(Vector3.RIGHT, -PI / 2.0) if it.kind == "flood" else Basis(Vector3.RIGHT, PI)
+	var b := Basis(Vector3.RIGHT, -PI / 2.0) if it.kind == "flood" else Basis.IDENTITY if it.kind == "silo" else Basis(Vector3.RIGHT, PI)
 	root.add_child(_mark(c, xf * Transform3D(b, b.y * len * 0.5), Color(1.0, 0.85, 0.4, 0.18)))
 
 
@@ -763,13 +769,17 @@ func _edited(save := true) -> void:
 	var xf := Transform3D(Fittings.pose(it, mt).basis, Vector3(_f.side.value, _f.y.value, -_f.fwd.value))
 	if it.kind == "flood":
 		xf.basis = Basis(Vector3.UP, -deg_to_rad(_f.yaw.value)) * Basis(Vector3.RIGHT, deg_to_rad(_f.pitch.value))
+	elif it.kind == "silo":
+		var was := Silos.angles(xf.basis.y)
+		if absf(was.x - _f.yaw.value) > 0.51 or absf(was.y - _f.pitch.value) > 0.51:      # 数字を変えていなければ、輪で回した並びの向きを残す
+			xf.basis = Silos.aim(_f.yaw.value, _f.pitch.value)
 	elif it.kind in Fittings.MOOR:
 		xf.basis = Basis(Vector3.UP, -deg_to_rad(_f.yaw.value))
 	_put(it, xf)
-	for k in ["a", "b", "size", "w", "angle"]:
+	for k in ["a", "b", "nx", "ny", "size", "w", "angle"]:
 		if it.has(k):
 			it[k] = _f[k].value
-	if it.kind in Fittings.LIGHTS or it.kind in Fittings.MOOR:
+	if it.kind in Fittings.LIGHTS or it.kind in Fittings.MOOR or it.kind == "silo":
 		it["color"] = _color.color.to_html(false)
 	if it.has("sym"):
 		it["sym"] = _sym.button_pressed
@@ -819,7 +829,7 @@ func _refresh() -> void:
 	_flag_use.text = "竿側の辺を変える (90°ずつ)" if mf else "信号旗用に戻す"
 	_flag_flip.visible = it.has("img")
 	_flag_flip.set_pressed_no_signal(it.get("flip", false))
-	_deck.visible = k == "halyard" or k in Fittings.MOOR or k in Fittings.LIGHTS
+	_deck.visible = k == "halyard" or k in Fittings.MOOR or k in Fittings.LIGHTS or k == "silo"
 	_copy.visible = not K.is_empty() and not K.get("one", false)
 	_del.visible = sel != "model"
 	if sel.begins_with("f:"):
@@ -829,8 +839,8 @@ func _refresh() -> void:
 	_sym.visible = it.has("sym")
 	_sym.set_pressed_no_signal(it.get("sym", false))
 	for r in _rows:
-		var on: bool = r in ["fwd", "side", "y"] or it.has(r) or (r == "yaw" and (k == "flood" or k in Fittings.MOOR)) \
-			or (r == "pitch" and k == "flood") or (r == "color" and (k in Fittings.LIGHTS or k in Fittings.MOOR))
+		var on: bool = r in ["fwd", "side", "y"] or it.has(r) or (r == "yaw" and (k in ["flood", "silo"] or k in Fittings.MOOR)) \
+			or (r == "pitch" and k in ["flood", "silo"]) or (r == "color" and (k in Fittings.LIGHTS or k in Fittings.MOOR or k == "silo"))
 		for c: Control in _rows[r]:
 			c.visible = on
 	if not K.is_empty():
@@ -843,7 +853,11 @@ func _refresh() -> void:
 		var d := -xf.basis.z
 		_f.yaw.set_value_no_signal(rad_to_deg(atan2(d.x, -d.z)))
 		_f.pitch.set_value_no_signal(rad_to_deg(asin(clampf(d.y, -1.0, 1.0))))
-		for n in ["a", "b", "size", "w", "angle"]:
+		if k == "silo":
+			var t := Silos.angles(xf.basis.y)
+			_f.yaw.set_value_no_signal(t.x)
+			_f.pitch.set_value_no_signal(t.y)
+		for n in ["a", "b", "nx", "ny", "size", "w", "angle"]:
 			if it.has(n):
 				_f[n].set_value_no_signal(float(it[n]))
 		_color.color = Fittings.color(it)
@@ -864,6 +878,7 @@ func _about(k: String) -> String:
 		"flood": return "三角の向きへ照らします。輪で向きを変えられます。"
 		"panel": return "面の下へ照らします。「大きさ」で幅と長さを変えられます。"
 		"bitt", "bollard", "cleat": return "岸壁への係留索と、タグボートに引いてもらう索を、いちばん近い金物から取ります。"
+		"silo": return "ふたが並んだ見た目だけの部品です (撃つことはできません)。上下の向きが 90° なら真上、0° なら真横に開く形になります。幅は、ふた 1 枚の幅です。"
 		"mflag": return "モデルに入っていた旗を、風になびかせます。竿に付いている辺が違うときは、上のボタンで直せます。"
 		"halyard": return "旗を揚げるワイヤーです。上の欄で「上端」「下端」を選んで、それぞれ動かします。信号旗は、メニューの「旗」で意味を選んで揚げます。" \
 			+ "画像の旗にすると、その旗だけを揚げます (透明な所は旗の形として抜けます)。"

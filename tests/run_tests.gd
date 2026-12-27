@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_steady_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1601,6 +1601,59 @@ func _wrap(mesh: Mesh) -> Node3D:
 	var n := MeshInstance3D.new()
 	n.mesh = mesh
 	return n
+
+
+func test_silos() -> void:
+	var ok := true
+	for a in [[0, 90], [30, 60], [-120, 0], [45, -30]]:
+		var b := Silos.aim(a[0], a[1])
+		var t := Silos.angles(b.y)
+		ok = ok and absf(t.x - a[0]) < 0.01 and absf(t.y - a[1]) < 0.01
+	check("サイロ: 向きの角が戻る", ok)
+	check("サイロ: 上下 0・左右 90 は右舷の真横へ開く", Silos.aim(90, 0).y.is_equal_approx(Vector3.RIGHT))
+	var n: Dictionary = JSON.parse_string(JSON.stringify({"p": [1, 8, -30], "d": [0.5, 1.0, -0.5], "r": 0.5, "nx": 4, "ny": 2, "roll": 25.0}))
+	var xf := Silos.pose(n)
+	check("サイロ: 回した並びの角が戻る", absf(Silos.roll_of(xf.basis) - 25.0) < 0.01 and xf.basis.y.is_equal_approx(Vector3(0.5, 1, -0.5).normalized()))
+	# 宇宙船: 設定から機体まで
+	var m := _gun_ship_model()
+	var c := Flight.cfg_from(SpaceSimPack.to_plane({"hull": {"hasModel": true, "scale": 1.0, "dims": {"x": 16, "y": 33, "z": 160}}, "mass": 1.0e7,
+		"mains": [{"position": {"x": 0, "y": 0, "z": 80}, "thrust": 1.0e8, "diameter": 5}]}))
+	c["rocket"]["silos"] = [n]
+	var sp := RocketBuilder.from_model(AircraftAnalyzer.from_model(m)._tris, "サイロ艦", c)
+	var r := Rocket.new(sp)
+	root.add_child(r)
+	r.set_physics_process(false)
+	r.set_visual(m)
+	var s := r.get_node_or_null("Silos") as Node3D
+	check("サイロ: 宇宙船に付き、重心を原点にした位置になる", s != null and s.get_child_count() == 1 and (s.position + (s.get_child(0) as Node3D).position).is_equal_approx(Vector3(1, 8, -30) - Vector3(0, 0, r._cg) - r._cxy))
+	r.free()
+	# 船: 「配置」で足す
+	var h := Node3D.new()
+	_mesh_part(h, _box_tris(Vector3(-5, 0, -40), Vector3(5, 8, 40)))
+	var p := ModelPanel.new()
+	root.add_child(p)
+	p.model = h
+	p.analyzer = HullAnalyzer.from_model(h)
+	p.analyzer.draft = 4.0
+	p.spec = p.analyzer.analyze(false)
+	var t := p.place_tab
+	t.set_items([])
+	t.set_transform(p.spec.model_transform, p.model_box())
+	t.add("silo")
+	var q := Fittings.pose(t.current(), t.mt)
+	check("サイロ: 船では甲板に載り、真上へ開く", absf(q.origin.y - 4.0) < 0.05 and q.basis.y.is_equal_approx(Vector3.UP), str(q))
+	t._f.pitch.value = 30.0
+	t._f.yaw.value = 90.0
+	t._f.nx.value = 6.0
+	q = Fittings.pose(t.current(), t.mt)
+	check("サイロ: 数字で向きと数を変えられる", q.basis.y.is_equal_approx(Vector3(cos(PI / 6.0), 0.5, 0)) and int(t.current().nx) == 6, str(q.basis.y))
+	var f := Fittings.new()
+	root.add_child(f)
+	f.build(JSON.parse_string(JSON.stringify(t.items)), t.mt)
+	check("サイロ: 船に形ができる", f.get_child_count() == 1)
+	f.free()
+	p.free()
+	h.free()
 
 
 func test_fittings() -> void:
