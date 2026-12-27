@@ -132,6 +132,11 @@ static func sound(h: float) -> float:
 	return 20.0468 * sqrt(maxf(288.15 - 0.0065 * minf(h, 11000.0), 200.0))
 
 
+## 海面からの高さ [m] (宇宙船は世界の原点に付いて動くので、別に数える)
+func alt() -> float:
+	return global_position.y
+
+
 func _init(s: AircraftSpec = null) -> void:
 	spec = s
 	add_to_group("radar_target")

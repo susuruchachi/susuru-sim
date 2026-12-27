@@ -94,7 +94,7 @@ func _ready() -> void:
 		vertical_up = bool(cf.get_value("flight", "vertical_up", true))
 		vertical = bool(cf.get_value("flight", "vertical", true))
 		attitude = bool(cf.get_value("flight", "attitude", true))
-		if type != "" and not AircraftBuilder.TYPES.has(type):
+		if type != "" and not known(type):
 			type = "light"
 		if type == "":
 			record = VehicleLibrary.load_record(String(cf.get_value("flight", "record", "")))
@@ -198,6 +198,9 @@ static func water_only(s: AircraftSpec) -> bool:
 
 
 func toggle_auto() -> void:
+	if rocket():
+		rocket_auto("")
+		return
 	if pilot:
 		stop_auto("自動操縦をやめました。操縦はあなたに戻ります")
 	else:
@@ -206,6 +209,9 @@ func toggle_auto() -> void:
 
 ## 離陸から着陸までの自動操縦を始める。目的地が無ければ、いちばん近い (今いる所ではない) 空港へ
 func start_auto() -> void:
+	if rocket():
+		rocket_auto("home" if dest.has("lat") or dest.has("ap") else "")
+		return
 	if not active or plane == null or plane.wrecked or plane.in_water:
 		message.emit("自動操縦は、飛行機に乗っている間に使えます")
 		return
@@ -357,7 +363,7 @@ func toggle_light() -> void:
 
 func craft_name() -> String:
 	if type != "":
-		return AircraftBuilder.TYPES[type]
+		return AircraftBuilder.TYPES.get(type, RocketBuilder.TYPES.get(type, type))
 	return String(record.get("name", "自分の機体"))
 
 
@@ -592,7 +598,12 @@ func _analyze() -> void:
 		await get_tree().process_frame
 		if job != _job:
 			return
-	_calc = WorkerThreadPool.add_task(func(): out.append(a.analyze() if build.is_empty() else PlaneConfig.to_spec(build, a)))
+	var ship_name := String(record.get("name", ""))
+	if not RocketBuilder.is_tb3(ship_name) and RocketBuilder.is_tb3(String(record.get("model", {}).get("name", _file.get("name", "")))):
+		ship_name = "Thunderbird3"
+	var space := is_rocket(record)
+	_calc = WorkerThreadPool.add_task(func(): out.append(RocketBuilder.from_model(a._tris, ship_name, a.cfg) if space
+		else a.analyze() if build.is_empty() else PlaneConfig.to_spec(build, a)))
 	while not WorkerThreadPool.is_task_completed(_calc):
 		await get_tree().process_frame
 	WorkerThreadPool.wait_for_task_completion(_calc)
@@ -602,7 +613,7 @@ func _analyze() -> void:
 	busy = false
 	_spec = out[0]
 	if _spec == null:
-		message.emit("この設定には主翼も上向きのエンジン（ローター）もないので、飛べません" if not build.is_empty()
+		message.emit("この形はロケットとして読めませんでした" if space else "この設定には主翼も上向きのエンジン（ローター）もないので、飛べません" if not build.is_empty()
 			else "モデルの形から翼が見つかりませんでした。「向き」のボタンで直せることがあります")
 		changed.emit()
 		return
@@ -632,6 +643,8 @@ func save_model(nm: String) -> bool:
 
 
 func _build() -> Array:
+	if RocketBuilder.TYPES.has(type):
+		return RocketBuilder.build(type)
 	if type != "":
 		return AircraftBuilder.build(type)
 	if _spec == null or _model == null:
@@ -670,8 +683,9 @@ func _make() -> bool:
 	var r := _build()
 	if r.is_empty():
 		return false
+	_leave_space()
 	var old := plane
-	var p := Airplane.new(r[1])
+	var p: Airplane = Rocket.new(r[1]) if r[1].rocket else Airplane.new(r[1])
 	p.name = "Airplane"
 	p.ocean = main.ocean
 	p.terrain = main.terrain
@@ -690,6 +704,8 @@ func _make() -> bool:
 	plane = p
 	if old:
 		old.queue_free()
+	if p is Rocket:
+		main.space.watch(p)
 	return true
 
 
@@ -704,6 +720,9 @@ func set_from(w: int) -> void:
 func start_from(w: int) -> void:
 	while busy or hold:
 		await get_tree().process_frame
+	if picked_rocket():
+		start_pad_here()
+		return
 	if type == "" and _spec == null:
 		message.emit("この機体はまだ飛べません。「部品」のページで主翼を確かめてください")
 		return
@@ -736,6 +755,14 @@ func start_from(w: int) -> void:
 
 ## 空港 (Airports の番号) の、向かい風になる滑走路の端から。長さが足りるいちばん長い滑走路
 func start_airport(ap: int) -> void:
+	if picked_rocket():
+		var l := Airports.runways_of(ap)
+		if not l.is_empty():
+			# 滑走路の横に発射台を置く
+			var d: Vector3 = l[0].dir(0)
+			var ll := Geo.to_latlon(l[0].end(0).lerp(l[0].end(1), 0.5) + Vector3(-d.z, 0.0, d.x) * 400.0)
+			start_pad(ll.x, ll.y, String(Airports.airport(ap)["name"]))
+		return
 	_again = start_airport.bind(ap)
 	if not _make():
 		return
@@ -761,6 +788,9 @@ func start_airport(ap: int) -> void:
 
 ## p のそばの水面に浮かべて始める。遠い所は、地形が届くまで待ってから場所を探す
 func start_water(p: Vector3, reach := 6000.0) -> void:
+	if picked_rocket():
+		start_pad_at(p)
+		return
 	_again = start_water.bind(p, reach)
 	if not _make():
 		return
@@ -870,6 +900,9 @@ func find_lane(p: Vector3, reach: float, run: float, land: bool, known := true) 
 
 ## p の上空 h [m] から、向き dir へ水平に
 func start_air(p: Vector3, h := 1000.0, dir := Vector3(0, 0, -1)) -> void:
+	if picked_rocket():
+		start_pad_at(p)
+		return
 	_again = start_air.bind(p, h, dir)
 	if not _make():
 		return
@@ -884,6 +917,9 @@ func start_air(p: Vector3, h := 1000.0, dir := Vector3(0, 0, -1)) -> void:
 
 ## 自分の船の飛行甲板の後ろの端から、艦首へ
 func start_deck() -> void:
+	if picked_rocket():
+		start_pad_here()
+		return
 	var d := deck_info()
 	if d.is_empty():
 		message.emit("この船には飛行甲板が見つかりません")
@@ -948,6 +984,8 @@ func leave() -> void:
 	if not active:
 		return
 	stop_auto()
+	_leave_space()
+	_drop_pad()
 	active = false
 	kept = {}
 	FlightMemory.clear()
@@ -987,6 +1025,9 @@ func remember_now(ending := false) -> void:
 	if not active or not is_instance_valid(plane) or not plane.is_inside_tree() or not plane.global_position.is_finite():
 		return
 	var d := FlightMemory.capture(plane)
+	var rk := rocket()
+	if rk:
+		_capture_rocket(rk, d)
 	d["tries"] = 0 if ending else _tries
 	d["type"] = type
 	d["id"] = String(record.get("id", ""))
@@ -1040,7 +1081,7 @@ func resume_last() -> void:
 func _load_kept(d: Dictionary) -> bool:
 	var t := String(d.get("type", ""))
 	if t != "":
-		if not AircraftBuilder.TYPES.has(t):
+		if not known(t):
 			return false
 		choose(t)
 		return true
@@ -1058,6 +1099,9 @@ func _load_kept(d: Dictionary) -> bool:
 
 
 func _place_kept(d: Dictionary) -> bool:
+	if picked_rocket():
+		_place_rocket(d)
+		return active
 	var at := String(d.get("where", "air"))
 	if at == "deck":
 		start_deck()
@@ -1259,6 +1303,9 @@ func _deck_at(p: Vector3) -> Dictionary:
 func _physics_process(delta: float) -> void:
 	if not active or plane == null:
 		return
+	if plane is Rocket:
+		_fly_rocket(delta)
+		return
 	if plane.floats:
 		if (park and plane.on_water) != is_finite(plane.anchor.x):
 			plane.drop_anchor(park and plane.on_water)
@@ -1375,6 +1422,9 @@ static func _axis(neg: Array, pos: Array) -> float:
 func _process(delta: float) -> void:
 	if not active or plane == null:
 		return
+	if plane is Rocket:
+		_show_rocket(delta)
+		return
 	if plane.parts:
 		plane.parts.update()
 	if plane.lights:
@@ -1481,6 +1531,8 @@ func _on_touch(fpm: float, on_runway: bool) -> void:
 
 ## 飛んでいる間のキー。使ったら true
 func key(k: int) -> bool:
+	if plane is Rocket:
+		return _rocket_key(k)
 	match k:
 		KEY_G: toggle_gear()
 		KEY_V: set_flaps(plane.flaps + 0.5)
@@ -1550,3 +1602,285 @@ func geo_rebase(sh: Geo.Shift) -> void:
 	if _again.is_valid() and _again.get_method() == &"start_air":
 		var a := _again.get_bound_arguments()
 		_again = start_air.bind(sh.v3(a[0]), a[1], a[2])
+
+
+# ---------------------------------------------------------------- ロケット・宇宙船
+
+var _pad: LaunchPad
+
+
+static func known(t: String) -> bool:
+	return AircraftBuilder.TYPES.has(t) or RocketBuilder.TYPES.has(t)
+
+
+## 自分のモデルをロケットとして飛ばすか。plane.craft で決めてなければ、サンダーバード 3 号だけ
+static func is_rocket(r: Dictionary) -> bool:
+	var c := String(r.get("plane", {}).get("craft", ""))
+	if c != "":
+		return c == "rocket"
+	return RocketBuilder.is_tb3(String(r.get("name", ""))) or RocketBuilder.is_tb3(String(r.get("model", {}).get("name", "")))
+
+
+## 今の機体をロケット / 飛行機として扱う
+func set_craft(rocket_on: bool) -> void:
+	if type != "" or _ana == null or busy:
+		return
+	var d: Dictionary = record.get("plane", {})
+	d["craft"] = "rocket" if rocket_on else "plane"
+	record["plane"] = d
+	# 滑走路と発射台は入れ替えられないので、飛んでいる途中なら船に戻る
+	if active and is_instance_valid(plane) and (plane is Rocket) != rocket_on:
+		leave()
+	await _analyze()
+
+
+## 乗っているロケット (飛行機や船なら null)
+func rocket() -> Rocket:
+	return plane as Rocket if active and is_instance_valid(plane) else null
+
+
+func picked_rocket() -> bool:
+	return RocketBuilder.TYPES.has(type) or type == "" and _spec != null and _spec.rocket != null
+
+
+func _leave_space() -> void:
+	if main.space:
+		main.space.leave()
+
+
+func _drop_pad() -> void:
+	if is_instance_valid(_pad):
+		_pad.queue_free()
+	_pad = null
+
+
+## 世界の点 p に発射台を置いて始める
+func start_pad_at(p: Vector3) -> void:
+	var ll := Geo.to_latlon(p)
+	start_pad(ll.x, ll.y, "")
+
+
+## 今いる所 (船なら少し離れた所) から
+func start_pad_here() -> void:
+	var v: Node3D = main.vehicle()
+	var r := rocket()
+	if r and r.in_space:
+		start_pad(r.orbit.lat(), r.orbit.lon(), "真下の地上")
+		return
+	var f := _flat(v.global_basis.x)
+	start_pad_at(v.global_position + (f if f != Vector3.ZERO else Vector3.RIGHT) * 600.0)
+
+
+## 緯度経度の所の発射台から打ち上げる
+func start_pad(lat: float, lon: float, nm := "", ground := 0.0) -> void:
+	if not picked_rocket():      # ロケットから飛行機に替えた
+		_leave_space()
+		_go_near(Geo.to_world(lat, lon))
+		start_air(Geo.to_world(lat, lon))
+		return
+	_again = start_pad.bind(lat, lon, nm, ground)
+	if not _make():
+		return
+	_go_near(Geo.to_world(lat, lon))
+	_drop_pad()
+	var r := plane as Rocket
+	_pad = LaunchPad.new()
+	_pad.name = "LaunchPad"
+	_pad.terrain = main.terrain
+	main.add_child(_pad)
+	_pad.setup(r.rs, lat, lon, ground)
+	r.pad = {"node": _pad, "r": _pad.radius, "lat": lat, "lon": lon}
+	r.place_on_pad(Geo.to_world(lat, lon), _pad.top())
+	_begin()
+	park = false
+	set_view(2, true)
+	main.cam.pitch = -0.08
+	message.emit("%s。「自動で軌道へ」で打ち上げます。自分で飛ばすときは「点火」" % (nm if nm != "" else "発射台に立てました"))
+
+
+## 高さ h [m] の円い軌道の上から
+func start_orbit(h := 400000.0) -> void:
+	if not picked_rocket():
+		start_pad(Geo.origin_lat, Geo.origin_lon)
+		return
+	_again = start_orbit.bind(h)
+	var ll := Geo.to_latlon(main.vehicle().global_position)
+	if rocket() and rocket().in_space:
+		ll = Vector2(Geo.origin_lat, Geo.origin_lon)
+	if not _make():
+		return
+	_drop_pad()
+	var r := plane as Rocket
+	var lat := clampf(ll.x, -70.0, 70.0)
+	r.set_physics_process(false)
+	# 打ち上げの段は使い終えた所から
+	if r.rs.stages.size() > 3:
+		while r.stage < r.rs.stages.size() - 2:
+			r._drop(false)
+		r._shed_extras(true)
+	r.place_in_orbit(lat, ll.y, h, 90.0)
+	r.set_physics_process(true)
+	_begin()
+	set_view(2, true)
+	message.emit("高さ %d km の軌道です。「自動で帰還」で地上へ、「時間」で早送り" % roundi(h / 1000.0))
+
+
+## 自動操縦: orbit 軌道へ / circle 円く / home 帰還 / 空なら様子に合わせて。動いていれば止める
+func rocket_auto(what: String) -> void:
+	var r := rocket()
+	if r == null or r.wrecked:
+		return
+	if r.autopilot and (what == "" or what == "orbit" and r.autopilot.phase <= RocketPilot.Phase.GUIDE
+			or what == "circle" and r.autopilot.phase == RocketPilot.Phase.CIRCLE or what == "home" and r.autopilot.phase >= RocketPilot.Phase.WAIT):
+		r.autopilot = null
+		r.aim = Rocket.Aim.MANUAL
+		r._holding = false
+		r.set_warp(1.0)
+		message.emit("自動操縦をやめました。エンジンは今のままです")
+		changed.emit()
+		return
+	var up: bool = r.clamped or r.landed() or not r.high or r.orbit.elements().peri < 100000.0 and r.linear_velocity.y > 0.0
+	if what == "":
+		what = "orbit" if up else "home"
+	var p: RocketPilot
+	match what:
+		"orbit":
+			if r.now().thrust <= 0.0 or not up:
+				message.emit("もう軌道に乗っています" if not up else "この段にはエンジンがありません")
+				return
+			p = RocketPilot.launch(r)
+		"circle":
+			if not r.high or r.height_now < 100000.0 or r.now().thrust <= 0.0:
+				message.emit("「軌道を円く」は、高さ 100 km より上で、エンジンのある間に使えます")
+				return
+			p = RocketPilot.circularize(r)
+		"home":
+			if not r.high or r.height_now < 60000.0:
+				message.emit("「自動で帰還」は、軌道に乗ってから使えます")
+				return
+			var at := Vector2(NAN, NAN)
+			if r.rs.vertical_landing:
+				if dest.has("lat"):
+					at = Vector2(dest.lat, dest.lon)
+				elif dest.has("ap") and not Airports.runways_of(int(dest.ap)).is_empty():
+					var w: Airports.Runway = Airports.runways_of(int(dest.ap))[0]
+					at = Geo.to_latlon(w.end(0).lerp(w.end(1), 0.5))
+				elif not r.pad.is_empty():
+					at = Vector2(r.pad.lat, r.pad.lon)
+			p = RocketPilot.land(r, at)
+	p.done.connect(func(_ok, t):
+		message.emit(t)
+		changed.emit())
+	r.autopilot = p
+	changed.emit()
+
+
+func _fly_rocket(delta: float) -> void:
+	var r := plane as Rocket
+	if _tries > 0:
+		_steady += delta
+		if _steady > FlightMemory.STABLE:
+			_tries = 0
+	rush = r.linear_velocity.length() > (RUSH_V if not rush else RUSH_V * 0.9)
+	var free := not (get_viewport().gui_get_focus_owner() is LineEdit)
+	var k := Vector2.ZERO
+	var ped := 0.0
+	if free:
+		k.x = _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT])
+		k.y = _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
+		ped = _axis([KEY_Q, KEY_COMMA], [KEY_E, KEY_PERIOD])
+		if r.autopilot == null:
+			r.throttle = clampf(r.throttle + _axis([KEY_CTRL, KEY_PAGEDOWN], [KEY_SHIFT, KEY_PAGEUP]) * delta * 0.55, 0.0, 1.0)
+	_keys = _keys.move_toward(k, delta * (3.0 if k != Vector2.ZERO else 6.0))
+	_key_pedal = move_toward(_key_pedal, ped, delta * 4.0)
+	r.stick = (_keys + touch_stick).clamp(-Vector2.ONE, Vector2.ONE)
+	r.pedal = clampf(_key_pedal + touch_pedal, -1.0, 1.0)
+	if r.stick.length() > 0.3 or absf(r.pedal) > 0.3:
+		if r.autopilot:
+			rocket_auto("")
+			message.emit("手での操縦に戻しました")
+		if r.aim != Rocket.Aim.MANUAL:
+			r.aim = Rocket.Aim.MANUAL
+			r._holding = false
+	if r.in_space or r.high:
+		return      # 船は眠っている
+	_rw_t -= delta
+	if _rw_t <= 0.0:
+		_rw_t = 2.0
+		plane.set_runways(Airports.near(plane.global_position, 6000.0))
+	var s: Ship = main.ship
+	var dist := s.global_position.distance_to(plane.global_position)
+	if not _asleep and dist > SLEEP_R:
+		_sleep()
+	elif not _asleep:
+		_ease_ship(dist)
+	else:
+		var p := Geo.to_world(_ship_ll.x, _ship_ll.y)
+		if Vector3(p.x, 0.0, p.z).distance_to(plane.global_position) < WAKE_R:
+			_wake()
+
+
+func _show_rocket(delta: float) -> void:
+	var r := plane as Rocket
+	if r.extras:
+		r.extras.update(delta, r)
+	if r.fx and r.height_now < 40000.0:
+		r.fx.update(delta, r, clampf(maxf(main.weather.cloud, main.weather.rain * 1.5), 0.0, 1.0))
+	r.show_fx(delta)
+	_camera(delta)
+	_sound(delta)
+
+
+func _rocket_key(k: int) -> bool:
+	var r := plane as Rocket
+	match k:
+		KEY_SPACE: r.toggle_engine()
+		KEY_B: r.separate()
+		KEY_N: r.toggle_retro()
+		KEY_T: RocketHud._next_aim(r, 1)
+		KEY_BRACKETLEFT: r.next_warp(-1)
+		KEY_BRACKETRIGHT: r.next_warp(1)
+		KEY_I: rocket_auto("")
+		KEY_O: rocket_auto("circle")
+		KEY_K: rocket_auto("home")
+		KEY_R: restart()
+		KEY_F: leave()
+		KEY_TAB: next_view()
+		KEY_ENTER:
+			if not r.wrecked:
+				return false
+			restart()
+		_:
+			return k in [KEY_W, KEY_S, KEY_A, KEY_D, KEY_Q, KEY_E, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_COMMA, KEY_PERIOD,
+				KEY_PAGEUP, KEY_PAGEDOWN, KEY_SHIFT, KEY_CTRL]
+	return true
+
+
+func _capture_rocket(r: Rocket, d: Dictionary) -> void:
+	if r.high:
+		d["lat"] = float(clampf(r.orbit.lat(), -84.0, 84.0))
+		d["lon"] = float(r.orbit.lon())
+		d["alt"] = r.height_now
+		d["rocket"] = r.save_state()
+	if not r.pad.is_empty():
+		d["pad"] = Vector2(r.pad.lat, r.pad.lon)
+		d["pad_y"] = r.pad.node.top() - r.pad.node._h if is_instance_valid(r.pad.get("node")) else 0.0
+
+
+## 前回の続き: 高い空と宇宙はその場所から、低い所は発射台から
+func _place_rocket(d: Dictionary) -> void:
+	var pd: Vector2 = d.get("pad", Vector2(d.lat, d.lon))
+	if not d.has("rocket"):
+		start_pad(pd.x, pd.y, "", float(d.get("pad_y", 0.0)))
+		return
+	if not _make():
+		return
+	_go_near(Geo.to_world(d.lat, d.lon))
+	var r := plane as Rocket
+	r.pad = {"lat": pd.x, "lon": pd.y, "r": 0.0}
+	r.restore(d.rocket)
+	_begin()
+	_again = start_pad.bind(pd.x, pd.y, "", float(d.get("pad_y", 0.0)))
+	dest = d.get("dest", {})
+	set_view(2, true)
+	message.emit("前回の続きから飛びます")

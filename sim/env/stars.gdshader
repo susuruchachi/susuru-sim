@@ -38,7 +38,7 @@ void vertex() {
 		col = COLOR.rgb * exp(-tau * (am - 1.0) * air) * light * vis * tw * gain;
 		vec4 p = PROJECTION_MATRIX * vec4(mat3(VIEW_MATRIX) * d, 1.0);
 		p.xy += UV * px * 2.0 / VIEWPORT_SIZE * p.w;
-		p.z = p.w * 1e-7;   // 一番遠く (空のすぐ手前)。船や陸の後ろに隠れる
+		p.z = p.w * (CLIP_SPACE_FAR + 4e-7);   // 一番遠く (空のすぐ手前)。船や陸の後ろに隠れる (一番遠い値は、OpenGL では -1)
 		POSITION = p;
 	}
 }

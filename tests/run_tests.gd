@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -6454,3 +6454,138 @@ func test_autopilot_iceberg() -> void:
 	Geo.origin_lon = lon
 	w[0].queue_free()
 	await steps(2)
+
+
+# ---------------------------------------------------------------- 宇宙船
+
+func test_orbit() -> void:
+	var o := Orbit.new()
+	o.set_local(20.0, 30.0, 400000.0, Vector3.ZERO)
+	var f := o.frame() * Vector3(Orbit.circular(400000.0), 0.0, 0.0)
+	o.vx = f.x
+	o.vy = f.y
+	o.vz = f.z
+	var e := o.elements()
+	check("400 km の円軌道の 1 周は 92.6 分", absf(float(e.period) / 60.0 - 92.6) < 0.3, "%.2f 分" % (float(e.period) / 60.0))
+	check("傾き = 緯度 (真東へ進むとき)", absf(float(e.inc) - 20.0) < 0.05, "%.2f" % float(e.inc))
+	var lo := INF
+	var hi := -INF
+	for i in 1100:
+		o.step(10.0)
+		lo = minf(lo, o.alt())
+		hi = maxf(hi, o.alt())
+	check("2 周しても高さが変わらない", hi - lo < 30.0, "%.1f〜%.1f m" % [lo, hi])
+
+
+## 自動操縦で、終わる (until が真) まで進める。[最大の加速 G, 最高の温度]
+func _fly_rocket(a: Rocket, lim: float, until: Callable) -> Array:
+	var g := 0.0
+	var hot := 0.0
+	var from := a.elapsed
+	while a.elapsed - from < lim and not a.wrecked and not until.call():
+		a.step(1.0 / 60.0)
+		g = maxf(g, a.accel_g)
+		hot = maxf(hot, a.heat)
+		var p := a.global_position
+		if not a.in_space and Vector2(p.x, p.z).length() > 4000.0:
+			a.geo_rebase(Geo.rebase(p))
+		if a.elapsed == 0.0:
+			from -= 1.0 / 60.0
+	return [g, hot]
+
+
+func _rocket_at(spec: AircraftSpec) -> Rocket:
+	var a := Rocket.new(spec)
+	a.terrain = FlatSea.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	return a
+
+
+func test_saturn() -> void:
+	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
+	Geo.origin_lat = 28.6083
+	Geo.origin_lon = -80.6041
+	var r := RocketBuilder.build("saturn5")
+	var a := _rocket_at(r[1])
+	a.set_visual(r[0])
+	a.place_on_pad(Vector3.ZERO, 12.0)
+	for i in 120:
+		a.step(1.0 / 60.0)
+	check("発射台に立っている", a.clamped and absf(a.global_position.y - 12.0 - a.rs.tail + a._cg) < 0.1)
+	var drops := []
+	a.staged.connect(func(n): drops.append([n, a.met, a.height_now]))
+	var pl := RocketPilot.launch(a)
+	var ok := [false]
+	pl.done.connect(func(k, _t): ok[0] = k)
+	a.autopilot = pl
+	var m := _fly_rocket(a, 900.0, func(): return a.autopilot == null)
+	var e := a.orbit.elements()
+	check("サターンVが高さ 185 km くらいの軌道に乗る", ok[0] and float(e.peri) > 170000.0 and float(e.apo) < 210000.0, "%.0f〜%.0f km、%.0f 秒" % [e.peri / 1000.0, e.apo / 1000.0, a.met])
+	# 実物 (アポロ 11 号): 1 段目は 162 秒・66 km、2 段目は 549 秒・186 km で切り離し、3.9 G まで
+	check("1 段目の切り離しが実物に近い", drops.size() >= 2 and absf(drops[0][1] - 162.0) < 15.0 and absf(drops[0][2] - 66000.0) < 10000.0, str(drops))
+	check("2 段目の切り離しが実物に近い", drops.size() >= 2 and absf(drops[1][1] - 549.0) < 40.0 and absf(drops[1][2] - 186000.0) < 10000.0)
+	check("加速は 4.5 G まで", m[0] < 4.5, "%.1f" % m[0])
+	check("宇宙では、原点が機体の真下に付いてくる", a.in_space and a.global_position == Vector3.ZERO and absf(Geo.origin_lon - a.orbit.lon()) < 1.0e-6)
+	# 覚えて、別の機体に戻す
+	var r2 := RocketBuilder.build("saturn5")
+	var b := _rocket_at(r2[1])
+	b.set_visual(r2[0])
+	b.restore(a.save_state())
+	check("続きから: 段・燃料・軌道が同じ", b.stage == a.stage and absf(b.prop - a.prop) < 1.0 and b.orbit.offset_to(a.orbit).length() < 1.0 and b.in_space)
+	b.free()
+	a.autopilot = RocketPilot.land(a)
+	m = _fly_rocket(a, 30000.0, func(): return a.landed())
+	check("カプセルが 10 m/s より遅く着水する", a.splashed and not a.wrecked and a.rs.stages[a.stage].capsule, "%.1f, %.1f" % [Geo.origin_lat, Geo.origin_lon])
+	check("帰還の加速は 6 G まで、熱くなる", m[0] < 6.0 and m[1] > 1200.0, "%.1f G %.0f 度" % m)
+	a.free()
+	Geo.origin_lat = was.x
+	Geo.origin_lon = was.y
+
+
+func test_thunderbird3() -> void:
+	check("名前で分かる", RocketBuilder.is_tb3("Thunderbird3-1") and RocketBuilder.is_tb3("サンダーバード3号") and not RocketBuilder.is_tb3("Thunderbird2"))
+	check("設定で飛行機にも戻せる", Flight.is_rocket({"name": "Thunderbird3"}) and not Flight.is_rocket({"name": "Thunderbird3", "plane": {"craft": "plane"}}) and Flight.is_rocket({"name": "X", "plane": {"craft": "rocket"}}))
+	# 形の代わり: 胴体と、まわりの 3 個のロケット (長さ 80 m)
+	var tris := PackedVector3Array()
+	var tube := func(at: Vector2, z0: float, z1: float, r0: float, r1: float) -> void:
+		for k in 24:
+			var p := Vector2.from_angle(TAU * k / 24.0)
+			var q := Vector2.from_angle(TAU * (k + 1) / 24.0)
+			var c := [Vector3(at.x + p.x * r0, at.y + p.y * r0, z0), Vector3(at.x + q.x * r0, at.y + q.y * r0, z0),
+				Vector3(at.x + q.x * r1, at.y + q.y * r1, z1), Vector3(at.x + p.x * r1, at.y + p.y * r1, z1)]
+			for i in [0, 1, 2, 0, 2, 3]:
+				tris.append(c[i])
+	tube.call(Vector2.ZERO, -40.0, 20.0, 0.1, 5.0)
+	tube.call(Vector2.ZERO, 20.0, 30.0, 5.0, 5.0)
+	for k in 3:
+		tube.call(Vector2.from_angle(PI * 0.5 + TAU * k / 3.0) * 11.4, 23.6, 40.0, 2.0, 1.75)
+	var sp := RocketBuilder.from_model(tris, "Thunderbird3-1", AircraftAnalyzer.default_cfg())
+	var s := sp.rocket.stages[0]
+	var arms := s.nozzles.size() == 3
+	for n in s.nozzles:
+		arms = arms and absf(Vector2(n.pos.x, n.pos.y).length() - 11.4) < 1.0
+	check("エンジンは腕の先の 3 個だけ (胴体には無い)", arms, str(s.nozzles.map(func(n): return n.pos)))
+	check("姿勢制御は 先端 20・中ほど 12・後ろ 24 (と腕の先 6)", s.rcs.size() == 62, str(s.rcs.size()))
+	check("逆噴射は前へ噴く", s.retros.size() == 6 and s.retros.all(func(n): return n.dir.z > 0.5 or n.dir.z < -0.5))
+	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
+	Geo.origin_lat = 28.6083
+	Geo.origin_lon = -80.6041
+	var a := _rocket_at(sp)
+	a.set_visual(Node3D.new())
+	a.place_on_pad(Vector3.ZERO, 12.0)
+	a.autopilot = RocketPilot.launch(a)
+	_fly_rocket(a, 900.0, func(): return a.autopilot == null)
+	check("軌道に乗る", a.high and float(a.orbit.elements().peri) > 150000.0, str(a.orbit.elements()))
+	a.autopilot = RocketPilot.land(a, Vector2(28.6083, -80.6041))
+	_fly_rocket(a, 190000.0, func(): return a.landed())
+	var miss := Orbit.surface_dist(Geo.to_latlon(a.global_position), Vector2(28.6083, -80.6041))
+	check("噴射で、ねらった所に立って降りる", not a.wrecked and a.landed() and miss < 15.0 and -a.global_basis.z.y > 0.98, "ずれ %.1f m" % miss)
+	a.free()
+	Geo.origin_lat = was.x
+	Geo.origin_lon = was.y
+
+
+## 星は OpenGL でも一番遠くに描く (前は手前に出て、船や機体に重なって見えた)
+func test_stars_far() -> void:
+	check("星は一番遠く", (load("res://sim/env/stars.gdshader") as Shader).code.contains("CLIP_SPACE_FAR"))

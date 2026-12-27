@@ -188,7 +188,7 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 	var xf: Transform3D = a.get_global_transform_interpolated() if at_xf == null else at_xf
 	var b := xf.basis
 	var v := a.linear_velocity
-	var h := xf.origin.y
+	var h := a.alt()
 	var go := v.length() * dt
 	var mach := a.airspeed / Airplane.sound(h)
 	# ---- 飛行機雲 ----

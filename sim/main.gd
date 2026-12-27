@@ -24,6 +24,8 @@ var vehicle_lights: VehicleLights
 ## 煙突の煙 (無ければ null)
 var funnel_smoke: FunnelSmoke
 var weather: Weather
+## 高い空と宇宙の世界
+var space: SpaceWorld
 ## 飛行機 (乗っている間は flight.active)
 var flight: Flight
 var airports: Airports
@@ -1290,8 +1292,8 @@ func start_at(p: Vector3) -> void:
 ## 自船が原点から離れたら、原点を自船の所へ移す (Geo の「浮動原点」)。
 ## 世界の座標を覚えているノード (geo_rebase を持つもの) を、物理の刻みの始めに一度に全部直す
 func _physics_process(_delta: float) -> void:
-	if ship == null:
-		return
+	if ship == null or space and space.active:
+		return   # 宇宙では、原点は宇宙船が動かす
 	var v := vehicle()
 	var p: Vector3 = v.global_position
 	if p.is_finite() and Vector2(p.x, p.z).length() > Geo.rebase_dist(v.linear_velocity.length() if flight.active else 0.0):
@@ -1342,6 +1344,15 @@ func _make_flight() -> void:
 	hud.add_panel(p)
 	plane_editor = PlaneEditor.new(flight, model_panel)
 	vehicle_editor.add_plane(plane_editor)
+	space = SpaceWorld.new()
+	space.name = "Space"
+	space.main = self
+	add_child(space)
+	var rp := RocketPanel.new()
+	rp.flight = flight
+	rp.panel = model_panel
+	hud.add_panel(rp)
+	hud.add_menu_button("船", "宇宙船", Color(0.75, 0.8, 1.0)).pressed.connect(func(): hud.toggle_panel(rp))
 	hud.add_menu_button("船", "飛行機", Color(0.6, 1.0, 0.75)).pressed.connect(func(): hud.toggle_panel(p))
 	# 「乗り物」の画面で開いた飛行機は、その画面のまま直す。「この飛行機で飛ぶ」でそのまま飛び始める
 	plane_editor.fly_wanted.connect(func(w):
@@ -1582,10 +1593,10 @@ func _process(delta: float) -> void:
 	if _followed != null and (not is_instance_valid(_followed) or not _followed in air.planes):
 		stop_follow()
 	if cam:
-		var alt := cam.global_position.y
+		var alt := space.eye_alt() if space else cam.global_position.y
 		sky.set_viewer_altitude(alt)
 		# 見える所の遠さ: 海面近くは 60 km (遠くの山が見える)、高い所からは水平線 (√(2Rh)) の先まで
-		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 1500000.0)
+		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 1500000.0) if not (space and space.active) else 100000.0
 		terrain.view_range = minf(cam.far, 250000.0)
 	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
 	if ship and cam:

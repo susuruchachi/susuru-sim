@@ -1,0 +1,81 @@
+class_name RocketSpec
+extends RefCounted
+## ロケット 1 機の、段ごとの数字。座標はモデルの座標 (先端 = -Z、+Z が噴射の側)。AircraftSpec.rocket に入れて Rocket が使う。
+
+const G0 := 9.80665
+
+
+class Stage:
+	var name := "ロケット"
+	var dry := 10000.0            # 燃料が空の重さ [kg]
+	var prop := 0.0               # 燃料 [kg]
+	var thrust := 0.0             # 真空での推力の合計 [N]
+	var thrust_sl := 0.0          # 海面での推力の合計 [N]
+	var isp := 300.0              # 真空での比推力 [s]
+	var nozzles: Array = []       # {pos, dir (推力の向き), r, group (1 まわり、2 中央)}
+	var plume := 1.0              # 炎の長さの倍率
+	var tint := Color(0, 0, 0, 0) # 炎の色 (a = 0 なら灯油の炎)
+	var gimbal := deg_to_rad(5.0)
+	var min_throttle := 1.0       # 1 = 入か切だけ
+	var cut_g := 0.0              # この加速度 [G] になったら中央のエンジンを止める
+	var z0 := 0.0                 # 段の上の端・下の端
+	var z1 := 10.0
+	var r := 2.0
+	var nodes := PackedStringArray()   # 見た目の部品の名前
+	var retro := 0.0              # 逆噴射の推力 [N]
+	var retros: Array = []        # {pos, dir, r}
+	var rcs: Array = []           # 姿勢制御の噴射口 {pos, dir (噴く向き)}
+	var rcs_accel := 0.03         # 姿勢制御だけで出せる角加速度 [rad/s²]
+	var capsule := false          # 底を前にして大気に入る帰還カプセル (パラシュートつき)
+	var heat := false             # 大気圏に突入できる
+
+	func flow() -> float:
+		return thrust / (isp * G0) if isp > 0.0 else 0.0
+
+
+var stages: Array[Stage] = []
+## 途中で捨てる物 {name, node, mass, stage (この段に点火してから), after [s]}
+var extras: Array = []
+var endless := false              # 燃料が減らない
+var vertical_landing := false     # 噴射しながら立って降りる
+var orbit_alt := 185000.0         # 軌道投入のねらいの高さ [m]
+var max_g := 4.0
+var stand_r := 5.0                # 立っているときの、足の輪の半径
+var tail := 0.0                   # いちばん下の点
+var nose := -100.0
+## 宇宙船の状態の名前 (打ち上げの場所の選び方に使う)
+var site := ""
+
+
+func mass_above(i: int) -> float:
+	var m := 0.0
+	for k in range(i, stages.size()):
+		m += stages[k].dry + stages[k].prop
+	return m
+
+
+## i 段目より上に残る ΔV [m/s] (その段を使い切るまで)
+func delta_v(i: int, prop: float) -> float:
+	var s := stages[i]
+	if endless:
+		return INF
+	if s.thrust <= 0.0 or prop <= 0.0:
+		return 0.0
+	var m0 := mass_above(i + 1) + s.dry + prop
+	return s.isp * G0 * log(m0 / (m0 - prop))
+
+
+func describe() -> String:
+	var t := PackedStringArray()
+	t.append("%s  全長 %.1f m  重さ %s t  %d 段" % [("燃料は減りません" if endless else "ロケット"), stages[-1].z0 * 0.0 + tail - nose, _tons(mass_above(0)), stages.size()])
+	for s in stages:
+		if s.thrust > 0.0:
+			t.append("%s: 推力 %s kN%s" % [s.name, _tons(s.thrust * 1000.0 / 1000.0), "" if endless else "  燃料 %s t  比推力 %d 秒" % [_tons(s.prop), roundi(s.isp)]])
+		else:
+			t.append("%s: %s t" % [s.name, _tons(s.dry)])
+	return "\n".join(t)
+
+
+static func _tons(kg: float) -> String:
+	var v := kg / 1000.0
+	return "%.1f" % v if v < 100.0 else "%d" % roundi(v)

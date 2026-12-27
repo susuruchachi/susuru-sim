@@ -1,0 +1,148 @@
+class_name RocketPanel
+extends PanelContainer
+## 「宇宙船」の画面: ロケットを選ぶ (内蔵・自分のモデル) → 打ち上げる所を選ぶ (世界の発射場・今いる所・軌道の上)。
+
+var flight: Flight
+var panel: ModelPanel
+var _vb: VBoxContainer
+var _scroll: ScrollContainer
+var _types: HFlowContainer
+var _info: Label
+var _craft: CheckBox
+var _back: Button
+var _about := {}                 # 内蔵のロケットの説明
+
+
+func _ready() -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.04, 0.1, 0.16, 0.92)
+	sb.border_color = Color(0.6, 0.85, 1.0, 0.7)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(6)
+	sb.set_content_margin_all(12)
+	add_theme_stylebox_override("panel", sb)
+	_scroll = ScrollContainer.new()
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	add_child(_scroll)
+	_vb = VBoxContainer.new()
+	_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_vb.add_theme_constant_override("separation", 7)
+	_scroll.add_child(_vb)
+	_head("機体")
+	_types = _flow()
+	_craft = CheckBox.new()
+	_craft.text = "この 3D モデルをロケットとして飛ばす"
+	_craft.focus_mode = Control.FOCUS_NONE
+	_craft.toggled.connect(func(on): flight.set_craft(on))
+	_vb.add_child(_craft)
+	_info = _label("", Color(0.75, 0.86, 0.95))
+	_head("打ち上げ（押すと、その場所の発射台に立ちます）")
+	var f := _flow()
+	for s: Dictionary in RocketBuilder.SITES:
+		_btn(f, s.name, Color(0.88, 0.95, 1.0), func(): _start(flight.start_pad.bind(s.lat, s.lon, s.name, s.y)))
+	_btn(f, "今いる所のそば", Color(0.6, 1.0, 0.75), func(): _start(flight.start_pad_here))
+	_btn(f, "軌道の上から（高さ 400 km）", Color(0.75, 0.8, 1.0), func(): _start(flight.start_orbit))
+	_label("「自動で軌道へ」で打ち上げ、「自動で帰還」で地上へ戻ります。立って降りられる機体は発射台へ、カプセルは近くの海へ降ります。「飛行機」の画面で目的地を選んでおくと、立って降りる機体はそこへ降ります。", Color(0.65, 0.75, 0.82))
+	_back = _btn(_vb, "船に戻る", Color(1.0, 0.8, 0.45), func():
+		flight.main.hud.close_panels()
+		flight.leave())
+	_label("地球の画像: Solar System Scope (CC BY 4.0)", Color(0.5, 0.6, 0.68))
+	flight.changed.connect(func():
+		if visible:
+			refresh())
+	visibility_changed.connect(func():
+		if visible:
+			refresh())
+
+
+func refresh() -> void:
+	var win := get_viewport_rect().size
+	_scroll.custom_minimum_size = Vector2(minf(520.0, win.x - 50.0), minf(win.y - 110.0 - UiScale.top, 560.0))
+	for c in _types.get_children():
+		c.queue_free()
+	var on := Color(0.6, 1.0, 0.75)
+	var off := Color(0.88, 0.95, 1.0)
+	for t in RocketBuilder.TYPES:
+		_btn(_types, RocketBuilder.TYPES[t], on if flight.type == t else off, func(): flight.choose(t))
+	for r in VehicleLibrary.list():
+		if r.get("kind", "") != "plane" or not Flight.is_rocket(r):
+			continue
+		var nm := String(r.get("name", "?"))
+		Glyphs.can_show(nm)
+		_btn(_types, nm, on if flight.type == "" and flight.record.get("id") == r["id"] else off, func(): flight.choose_record(r))
+	var own := flight.type == ""
+	_craft.visible = own
+	if own:
+		var nm := String(flight.record.get("name", ""))
+		Glyphs.can_show(nm)
+		_craft.text = "「%s」をロケットとして飛ばす" % nm
+		_craft.set_pressed_no_signal(Flight.is_rocket(flight.record))
+	var ok := flight.picked_rocket()
+	if flight.busy:
+		_info.text = "モデルの形から、噴射口や重さを決めています…"
+	elif not ok:
+		_info.text = "ロケットを選んでください。自分の 3D モデルは、「飛行機」の画面で開いてから、ここで「ロケットとして飛ばす」に印を付けます。"
+	else:
+		var sp: AircraftSpec = flight.plane.spec if flight.active and flight.plane and flight.plane.spec.rocket else flight._spec if flight.type == "" else null
+		if sp == null and flight.type != "" and not _about.has(flight.type):
+			var made := RocketBuilder.build(flight.type)
+			_about[flight.type] = (made[1] as AircraftSpec).rocket.describe()
+			made[0].free()
+		_info.text = sp.rocket.describe() if sp else String(_about.get(flight.type, ""))
+	_info.visible = _info.text != ""
+	_back.visible = flight.active
+	_shrink()
+
+
+## 中身の高さに合わせる (画面より長ければ、なぞって送る)
+func _shrink() -> void:
+	await get_tree().process_frame
+	_scroll.custom_minimum_size.y = minf(_vb.get_combined_minimum_size().y + 4.0, minf(get_viewport_rect().size.y - 110.0 - UiScale.top, 560.0))
+	await get_tree().process_frame
+	reset_size()
+
+
+func _start(f: Callable) -> void:
+	if flight.busy:
+		flight.message.emit("機体を計算しています。少し待ってください")
+		return
+	if not flight.picked_rocket():
+		flight.choose("saturn5")
+	flight.main.hud.close_panels()
+	f.call()
+
+
+func _head(t: String) -> void:
+	var l := _label(t, Color(0.55, 0.85, 1.0))
+	l.add_theme_font_size_override("font_size", 16)
+
+
+func _label(t: String, col: Color) -> Label:
+	var l := Label.new()
+	l.text = t
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_font_size_override("font_size", 13)
+	l.add_theme_color_override("font_color", col)
+	_vb.add_child(l)
+	return l
+
+
+func _flow() -> HFlowContainer:
+	var h := HFlowContainer.new()
+	h.add_theme_constant_override("h_separation", 6)
+	h.add_theme_constant_override("v_separation", 6)
+	_vb.add_child(h)
+	return h
+
+
+func _btn(to: Control, t: String, col: Color, f: Callable) -> Button:
+	var b := Button.new()
+	b.text = t
+	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_filter = Control.MOUSE_FILTER_PASS
+	b.custom_minimum_size.y = 40
+	b.add_theme_font_size_override("font_size", 15)
+	b.add_theme_color_override("font_color", col)
+	b.pressed.connect(f)
+	to.add_child(b)
+	return b
