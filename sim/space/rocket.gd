@@ -92,6 +92,10 @@ func _ready() -> void:
 func set_visual(n: Node3D) -> void:
 	add_child(n)
 	n.name = "Visual"
+	if not rs.silos.is_empty():
+		var s := Silos.build(rs.silos)
+		s.name = "Silos"
+		add_child(s)
 	_recenter(true)
 
 
@@ -161,6 +165,9 @@ func _recenter(first := false) -> void:
 		vis.position.z -= d
 		if first:
 			vis.position -= _cxy
+	var silos := get_node_or_null("Silos") as Node3D
+	if silos:
+		silos.position = -_cxy - Vector3(0, 0, z)
 	if not first:
 		global_position += global_basis.z * d
 	var s := now()

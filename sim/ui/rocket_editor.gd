@@ -4,8 +4,8 @@ extends PlaneEditor
 ## ページ (モデル・重さ・推力・噴射口・飛び方) と設定の形 (RocketBuilder.to_cfg、record.plane.rocket) が違う。
 ## 座標は機体の座標: 先端が -Z、いちばん後ろが Z = 0、軸が X = Y = 0。
 
-const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "姿勢制御", "views": "視点", "vitals": "重要区画"}
-const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8"), "views": Color("ffe98a"), "vitals": Color("7cff8a")}
+const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "姿勢制御", "views": "視点", "vitals": "重要区画", "silos": "サイロ"}      # サイロだけは自分のページで選ぶ
+const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8"), "views": Color("ffe98a"), "vitals": Color("7cff8a"), "silos": Color("ff8060")}
 const TF := 9806.65          # 1 t の力 [N]
 ## 向きを変えて形から作り直しても残す数字
 const FIELD := "field"        # 密度境界面を選んでいるときの sel
@@ -31,8 +31,13 @@ var _gun_box: VBoxContainer
 var _gun := 0
 var _dock_grid: GridContainer
 var _drive_page: Control
+var _nozzle_page: Control
 var _field_mesh: MeshInstance3D      # 密度境界面の表示
 var _field_text: Label3D
+var _panes := {}             # 番号の欄・見出し・項目の欄: {false: 噴射口のページ, true: サイロのページ}
+var _silo_page: Control
+var _silo_view: Node3D
+var _silo_key := ""
 var _rcs_free: Button        # 噴射口ごとの推力をやめて、強さをまとめて決める
 
 
@@ -48,6 +53,7 @@ func _make_pages() -> void:
 	_make_model_page()
 	_make_drive_page()
 	_make_power_page()
+	_make_silo_page()
 	_make_nozzle_page()
 	_make_flight_page()
 	_make_arms_page()
@@ -232,11 +238,12 @@ func _make_power_page() -> void:
 
 func _make_nozzle_page() -> void:
 	var vb := panel._page("噴射口", "nozzle", [kind])
+	_nozzle_page = vb.get_parent()
 	var card := _card(vb, "噴射口（押して選ぶ。3D の点を押しても選べます）")
 	_pick_group = OptionButton.new()
 	_pick_group.focus_mode = Control.FOCUS_NONE
 	_pick_group.custom_minimum_size.y = 40
-	for k: String in GROUPS:
+	for k: String in GROUPS.keys().filter(func(x): return x != "silos"):
 		_pick_group.add_item(GROUPS[k])
 	_pick_group.item_selected.connect(func(i):
 		_group = GROUPS.keys()[i]
@@ -254,6 +261,7 @@ func _make_nozzle_page() -> void:
 	_title = card.get_child(0)
 	_fields = VBoxContainer.new()
 	card.add_child(_fields)
+	_panes[false] = [_list, _title, _fields]
 	card = _card(vb, "輪に並べる")
 	_note(card, "選んだ噴射口を、機体の軸のまわりに同じ間かくで並べます")
 	row = HFlowContainer.new()
@@ -261,6 +269,25 @@ func _make_nozzle_page() -> void:
 	_count = panel._spin(_grid(row), "全部で（個）", 2, 48, 1)
 	_count.value = 3
 	_btn(row, "並べる", _ring)
+
+
+func _make_silo_page() -> void:
+	var vb := panel._page("サイロ", "silo", [kind])
+	_silo_page = vb.get_parent()
+	var card := _card(vb, "ミサイル発射サイロ（押して選ぶ）")
+	_note(card, "ふたが並んだ見た目だけの部品です。撃つことはできません。3D の「移動」「回転」でも動かせます")
+	_list = HFlowContainer.new()
+	card.add_child(_list)
+	var row := HFlowContainer.new()
+	card.add_child(row)
+	_btn(row, "足す", _add_part)
+	_btn(row, "左右反対に写す", _mirror)
+	_btn(row, "削除", _delete)
+	card = _card(vb, "選んだサイロ")
+	_title = card.get_child(0)
+	_fields = VBoxContainer.new()
+	card.add_child(_fields)
+	_panes[true] = [_list, _title, _fields]
 
 
 func _make_flight_page() -> void:
@@ -470,7 +497,7 @@ func _spots() -> Array:
 
 
 func _tab_of(id: String) -> String:
-	return FIELD_TAB if id == FIELD else super(id)
+	return FIELD_TAB if id == FIELD else "サイロ" if id.begins_with("silos:") else super(id)
 
 
 # ---------------------------------------------------------------- 密度境界面
@@ -570,7 +597,7 @@ func _place_gizmo() -> void:
 		return
 	if n.is_empty():
 		return
-	_gizmo.global_transform = Transform3D(_aim(RocketBuilder.vec(n.d, Vector3.BACK)), RocketBuilder.vec(n.p))
+	_gizmo.global_transform = Silos.pose(n) if _group == "silos" else Transform3D(_aim(RocketBuilder.vec(n.d, Vector3.BACK)), RocketBuilder.vec(n.p))
 
 
 func _moved(xf: Transform3D) -> void:
@@ -585,7 +612,10 @@ func _moved(xf: Transform3D) -> void:
 	if n.is_empty():
 		return
 	n["p"] = RocketBuilder._arr(xf.origin.snappedf(0.001))
-	if Gizmo3D.edit_mode == "rotate":
+	if Gizmo3D.edit_mode == "rotate" and _group == "silos":
+		n["d"] = RocketBuilder._arr(xf.basis.y.normalized())
+		n["roll"] = snappedf(Silos.roll_of(xf.basis.orthonormalized()), 0.1)
+	elif Gizmo3D.edit_mode == "rotate":
 		n["d"] = RocketBuilder._arr((xf.basis * Vector3.FORWARD).normalized())
 	_draw_marks()
 
@@ -595,7 +625,9 @@ func select(id: String) -> void:
 	var g := id.get_slice(":", 0)
 	if g != _group and GROUPS.has(g):
 		_group = g
-		_pick_group.select(GROUPS.keys().find(g))
+		_use_pane()
+		if g != "silos":
+			_pick_group.select(GROUPS.keys().find(g))
 		_fill_list()
 	for b in _list.get_children():
 		b.modulate = Color(1, 1, 1) if b.get_meta("id", "") == sel else Color(0.75, 0.75, 0.75)
@@ -603,6 +635,14 @@ func select(id: String) -> void:
 	_place_gizmo()
 	_draw_marks()
 	_show_fields()
+
+
+## 選んでいる物の欄を、噴射口のページとサイロのページで切り替える
+func _use_pane() -> void:
+	var p: Array = _panes[_group == "silos"]
+	_list = p[0]
+	_title = p[1]
+	_fields = p[2]
 
 
 func _fill_list() -> void:
@@ -631,11 +671,20 @@ func _add_part() -> void:
 			"retros": {"p": [float(c.r), 0.0, -L * 0.1], "d": [0.3, 0.0, -1.0], "r": float(c.r) * 0.12},
 			"rcs": {"p": [float(c.r), 0.0, -L * 0.8], "d": [1.0, 0.0, 0.0], "r": float(c.r) * 0.03},
 			"views": {"p": [0.0, float(c.r) * 1.2, -L * 0.7], "d": [0.0, 0.0, -1.0], "r": L * 0.004, "kind": "bridge", "name": ""},
-			"vitals": {"p": [0.0, 0.0, -L * 0.5], "d": [0.0, 1.0, 0.0], "r": maxf(1.0, L * 0.04), "kind": "engine", "group": ""}}[_group].duplicate(true)
+			"vitals": {"p": [0.0, 0.0, -L * 0.5], "d": [0.0, 1.0, 0.0], "r": maxf(1.0, L * 0.04), "kind": "engine", "group": ""},
+			"silos": {"p": [0.0, _top(), -L * 0.6], "d": [0.0, 1.0, 0.0], "r": maxf(L * 0.004, 0.05), "nx": 4, "ny": 2, "roll": 0.0}}[_group].duplicate(true)
+	elif _group == "silos":      # 縦の列の続きに置く
+		var q := Silos.pose(n)
+		n["p"] = RocketBuilder._arr(q * Vector3(0, 0, (Silos.side(n.ny) + 0.5) * Silos.STEP * float(n.r) * 2.0))
 	else:
 		n["p"][0] = float(n.p[0]) + maxf(float(n.r) * 3.0, L * 0.01)
 	c[_group].append(n)
 	_after_list()
+
+
+## 船体のいちばん上
+func _top() -> float:
+	return flight._spec.rocket.hull.end.y if flight._spec and flight._spec.rocket else float(c.r)
 
 
 func _mirror() -> void:
@@ -644,6 +693,8 @@ func _mirror() -> void:
 		return
 	n["p"][0] = -float(n.p[0])
 	n["d"][0] = -float(n.d[0])
+	if n.has("roll"):
+		n["roll"] = -float(n.roll)
 	c[_group].append(n)
 	_after_list()
 
@@ -688,6 +739,10 @@ func _show_live() -> void:
 	var on := active and _has_field() and panel.tabs.get_current_tab_control() == _drive_page
 	if on != (sel == FIELD):
 		select(FIELD if on else "%s:0" % _group)
+	# 開いたページに合わせて、選ぶ物をサイロと噴射口で切り替える
+	var page := panel.tabs.get_current_tab_control() if active else null
+	if page and not c.is_empty() and (page == _silo_page and _group != "silos" or page == _nozzle_page and _group == "silos"):
+		select("silos:0" if page == _silo_page else "engines:0")
 
 
 func _show_perf() -> void:
@@ -788,13 +843,16 @@ func _show_fields() -> void:
 		k.queue_free()
 	var n := _item()
 	if n.is_empty():
-		_title.text = "選んだ噴射口"
-		_note(_fields, "上の番号か、3D の点を押してください")
+		_title.text = "選んだサイロ" if _group == "silos" else "選んだ噴射口"
+		_note(_fields, "「足す」で置くか、番号を押してください" if _group == "silos" else "上の番号か、3D の点を押してください")
 		return
 	_title.text = "%s %d" % [GROUPS[_group], int(sel.get_slice(":", 1)) + 1]
 	var g := _grid(_fields)
 	for i in 3:
 		_num_field(g, ["左右 m", "上下 m", "前後 m（0 がいちばん後ろ、マイナスが先端の側）"][i], float(n.p[i]), -5000.0, 5000.0, 0.01, func(v): n["p"][i] = v)
+	if _group == "silos":
+		_silo_fields(g, n)
+		return
 	if _group == "views":
 		_pick(g, "種類", RocketBuilder.VIEWS, String(n.get("kind", "normal")), func(k): n["kind"] = k)
 		var e := LineEdit.new()
@@ -829,6 +887,39 @@ func _show_fields() -> void:
 		_btn(row, it[0], func():
 			n["d"] = RocketBuilder._arr(it[1])
 			_changed())
+
+
+func _silo_fields(g: GridContainer, n: Dictionary) -> void:
+	var a := Silos.angles(RocketBuilder.vec(n.d, Vector3.UP))
+	var turn := [a.x, a.y]
+	for it in [[1, "開く向き 上下 °（90 = 真上、0 = 横、-90 = 真下）", 90.0], [0, "開く向き 左右 °（0 = 船首、+ = 右）", 180.0]]:
+		_num_field(g, it[1], turn[it[0]], -it[2], it[2], 1.0, func(v):
+			turn[it[0]] = v
+			n["d"] = RocketBuilder._arr(Silos.aim(turn[0], turn[1]).y))
+	_num_field(g, "並びを回す °", float(n.get("roll", 0.0)), -180.0, 180.0, 1.0, func(v): n["roll"] = v)
+	_num_field(g, "ふた 1 枚の幅 m", float(n.r) * 2.0, 0.05, 200.0, 0.05, func(v): n["r"] = v * 0.5)
+	_num_field(g, "ふたの数（横）", Silos.side(n.get("nx", 1)), 1, Silos.MAX_SIDE, 1, func(v): n["nx"] = int(v))
+	_num_field(g, "ふたの数（縦）", Silos.side(n.get("ny", 1)), 1, Silos.MAX_SIDE, 1, func(v): n["ny"] = int(v))
+	var row := HFlowContainer.new()
+	_fields.add_child(row)
+	for it in [["上へ", Vector3.UP], ["下へ", Vector3.DOWN], ["前へ", Vector3.FORWARD], ["後ろへ", Vector3.BACK], ["右へ", Vector3.RIGHT], ["左へ", Vector3.LEFT]]:
+		_btn(row, it[0], func():
+			n["d"] = RocketBuilder._arr(it[1])
+			_changed()
+			select(sel))
+
+
+## 3D に出すサイロ。中身が変わったときだけ作り直す
+func _draw_silos() -> void:
+	var list: Array = c.get("silos", [])
+	var key := var_to_str(list)
+	if key == _silo_key:
+		return
+	_silo_key = key
+	if _silo_view:
+		_silo_view.queue_free()
+	_silo_view = Silos.build(list)
+	_world.add_child(_silo_view)
 
 
 func _show_dock() -> void:
@@ -1011,6 +1102,7 @@ func _engine_fields(g: GridContainer, n: Dictionary) -> void:
 ## 噴射口の印: 口の輪と、噴く向きの円すい
 func _draw_marks() -> void:
 	_draw_field()
+	_draw_silos()
 	if c.is_empty():
 		_marks.mesh = null
 		return
