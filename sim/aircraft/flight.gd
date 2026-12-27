@@ -1999,6 +1999,9 @@ func travel_to(id: String) -> void:
 		_pilot(r, GravityPilot.travel(r, b))
 	else:
 		_pilot(r, TripPilot.go(r, b))
+		r.body_changed.connect(func(_t):
+			if Solar.main == b and view == 2:
+				main.cam.pitch = -0.5)      # 着く天体が見えるように、上から
 	message.emit("%sへ向かいます" % b.name)
 
 

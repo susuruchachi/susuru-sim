@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -4567,6 +4567,47 @@ func _gun_ship_model() -> Node3D:
 	rf.position = Vector3(0, 22, 0)
 	root3.add_child(rf)
 	return root3
+
+
+## 舷側・艦底の砲塔 (「砲塔」の Y 軸が横・下向き) は、その軸で回る。砲身と平行な軸なら真上のまま
+func test_side_turrets() -> void:
+	var ship := Node3D.new()
+	root.add_child(ship)
+	var v := Node3D.new()
+	ship.add_child(v)
+	for it in [["右舷10_2cm主砲", Vector3(8, 0, 0), Vector3.RIGHT], ["艦底主砲", Vector3(0, -5, 0), Vector3.DOWN], ["甲板主砲", Vector3(0, 5, 0), Vector3.UP], ["別の向き主砲", Vector3(0, 9, 0), Vector3.FORWARD]]:
+		var g := Node3D.new()
+		g.name = it[0]
+		v.add_child(g)
+		var t := Node3D.new()
+		t.name = "砲塔"
+		var y: Vector3 = it[2]
+		var z := Vector3.BACK if absf(y.z) < 0.5 else Vector3.UP
+		t.transform = Transform3D(Basis(y.cross(z), y, z), it[1])
+		g.add_child(t)
+		t.add_child(_box_node("箱", Vector3(6, 3, 6), Vector3(0, 1.5, 0)))
+		var b := Node3D.new()
+		b.name = "1番砲"
+		t.add_child(b)
+		b.transform = t.transform.affine_inverse() * Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), t.transform * Vector3(0, 2, -4) if absf(y.z) < 0.5 else t.position + Vector3(0, 1, -2))      # 砲身はどれも船首向き
+		b.add_child(_box_node("筒", Vector3(0.5, 9, 0.5), Vector3(0, 4.5, 0)))
+	var rig := WeaponRig.new()
+	rig.setup(ship, v)
+	var by := {}
+	for m in rig.mounts:
+		by[m.label] = m
+	var axes := ["右舷10_2cm主砲", "艦底主砲", "甲板主砲", "別の向き主砲"].map(func(k): return by[k].axis.snappedf(0.01) if by.has(k) else null)
+	check("砲塔の軸: 右・下・上・真上のまま", by.size() == 4 and axes == [Vector3.RIGHT, Vector3.DOWN, Vector3.UP, Vector3.UP], str(by.keys()) + str(axes))
+	var s: Dictionary = by["右舷10_2cm主砲"]
+	var to := Vector3(1.0, 0.6, 0.3).normalized()      # 右上のやや後ろ
+	var a := WeaponRig.angles_to(s, to)
+	rig.set_angles(s, a.x, a.y)
+	var tube: Node3D = s.barrels[0].joint.node
+	var box: Node3D = s.joint.node
+	check("舷側の砲塔は舷側に付いたまま回り、砲身が目標を向く", tube.global_basis.y.normalized().angle_to(to) < 0.002 and box.global_basis.y.normalized().angle_to(Vector3.RIGHT) < 0.002 and box.global_position.distance_to(Vector3(8, 0, 0)) < 0.01, "%s %s" % [tube.global_basis.y, box.global_basis.y])
+	check("名前の 10_2cm は 10.2 cm", is_equal_approx(s.cal, 102.0), str(s.cal))
+	check("点の消えた名前の設定も結び付く", SpaceArms.mount_cfg({"mounts": {"右舷102cm主砲": {"kind": "laser", "yawMin": -180.0, "yawMax": 180.0}}}, s).kind == "laser")
+	ship.free()
 
 
 func test_weapon_rig() -> void:
