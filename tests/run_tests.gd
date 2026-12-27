@@ -6456,9 +6456,13 @@ func test_ice_ship() -> void:
 	check("氷を切っておくと何も働かない", IceField.active == null and ice.floes.floes.is_empty())
 	SeaIce.mode = 3
 	ice._t = 0.0
-	await steps(hz * 20)
+	# 氷盤に当たるたびに止まりかけ、また加速する。ある瞬間の速さは運しだいなので、20 秒の平均で見る
+	var mean := 0.0
+	for i in 20:
+		await steps(hz)
+		mean += s.speed_knots() / 20.0
 	var moved := ice.floes.floes.filter(func(f): return f.moved).size()
-	check("密な流氷: 船が氷を押しのけ、遅くなる", moved > 0 and s.speed_knots() < 0.6 * v0, "%.1f → %.1f kn, 動いた氷盤 %d" % [v0, s.speed_knots(), moved])
+	check("密な流氷: 船が氷を押しのけ、遅くなる", moved > 0 and mean < 0.6 * v0, "%.1f → 平均 %.1f kn, 動いた氷盤 %d" % [v0, mean, moved])
 	check("氷の下で波が弱まる", ocean._ice_calm.x < 0.2)
 	var inside := 0
 	var xf := IceFloes.pose2(s)
