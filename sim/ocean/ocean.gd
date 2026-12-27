@@ -68,6 +68,8 @@ var blast: WaterBlast
 const DENTS := 5
 var _dent_near := Vector3.ZERO
 var _near_target: Node3D
+## 海に浮かんでいる宇宙船 (CraftWaterFx)。ある間は、船体の波の源をこちらが使う
+var craft: Node3D
 var _near_extent := 20.0
 var _near_key := Vector2i.ZERO
 var _follow: Node3D

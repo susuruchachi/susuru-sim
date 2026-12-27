@@ -253,8 +253,9 @@ func _fill(r: Rocket) -> void:
 	d.set_text("l0", speed)
 	d.set_text("l1h", "上下")
 	d.set_text("l1", "%+d m/s" % roundi(r.linear_velocity.y))
-	d.set_text("r0h", "高さ")
-	d.set_text("r0", dist(r.height_now if r.height_now > 5000.0 or r.agl > 1.0e8 or r.ghost else r.agl))
+	var deep: bool = r is GravityShip and r.dive
+	d.set_text("r0h", "深さ" if deep else "高さ")
+	d.set_text("r0", "%d m" % roundi(maxf(-r.global_position.y - r.boundary(), 0.0)) if deep else dist(r.height_now if r.height_now > 5000.0 or r.agl > 1.0e8 or r.ghost else r.agl))
 	d.set_text("r1h", "加速")
 	d.set_text("r1", "%.1f G" % r.accel_g)
 	if not _e.is_empty() and (r.height_now > 40000.0 or Solar.away() and r.agl > 3000.0 and r.agl < 1.0e8) and not (r is GravityShip and r.lit):
@@ -309,7 +310,10 @@ func _paint_lines(c: Control) -> void:
 	var f := get_theme_default_font()
 	var fs := int(c.size.y * 0.075)
 	var line := ""
-	if r.autopilot:
+	var kn := Vector2(r.linear_velocity.x, r.linear_velocity.z).length() * 1.94384
+	if r.standing:
+		line = "打ち上げ: 尾部に注水して、機体を立てています"
+	elif r.autopilot:
 		line = r.autopilot.status()
 	elif r is GravityShip and r.inner:
 		line = "内空航行  船速 %s・圧縮比 ×%d・実効 %s" % [GravityShip.ikn(r.ship_v), roundi(r.compress_ratio), _fast(r.eff)]
@@ -317,8 +321,12 @@ func _paint_lines(c: Control) -> void:
 		line = "重力場を止めています（重力だけで動きます）"
 	elif r.clamped:
 		line = "「自動で軌道へ」か「点火」で打ち上げ"
-	elif r.landed():
-		line = "着水しています" if r.splashed else "着陸しています"
+	elif r is GravityShip and r.dive and not r.on_ground:
+		line = "潜航中  深さ %d m  %d ノット" % [roundi(maxf(-r.global_position.y - r.boundary(), 0.0)), roundi(kn)]
+	elif r.landed() or r.splashed:
+		line = "海に浮かんでいます  %d ノット" % roundi(kn) if r.splashed else "海底に降りています" if r is GravityShip and r.dive else "着陸しています"
+		if r is GravityShip and r.splashed and r.afloat:
+			line += "（▼ 下降で潜る）"
 	if line != "":
 		_line(c, f, -fs * 0.5, line, fs, GREEN)
 	if Solar.away():

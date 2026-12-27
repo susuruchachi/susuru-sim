@@ -721,12 +721,18 @@ func _make() -> bool:
 	p.touched_down.connect(_on_touch)
 	if p.lift:
 		p.lift.climb = 0.0
+	_track(false)      # 前の機体の航跡をやめる
 	plane = p
 	if old:
 		old.queue_free()
 	if p is Rocket:
 		main.space.watch(p)
 		_add_arms(p)
+		main.underwater.craft_len = p.spec.length
+		if p is GravityShip:
+			p.bed_at = main.underwater._floor_at
+	else:
+		main.underwater.craft_len = 0.0
 	return true
 
 
@@ -1011,6 +1017,7 @@ func leave() -> void:
 	kept = {}
 	FlightMemory.clear()
 	_track(false)
+	main.underwater.craft_len = 0.0
 	rush = false
 	_voice.stop()
 	_air.stop()
@@ -1382,11 +1389,19 @@ func _track(mine: bool) -> void:
 	if mine == _wake_mine:
 		return
 	_wake_mine = mine
-	if mine:
+	if mine and plane is Rocket:
+		var h := (plane as Rocket).hydro
+		var long := h.half1 * 2.0
+		main.ocean.track_wake(plane, minf(h.half2 * 1.6, long), long)
+		main.ocean.set_near_target(plane, long * 0.75 + 6.0)
+	elif mine:
 		var f := plane.spec.floats[0]
 		main.ocean.track_wake(plane, 2.0 * absf(f.pos.x) + f.beam, f.bow + f.aft)
-	elif not _asleep:
-		main.ocean.track_wake(main.ship, main.ship.hull_beam, main.ship.hull_length)
+	else:
+		if plane is Rocket:
+			main.ocean.set_near_target(main.ship, maxf(main.ship.hull_length, main.ship.hull_beam) * 0.75 + 6.0)
+		if not _asleep:
+			main.ocean.track_wake(main.ship, main.ship.hull_beam, main.ship.hull_length)
 
 
 func _control(delta: float) -> void:
@@ -2157,6 +2172,11 @@ func _fly_rocket(delta: float) -> void:
 		if r.aim != Rocket.Aim.MANUAL:
 			r.aim = Rocket.Aim.MANUAL
 			r._holding = false
+	if r.on_water:
+		_dry_t = 0.0
+	else:
+		_dry_t += delta
+	_track(r.on_water or _wake_mine and _dry_t < 15.0 and not r.high)
 	if r.in_space or r.high:
 		return      # 船は眠っている
 	_rw_t -= delta

@@ -12,13 +12,13 @@ var box := AABB()
 
 
 ## 別のスレッドで作る
-func build(tris: PackedVector3Array) -> void:
+func build(tris: PackedVector3Array, cells := CELLS) -> void:
 	if tris.is_empty():
 		return
 	var bb := AABB(tris[0], Vector3.ZERO)
 	for p in tris:
 		bb = bb.expand(p)
-	cell = maxf(bb.size[bb.size.max_axis_index()] / CELLS, 0.05)
+	cell = maxf(bb.size[bb.size.max_axis_index()] / cells, 0.05)
 	box = bb.grow(cell)
 	lo = box.position
 	n = Vector3i((box.size / cell).ceil()) + Vector3i.ONE

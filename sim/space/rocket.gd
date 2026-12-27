@@ -14,6 +14,7 @@ const HIGH_OFF := 18000.0
 const SPACE_ON := 50000.0
 const SPACE_OFF := 45000.0
 const WARPS: Array[float] = [1.0, 2.0, 4.0, 10.0, 50.0, 100.0, 1000.0, 10000.0, 100000.0]
+const SPLASH_SPEED := 16.0       # 海に落ちても壊れない、降りる速さ [m/s]
 const LEG_SPEED := 7.0           # 足で受け止められる、降りる速さ [m/s]
 
 signal staged(name: String)
@@ -47,6 +48,11 @@ var chute := 0                   # 0 無し 1 減速用 2 主
 var chute_open := 0.0
 var splashed := false
 var landed_t := 0.0
+var hydro := CraftHydro.new()     # 海から受ける力
+var _trim := 0.0                  # 海の上: 燃料を前後に動かして出す、機首を上げる力 (-1〜1)
+var standing := false              # 海から打ち上げるために、機体を立てている (その間は噴射しない)
+var _dry_t := 9.0                 # 水から離れてからの時間 [s]
+var _wfx: CraftWaterFx
 var rcs_cmd := Vector3.ZERO      # 姿勢制御の噴射の強さ (機体の座標のモーメント、-1〜1)
 var pad := {}                    # 発射台 {lat, lon, r, y}
 var debris: Array = []
@@ -582,10 +588,12 @@ func _sub(dt: float) -> void:
 	var air := _air(b)
 	f += air[0]
 	f += b * _slide(b) * _mass
+	var sea := _swim(dt)
+	f += sea[0]
 	accel_g = f.length() / (_mass * G)
 	load_factor = accel_g
 	var turn: Vector3 = air[1] + b * _push.cross(Vector3(0, 0, -thrust[0]))
-	var m: Vector3 = _control_torque(dt, b, thrust[0], turn) + turn
+	var m: Vector3 = _control_torque(dt, b, thrust[0], turn) + turn + sea[1]
 	var I := _inertia()
 	if not high:
 		var n := maxi(ceili(dt * HZ - 0.01), 1)
@@ -798,7 +806,7 @@ func full_thrust() -> float:
 func _engine(dt: float) -> void:
 	var s := now()
 	var want := 0.0
-	if (lit or retro) and not wrecked:
+	if (lit or retro) and not wrecked and not standing:
 		want = (1.0 if throttle > 0.05 else 0.0) if s.min_throttle >= 1.0 else maxf(throttle, s.min_throttle if throttle > 0.02 else 0.0)
 	group_on[1] = not retro
 	group_on[2] = not retro and group_on[2]
@@ -984,7 +992,10 @@ func _target() -> Basis:
 
 func _control_torque(dt: float, b: Basis, thrust: float, air: Vector3) -> Vector3:
 	rcs_cmd = Vector3.ZERO
-	if wrecked or on_ground and not lit or splashed:
+	if wrecked or on_ground and not lit:
+		return Vector3.ZERO
+	if splashed and (standing or aim == Aim.MANUAL or not lit and not retro) and stick.length() < 0.03 and absf(pedal) < 0.03:
+		_holding = false      # 波に任せる
 		return Vector3.ZERO
 	if chute > 0:
 		# 傘にぶら下がる: 底を下に
@@ -1007,6 +1018,10 @@ func _control_torque(dt: float, b: Basis, thrust: float, air: Vector3) -> Vector
 	var free := aim == Aim.MANUAL and (stick.length() > 0.03 or absf(pedal) > 0.03)
 	if free:
 		want = Vector3(stick.y, -stick.x, -pedal) * rmax * (1.6 if rs.wmax <= 0.0 else 1.0)
+		if splashed and absf(b.z.y) < 0.7:
+			# 寝かせて浮いているときは、機体がどちらへ転がっていても、左右は水面の上で曲がる
+			want = bi * ((-b.z).cross(Vector3.UP).normalized() * stick.y - Vector3.UP * stick.x) * rmax * (1.6 if rs.wmax <= 0.0 else 1.0)
+			want.z = -pedal * rmax
 		_hold = b
 		_holding = false
 	else:
@@ -1059,24 +1074,16 @@ func _touch(h: float) -> Array:
 		if pen <= 0.0:
 			continue
 		var v := linear_velocity + angular_velocity.cross(o)
-		var sea: bool = sf[1] == 1
+		if sf[1] == 1:
+			continue      # 水の力は CraftHydro
 		var down := -v.y
 		if not hit and not on_ground and not splashed and _was_ground == false:
-			var most := 16.0 if sea else (12.0 if s.capsule else LEG_SPEED)
-			if down > most or i >= legs and down > 5.0 or not sea and Vector2(v.x, v.z).length() > 12.0:
+			if down > (12.0 if s.capsule else LEG_SPEED) or i >= legs and down > 5.0 or Vector2(v.x, v.z).length() > 12.0:
 				_wreck(p, v.length(), "地面にぶつかって壊れました（毎秒 %d m）" % roundi(v.length()))
 			elif met > 5.0:
-				message.emit(("着水しました（毎秒 %.1f m）" if sea else "着陸しました（毎秒 %.1f m）") % maxf(down, 0.0))
+				message.emit("着陸しました（毎秒 %.1f m）" % maxf(down, 0.0))
 				chute = 0
 		hit = true
-		if sea:
-			# 水: ゆっくり沈み込んで浮く
-			splashed = true
-			var fy := _mass * G / legs * clampf(pen / 1.2, 0.0, 2.5) - v.y * _mass * 0.25
-			var f := Vector3(-v.x * _mass * 0.12, maxf(fy, 0.0), -v.z * _mass * 0.12)
-			F += f
-			M += o.cross(f)
-			continue
 		var n := maxf(kn * minf(pen, 0.6) - cn * v.y, 0.0)
 		var side := Vector3(v.x, 0.0, v.z)
 		var f := Vector3(0, n, 0) - side * minf(_mass / legs * 6.0, 0.8 * n / maxf(side.length(), 0.01))
@@ -1087,14 +1094,87 @@ func _touch(h: float) -> Array:
 		_was_ground = true
 	elif agl > 3.0:
 		_was_ground = false
-		splashed = false
-	if splashed:
-		# 重心の低いカプセルは底を下にして浮く。背の高い機体も立ったまま浮くものとする
-		var up := -b.z
-		M += up.cross(Vector3.UP) * _inertia().x * 1.5 - angular_velocity * _inertia().x * 1.2
 	if hit and not lit and linear_velocity.length() < 0.05 and angular_velocity.length() < 0.01:
 		angular_velocity *= 0.9
 	return [F, M]
+
+
+## 海: 船体の形から、浮力・波・抵抗を出す [力, モーメント]
+func _swim(dt: float) -> Array:
+	var none := [Vector3.ZERO, Vector3.ZERO]
+	if high or Solar.away() or not over_water or global_position.y > 3000.0:
+		_dry(dt)
+		return none
+	hydro.ask(self)
+	var top := ocean.max_height() if ocean else 0.0
+	if global_position.y - spec.length * 1.2 > top + 1.0:
+		_dry(dt)
+		return none
+	if not hydro.ready():
+		hydro.ask_now(self)
+	var I := _inertia()
+	# モデルの形から出る体積は、重さに足りないことがある。宇宙船は気密なので、沈まないだけの浮力はあるものとする
+	var gain := maxf(1.3 * _mass / maxf(CraftHydro.RHO * hydro.volume, 1.0), 1.0)
+	var out := hydro.force(ocean, global_transform, linear_velocity, angular_velocity, _mass, I, dt, gain)
+	if hydro.share < (0.002 if on_water else 0.02):
+		_dry(dt)
+		return none
+	if not on_water and _dry_t > 1.5:
+		var v := linear_velocity
+		if (-v.y > SPLASH_SPEED or v.length() > 150.0) and not wrecked:
+			_wreck(global_position, v.length(), "海にぶつかって壊れました（毎秒 %d m）" % roundi(v.length()))
+		elif met > 5.0 or met < 0.0 and stage_t > 1.0:
+			message.emit("着水しました（毎秒 %.1f m）" % maxf(-v.y, 0.0))
+		chute = 0
+	_dry_t = 0.0
+	on_water = true
+	splashed = true
+	if now().capsule:
+		# カプセルは重心が低く、浮き袋もあるので、底を下にして浮く
+		out[1] += (-global_basis.z).cross(Vector3.UP) * I.x * 1.5 - angular_velocity * I.x * 0.6
+	elif wrecked:
+		standing = false
+	elif autopilot and autopilot.phase == RocketPilot.Phase.ASCENT:
+		out[1] += _stand(out[1])
+	else:
+		standing = false
+		if absf(global_basis.z.y) < 0.9:
+			out[1] += _sea_trim(dt)
+	return out
+
+
+## 横になって浮いているとき: タンクの燃料を前後に動かして、機首が潜らないように少し上げておく
+func _sea_trim(dt: float) -> Vector3:
+	var f := -global_basis.z
+	var side := f.cross(Vector3.UP).normalized()
+	var up := asin(clampf(f.y, -1.0, 1.0))
+	_trim = clampf(_trim + (clampf(0.05 + 0.4 * stick.y - up, -0.4, 0.4) * 0.6 - angular_velocity.dot(side) * 1.2) * dt, -1.0, 1.0)
+	return side * (_trim * 0.12 * active_length() * _mass * G)
+
+
+## 海に横たわった所からの打ち上げ: 尾部のタンクに海水を入れて機体を立ててから、点火する
+## (海から打ち上げる計画だったシードラゴンと同じやり方)。sea: 水から受けているモーメント
+func _stand(sea: Vector3) -> Vector3:
+	var f := -global_basis.z
+	if not standing and f.y < 0.8:
+		standing = true
+		message.emit("尾部のタンクに注水して、機体を立てます。立ったら点火します")
+	elif standing and f.y > 0.985:
+		standing = false
+	var ax := f.cross(Vector3.UP)
+	ax = ax.normalized() if ax.length() > 1.0e-3 else global_basis.x
+	var want := ax * minf(f.angle_to(Vector3.UP) * 0.5, 0.1)
+	var M := (want - angular_velocity) * _inertia().x - sea
+	return M - f * M.dot(f)
+
+
+func _dry(dt: float) -> void:
+	_dry_t += dt
+	if _dry_t > 0.4:
+		_trim = 0.0
+		standing = false
+		on_water = false
+		splashed = false
 
 
 func _wreck(p: Vector3, speed: float, why: String) -> void:
@@ -1123,3 +1203,8 @@ func show_fx(dt: float) -> void:
 		_rfx = RocketFx.new()
 		add_child(_rfx)
 	_rfx.update(dt, self)
+	if _wfx == null and on_water:
+		_wfx = CraftWaterFx.new()
+		add_child(_wfx)
+	if _wfx:
+		_wfx.update(dt, self)

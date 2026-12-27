@@ -44,6 +44,22 @@ var speed_cap := INF             # 内空航行の速さの上限 (定期航路�
 var eff := 0.0                   # 実効の速さ [m/s]
 var out_k := 0.0                 # 機関の出力 (炎の見た目)
 
+## 海: 浮かんでいる間 (afloat) は、面が受け持つ残りの重さのほかは、船体が受ける水の力で波に揺られる。
+## 水面でもう一度「下降」を押すと、面ごと水に潜る (dive)
+var afloat := false
+var dive := false
+var bed_at := Callable()         # 海底の高さ [m] (世界の座標の点 → 高さ)
+var jet := 0.0                   # いま噴射が押している力 [N] (海面の凹み用)
+const DIVE_Q := 2.0e6            # 水の中の速さの上限を決める水圧 [Pa] (秒速 62 m ほど)
+var _sink_ok := false            # 水面に浮いてから、下降のボタンを一度離した
+var _sea_f := Vector3.ZERO       # 水の力による加速度
+var _sea_m := Vector3.ZERO       # 水の力による角加速度 (艦の座標)
+var _rest_for := NAN             # _rest_* を作ったときの体積
+var _rest_f := 0.0
+var _rest_m := Vector3.ZERO
+var _stiff := Vector3.ZERO       # 水だけでは足りない復原力 (角加速度 / rad)
+var _tip := 0.0                  # 波で面から 5° より傾いていた分を、浮き上がった後に戻す
+
 var _cy := 0.0
 var _half := 5.0
 var _heel := 0.0
@@ -136,6 +152,8 @@ func _start() -> void:
 	climb = 0.0
 	level = false
 	inner = false
+	afloat = false
+	dive = false
 	_depth = 0.0
 	_heel = 0.0
 	_sea = NAN
@@ -209,11 +227,13 @@ func toggle_level() -> void:
 func toggle_engine() -> void:
 	if not lit:
 		ignite()
-	elif agl < 3000.0:
+	elif dive:
+		message.emit("水中では場を止められません")
+	elif agl < 3000.0 and not splashed:
 		message.emit("低い所では場を止められません（落ちてしまうため）")
 	else:
 		cutoff()
-		message.emit("重力場を止めました。重力だけで動きます")
+		message.emit("重力場を止めました。船体の浮力だけで浮かびます" if splashed else "重力場を止めました。重力だけで動きます")
 
 
 ## 後進
@@ -267,6 +287,8 @@ func lever_speed() -> float:
 
 ## 空気が濃いほど遅く
 func safe_speed() -> float:
+	if dive:
+		return sqrt(2.0 * DIVE_Q / CraftHydro.RHO)
 	if Solar.away():
 		var rho := density(height_now)
 		# 天体の中では、場が押しのけて進む
@@ -428,7 +450,7 @@ func step(dt: float) -> void:
 		return
 	if not lit:
 		# 低い所まで落ちてきたら、面が受け止める
-		if not wrecked and not landed() and agl < 3000.0 + maxf(-linear_velocity.y, 0.0) * 6.0 and (height_now < 30000.0 or Solar.away()):
+		if not wrecked and not landed() and not splashed and agl < 3000.0 + maxf(-linear_velocity.y, 0.0) * 6.0 and (height_now < 30000.0 or Solar.away()):
 			ignite()
 		else:
 			super(dt)
@@ -478,6 +500,7 @@ func _field(dt: float) -> void:
 		return
 	var pivot := Vector3(0.0, boundary(), 0.0)
 	var at := global_basis * pivot
+	_float_step(dt)
 	_attitude(dt)
 	var shift := at - global_basis * pivot      # 境界面の上の点を中心に回る
 	if inner:
@@ -487,6 +510,11 @@ func _field(dt: float) -> void:
 		return
 	var u := rel_velocity()
 	var a := _want_accel(u, dt)
+	if afloat:
+		_depth = 0.0
+		a = Vector3(a.x, 0.0, a.z) + _sea_f
+	elif dive:
+		a += _sea_f
 	if not high:
 		linear_velocity = u + a * dt
 		_ground(dt)
@@ -530,6 +558,7 @@ func _want_accel(u: Vector3, dt: float) -> Vector3:
 	if steer_on and not guided:
 		_depth = 0.0
 		var a := ((steer_v.limit_length(safe_speed()) - u) * 1.2).limit_length(most)
+		jet = mass() * a.length()
 		_output(a.length() / most, dt)
 		return a
 	var b := global_basis
@@ -547,6 +576,7 @@ func _want_accel(u: Vector3, dt: float) -> Vector3:
 		want = -minf(want, 60.0)
 	var af := clampf((want - uf) * 1.2, -most, most)
 	a += f * af
+	jet = mass() * maxf(absf(af), 0.01 * most * out_k)
 	accel_g = absf(af) / G
 	load_factor = accel_g
 	# 竜骨: 横滑りを消す
@@ -555,7 +585,7 @@ func _want_accel(u: Vector3, dt: float) -> Vector3:
 	a -= (side - n * un) / KEEL_TIME
 	if absf(climb) > 0.05:
 		# 上下は、面ごと動く。地面の近くではゆっくり
-		var vy := climb * clampf(agl * 0.4, 6.0, CLIMB_MAX)
+		var vy := climb * (clampf(agl * 0.4, 6.0, CLIMB_MAX) if not dive else 12.0)
 		a += n * clampf((vy - un) * 1.5, -most, most)
 		_depth = 0.0
 	elif _turning or _depth == 0.0 and absf(un) > 3.0:
@@ -577,6 +607,9 @@ func _output(push: float, dt: float) -> void:
 
 ## 艦の中心がいられる、いちばん低い高さ [高さ, 水か]。水の上では、境界面と水面が一致する
 func _floor_y() -> Array:
+	if dive:
+		var h: float = bed_at.call(global_position) if bed_at.is_valid() else -500.0
+		return [h + _half, false]
 	var sf := _surface(global_position)
 	if sf[1] == 1:
 		_sea = sf[0] if is_nan(_sea) else lerpf(_sea, sf[0], 0.01)
@@ -586,6 +619,10 @@ func _floor_y() -> Array:
 
 
 func _ground(_dt: float) -> void:
+	if afloat:
+		on_ground = false
+		splashed = true
+		return
 	if agl > 400.0 + maxf(-linear_velocity.y, 0.0) * 3.0:
 		on_ground = false
 		splashed = false
@@ -612,6 +649,87 @@ func _ground(_dt: float) -> void:
 
 func landed() -> bool:
 	return (on_ground or splashed) and linear_velocity.length() < 1.5
+
+
+# ---------------------------------------------------------------- 海
+
+func _float_step(dt: float) -> void:
+	_sea_f = Vector3.ZERO
+	_sea_m = Vector3.ZERO
+	var was := afloat
+	afloat = false
+	on_water = false
+	if high or inner or Solar.away() or not over_water and not dive:
+		dive = false
+		return
+	if agl > 3000.0:
+		return
+	hydro.ask(self)
+	if not hydro.ready():
+		return
+	var sea := ocean.height_at(global_position.x, global_position.z) if ocean else 0.0
+	var gap := global_position.y + boundary() - (_sea if not is_nan(_sea) else sea)
+	if dive and (gap > 0.3 * _half or gap > -1.0 and climb > -0.05):
+		dive = false
+		if gap < 3.0 and climb < 0.3 and stick.y < 0.3:
+			message.emit("水面に出ました")
+	_rest_at()
+	if _rest_f <= 0.0:
+		return            # 面が船体より下にあるので、水には触れない
+	afloat = not dive and not steer_on and climb < 0.05 and stick.y <= 0.03 and (splashed or was) and gap < 3.0 * _half
+	if afloat:
+		if not was:
+			_sink_ok = false
+		elif climb > -0.05:
+			_sink_ok = true
+		elif _sink_ok and climb < -0.3:
+			var bed: float = bed_at.call(global_position) if bed_at.is_valid() else -500.0
+			_sink_ok = false
+			if bed + _half > sea - boundary() - 0.5 * _half:
+				message.emit("ここは浅くて潜れません（水深 %d m）" % roundi(sea - bed))
+			else:
+				dive = true
+				afloat = false
+				splashed = false
+				message.emit("潜ります。「▲ 上昇」で浮き上がります")
+	# 重い船も、押しのけた水ほどの重さは水と一緒に動く
+	var m := maxf(mass(), _rest_f / G) + 0.3 * _rest_f / G
+	var I := m * _gyr()
+	var f := hydro.force(ocean, global_transform, linear_velocity, angular_velocity, m, I, dt)
+	on_water = hydro.sunk > 0.0 and hydro.sunk < 0.97 * hydro.volume and (afloat or splashed or dive)
+	if afloat:
+		# 静かな水面で境界面に浮いたときのつり合いは、面が受け持つ。残りの差で上下・傾く
+		_sea_f = (f[0] - Vector3(0.0, _rest_f, 0.0)) / m
+		var yaw := _facing(Vector3(-global_basis.z.x, 0.0, -global_basis.z.z), Vector3.UP, global_basis)
+		_sea_m = global_basis.inverse() * (f[1] - yaw * _rest_m) / I
+	elif dive:
+		_sea_f = (f[0] - hydro.lift[0]) / m
+
+
+## 回りにくさ (1 kg あたり)
+func _gyr() -> Vector3:
+	var h := rs.hull.size
+	return Vector3(h.y * h.y + h.z * h.z, h.x * h.x + h.z * h.z, h.x * h.x + h.y * h.y) / 16.0
+
+
+## 静かな海に、境界面の高さまで浸かって水平に浮いたときの浮力とモーメント、足りない復原力
+func _rest_at() -> void:
+	if _rest_for == hydro.volume:
+		return
+	_rest_for = hydro.volume
+	var y := boundary()
+	var l := hydro.rest(Basis.IDENTITY, y)
+	_rest_f = l[0]
+	_rest_m = l[1]
+	if _rest_f <= 0.0:
+		return
+	var I := (maxf(mass(), _rest_f / G) + 0.3 * _rest_f / G) * _gyr()
+	for i in [0, 2]:
+		var ax := Vector3.ZERO
+		ax[i] = 1.0
+		var b := Basis(ax, 0.05)
+		var k: float = -(hydro.rest(b, y)[1] - l[1])[i] / 0.05 / I[i]
+		_stiff[i] = maxf((0.25 if i == 2 else 0.4) - k, 0.0)
 
 
 # ---------------------------------------------------------------- 姿勢
@@ -647,7 +765,7 @@ func _attitude(dt: float) -> void:
 	var rolling := absf(pedal) > 0.03
 	if hand:
 		level = false
-	var near := (on_ground or splashed) and not steer_on
+	var near := (on_ground or splashed or dive and absf(climb) > 0.05) and not steer_on
 	if steer_on or level or near:
 		# 面を水平に起こしながら、機首を向ける
 		var d := steer_dir if steer_on else -field_basis.z
@@ -673,14 +791,26 @@ func _attitude(dt: float) -> void:
 		field_basis = _facing(-b.z, field_basis.y, b)
 	if rolling and not steer_on:
 		field_basis = _facing(-field_basis.z, b.y, b)
+	if afloat:
+		field_basis = _facing(Vector3(-b.z.x, 0.0, -b.z.z), Vector3.UP, b)
 	var e := _error()
 	var k := 1.0 - exp(-RESTORE_GRIP * dt)
 	if not _turning:
 		want.x = clampf(e.x * RESTORE_RATE, -rate, rate)
 		want.y = clampf(e.y * RESTORE_RATE, -rate, rate)
-	w.x += (want.x - w.x) * k
+	if afloat:
+		w.x += (_sea_m.x + _stiff.x * e.x - 0.1 * w.x) * dt
+		if not _turning:
+			want.y = 0.0
+	else:
+		w.x += (want.x - w.x) * k
 	w.y += (want.y - w.y) * k
-	if rolling:
+	if afloat:
+		# 旋回中は、水の中の船体が踏ん張って外側へ傾く
+		var v := clampf(-b.z.dot(linear_velocity), -HEEL_SPEED_MAX, HEEL_SPEED_MAX)
+		_heel += (clampf(-HEEL_GAIN * w.y * v * 4.0, -HEEL_MAX, HEEL_MAX) - _heel) * (1.0 - exp(-dt / HEEL_TIME))
+		w.z += (_sea_m.z + _stiff.z * e.z + 0.5 * _heel - 0.1 * w.z) * dt
+	elif rolling:
 		w.z += (want.z - w.z) * k
 	else:
 		# 横揺れ: 起き上がろうとするばね。旋回中は外側へ傾く
@@ -695,9 +825,11 @@ func _attitude(dt: float) -> void:
 	# 面とのずれは 5° まで
 	e = _error()
 	a = e.length()
-	if a > MAX_TILT:
+	_tip = a if afloat else maxf(_tip - 0.15 * dt, 0.0)
+	var lim := maxf(MAX_TILT, _tip)
+	if a > lim and not afloat:
 		var ax := e / a
-		global_basis = (field_basis * Basis(ax, MAX_TILT).inverse()).orthonormalized()
+		global_basis = (field_basis * Basis(ax, lim).inverse()).orthonormalized()
 		w -= ax * minf(w.dot(ax), 0.0)
 	angular_velocity = global_basis * w
 	_hold = global_basis

@@ -422,7 +422,8 @@ func _process(delta: float) -> void:
 	_flow += (inv.basis * v - _flow) * k_f
 	_spin += (w.y - _spin) * k_f
 	var fl := xf.basis * _flow
-	ocean.set_hull_sources(A, B, n_out, Vector2(fl.x, fl.z), _spin, Vector2(com.x, com.z))
+	if not is_instance_valid(ocean.craft):
+		ocean.set_hull_sources(A, B, n_out, Vector2(fl.x, fl.z), _spin, Vector2(com.x, com.z))
 	# 自分の波による力は、次の描画まで物理の毎ステップに同じだけ掛ける (重心まわり)
 	# 船首波の高さは船体に当たった所の頂の値で、船の下の圧力はそれより小さい (外へ広がって下がる) ので 3 割。
 	# 横傾斜 (左右の差) は風・斜航で片側だけ大きくなりやすく、実際より大きく傾いたので、縦の傾き (トリム) と沈下だけ
