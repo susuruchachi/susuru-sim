@@ -8,6 +8,11 @@ const TYPES := {"saturn5": "サターンVロケット（アポロ宇宙船つき
 const DRIVES := {"": "化学ロケット", "gravity3": "三段圧縮重力場機関", "gwave": "重力波共振機関"}
 ## 前の宇宙船シムの既定値: 内空の船速 [IKn] と圧縮比
 const INNER := {"gravity3": [22.0, 3000.0], "gwave": [29.0, 100000.0]}
+## 噴射口ごとの機関の種類
+const ENGINES := {"": "化学ロケット", "nuclear": "原子力（熱核）ロケット", "gravity3": "三段圧縮重力場機関", "gwave": "重力波共振機関"}
+const NUCLEAR := Color(0.5, 0.72, 1.0, 0.75)     # 淡い青白の、細い炎
+## 艦内の視点の種類
+const VIEWS := {"normal": "通常", "lookout": "見張り台", "bridge": "船橋"}
 const WHITE := Color(0.9, 0.9, 0.88)
 const BLACK := Color(0.05, 0.05, 0.055)
 const SILVER := Color(0.6, 0.62, 0.64)
@@ -351,6 +356,7 @@ static func from_model(tris: PackedVector3Array, name: String, cfg: Dictionary) 
 	if tris.size() < 12:
 		return null
 	var bb := AircraftAnalyzer._bounds(tris)
+	var as_is: bool = cfg.get("as_is", false)      # 向きは rotation のとおり、軸は箱の真ん中 (前の宇宙船シムの置き方)
 	# いちばん長い向きが機体の軸。両端のうち細い方が先端
 	var ax := 0
 	for i in 3:
@@ -372,6 +378,8 @@ static func from_model(tris: PackedVector3Array, name: String, cfg: Dictionary) 
 	z[ax] = 1.0 if low_nose else -1.0          # 噴射の側 (+Z) になるモデルの向き
 	var up := Vector3.UP if ax != 1 else Vector3.BACK
 	var b := Basis(up.cross(z), up, z).transposed()
+	if as_is:
+		b = Basis.IDENTITY
 	b = (cfg.get("rotation", Basis.IDENTITY) as Basis) * b
 	var q := PackedVector3Array()
 	q.resize(tris.size())
@@ -387,6 +395,8 @@ static func from_model(tris: PackedVector3Array, name: String, cfg: Dictionary) 
 			tip += Vector2(p.x, p.y)
 			tn += 1
 	tip /= maxi(tn, 1)
+	if as_is:
+		tip = Vector2(bb.get_center().x, bb.get_center().y)
 	var off := Vector3(-tip.x, -tip.y, -bb.end.z)     # 軸を X = Y = 0、いちばん後ろを Z = 0 に
 	var rs := RocketSpec.new()
 	rs.nose = -L
@@ -448,7 +458,8 @@ static func to_cfg(rs: RocketSpec) -> Dictionary:
 	var s := rs.stages[0]
 	var c := {"len": -rs.nose, "roll": 0.0, "shift": [0.0, 0.0, 0.0], "dry": s.dry, "prop": s.prop if s.prop > 0.0 else s.dry * 6.0, "endless": rs.endless,
 		"thrust": s.thrust, "isp": s.isp, "retro": s.retro, "gimbal": rad_to_deg(s.gimbal), "plume": s.plume, "rcs_accel": s.rcs_accel,
-		"r": s.r, "stand_r": rs.stand_r, "orbit_km": rs.orbit_alt / 1000.0, "max_g": rs.max_g}
+		"r": s.r, "stand_r": rs.stand_r, "orbit_km": rs.orbit_alt / 1000.0, "max_g": rs.max_g,
+		"cog": [], "inertia": 0.0, "gyro": 0.0, "vcap": 0.0, "acap": 0.0, "wmax": 0.0, "views": []}
 	c.merge(drive_cfg(rs))
 	for it in [["engines", s.nozzles, -1.0], ["retros", s.retros, -1.0], ["rcs", s.rcs, 1.0]]:
 		c[it[0]] = it[1].map(func(n): return {"p": _arr(n.pos), "d": _arr(n.dir * it[2]), "r": float(n.r)})
@@ -513,10 +524,24 @@ static func with_cfg(from: RocketSpec, title: String, c: Dictionary) -> Aircraft
 	s.r = maxf(num.call("r", o.r), 0.1)
 	for it in [["engines", s.nozzles, -1.0], ["retros", s.retros, -1.0], ["rcs", s.rcs, 1.0]]:
 		for n: Dictionary in c.get(it[0], []):
-			it[1].append({"pos": vec(n.get("p")), "dir": vec(n.get("d"), Vector3.BACK).normalized() * it[2], "r": float(n.get("r", 0.1)), "group": 1})
+			it[1].append({"pos": vec(n.get("p")), "dir": vec(n.get("d"), Vector3.BACK).normalized() * it[2], "r": float(n.get("r", 0.1)), "group": 1,
+				"type": String(n.get("type", c.get("drive", ""))), "twist": int(n.get("twist", 0))})
+	# 主エンジンの推力は、1 基ごとの t の比で分ける (決めていない口は平均)
+	var share := shares(c.get("engines", []))
+	for i in s.nozzles.size():
+		s.nozzles[i]["share"] = share[i]
 	var k: float = L / maxf(from.model_len, 0.001)
 	rs.model_box = from.model_box
 	rs.hull = Transform3D(Basis(Vector3.BACK, deg_to_rad(num.call("roll", 0.0))) * Basis.from_scale(Vector3.ONE * k), vec(c.get("shift"))) * from.model_box
+	rs.cog = c.get("cog", [])
+	rs.inertia = maxf(num.call("inertia", 0.0), 0.0)
+	rs.gyro = maxf(num.call("gyro", 0.0), 0.0)
+	rs.vcap = maxf(num.call("vcap", 0.0), 0.0)
+	rs.acap = maxf(num.call("acap", 0.0), 0.0)
+	rs.wmax = deg_to_rad(maxf(num.call("wmax", 0.0), 0.0))
+	for v: Dictionary in c.get("views", []):
+		rs.views.append({"kind": String(v.get("kind", "normal")), "name": view_name(c.views, v), "pos": vec(v.get("p")), "dir": vec(v.get("d"), Vector3.FORWARD)})
+	s.rcs_torque = rcs_torque(c, vec(rs.cog, Vector3(0, 0, -0.5 * L)))
 	var t := String(c.get("drive", ""))
 	if INNER.has(t):
 		var d := drive_cfg(rs, t)
@@ -532,6 +557,44 @@ static func with_cfg(from: RocketSpec, title: String, c: Dictionary) -> Aircraft
 	var out := to_spec(rs, title, from.model_width * L / maxf(from.model_len, 0.001))
 	out.model_transform = placed(rs, c)
 	return out
+
+
+## 主エンジン 1 基ごとの、推力の割合 (合計 1)
+static func shares(engines: Array) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	var sum := 0.0
+	var n := 0
+	for e: Dictionary in engines:
+		if e.has("t"):
+			sum += float(e.t)
+			n += 1
+	var mean := sum / n if n > 0 and sum > 0.0 else 1.0
+	var all := 0.0
+	for e: Dictionary in engines:
+		out.append(float(e.t) if e.has("t") and sum > 0.0 else mean)
+		all += out[-1]
+	for i in out.size():
+		out[i] /= all
+	return out
+
+
+## 姿勢制御の噴射口に 1 つずつの推力 t があるとき、軸ごとに出せるモーメント
+static func rcs_torque(c: Dictionary, cog: Vector3) -> Vector3:
+	var a := Vector3.ZERO
+	var b := Vector3.ZERO
+	for n: Dictionary in c.get("rcs", []):
+		var m := (vec(n.get("p")) - cog).cross(-vec(n.get("d"), Vector3.BACK).normalized() * float(n.get("t", 0.0)))
+		a += m.max(Vector3.ZERO)
+		b -= m.min(Vector3.ZERO)
+	return a.min(b)
+
+
+static func view_name(list: Array, v: Dictionary) -> String:
+	if String(v.get("name", "")) != "":
+		return v.name
+	var k := String(v.get("kind", "normal"))
+	var same := list.filter(func(x): return x.get("kind", "normal") == k)
+	return VIEWS.get(k, "視点") + (str(same.find(v) + 1) if same.size() > 1 else "")
 
 
 ## サンダーバード 3 号。長さ 287 ft・562 トン・打ち上げ推力 450 万ポンド (設定資料 Agents' Technical Manual)。

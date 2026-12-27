@@ -4,11 +4,11 @@ extends PlaneEditor
 ## ページ (モデル・重さ・推力・噴射口・飛び方) と設定の形 (RocketBuilder.to_cfg、record.plane.rocket) が違う。
 ## 座標は機体の座標: 先端が -Z、いちばん後ろが Z = 0、軸が X = Y = 0。
 
-const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "姿勢制御"}
-const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8")}
+const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "姿勢制御", "views": "視点"}
+const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8"), "views": Color("ffe98a")}
 const TF := 9806.65          # 1 t の力 [N]
 ## 向きを変えて形から作り直しても残す数字
-const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist"]
+const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "inertia", "gyro", "vcap", "acap", "wmax"]
 
 var _group := "engines"
 var _pick_group: OptionButton
@@ -19,6 +19,8 @@ var _twist: OptionButton
 var _field_cards: Array[Control] = []     # 重力場機関のときだけ出すカード
 var _fuel_cards: Array[Control] = []      # 化学ロケットのときだけ出すカード
 var _notes := {}
+var _cog_on: CheckBox
+var _rcs_free: Button        # 噴射口ごとの推力をやめて、強さをまとめて決める
 
 
 func _init(f: Flight, p: ModelPanel) -> void:
@@ -144,6 +146,8 @@ func _choice(card: Control, items: Array, f: Callable) -> OptionButton:
 
 func _set_drive(t: String) -> void:
 	c["drive"] = t
+	for n: Dictionary in c.engines + c.retros:
+		n.erase("type")
 	if RocketBuilder.INNER.has(t):
 		c["g_ikn"] = RocketBuilder.INNER[t][0]
 		c["g_comp"] = RocketBuilder.INNER[t][1]
@@ -157,6 +161,26 @@ func _make_power_page() -> void:
 	var card := _card(vb, "重さ")
 	var g := _grid(card)
 	_field(g, "dry", "燃料なしの重さ t", 0.001, 10000000.0, 0.001, 1000.0)
+	card = _card(vb, "重心と回りやすさ")
+	_cog_on = CheckBox.new()
+	_cog_on.text = "重心を自分で決める"
+	_cog_on.focus_mode = Control.FOCUS_NONE
+	_cog_on.toggled.connect(func(on):
+		if not _busy and not c.is_empty():
+			c["cog"] = [0.0, 0.0, -0.5 * _length()] if on else []
+			_changed()
+			_refresh_all()
+			_draw_marks())
+	card.add_child(_cog_on)
+	g = _grid(card)
+	for i in 3:
+		_all["cg%d" % i] = _all_spin(g, ["左右 m", "上下 m", "前後 m（0 がいちばん後ろ）"][i], -5000.0, 5000.0, 0.01, func(v):
+			if not c.cog.is_empty():
+				c.cog[i] = v
+				_draw_marks())
+	_note(card, "3D の白い十字が重心です。主エンジンの間に重心がないと、噴射で機首が振れます")
+	_field(_grid(card), "inertia", "慣性の係数（0 = 自動）", 0.0, 2.0, 0.001)
+	_note(card, "1 は、重さが船体に一様に詰まっているとき。小さいほど軽々と回ります")
 	card = _card(vb, "燃料")
 	_fuel_cards.append(card.get_parent())
 	_endless = CheckBox.new()
@@ -232,8 +256,22 @@ func _make_flight_page() -> void:
 	card = _card(vb, "向きの変え方")
 	_fuel_cards.append(card.get_parent())
 	g = _grid(card)
+	_notes["rcs"] = _note(card, "")
+	_rcs_free = _btn(card, "強さをまとめて決める", func():
+		for n: Dictionary in c.rcs:
+			n.erase("t")
+		_changed()
+		_refresh_all())
+	_field(g, "gyro", "姿勢制御ジャイロ kN·m", 0.0, 1.0e9, 0.1, 1000.0)
+	_field(g, "wmax", "回る速さの上限 °/秒（0 = 自動）", 0.0, 360.0, 0.1)
 	_field(g, "gimbal", "主エンジンの首振り °", 0.0, 30.0, 0.5)
 	_field(g, "rcs_accel", "姿勢制御の強さ °/秒²", 0.1, 180.0, 0.1, PI / 180.0)
+	card = _card(vb, "速さと加速の上限（0 = なし）")
+	_fuel_cards.append(card.get_parent())
+	g = _grid(card)
+	_field(g, "vcap", "手で操縦するときの最高速 m/s", 0.0, 100000.0, 1.0)
+	_field(g, "acap", "エンジンの加速の上限 m/s²", 0.0, 10000.0, 0.1)
+	_note(card, "最高速は高さ 100 km より下で、地面に対する速さです。自動の操縦と軌道の上では効きません")
 	card = _card(vb, "形")
 	g = _grid(card)
 	_field(g, "stand_r", "立つ足の半径 m", 0.2, 500.0, 0.01)
@@ -340,6 +378,8 @@ func _size() -> float:
 func _resize(k: float) -> void:
 	for key in ["len", "r", "stand_r", "g_boundary"]:
 		c[key] = float(c[key]) * k
+	if not c.cog.is_empty():
+		c["cog"] = RocketBuilder._arr(RocketBuilder.vec(c.cog) * k)
 	c["shift"] = RocketBuilder._arr(RocketBuilder.vec(c.shift) * k)
 	for g: String in GROUPS:
 		for n: Dictionary in c[g]:
@@ -436,7 +476,8 @@ func _add_part() -> void:
 	if n.is_empty() or sel.get_slice(":", 0) != _group:
 		n = {"engines": {"p": [0.0, 0.0, 0.0], "d": [0.0, 0.0, 1.0], "r": float(c.r) * 0.4},
 			"retros": {"p": [float(c.r), 0.0, -L * 0.1], "d": [0.3, 0.0, -1.0], "r": float(c.r) * 0.12},
-			"rcs": {"p": [float(c.r), 0.0, -L * 0.8], "d": [1.0, 0.0, 0.0], "r": float(c.r) * 0.03}}[_group]
+			"rcs": {"p": [float(c.r), 0.0, -L * 0.8], "d": [1.0, 0.0, 0.0], "r": float(c.r) * 0.03},
+			"views": {"p": [0.0, float(c.r) * 1.2, -L * 0.7], "d": [0.0, 0.0, -1.0], "r": L * 0.004, "kind": "bridge", "name": ""}}[_group].duplicate(true)
 	else:
 		n["p"][0] = float(n.p[0]) + maxf(float(n.r) * 3.0, L * 0.01)
 	c[_group].append(n)
@@ -472,7 +513,10 @@ func _ring() -> void:
 	var n := int(_count.value)
 	for k in range(1, n):
 		var b := Basis(Vector3.BACK, TAU * k / n)
-		c[_group].append({"p": RocketBuilder._arr(b * at), "d": RocketBuilder._arr(b * RocketBuilder.vec(o.d)), "r": o.r})
+		var m := o.duplicate(true)
+		m["p"] = RocketBuilder._arr(b * at)
+		m["d"] = RocketBuilder._arr(b * RocketBuilder.vec(o.d))
+		c[_group].append(m)
 	_after_list(int(sel.get_slice(":", 1)))
 
 
@@ -536,9 +580,18 @@ func _refresh_all() -> void:
 		var s: SpinBox = _all[k]
 		if k.begins_with("sh"):
 			s.value = float(c.shift[int(k[2])])
+		elif k.begins_with("cg"):
+			s.editable = not c.cog.is_empty()
+			s.value = RocketBuilder.vec(c.cog, Vector3(0, 0, -0.5 * _length()))[int(k[2])]
 		else:
 			s.value = float(c[k]) / float(s.get_meta("unit", 1.0))
 	_endless.button_pressed = bool(c.endless)
+	_cog_on.button_pressed = not c.cog.is_empty()
+	var each: bool = c.rcs.any(func(n): return n.has("t"))
+	_all.rcs_accel.editable = not each
+	_rcs_free.visible = each
+	_notes.rcs.text = "姿勢制御の強さは、噴射口 1 つずつの推力と重心からの距離で決まっています" if each else ""
+	_notes.rcs.visible = each
 	var drive := String(c.drive)
 	_drive.select(RocketBuilder.DRIVES.keys().find(drive))
 	_twist.select(0 if int(c.g_twist) > 0 else 1)
@@ -578,8 +631,21 @@ func _show_fields() -> void:
 	var g := _grid(_fields)
 	for i in 3:
 		_num_field(g, ["左右 m", "上下 m", "前後 m（0 がいちばん後ろ、マイナスが先端の側）"][i], float(n.p[i]), -5000.0, 5000.0, 0.01, func(v): n["p"][i] = v)
-	_num_field(g, "口の半径 m", float(n.r), 0.005, 200.0, 0.005, func(v): n["r"] = v)
-	_note(_fields, "噴く向き。3D の「回転」でも変えられます")
+	if _group == "views":
+		_pick(g, "種類", RocketBuilder.VIEWS, String(n.get("kind", "normal")), func(k): n["kind"] = k)
+		var e := LineEdit.new()
+		e.text = String(n.get("name", ""))
+		e.placeholder_text = "名前（空なら種類の名前）"
+		e.max_length = 20
+		e.text_changed.connect(func(t):
+			n["name"] = t
+			_changed())
+		_fields.add_child(e)
+		_note(_fields, "飛んでいるときに「視点」を押すと、操縦席の代わりにここから外を見ます。見る向きは下のボタンか、3D の「回転」で変えられます")
+	else:
+		_num_field(g, "口の半径 m", float(n.r), 0.005, 200.0, 0.005, func(v): n["r"] = v)
+		_engine_fields(g, n)
+		_note(_fields, "噴く向き。3D の「回転」でも変えられます")
 	var row := HFlowContainer.new()
 	_fields.add_child(row)
 	var at := RocketBuilder.vec(n.p)
@@ -589,6 +655,27 @@ func _show_fields() -> void:
 		_btn(row, it[0], func():
 			n["d"] = RocketBuilder._arr(it[1])
 			_changed())
+
+
+## 口ごとの推力と機関の種類
+func _engine_fields(g: GridContainer, n: Dictionary) -> void:
+	var i := int(sel.get_slice(":", 1))
+	if _group == "engines":
+		var v := float(c.thrust) * RocketBuilder.shares(c.engines)[i]
+		_num_field(g, "推力 t", v / TF, 0.0, 100000000.0, 0.01, func(x):
+			var s := RocketBuilder.shares(c.engines)
+			for k in s.size():
+				c.engines[k]["t"] = float(c.thrust) * s[k]
+			n["t"] = x * TF
+			c["thrust"] = c.engines.reduce(func(a, e): return a + float(e.t), 0.0)
+			_refresh_all())
+	elif _group == "rcs" and n.has("t"):
+		_num_field(g, "推力 kN", float(n.t) / 1000.0, 0.0, 1.0e7, 0.001, func(x): n["t"] = x * 1000.0)
+	if _group != "rcs":
+		_pick(g, "機関", RocketBuilder.ENGINES if String(c.drive) != "" else {"": RocketBuilder.ENGINES[""], "nuclear": RocketBuilder.ENGINES.nuclear},
+			String(n.get("type", c.drive)), func(k): n["type"] = k)
+		if String(n.get("type", c.drive)) == "gwave":
+			_pick(g, "螺旋", {"0": "自動", "1": "右巻き", "-1": "左巻き"}, str(int(n.get("twist", 0))), func(k): n["twist"] = int(k))
 
 
 ## 噴射口の印: 口の輪と、噴く向きの円すい
@@ -616,6 +703,19 @@ func _draw_marks() -> void:
 				for v in [[p, col], [q, col], [tip, Color(col, 0.15)], [p, col], [q, col], [o, col]]:
 					st.set_color(v[1])
 					st.add_vertex(v[0])
+	if not c.cog.is_empty():
+		var o := RocketBuilder.vec(c.cog)
+		for i in 3:
+			for j in 3:
+				if i == j:
+					continue
+				var a := Vector3.ZERO
+				var b := Vector3.ZERO
+				a[i] = L * 0.03
+				b[j] = L * 0.0025
+				for v in [-a - b, a - b, a + b, -a - b, a + b, -a + b]:
+					st.set_color(Color(1, 1, 1, 0.95))
+					st.add_vertex(o + v)
 	if String(c.drive) != "" and flight._spec and flight._spec.rocket:
 		# 密度境界面: 船体の箱の輪郭
 		var h := flight._spec.rocket.hull

@@ -57,7 +57,7 @@ func _init(s: AircraftSpec = null) -> void:
 
 
 func cg_z() -> float:
-	return rs.hull.get_center().z
+	return rs.cog[2] if rs.cog.size() == 3 else rs.hull.get_center().z
 
 
 func active_length() -> float:
@@ -75,12 +75,19 @@ func boundary() -> float:
 
 func _recenter(first := false) -> void:
 	super(first)
+	_push = Vector3.ZERO      # 場が支えている間も、エンジンのずれは場が受け持つ
 	var vis := get_node_or_null("Visual") as Node3D
-	if vis and first:
-		vis.position.y -= _cy
-	get_node("Rcs").position.y = -_cy
-	# 炎は GravityFx が描き、煙は出ない
+	if vis and first:      # 上下左右は、重心ではなく船体の真ん中を原点にする (境界面の高さの基準)
+		vis.position = Vector3(0.0, -_cy, vis.position.z)
+	get_node("Rcs").position = Vector3(0.0, -_cy, 0.0)
+	_cxy = Vector3(0.0, _cy, 0.0)
+	# 重力場機関の炎は GravityFx が描き、煙は出ない。一緒に積んだふつうのエンジンの炎だけを残す
 	spec.engines.clear()
+	var s := now()
+	for it in [[s.nozzles, 1], [s.retros, 4]]:
+		for n: Dictionary in it[0]:
+			if n.get("type", gd.type) in ["", "nuclear"]:
+				spec.engines.append(_motor(n, 1.0, s.plume, it[1], s.tint))
 	fx.queue_free()
 	fx = PlaneFx.new()
 	add_child(fx)
@@ -88,6 +95,10 @@ func _recenter(first := false) -> void:
 	if extras:
 		extras.queue_free()
 		extras = null
+	if not spec.engines.is_empty():
+		extras = PlaneExtras.new()
+		add_child(extras)
+		extras.setup(spec)
 	if _gfx == null:
 		_gfx = GravityFx.new()
 		add_child(_gfx)
