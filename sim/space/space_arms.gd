@@ -64,8 +64,6 @@ var _t := 0.0
 var _fix_t := 0.0
 var _drift := Vector3.ZERO   # 演習の場に対する艦の速さ (世界の座標)
 var _seen := []              # 前のコマの艦の速さ [測り方, 値]
-var _cmd := Vector3.ZERO     # 自動操艦が求める、演習の場に対する速さ (重力場機関)
-var _base := Vector3.ZERO    # 自動操艦を始めたときの速さ (重力場機関)
 var _prey := {}              # 自動操艦が主砲を向ける相手 (いちばん多くの砲が狙っている敵)
 var _prey_t := 0.0
 var _pose := Vector2.INF     # 選んだ構え [敵を見る横の角, 船首の上げ下げ] (°)
@@ -697,8 +695,6 @@ func _next_wave() -> void:
 	_wait = 0.0
 	# 前の波が残っていなければ、演習の場を今の艦の速さに合わせ直す
 	if foes.is_empty():
-		_base += _drift
-		_cmd -= _drift
 		_drift = Vector3.ZERO
 	var L: Dictionary = SpaceFoes.LEVELS[level]
 	var reach := 0.0
@@ -775,6 +771,14 @@ func _own_motion() -> void:
 func _move_foes(dt: float) -> void:
 	var low := -r.height_now + 300.0
 	var many := foes.size() > 110
+	# 艦が戦いの速さを大きく変えたままなら (軌道の速さから減速したときなど)、敵の隊形も、自分の機関でゆっくりその速さに合わせる。
+	# 短い加減速や旋回には付いてこない
+	var off := _drift.length()
+	if off > 800.0:
+		var k := _drift / off * minf((off - 800.0) * 0.1, 150.0) * dt
+		_drift -= k
+		for t in foes:
+			t.o -= k
 	for t: Dictionary in foes.duplicate():
 		if t.hp <= 0.0:
 			continue
@@ -972,16 +976,12 @@ func set_maneuver(k: String) -> void:
 		return
 	if k != "off" and dock:
 		dock.let_go()
-	var was := maneuver
 	maneuver = k
 	_best_t = 0.0
 	_prey = {}
 	_prey_t = 0.0
 	_pose = Vector2.INF
 	_dodge = Vector3.ZERO
-	_cmd = _drift
-	if was == "off":
-		_base = (r as GravityShip).rel_velocity() - _drift if r is GravityShip else Vector3.ZERO
 	if k == "off":
 		r.nudge = Vector3.ZERO
 		if r is GravityShip:
@@ -1053,7 +1053,10 @@ func _maneuver(dt: float) -> void:
 	var acc := Vector3.ZERO
 	var g := r as GravityShip
 	var most: float = minf(float(g.gd.accel), 150.0) if g and g.lit else minf(r.slide_most(Vector3.RIGHT), minf(r.slide_most(Vector3.UP), minf(r.slide_most(Vector3.FORWARD), r.slide_most(Vector3.BACK))))
-	var now := _cmd if g and g.lit else _drift
+	var field := g != null and g.lit
+	var now := _drift
+	var speed := 0.0
+	var weave := Vector3.ZERO
 	if list.is_empty():
 		acc = (-now).limit_length(most)
 	else:
@@ -1071,13 +1074,16 @@ func _maneuver(dt: float) -> void:
 			for t in list:
 				if (t.p as Vector3).length() < to.length():
 					to = t.p
-		var gap := to.length() - maneuver_range()
+		var want := maneuver_range()
+		var gap := to.length() - want
 		var top := 3000.0
 		if r.rs.vcap > 0.0:
 			top = minf(top, r.rs.vcap)
 		# 間合いの手前で止まれる速さまで
 		var v := minf(minf(absf(gap) * 0.2, sqrt(absf(gap) * most)), top) * signf(gap)
 		acc = (to.normalized() * v - now).limit_length(most)
+		# 重力場機関の艦は、船首の向きへ進む。近すぎるときも後進はせず、向きを変えて回り込みながら離れる
+		speed = clampf(absf(v), minf(clampf(most * 3.0, 60.0, 250.0), top), top)
 		_dodge_t -= dt
 		if _dodge_t <= 0.0:
 			_dodge_t = 0.1
@@ -1088,28 +1094,28 @@ func _maneuver(dt: float) -> void:
 			# 撃たれていなくても、ゆっくり蛇行して先読みを外す
 			var side := d.cross(r.global_basis.y)
 			side = side.normalized() if side.length() > 0.1 else r.global_basis.x
-			acc = (acc + (side * cos(_t * 0.9) + d.cross(side) * sin(_t * 0.61)) * most * 0.35).limit_length(most)
+			weave = side * cos(_t * 0.9) + d.cross(side) * sin(_t * 0.61)
+			acc = (acc + weave * most * 0.35).limit_length(most)
 		_best_t -= dt
 		if _best_t <= 0.0:
 			_best_t = 0.5
-			_best = _best_basis(d)
+			_best = _best_basis(d, to.normalized(), clampf(gap / (want * 0.3), -0.8, 0.95), 0.35 if gap < want else 1.5)
 		if _hand_t <= 0.0:
-			if g and g.lit:
+			if field:
 				g.steer_dir = -_best.z
 			else:
 				r.aim = Rocket.Aim.PILOT
 				r.aim_dir = -_best.z
 				r.aim_up = _best.y
-	if g and g.lit:
-		_cmd += acc * dt
+	if field:
 		g.guided = true
 		if _hand_t > 0.0 and g.steer_on:
 			g.release()
 		g.steer_on = _hand_t <= 0.0
-		if _hand_t > 0.0:
-			_base = g.rel_velocity() - _drift
-			_cmd = _drift
-		g.steer_v = _base + _cmd
+		g.guide_v = speed
+		# よける滑りも、艦の加速の上限の中で少しずつ
+		var slip := _dodge * minf(most * 3.0, 200.0) if _dodge != Vector3.ZERO else weave * minf(most * 0.4, 40.0)
+		g.guide_slip = g.guide_slip.move_toward(slip, most * dt) if g.steer_on else Vector3.ZERO
 	else:
 		r.nudge = acc
 
@@ -1147,7 +1153,8 @@ func _find_dodge() -> Vector3:
 
 ## 敵の向き d に、大口径の砲をいちばん多く向けられる艦の向き。同じくらいなら、回す量の少ない方。
 ## 旋回・俯仰の範囲のほか、船体や艦橋の陰で撃てない向きも避ける
-func _best_basis(d: Vector3) -> Basis:
+## toward・closing: 近づきたい相手の向きと、船首をそちらへ向けたい度合い (1 = まっすぐ、0 = 真横、-1 = 背を向ける)、pull: その重み
+func _best_basis(d: Vector3, toward := Vector3.ZERO, closing := 0.0, pull := 0.0) -> Basis:
 	var b := r.global_basis
 	var up := Vector3.UP if r is GravityShip or absf(d.y) < 0.77 else b.y
 	var flat := d - up * d.dot(up)
@@ -1171,6 +1178,8 @@ func _best_basis(d: Vector3) -> Basis:
 		for pitch in [0, -20, 20, -40, 40]:
 			var c := Basis.looking_at(flat.rotated(up, deg_to_rad(-az)), up) * Basis(Vector3.RIGHT, deg_to_rad(pitch))
 			var s := -0.12 * (-b.z).angle_to(-c.z) / PI - 0.03 * absf(pitch) / 20.0
+			if pull > 0.0:
+				s -= pull * absf((-c.z).dot(toward) - closing)
 			if Vector2(az, pitch) == _pose:
 				s += 0.05
 			var l := c.inverse() * d
