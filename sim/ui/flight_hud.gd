@@ -17,6 +17,7 @@ var _more := false
 var _lever: Pad
 var _dial: Control
 var _btns := {}
+var _rk: RocketHud
 var _box: GridContainer
 var _again: Button
 var _t := 0.0
@@ -142,6 +143,11 @@ func _ready() -> void:
 	_button("view", "視点", func(): flight.next_view())
 	_button("att", "水平器", func(): flight.set_attitude(not flight.attitude))
 	_button("again", "もう一度", func(): flight.restart())
+	_rk = RocketHud.new()
+	_rk.flight = flight
+	_rk.make(_plain)
+	_rk.visible = false
+	add_child(_rk)
 	_again = Button.new()
 	_again.text = "もう一度"
 	_again.focus_mode = Control.FOCUS_NONE
@@ -202,6 +208,15 @@ func fit(c: float) -> void:
 	for k in ["trim", "park", "light", "view", "att", "again"]:
 		_btns[k].visible = _more
 	_btns["more"].text = "閉じる" if _more else "ほか"
+	var space := flight != null and flight.plane is Rocket
+	_rk.visible = space
+	_dial.visible = not space
+	_yaw[0].text = "◀ 回転" if space else "◀ 旋回"
+	_yaw[1].text = "回転 ▶" if space else "旋回 ▶"
+	if space:
+		_box.visible = false
+		_rk.box.visible = ui
+		_rk.fit(c, s)
 	_put(_ele, Vector2(14 * c, s.y - 216 * c), Vector2(66, 200) * c)
 	_put(_ail, Vector2(90 * c, s.y - 146 * c), Vector2(190, 66) * c)
 	for i in 2:
@@ -242,6 +257,17 @@ func _process(delta: float) -> void:
 	_t -= delta
 	_app_t -= delta
 	var p := flight.plane
+	if p is Rocket or _rk.visible:
+		if _rk.visible != (p is Rocket):
+			fit(_scale)
+		if not _lever.held():
+			_lever.value = Vector2(0.0, p.throttle * 2.0 - 1.0)
+		if _t <= 0.0:
+			_t = 1.0 / 30.0
+			for c: Control in [_lever, _ele, _ail]:
+				c.queue_redraw()
+		_again.visible = p.wrecked
+		return
 	if _app_t <= 0.0:
 		_app_t = 0.25
 		_app = Airports.approach(p.global_position, -p.global_basis.z) if not p.on_ground and not p.spec.heli else {}
@@ -327,6 +353,8 @@ func _paint_axis(c: Control, vert: bool) -> void:
 	var f := get_theme_default_font()
 	var fs := int(minf(h.x, h.y) * 0.4)
 	var nm := ("上下旋回" if vert else "水平旋回") if rad else ("昇降舵" if vert else "補助翼")
+	if p is Rocket:
+		nm = "機首" if vert else "左右の向き"
 	var at := HORIZONTAL_ALIGNMENT_CENTER if vert else HORIZONTAL_ALIGNMENT_LEFT
 	c.draw_string(f, Vector2(0.0 if vert else fs * 0.4, fs * 1.2), nm, at, c.size.x, fs, Color(1, 1, 1, 0.8))
 	c.draw_string(f, Vector2(0.0 if vert else fs * 0.4, c.size.y - fs * 0.45), "%d%%" % roundi(v * 100.0), at, c.size.x, fs, Color(1, 1, 1, 0.8))

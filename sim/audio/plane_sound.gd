@@ -78,7 +78,7 @@ func update(a: Airplane, inside: bool) -> void:
 	global_position = a.get_global_transform_interpolated().origin
 	var live := 0.0 if a.wrecked else 1.0
 	# 風: 動圧に応じて大きく・高く
-	var q := 0.5 * Airplane.density(a.global_position.y) * a.airspeed * a.airspeed / 17700.0
+	var q := 0.5 * Airplane.density(a.alt()) * a.airspeed * a.airspeed / 17700.0
 	var dirty := 1.0 + 0.5 * a.gear_pos * (1.0 if a.spec.retract else 0.0) + 0.5 * a.flap_pos + 0.8 * a.spoiler_pos
 	_level("wind", minf(0.35 * pow(q, 0.62) * dirty, 1.0) * (0.8 if inside else 0.6), clampf(0.55 + 0.75 * sqrt(q), 0.5, 2.6), 30.0)
 	# 轟音

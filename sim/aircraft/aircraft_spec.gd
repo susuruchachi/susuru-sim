@@ -91,6 +91,7 @@ class Motor:
 	var plume_w := 0.0            # ノズルの直径 [m] (0 = 推力から)
 	var plume_len := 1.0          # 炎の長さの倍率
 	var plume_scale := 1.0
+	var tint := Color(0, 0, 0, 0)  # 炎の色 (a = 0 なら決まりの色)
 	var boost_v := 0.0            # この速さに届くまで、抵抗の分だけ推力を足す (0 = 足さない)
 	var boost_k := 0.0            # 足す推力のうち、このエンジンが受け持つ割合
 
@@ -141,6 +142,7 @@ var wheels: Array[Wheel] = []
 var lifts: Array[Motor] = []
 ## 水に浮くための胴体。空なら陸上機
 var floats: Array[Floater] = []
+var rocket: RocketSpec = null      # ロケットなら段ごとの数字
 var heli := false                 # ローターで飛ぶ (翼が無くてもよい)
 var rotor_r := 0.0
 ## 地面・水面に当たりうる端の点: 機首・尾・翼端・腹・垂直尾翼の先
@@ -719,6 +721,8 @@ func _pitch_moment(a: float, e: float) -> float:
 
 
 func describe() -> String:
+	if rocket:
+		return rocket.describe()
 	var kn := 1.943844
 	if heli:
 		var h := PackedStringArray(["全長 %.1f m　ローターの直径 %.1f m" % [length, rotor_r * 2.0], "重さ %.2f t　ローターの推力は重さの %.2f 倍" % [mass / 1000.0, lift_thrust() / mass / G],

@@ -36,8 +36,8 @@ func setup(s: AircraftSpec) -> void:
 		mi.mesh = tube_mesh()
 		var m := ShaderMaterial.new()
 		m.shader = preload("res://sim/aircraft/flame.gdshader")
-		m.set_shader_parameter("core", look.core)
-		m.set_shader_parameter("halo", look.halo)
+		m.set_shader_parameter("core", look.core if e.tint.a <= 0.0 else look.core.lerp(Color(e.tint, 1.0), 0.45))
+		m.set_shader_parameter("halo", look.halo if e.tint.a <= 0.0 else Color(e.tint, 1.0))
 		m.set_shader_parameter("beads", look.beads)
 		mi.material_override = m
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -47,7 +47,7 @@ func setup(s: AircraftSpec) -> void:
 		mi.visible = false
 		add_child(mi)
 		_flames.append([e, mi, look])
-		glows.append({"pos": e.pos, "dir": -e.dir.normalized(), "len": r * float(look.len) * e.plume_len, "r": r, "glow": look.glow, "color": look.light})
+		glows.append({"pos": e.pos, "dir": -e.dir.normalized(), "len": r * float(look.len) * e.plume_len, "r": r, "glow": look.glow, "color": look.light if e.tint.a <= 0.0 else Color(e.tint, 1.0)})
 	if not glows.is_empty():
 		_light = FlameLight.new()
 		add_child(_light)
@@ -70,6 +70,8 @@ func update(dt: float, a: Airplane) -> void:
 	_t = fmod(_t + dt, 10.0)
 	var flick := 1.0 + 0.14 * sin(_t * 17.0 * TAU)
 	var power := PackedFloat32Array()
+	# 空気が薄くなると、噴流は横にも後ろにも広がり、薄くなる
+	var wide := 1.0 + 1.6 * smoothstep(8000.0, 60000.0, a.alt()) if a is Rocket else 1.0
 	for f: Array in _flames:
 		var e: AircraftSpec.Motor = f[0]
 		var out := sqrt(a.lift.spool) if a.lift and e in a.spec.lifts else a.spool
@@ -81,9 +83,9 @@ func update(dt: float, a: Airplane) -> void:
 		mi.visible = k > 0.01
 		if mi.visible:
 			var r: float = mi.get_meta("r")
-			var slim := maxf(float(f[2].len) * e.plume_len * k * flick, 0.05)
-			mi.basis = mi.basis.orthonormalized() * Basis.from_scale(Vector3(r, r, r * slim))
-			mi.material_override.set_shader_parameter("power", k * float(f[2].a))
+			var slim := maxf(float(f[2].len) * e.plume_len * k * flick * sqrt(wide), 0.05)
+			mi.basis = mi.basis.orthonormalized() * Basis.from_scale(Vector3(r * wide, r * wide, r * slim))
+			mi.material_override.set_shader_parameter("power", k * float(f[2].a) * (e.tint.a if e.tint.a > 0.0 else 1.0) / sqrt(wide))
 			mi.material_override.set_shader_parameter("slim", slim)
 	if _light:
 		_light.update(power)
