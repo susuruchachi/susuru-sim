@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -6575,6 +6575,88 @@ func test_saturn() -> void:
 	check("カプセルが 10 m/s より遅く着水する", a.splashed and not a.wrecked and a.rs.stages[a.stage].capsule, "%.1f, %.1f" % [Geo.origin_lat, Geo.origin_lon])
 	check("帰還の加速は 6 G まで、熱くなる", m[0] < 6.0 and m[1] > 1200.0, "%.1f G %.0f 度" % m)
 	a.free()
+	Geo.origin_lat = was.x
+	Geo.origin_lon = was.y
+
+
+## 重力場機関の宇宙船: 水に浮き、面に支えられて飛び、軌道・内空航行・帰還ができる
+func test_gravity_ship() -> void:
+	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
+	Geo.origin_lat = 34.0
+	Geo.origin_lon = 140.0
+	var r := RocketBuilder.build("cruiser")
+	var a := GravityShip.new(r[1])
+	a.terrain = FlatSea.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.set_visual(r[0])
+	a.place_hover(Vector3.ZERO, PI * 0.5)
+	var run := func(t: float): _fly_rocket(a, t, func(): return false)
+	run.call(5.0)
+	check("水に浮かび、境界面と水面が同じ高さ", a.splashed and absf(a.global_position.y + a.boundary()) < 0.6, "%.2f" % a.global_position.y)
+	a.climb = 1.0
+	run.call(20.0)
+	a.climb = 0.0
+	run.call(15.0)
+	var y := a.global_position.y
+	run.call(20.0)
+	check("手を離すと、その高さに止まって浮く", y > 50.0 and absf(a.global_position.y - y) < 0.5 and a.linear_velocity.length() < 0.1, "%.1f m %.3f m/s" % [y, a.linear_velocity.length()])
+	a.throttle = a.lever_for(250.0)
+	run.call(30.0)
+	var v0 := a.linear_velocity.length()
+	check("レバーの速さで進む", absf(v0 - 250.0) < 2.0, "%.1f" % v0)
+	a.stick.x = 1.0
+	run.call(2.0)
+	var heel := rad_to_deg(asin(a.global_basis.x.y))
+	run.call(2.0)
+	a.stick.x = 0.0
+	run.call(6.0)
+	var f := -a.global_basis.z
+	check("旋回しても速さは落ちず、横滑りもしない", absf(a.linear_velocity.length() - v0) < 3.0 and a.linear_velocity.normalized().dot(f) > 0.999 and f.z > 0.9, "%.1f m/s %s" % [a.linear_velocity.length(), f])
+	check("旋回中は外側へ少し傾き、戻る", heel > 1.0 and heel < 5.1 and absf(a.global_basis.x.y) < 0.005, "%.1f° → %.2f°" % [heel, rad_to_deg(asin(a.global_basis.x.y))])
+	a.stick.y = 1.0
+	run.call(1.5)
+	a.stick.y = 0.0
+	a.level = true
+	run.call(12.0)
+	check("水平に戻る", absf(a.global_basis.z.y) < 0.01 and a.global_basis.y.y > 0.999, str(a.global_basis.z))
+	a.level = false
+	# 軌道へ
+	a.pad = {"lat": 34.0, "lon": 140.0, "r": 0.0}
+	a.autopilot = GravityPilot.fly(a, "orbit")
+	_fly_rocket(a, 1500.0, func(): return a.autopilot == null)
+	var e := a.orbit.elements()
+	check("自動で円い軌道に乗り、場が止まる", not a.lit and absf(e.peri - 250000.0) < 8000.0 and absf(e.apo - 250000.0) < 8000.0, "%.0f〜%.0f km %.0f 秒" % [e.peri / 1000.0, e.apo / 1000.0, a.met])
+	# 場を起こしても、そのままの速さと高さ
+	a.ignite()
+	var h := a.height_now
+	run.call(60.0)
+	check("場で支えても、高さが変わらない", absf(a.height_now - h) < 300.0 and absf(a.rel_velocity().length() - Orbit.circular(h)) < 300.0, "%.0f m %.0f" % [a.height_now - h, a.rel_velocity().length()])
+	# 内空航行で離れる
+	a.stick.y = 1.0
+	_fly_rocket(a, 30.0, func(): return -a.global_basis.z.y > 0.9)
+	a.stick.y = 0.0
+	a.toggle_inner()
+	a.throttle = 1.0
+	_fly_rocket(a, 60.0, func(): return not a.inner)
+	check("内空航行で 500 万 km まで行き、光速を超える", a.height_now > 4.9e9 and not a.inner, "%d km" % roundi(a.height_now / 1000.0))
+	a.autopilot = GravityPilot.fly(a, "home", Vector2(34.0, 140.0))
+	_fly_rocket(a, 6000.0, func(): return a.autopilot == null)
+	var ll := Geo.to_latlon(a.global_position)
+	check("地球へ戻り、ねらいの所に静かに着水する", a.landed() and not a.wrecked and Orbit.surface_dist(ll, Vector2(34.0, 140.0)) < 80.0, "%s %.1f km" % [ll, Orbit.surface_dist(ll, Vector2(34.0, 140.0)) / 1000.0])
+	a.free()
+	# 設定 (「乗り物」のページ) との行き来
+	var rs: RocketSpec = RocketBuilder.build("cruiser")[1].rocket
+	var c := RocketBuilder.to_cfg(rs)
+	rs.model_len = 210.0
+	rs.model_box = rs.hull
+	c["drive"] = "gwave"
+	c["len"] = 420.0
+	c.erase("g_ikn")
+	var n := RocketBuilder.with_cfg(rs, "x", c).rocket
+	check("設定から機関が決まり、船体の箱も大きさに付いてくる", n.gravity.type == "gwave" and n.gravity.ikn == 29.0 and n.hull.size.is_equal_approx(rs.hull.size * 2.0))
+	c["drive"] = ""
+	check("化学ロケットに戻せる", RocketBuilder.with_cfg(rs, "x", c).rocket.gravity.is_empty())
 	Geo.origin_lat = was.x
 	Geo.origin_lon = was.y
 

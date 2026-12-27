@@ -3,7 +3,11 @@ extends RefCounted
 ## ロケットの形と数字。内蔵のサターン V と、読み込んだモデル (サンダーバード 3 号・ふつうのロケット) から作るもの。
 ## サターン V の数字は NASA の Saturn V Flight Manual SA-507・Apollo by the Numbers の値を丸めたもの。
 
-const TYPES := {"saturn5": "サターンVロケット（アポロ宇宙船つき）"}
+const TYPES := {"saturn5": "サターンVロケット（アポロ宇宙船つき）", "cruiser": "宇宙巡洋艦（重力場機関つき・全長 210 m）"}
+## 機関の種類 (設定の drive)
+const DRIVES := {"": "化学ロケット", "gravity3": "三段圧縮重力場機関", "gwave": "重力波共振機関"}
+## 前の宇宙船シムの既定値: 内空の船速 [IKn] と圧縮比
+const INNER := {"gravity3": [22.0, 3000.0], "gwave": [29.0, 100000.0]}
 const WHITE := Color(0.9, 0.9, 0.88)
 const BLACK := Color(0.05, 0.05, 0.055)
 const SILVER := Color(0.6, 0.62, 0.64)
@@ -19,6 +23,7 @@ const SITES := [
 static func build(type: String) -> Array:
 	match type:
 		"saturn5": return _saturn()
+		"cruiser": return _cruiser()
 	return []
 
 
@@ -244,6 +249,85 @@ static func _saturn() -> Array:
 	return [v, s]
 
 
+# ---------------------------------------------------------------- 重力場機関の巡洋艦 (内蔵の見本)
+
+## 船のような胴。secs: [z, 半幅, 上, 下]。面の高さ red より下は赤
+static func _keel(st: SurfaceTool, secs: Array, red: float, col: Color) -> void:
+	var n := 28
+	for i in secs.size() - 1:
+		for k in n:
+			var p := []
+			for q in [[secs[i], k], [secs[i], k + 1], [secs[i + 1], k + 1], [secs[i + 1], k]]:
+				var a := TAU * float(q[1]) / n
+				var s: Array = q[0]
+				var x := signf(sin(a)) * pow(absf(sin(a)), 0.75) * float(s[1])
+				var y := pow(absf(cos(a)), 0.75) * (float(s[2]) if cos(a) > 0.0 else float(s[3]))
+				p.append(Vector3(x, y, s[0]))
+			var c: Vector3 = (p[0] + p[2]) * 0.5
+			AircraftBuilder._quad(st, p, Color(0.36, 0.09, 0.07) if c.y < red else col * (0.94 if (i + k / 3) % 2 else 1.0))
+
+
+static func _cruiser() -> Array:
+	var L := 210.0
+	var grey := Color(0.33, 0.38, 0.43)
+	var dark := Color(0.13, 0.15, 0.18)
+	var vis := Node3D.new()
+	AircraftBuilder._part(vis, "hull", func(st: SurfaceTool):
+		_keel(st, [[-210.0, 0.4, 3.0, -1.0], [-205.0, 2.2, 5.4, -5.0], [-192.0, 5.2, 7.2, -8.5], [-165.0, 9.0, 8.2, -10.5], [-125.0, 12.0, 8.6, -11.5], [-80.0, 13.0, 8.8, -11.5],
+			[-45.0, 12.0, 8.8, -10.5], [-20.0, 9.5, 8.2, -9.0], [-8.0, 8.0, 7.4, -7.6]], -1.5, grey)
+		# 主機と補機のまわり
+		_tube(st, [[-9.0, 7.5], [-3.0, 7.2], [0.0, 6.4]], func(_z, _a): return dark, 28)
+		for sx in [-1.0, 1.0]:
+			_tube(st, [[-62.0, 0.3], [-54.0, 3.0], [-30.0, 3.9], [-10.0, 3.6], [-6.0, 3.1]], func(z, _a): return grey if z < -14.0 else dark, 20, Vector3(sx * 13.5, -4.5, 0.0))
+			# 翼
+			for w in [[Vector3(sx * 15.0, -5.5, -50.0), Vector3(sx * 34.0, -11.0, -26.0), 24.0, 11.0], [Vector3(sx * 9.0, 4.0, -44.0), Vector3(sx * 20.0, 17.0, -18.0), 20.0, 9.0]]:
+				var a: Vector3 = w[0]
+				var b: Vector3 = w[1]
+				var up := Vector3(0, 0.55, 0)
+				for sg in [-1.0, 1.0]:
+					AircraftBuilder._quad(st, [a + up * sg, b + up * sg * 0.4, b + Vector3(0, 0, w[3]) + up * sg * 0.4, a + Vector3(0, 0, w[2]) + up * sg], grey * 0.9))
+	AircraftBuilder._part(vis, "tower", func(st: SurfaceTool):
+		# 甲板と艦橋
+		AircraftBuilder._slab(st, Vector3(0, 9.0, -92.0), Vector3(13.0, 2.4, 96.0), grey * 1.08)
+		for b in [[-98.0, 12.0, 6.0, 9.5, 30.0], [-100.0, 17.5, 6.0, 7.5, 17.0], [-101.0, 23.0, 5.5, 6.0, 11.0], [-60.0, 12.5, 6.0, 8.0, 22.0]]:
+			AircraftBuilder._slab(st, Vector3(0, b[1], b[0]), Vector3(b[3], b[2], b[4]), grey * 1.12)
+		AircraftBuilder._slab(st, Vector3(0, 24.0, -106.2), Vector3(5.2, 1.3, 0.9), Color(0.75, 0.85, 0.6))
+		AircraftBuilder._slab(st, Vector3(0, 18.6, -108.2), Vector3(6.4, 1.0, 0.9), Color(0.75, 0.85, 0.6))
+		AircraftBuilder._slab(st, Vector3(0, 27.0, -100.0), Vector3(13.0, 0.8, 1.6), dark)
+		AircraftBuilder._rod(st, Vector3(0, 25.0, -99.0), Vector3(0, 39.0, -96.0), 0.35, dark)
+		AircraftBuilder._rod(st, Vector3(-4.0, 34.0, -97.0), Vector3(4.0, 34.0, -97.0), 0.2, dark)
+		# 砲塔
+		for t in [[-158.0, 8.6, -1.0], [-136.0, 10.6, -1.0], [-36.0, 9.4, 1.0]]:
+			var o := Vector3(0, float(t[1]), float(t[0]))
+			AircraftBuilder._slab(st, o + Vector3(0, 0.6, 0), Vector3(7.0, 1.6, 7.0), dark)
+			AircraftBuilder._slab(st, o + Vector3(0, 2.6, 0), Vector3(8.6, 2.8, 10.0), grey)
+			for x in [-2.4, 0.0, 2.4]:
+				AircraftBuilder._rod(st, o + Vector3(x, 2.8, 4.5 * t[2]), o + Vector3(x, 3.4, 17.0 * t[2]), 0.45, grey * 0.8))
+	AircraftBuilder._part(vis, "nozzles", func(st: SurfaceTool):
+		_bell(st, Vector3(0, 0, 5.0), 5.2, 7.0, SILVER * 0.7)
+		for sx in [-1.0, 1.0]:
+			_bell(st, Vector3(sx * 13.5, -4.5, -3.0), 2.5, 4.0, SILVER * 0.7))
+	var rs := RocketSpec.new()
+	rs.nose = -L
+	rs.endless = true
+	rs.vertical_landing = true
+	rs.orbit_alt = 250000.0
+	rs.hull = AABB(Vector3(-20.0, -11.5, -L), Vector3(40.0, 23.0, L))
+	rs.gravity = {"type": "gravity3", "accel": 60.0, "vmax": 12000.0, "turn": 22.0, "boundary": -1.5, "ikn": 22.0, "compress": 3000.0, "twist": 1}
+	var s := RocketSpec.Stage.new()
+	s.name = "宇宙巡洋艦"
+	s.dry = 3.2e7
+	s.z0 = -L
+	s.z1 = 0.0
+	s.r = 11.0
+	s.heat = true
+	s.nozzles = [_nozzle(Vector3(0, 0, 4.6), 4.6), _nozzle(Vector3(-13.5, -4.5, -3.4), 2.2), _nozzle(Vector3(13.5, -4.5, -3.4), 2.2)]
+	s.rcs = rcs_ring(-L * 0.9, 6.0, 4, "quad", 0.3) + rcs_ring(-L * 0.12, 10.0, 4, "quad", 0.3)
+	s.rcs_accel = 0.06
+	rs.stages = [s]
+	return [vis, to_spec(rs, "宇宙巡洋艦", 40.0)]
+
+
 # ---------------------------------------------------------------- 読み込んだモデル
 
 ## 名前か形から、ロケットとして飛ばすのが自然か
@@ -349,6 +433,7 @@ static func from_model(tris: PackedVector3Array, name: String, cfg: Dictionary) 
 	rs.model_base = Transform3D(b, off)
 	rs.model_len = L
 	rs.model_width = width
+	rs.model_box = AABB(bb.position + off, bb.size)
 	var set: Dictionary = cfg.get("rocket", {})
 	return with_cfg(rs, title, set if not set.is_empty() else to_cfg(rs))
 
@@ -364,9 +449,21 @@ static func to_cfg(rs: RocketSpec) -> Dictionary:
 	var c := {"len": -rs.nose, "roll": 0.0, "shift": [0.0, 0.0, 0.0], "dry": s.dry, "prop": s.prop if s.prop > 0.0 else s.dry * 6.0, "endless": rs.endless,
 		"thrust": s.thrust, "isp": s.isp, "retro": s.retro, "gimbal": rad_to_deg(s.gimbal), "plume": s.plume, "rcs_accel": s.rcs_accel,
 		"r": s.r, "stand_r": rs.stand_r, "orbit_km": rs.orbit_alt / 1000.0, "max_g": rs.max_g}
+	c.merge(drive_cfg(rs))
 	for it in [["engines", s.nozzles, -1.0], ["retros", s.retros, -1.0], ["rcs", s.rcs, 1.0]]:
 		c[it[0]] = it[1].map(func(n): return {"p": _arr(n.pos), "d": _arr(n.dir * it[2]), "r": float(n.r)})
 	return c
+
+
+## 重力場機関の設定 (前の宇宙船シムの既定値)。大きい艦ほど、ゆっくり回る
+static func drive_cfg(rs: RocketSpec, type := "") -> Dictionary:
+	var g := rs.gravity
+	var L := maxf(-rs.nose, 1.0)
+	var t := String(g.get("type", type))
+	var n: Array = INNER.get(t, INNER.gravity3)
+	return {"drive": t, "g_accel": float(g.get("accel", 60.0)), "g_vmax": float(g.get("vmax", 12000.0)),
+		"g_turn": float(g.get("turn", snappedf(clampf(22.5 * sqrt(200.0 / L), 6.0, 60.0), 0.5))),
+		"g_boundary": float(g.get("boundary", 0.0)), "g_ikn": float(g.get("ikn", n[0])), "g_comp": float(g.get("compress", n[1])), "g_twist": int(g.get("twist", 1))}
 
 
 static func _arr(v: Vector3) -> Array:
@@ -417,6 +514,15 @@ static func with_cfg(from: RocketSpec, title: String, c: Dictionary) -> Aircraft
 	for it in [["engines", s.nozzles, -1.0], ["retros", s.retros, -1.0], ["rcs", s.rcs, 1.0]]:
 		for n: Dictionary in c.get(it[0], []):
 			it[1].append({"pos": vec(n.get("p")), "dir": vec(n.get("d"), Vector3.BACK).normalized() * it[2], "r": float(n.get("r", 0.1)), "group": 1})
+	var k: float = L / maxf(from.model_len, 0.001)
+	rs.model_box = from.model_box
+	rs.hull = Transform3D(Basis(Vector3.BACK, deg_to_rad(num.call("roll", 0.0))) * Basis.from_scale(Vector3.ONE * k), vec(c.get("shift"))) * from.model_box
+	var t := String(c.get("drive", ""))
+	if INNER.has(t):
+		var d := drive_cfg(rs, t)
+		d.merge(c, true)
+		rs.gravity = {"type": t, "accel": maxf(float(d.g_accel), 0.1), "vmax": maxf(float(d.g_vmax), 10.0), "turn": clampf(float(d.g_turn), 0.1, 180.0),
+			"boundary": float(d.g_boundary), "ikn": maxf(float(d.g_ikn), 0.1), "compress": maxf(float(d.g_comp), 1.0), "twist": -1 if int(d.g_twist) < 0 else 1}
 	if s.nozzles.is_empty():
 		s.thrust = 0.0
 	if s.retros.is_empty():

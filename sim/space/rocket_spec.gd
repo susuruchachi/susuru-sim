@@ -51,6 +51,12 @@ var model_len := 0.0
 var model_width := 0.0
 
 
+## 重力場機関 (GravityShip): {type, accel [m/s²], vmax [m/s], turn [°/s], boundary (艦の中心から境界面の高さ) [m], ikn, compress, twist}。空なら化学ロケット
+var gravity := {}
+var hull := AABB()                # 船体の箱 (モデルの座標)
+var model_box := AABB()           # 同じ箱の、読み込んだモデルの元の大きさでの値
+
+
 func mass_above(i: int) -> float:
 	var m := 0.0
 	for k in range(i, stages.size()):
@@ -71,6 +77,11 @@ func delta_v(i: int, prop: float) -> float:
 
 func describe() -> String:
 	var t := PackedStringArray()
+	if not gravity.is_empty():
+		t.append("%s  全長 %.1f m  重さ %s t" % [RocketBuilder.DRIVES[gravity.type], tail - nose, _tons(mass_above(0))])
+		t.append("通常航行 毎秒 %.1f km まで  加速 %.1f m/s²  旋回 毎秒 %.1f°" % [float(gravity.vmax) / 1000.0, gravity.accel, gravity.turn])
+		t.append("内空航行 船速 %.0f IKn  圧縮比 ×%s" % [gravity.ikn, String.num_uint64(int(gravity.compress))])
+		return "\n".join(t)
 	t.append("%s  全長 %.1f m  重さ %s t  %d 段" % [("燃料は減りません" if endless else "ロケット"), stages[-1].z0 * 0.0 + tail - nose, _tons(mass_above(0)), stages.size()])
 	for s in stages:
 		if s.thrust > 0.0:

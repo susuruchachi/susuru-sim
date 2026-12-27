@@ -69,7 +69,7 @@ vec4 tile_color(int level, vec2 m, float km) {
 void fragment() {
 	vec3 d = normalize(dir);
 	float b = (R + h) * d.y;
-	float q = b * b - h * (2.0 * R + h);
+	float q = R * R - (R + h) * (R + h) * (d.x * d.x + d.z * d.z);   // 遠くからでも桁落ちしない形
 	if (q < 0.0 || d.y > 0.0) discard;
 	float sq = sqrt(q);
 	float t = h * (2.0 * R + h) / (sq - b);       // 差が桁落ちしない形
