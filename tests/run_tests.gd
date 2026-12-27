@@ -7187,6 +7187,39 @@ func test_space_arms() -> void:
 		r.step(1.0 / 60.0)
 		a._process(1.0 / 60.0)
 	check("自動操艦で敵の方へ動き、砲を向ける向きへ回す", a._drift.x > 0.2 and r.nudge.x > 0.0 and r.aim == Rocket.Aim.PILOT, "%.2f m/s 敵 %.0f 押す力 %.2f 向き %d" % [a._drift.x, one.hp, r.nudge.x, r.aim])
+	# 多くの砲が狙う敵を選び、大口径の砲を全部向けられる構えを選ぶ
+	var two := a._foe("dd", Vector3(-4000, 0, 0))
+	a.lock = {}
+	k.target = one
+	l.target = two
+	check("主砲を向ける相手は、大きい砲が狙っている敵", is_same(a._pick_prey([two, one]), one))
+	a.lock = two
+	check("照準で捉えた敵を優先する", is_same(a._pick_prey([one, two]), two))
+	a.lock = {}
+	two.hp = 0.0
+	a.foes.erase(two)
+	two.node.queue_free()
+	var most_guns := func(way: Vector3) -> int:
+		for i in 60:
+			a._best = a._best_basis(way)
+		var v := a._best.inverse() * way
+		return a.rig.mounts.filter(func(x):
+			var q := a._angles_in(x, v)
+			return not q.is_empty() and GunClear.fits(x, q[0], q[1]) and a._open_at(x, q[0], q[1])).size()
+	for x in a.rig.mounts:
+		x["lo0"] = [x.lo, x.hi]
+		x.lo = deg_to_rad(-120.0)
+		x.hi = deg_to_rad(120.0)
+	var us0 := Time.get_ticks_usec()
+	var bears := []
+	for way: Vector3 in [Vector3.FORWARD, Vector3.BACK, Vector3.RIGHT, Vector3(1, 0.5, 1).normalized()]:
+		a._pose = Vector2.INF
+		bears.append(most_guns.call(way))
+	var us := (Time.get_ticks_usec() - us0) / 240.0
+	check("どの方向の敵にも、全部の主砲を向ける構えを選ぶ", bears == [2, 2, 2, 2], "%s 1 回 %.1f ms" % [bears, us / 1000.0])
+	for x in a.rig.mounts:
+		x.lo = x.lo0[0]
+		x.hi = x.lo0[1]
 	# 敵は、艦の加速に引っ張られない: 艦が動いた分だけ、敵との相対の位置が変わる
 	a.set_maneuver("off")
 	one.rel = 0.0
@@ -7221,6 +7254,51 @@ func test_space_arms() -> void:
 	check("演習をやめると元通り", a.foes.is_empty() and r.health == 1.0 and a.works("bridge") == 1.0)
 	a.free()
 	r.free()
+	# 重力場機関の艦も自動操艦で動き、飛んでくる弾をよける
+	sp.rocket.gravity = {"type": "gravity3", "accel": 60.0, "vmax": 12000.0, "turn": 22.0, "boundary": -1.5, "ikn": 22.0, "compress": 3000.0, "twist": 1}
+	var hits := []
+	for how in ["off", "keep"]:
+		var g := GravityShip.new(sp)
+		root.add_child(g)
+		g.set_physics_process(false)
+		g.set_visual(_gun_ship_model())
+		var b2 := SpaceArms.new()
+		root.add_child(b2)
+		b2.set_process(false)
+		b2.setup(g)
+		g.place_in_orbit(0.0, 140.0, 400000.0)
+		g.ignite()
+		b2.start_practice("easy")
+		while b2._task >= 0:
+			b2._process(0.01)
+			OS.delay_msec(2)
+		for f in b2.foes:
+			f.node.queue_free()
+		b2.foes.clear()
+		b2._shots.clear()
+		var foe := b2._foe("bb", Vector3(12000, 0, 0))
+		foe.load = 1.0e9
+		foe.rel = 0.0
+		foe.turn = 0.0
+		b2.set_maneuver(how)
+		b2._t = 0.0
+		var hp2 := b2.hp
+		for i in 60 * 20:
+			g.step(1.0 / 60.0)
+			if i % 120 == 0 and i < 600:      # 今の動きを先読みした、まっすぐ当たる弾
+				b2._shots.append({"p": foe.p, "v": foe.v + SpaceArms.lead(-foe.p, -foe.v, 1200.0)[0] * 1200.0, "left": 60.0, "dmg": 50.0, "cal": 400.0, "col": Color.RED, "foe": true})
+			b2._process(1.0 / 60.0)
+			if b2.hp < hp2:
+				hits.append(how)
+				b2.hp = hp2
+		if how == "keep":
+			check("重力場機関の艦が、自動操艦で動き続ける", g.steer_on and b2._drift.length() > 5.0, "%.1f m/s" % b2._drift.length())
+			b2.set_maneuver("off")
+			g.step(1.0 / 60.0)
+			check("自動操艦をやめると手の操縦に戻る", not g.steer_on and not g.guided)
+		b2.free()
+		g.free()
+	check("自動操艦で、まっすぐ飛んでくる弾をよける", hits.count("off") >= 4 and hits.count("keep") == 0, str(hits))
 
 
 ## 宇宙の港: 前のシムの書き出しから取り込み → 自動の入港 → 出港、横から・奥からの進入、港の壁
