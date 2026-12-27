@@ -830,7 +830,9 @@ func _run(r: Rocket, t: float) -> float:
 	# 中心ではなく、横を通って回り始める所をねらう
 	if _hand == Vector3.ZERO:
 		_hand = w - f * w.dot(f)
-		if _hand.length() < 1.0:
+		if touchdown and goal.is_finite():      # 降りる所の真上も通るように、北極と南極を通る軌道に入る
+			_hand = Vector3(0.0, 0.0, 1.0) - f * f.z
+		if _hand.length() < (0.1 if touchdown and goal.is_finite() else 1.0):
 			_hand = f.cross(Vector3(0.1, 0.2, 1.0))
 	if to.length() > stay * 5.0 or absf(_hand.length() - 1.0) > 0.01:      # 近くでは、ねらう点を動かさない
 		_hand = (_hand - f * _hand.dot(f)).normalized()

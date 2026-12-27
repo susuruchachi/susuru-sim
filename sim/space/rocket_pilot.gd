@@ -275,7 +275,7 @@ func _hurry(r: Rocket) -> void:
 		return
 	var w := 1.0
 	for x in Rocket.WARPS:
-		if x <= 100.0 and until > x * 0.6 and until > 8.0:
+		if x <= 10000.0 and until > x * (0.6 if x <= 100.0 else 2.0) and until > 8.0:
 			w = x
 	if w != r.warp:
 		r.set_warp(w)
