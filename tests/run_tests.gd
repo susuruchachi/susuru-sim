@@ -4585,6 +4585,34 @@ func test_weather_radar() -> void:
 	for i in 1200:
 		g.update(0.5, Vector2.ZERO, Vector3(8, 0, 0))
 	check("晴れに変えると雨雲が消える", g.cells.is_empty() and g.rate_at(Vector2.ZERO) < 0.1)
+	# 雲の上では雨が見えず聞こえない。下りるとまた降る。積乱雲の中では降ったまま
+	var w := Weather.new()
+	w.sky = SkyTime.new()
+	w.ocean = Ocean.new()
+	root.add_child(w.sky)
+	root.add_child(w.ocean)
+	root.add_child(w)
+	w.set_process(false)
+	w.set_preset(3, false)
+	var eye := Node3D.new()
+	root.add_child(eye)
+	w.get_viewer = func(): return eye
+	var here := func(h: float, storm: float) -> float:
+		eye.position.y = h
+		w.sky.altitude = h
+		w.sky.storm = storm
+		for i in 40:
+			w._update_local_rain(0.5)
+		w._update_rain()
+		return w.rain_here
+	var low: float = here.call(500.0, 0.0)
+	var low_seen := w._rain_mesh.visible
+	var up: float = here.call(3000.0, 0.0)
+	check("雲の上では雨が見えず、音もしない", low > 0.1 and low_seen and up == 0.0 and w.rain > 0.1 and not w._rain_mesh.visible, "%.2f / %.2f" % [low, up])
+	check("積乱雲の中では降ったまま", here.call(3000.0, 1.0) > 0.1)
+	check("雲の下へ戻ると、また降る", here.call(500.0, 0.0) > 0.1)
+	for n: Node in [w, w.sky, w.ocean, eye]:
+		n.queue_free()
 
 
 ## 過去の天気: 圧縮の復号、索引の検索、格子の補間、日付と月

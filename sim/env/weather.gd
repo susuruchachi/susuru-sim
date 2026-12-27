@@ -62,6 +62,8 @@ var visibility := 35000.0
 var gust := 1.0
 ## 船の所の雨の強さ [mm/h]
 var rate := 0.0
+## 目の所で見えて聞こえる雨 (0〜1)。雲の上に出ると 0 (積乱雲の中では、頂を抜けるまで降る)
+var rain_here := 0.0
 var _rate_want := 0.0
 var _local_t := 0.0
 var _dry_vis := 35000.0
@@ -210,8 +212,10 @@ func _update_local_rain(delta: float) -> void:
 	if _local_t <= 0.0:
 		_local_t = 0.5
 		_rate_want = field.rate_at(Vector2(p.x, p.z), maxf(p.y, 0.0))
-	rate = lerpf(rate, _rate_want, 1.0 - exp(-delta / 6.0))
+	# 雲より高い所は速く通り過ぎるので、すぐに合わせる
+	rate = lerpf(rate, _rate_want, 1.0 - exp(-delta / (6.0 if p.y < SkyTime.CLOUD_BASE else 1.0)))
 	rain = rain_look(rate)
+	rain_here = rain * (1.0 - sky.above_clouds())
 	visibility = rain_visibility(_dry_vis, rate)
 
 
@@ -279,7 +283,7 @@ func _build_rain() -> void:
 
 
 func _update_rain() -> void:
-	var amount: float = rain * [0.35, 0.65, 1.0][clampi(quality, 0, 2)]
+	var amount: float = rain_here * [0.35, 0.65, 1.0][clampi(quality, 0, 2)]
 	_rain_mesh.visible = amount > 0.01 and not submerged
 	if not _rain_mesh.visible:
 		return
@@ -419,7 +423,7 @@ func horn_busy() -> bool:
 
 func _update_sound(delta: float) -> void:
 	var u := ocean.wind_velocity().length()
-	_set_loop(_rain_snd, rain * 0.9 if sound_on else 0.0, 1.0)
+	_set_loop(_rain_snd, rain_here * 0.9 if sound_on else 0.0, 1.0)
 	_set_loop(_wind_snd, clampf(u / 25.0, 0.0, 1.0) * 0.8 if sound_on else 0.0, 0.7 + u * 0.015)
 	# 霧中信号 (COLREGS 第 35 条): 視程が悪いとき、2 分ごとに長音 1 回 (止まっていれば長音 2 回)
 	var ship: Ship = get_ship.call() if get_ship.is_valid() else null
