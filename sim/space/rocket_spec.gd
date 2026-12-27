@@ -26,6 +26,7 @@ class Stage:
 	var retros: Array = []        # {pos, dir, r}
 	var rcs: Array = []           # 姿勢制御の噴射口 {pos, dir (噴く向き)}
 	var rcs_accel := 0.03         # 姿勢制御だけで出せる角加速度 [rad/s²]
+	var rcs_torque := Vector3.ZERO # 噴射口ごとの推力が分かっているときの、軸ごとのモーメント [N·m] (ZERO なら rcs_accel から)
 	var capsule := false          # 底を前にして大気に入る帰還カプセル (パラシュートつき)
 	var heat := false             # 大気圏に突入できる
 
@@ -49,6 +50,16 @@ var site := ""
 var model_base := Transform3D.IDENTITY
 var model_len := 0.0
 var model_width := 0.0
+
+
+## 前の宇宙船シムから来た項目。0 (cog は空) なら、決めていない = 形と重さから
+var cog: Array = []               # 重心 [x, y, z] (モデルの座標)
+var inertia := 0.0                # 慣性モーメント (船体の箱に内接する一様な楕円体の何倍か)
+var gyro := 0.0                   # 姿勢制御ジャイロの、軸ごとのモーメント [N·m]
+var vcap := 0.0                   # 手で操縦するときの、地面に対する速さの上限 [m/s]
+var acap := 0.0                   # エンジンで出す加速の上限 [m/s²]
+var wmax := 0.0                   # 回る速さの上限 [rad/s]
+var views: Array = []             # 艦内の視点 {kind, name, pos, dir}
 
 
 ## 重力場機関 (GravityShip): {type, accel [m/s²], vmax [m/s], turn [°/s], boundary (艦の中心から境界面の高さ) [m], ikn, compress, twist}。空なら化学ロケット

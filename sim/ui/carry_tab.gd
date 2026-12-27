@@ -1,7 +1,7 @@
 class_name CarryTab
 extends VBoxContainer
 ## 乗り物の設定ページの「引き継ぎ」。前に作ったお船シミュレーター・フライトシムが書き出したファイル
-## (まとめた .zip でも、1 台の設定だけの .json でも) から、選んだ乗り物の設定を引き継ぐ。
+## (まとめた .zip でも、1 台の設定だけの .json でも) と、宇宙船シムが書き出した .json から、選んだ乗り物の設定を引き継ぐ。
 ## 行ごとに、どの乗り物へ入れるかを選べる (新しく足す / 保存してある乗り物に当てはめる)。
 
 const TMP := "user://import_carry.zip"
@@ -10,6 +10,7 @@ const NEW := "＋ 新しい乗り物として足す"
 var panel: ModelPanel
 var entries: Array = []   # ShipSimPack.entry / FlightSimPack.entries_in の行 + {on, target: 記録の id ("" = 新しく足す)}
 var keep: CheckBox
+var _bytes := PackedByteArray()   # 宇宙船シムのファイルの中身 (モデルも入っている)
 var _path := ""           # 開いている .zip ("" = .json)
 var _waiting := false     # このページのボタンからファイルを選んでいる
 var _busy := false
@@ -28,9 +29,9 @@ func _init(p: ModelPanel) -> void:
 	panel = p
 	add_theme_constant_override("separation", 6)
 	var card := panel._card(self, "前のシミュレーターから")
-	panel._note(card, "前のお船シミュレーター・フライトシムで書き出したファイルを開きます。"
+	panel._note(card, "前のお船シミュレーター・フライトシム・宇宙船シムで書き出したファイルを開きます。"
 		+ "まとめた .zip なら何台でも一度に、1 台の設定だけの .json でも引き継げます。\n"
-		+ "・お船シム: 船の保存の「ZIPで保存」か「ファイルに保存」\n・フライトシム: 「まとめてZIP」か「設定をダウンロード」")
+		+ "・お船シム: 船の保存の「ZIPで保存」か「ファイルに保存」\n・フライトシム: 「まとめてZIP」か「設定をダウンロード」\n・宇宙船シム: 設定の「ファイルに書き出す」か、艦ごとの書き出し（space-ships-….json / ship-….json）")
 	var open := panel._button("書き出したファイルを開く")
 	open.pressed.connect(_open)
 	if OS.has_feature("web"):
@@ -65,7 +66,7 @@ func _init(p: ModelPanel) -> void:
 	for k: String in ShipSimPack.PARTS:
 		_checks[k] = _check(ShipSimPack.PARTS[k][0], ShipSimPack.PARTS[k][1])
 		card.add_child(_checks[k])
-	panel._note(card, "項目は船の分です。飛行機は、部品・重心・重さなどの設定を丸ごと引き継ぎます。")
+	panel._note(card, "項目は船の分です。飛行機と宇宙船は、部品・重心・重さなどの設定を丸ごと引き継ぎます。")
 	_go = panel._button("")
 	_go.pressed.connect(run)
 	add_child(_go)
@@ -124,9 +125,14 @@ func take(path: String, bytes: PackedByteArray, fname: String) -> bool:
 	elif ext != "zip":
 		if bytes.is_empty():
 			bytes = FileAccess.get_file_as_bytes(path)
+		if SpaceSimPack.is_pack(bytes):
+			got = SpaceSimPack.entries_in(bytes)
+			if got.is_empty():
+				return false
+			_bytes = bytes
 		# 先頭に印 (BOM) や空白があっても読む。JSON でないものは何も見つからない
 		var j := JSON.new()
-		if j.parse(bytes.get_string_from_utf8()) == OK:
+		if got.is_empty() and j.parse(bytes.get_string_from_utf8()) == OK:
 			if ShipSimPack.is_config(j.data):
 				got = [ShipSimPack.entry(j.data)]
 			elif mine and PlaneConfig.is_config(j.data):
@@ -138,6 +144,8 @@ func take(path: String, bytes: PackedByteArray, fname: String) -> bool:
 	if _path == TMP and zip != TMP:
 		DirAccess.remove_absolute(TMP)
 	_path = zip
+	if got[0].kind != "spacecraft":
+		_bytes = PackedByteArray()
 	entries = got
 	_match()
 	_say("%d 台の設定が見つかりました。引き継ぐ乗り物と入れる先を確かめて、下のボタンを押してください。" % entries.size())
@@ -165,10 +173,10 @@ func _match() -> void:
 			if e.target != "":
 				continue
 			var hit := recs.filter(func(r):
-				if String(r.get("kind", "ship")) != e.kind or used.has(r.id):
+				if Flight.kind_of(r) != e.kind or used.has(r.id):
 					return false
 				if how == 0:
-					return String(r.get("plane", {}).get("from", "") if e.kind == "plane" else r.get("from_sim", "")) == e.name
+					return String(r.get("plane", {}).get("from", "") if e.kind != "ship" else r.get("from_sim", "")) == e.name
 				if how == 1:
 					return String(r.get("name", "")).strip_edges() == String(e.name).strip_edges()
 				return _same_model(e, r))
@@ -188,7 +196,7 @@ static func _same_model(e: Dictionary, r: Dictionary) -> bool:
 
 ## 引き継げない理由 ("" = できる)
 func _why_not(e: Dictionary) -> String:
-	if e.target == "" and e.file == "" and _model_from(e).is_empty():
+	if e.kind != "spacecraft" and e.target == "" and e.file == "" and _model_from(e).is_empty():
 		return "モデルが入っていません。入れる先を選んでください"
 	return ""
 
@@ -224,7 +232,7 @@ func _show() -> void:
 		var ids := [""]
 		o.add_item(NEW)
 		for r: Dictionary in recs:
-			if String(r.get("kind", "ship")) == e.kind:
+			if Flight.kind_of(r) == e.kind:
 				ids.append(r.id)
 				o.add_item("→「%s」に当てはめる" % r.get("name", ""))
 		o.select(maxi(ids.find(e.target), 0))
@@ -284,6 +292,8 @@ func run() -> void:
 			why = "入れる先がありません"
 		elif e.kind == "plane":
 			why = await _plane(e, rec, zr, hold)
+		elif e.kind == "spacecraft":
+			why = await _space(e, rec, hold)
 		else:
 			why = await _ship(e, rec, zr, use, hold)
 		var ok := not why.begins_with("!") and not rec.is_empty()
@@ -322,6 +332,31 @@ func _plane(e: Dictionary, rec: Dictionary, zr: ZIPReader, hold: bool) -> String
 	pl["from"] = e.name
 	rec["plane"] = pl
 	return ""
+
+
+func _space(e: Dictionary, rec: Dictionary, hold: bool) -> String:
+	var pl: Dictionary = rec.get("plane", {})
+	var why := ""
+	if e.target != "" and hold and not (pl.get("rocket", {}) as Dictionary).is_empty():
+		return "!設定がもうあるので、そのまま残しました（下の「そのまま残す」を外すと上書きします）"
+	if e.target == "" or e.model is Dictionary:
+		var b := _bytes
+		var m: Dictionary = await panel.sync.threaded(func(): return SpaceSimPack.store_model(e, b))
+		if m.is_empty() and e.target == "":
+			if (e.cfg.get("hull", {}) as Dictionary).get("hasModel", false):
+				why = "モデルがファイルに入っていないので、同じ大きさの箱で作りました。「モデルだけ差し替える」で入れられます"
+			m = SpaceSimPack.store_box(e.cfg)
+		if not m.is_empty():
+			rec["model"] = m
+	if e.target == "":
+		rec["name"] = e.name
+	rec["kind"] = "spacecraft"
+	var made := SpaceSimPack.to_plane(e.cfg)
+	pl.erase("build")
+	pl.merge(made, true)
+	pl["from"] = e.name
+	rec["plane"] = pl
+	return why
 
 
 func _ship(e: Dictionary, rec: Dictionary, zr: ZIPReader, use: Array, hold: bool) -> String:

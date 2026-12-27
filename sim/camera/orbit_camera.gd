@@ -201,7 +201,7 @@ func _process(_delta: float) -> void:
 		# 物理の刻み (120/60 Hz) と描画の刻みがずれても揺れないよう、補間後の姿勢を使う
 		var xf := eye_frame(target.get_global_transform_interpolated())
 		global_position = xf * bridge_eye
-		if binoc:
+		if binoc and not target is Rocket:
 			# 双眼鏡は人が水平に構えるので、船の横揺れ・縦揺れを打ち消す (向きだけ船に付いていく)
 			var fw := -xf.basis.z
 			var ship_yaw := atan2(-fw.x, -fw.z)

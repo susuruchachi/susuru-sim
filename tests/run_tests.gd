@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_space_sim_carry", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -6577,6 +6577,131 @@ func test_saturn() -> void:
 	a.free()
 	Geo.origin_lat = was.x
 	Geo.origin_lon = was.y
+
+
+## 前の宇宙船シムのファイル: モデルの置き方・噴射口・重心・上限・視点が、前の画面と同じ関係で入る
+func test_space_sim_carry() -> void:
+	VehicleLibrary.dir_override = "user://test_vehicles"
+	# 船首が +X の、長さ 10 × 高さ 2 × 幅 4 の船体。中心は原点からずれている
+	var src := Node3D.new()
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(10, 2, 4)
+	bm.subdivide_width = 12
+	bm.subdivide_depth = 12
+	mi.mesh = bm
+	mi.position = Vector3(3, 1, 0)
+	src.add_child(mi)
+	mi.owner = src
+	var doc := GLTFDocument.new()
+	var gs := GLTFState.new()
+	doc.append_from_scene(src, gs)
+	var glb := doc.generate_buffer(gs)
+	src.free()
+	var xyz := func(x, y, z): return {"x": x, "y": y, "z": z}
+	var d := {"id": "a", "name": "試験艦\"改\"", "baseClass": "cruiser", "hull": {"hasModel": true, "rotationDeg": xyz.call(0, 90, 0), "scale": 10.0, "offset": xyz.call(0, -10, 30),
+			"dims": xyz.call(40, 20, 100)}, "mass": 1.0e6, "inertiaFactor": 0.5, "cog": xyz.call(0, 2, 5),
+		"mains": [{"id": "m1", "position": xyz.call(-5, 2, 50), "thrust": 3.0e7, "diameter": 6, "engineType": "nuclear"}, {"id": "m2", "position": xyz.call(5, 2, 50), "thrust": 1.0e7, "diameter": null, "engineType": "rocket"}],
+		"retro": {"thrust": 5.0e6, "nozzles": [{"position": xyz.call(6, 0, -50), "diameter": 2}], "engineType": "rocket"},
+		"rcs": {"thrust": 1.0e5, "pods": [{"id": "p1", "position": xyz.call(0, 10, -40), "normal": xyz.call(0, 1, 0)}, {"id": "p2", "position": xyz.call(0, -10, 40), "normal": xyz.call(0, -1, 0), "thrust": 2.0e5}]},
+		"gyro": {"torque": 4.0e7}, "maxSpeed": 500, "maxAccel": 25, "maxAngularSpeed": 0.2, "weapons": {"mounts": {"1番主砲": {"kind": "laser", "caliber": 460}}},
+		"viewpoints": [{"kind": "lookout", "name": "", "position": xyz.call(0, 15, -10)}, {"kind": "bridge", "name": "第一艦橋", "position": xyz.call(0, 12, -20)}]}
+	var g: Dictionary = d.duplicate(true)
+	g.name = "重力艦"
+	g.hull.hasModel = false
+	g.mains[0].engineType = "gwave"
+	g.mains[0]["twist"] = "left"
+	g.boundary = {"height": -3}
+	g.interspace = {"maxIKn": 40, "maxCompression": null}
+	var o: Dictionary = d.duplicate(true)
+	o.name = "OBJ艦"
+	o.hull.rotationDeg = xyz.call(0, 0, 0)
+	var obj := "mtllib x.mtl\no a\nusemtl m\n" + "# とても長い説明 \"引用\"\n".repeat(400)
+	for v in [[-20, -10, -50], [20, -10, -50], [0, 10, -50], [-20, -10, 50], [20, -10, 50], [0, 10, 50]]:
+		obj += "v %d %d %d\n" % v
+	obj += "f 1 2 3\nf 4 6 5\nf 1 4 5 2\nf 2 5 6 3\nf 3 6 4 1\n"
+	var pack := {"format": SpaceSimPack.FORMAT, "version": 1, "items": [
+		{"design": d, "model": {"format": "glb", "fileName": "ship.glb", "glbDataUrl": "data:model/gltf-binary;base64," + Marshalls.raw_to_base64(glb)}},
+		{"design": g, "model": null},
+		{"design": o, "model": {"format": "obj", "fileName": "ship.obj", "objText": obj, "mtlText": "newmtl m\nKd 1 0 0\n", "textures": null}}]}
+	var bytes := JSON.stringify(pack, "", false).to_utf8_buffer()
+	var p := ModelPanel.new()
+	root.add_child(p)
+	var t := p.carry_tab
+	check("宇宙船シム: ファイルを見分ける", t.take("", bytes, "space-ships-20261227.json") and t.entries.size() == 3 and t.entries[0].name == "試験艦\"改\"", str(t.entries.size()))
+	check("宇宙船シム: 長いモデルは文字に直さない", String(t.entries[0].model.glbDataUrl).begins_with("@@"))
+	await t.run()
+	var ids: Array = t.entries.map(func(e): return e.target)
+	var recs: Array = ids.map(func(i): return VehicleLibrary.load_record(i))
+	check("宇宙船シム: 3 隻とも入る", recs.all(func(r): return not r.is_empty() and Flight.kind_of(r) == "spacecraft"), t._status.text)
+	if recs.any(func(r): return r.is_empty()):
+		p.queue_free()
+		VehicleLibrary.dir_override = ""
+		return
+	check("宇宙船シム: モデルの中身が同じ", FileAccess.get_file_as_bytes(VehicleLibrary.model_path(recs[0].model)) == glb)
+	var made := []
+	for r: Dictionary in recs:
+		var m := ModelLoader.load_model(VehicleLibrary.model_path(r.model))
+		made.append(RocketBuilder.from_model(AircraftAnalyzer.from_model(m)._tris, r.name, Flight.cfg_from(r.plane)))
+		m.free()
+	var s: AircraftSpec = made[0]
+	# モデルの船首 (8, 1, 0) は船首の面の真ん中、船尾 (-2, 1, 0) は原点へ
+	check("宇宙船シム: モデルの向きと大きさ", (s.model_transform * Vector3(8, 1, 0)).distance_to(Vector3(0, 0, -100)) < 0.01 and (s.model_transform * Vector3(-2, 1, 0)).length() < 0.01
+		and (s.model_transform * Vector3(-2, 2, 0)).distance_to(Vector3(0, 10, 0)) < 0.01, str(s.model_transform))
+	var rs := s.rocket
+	var st := rs.stages[0]
+	check("宇宙船シム: エンジンごとの推力と種類", is_equal_approx(st.thrust, 4.0e7) and is_equal_approx(st.nozzles[0].share, 0.75) and st.nozzles[0].pos.distance_to(Vector3(-5, 2, 0)) < 0.01 and st.nozzles[0].r == 3.0
+		and st.nozzles[0].type == "nuclear" and st.nozzles[1].type == "" and absf(st.nozzles[1].r - 0.5 * 0.9 * pow(12.5, 0.85) / sqrt(2.0)) < 0.01)
+	check("宇宙船シム: 逆噴射と姿勢制御", is_equal_approx(st.retro, 5.0e6) and st.retros[0].dir.is_equal_approx(Vector3.BACK) and st.rcs.size() == 10 and st.rcs[0].dir.is_equal_approx(Vector3.UP))
+	# 縦の回転: 外向きの 2 つはどちらも機首を下げる。上げるのは前後向きの口だけ (100 kN × 8 m + 200 kN × 12 m)
+	check("宇宙船シム: 姿勢制御の力", absf(st.rcs_torque.x - 3.2e6) < 1.0e3 and st.rcs_torque.z > 0.0, str(st.rcs_torque))
+	check("宇宙船シム: 視点", rs.views.size() == 2 and rs.views[0].name == "見張り台" and rs.views[1].name == "第一艦橋" and rs.views[1].pos.distance_to(Vector3(0, 12, -70)) < 0.01)
+	check("宇宙船シム: 元の設計を残す", recs[0].plane.sim.weapons.mounts.has("1番主砲"))
+	var gr: Dictionary = made[1].rocket.gravity
+	check("宇宙船シム: 重力場機関と、箱の船体", gr.type == "gwave" and gr.boundary == -3.0 and gr.ikn == 40.0 and gr.compress == 100000.0 and is_equal_approx(gr.accel, 25.0) and gr.vmax == 500.0
+		and absf(gr.turn - rad_to_deg(0.2)) < 0.01 and made[1].rocket.hull.size.distance_to(Vector3(40, 20, 100)) < 0.01 and made[1].rocket.stages[0].nozzles[0].twist == -1, str(gr))
+	check("宇宙船シム: OBJ のモデル", made[2].rocket.hull.size.distance_to(Vector3(40, 20, 100)) < 0.01, str(made[2].rocket.hull))
+	# 飛ばしてみる
+	var a := Rocket.new(s)
+	a.terrain = FlatSea.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.set_visual(Node3D.new())
+	a.place_in_orbit(30.0, 140.0, 400000.0)
+	var I := a._inertia()
+	check("宇宙船シム: 慣性モーメント", absf(I.x / (1.0e6 * 0.5 * (100.0 + 2500.0) / 5.0) - 1.0) < 0.01, str(I))
+	a.throttle = 1.0
+	a.ignite()
+	for i in 240:
+		a.step(1.0 / 60.0)
+	check("宇宙船シム: 加速の上限", absf(a.accel_g * 9.80665 - 25.0) < 0.3, "%.2f" % (a.accel_g * 9.80665))
+	check("宇宙船シム: 重心がエンジンの間にあれば、まっすぐ進む", a.angular_velocity.length() < 0.001, str(a.angular_velocity))
+	a.cutoff()
+	a.stick.x = 1.0
+	for i in 1200:
+		a.step(1.0 / 60.0)
+	check("宇宙船シム: 回る速さの上限", absf(a.angular_velocity.length() - 0.2) < 0.01, "%.3f" % a.angular_velocity.length())
+	a.queue_free()
+	# 重心がエンジンの線より下にあれば、機首が下がろうとする
+	var low := RocketBuilder.with_cfg(rs, "x", (recs[0].plane.rocket as Dictionary).merged({"cog": [0.0, -8.0, -45.0]}, true))
+	var b := Rocket.new(low)
+	root.add_child(b)
+	b.set_visual(Node3D.new())
+	check("宇宙船シム: ずれた重心", b._push.is_equal_approx(Vector3(0, 10, 0)), str(b._push))
+	b.queue_free()
+	var h := GravityShip.new(made[1])
+	h.terrain = FlatSea.new()
+	root.add_child(h)
+	h.set_visual(Node3D.new())
+	check("宇宙船シム: 炎は種類ごと", h._gfx._jets.size() == 1 and h.spec.engines.size() == 2, "%d %d" % [h._gfx._jets.size(), h.spec.engines.size()])
+	h.queue_free()
+	t.undo()
+	check("宇宙船シム: 取り消す", not VehicleLibrary.list().any(func(r): return r.id in ids))
+	for i in ids:
+		VehicleLibrary.delete_record(i)
+	p.queue_free()
+	VehicleLibrary.dir_override = ""
+	await process_frame
 
 
 ## 重力場機関の宇宙船: 水に浮き、面に支えられて飛び、軌道・内空航行・帰還ができる
