@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_steady_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
-	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
+	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -4806,6 +4806,78 @@ func test_weapon_rig() -> void:
 	rig.setup(s, s)
 	var ok := rig.mounts.size() == 1
 	check("英語の名前の砲塔: 口径と砲身 2 本", ok and rig.mounts[0].cal == 203.0 and rig.mounts[0].barrels.size() == 1 and rig.muzzles(rig.mounts[0]).size() == 2)
+	s.queue_free()
+
+
+## 砲身が船体・ほかの砲塔にめり込まない: 低い台は砲身を上げて越え、高い塔の手前で止まり、隣の砲身とは重ならない
+func test_gun_clear() -> void:
+	var s := Node3D.new()
+	root.add_child(s)
+	var m := _gun_ship_model()
+	s.add_child(m)
+	m.add_child(_box_node("低い台", Vector3(3, 3, 6), Vector3(9, 7, -45)))
+	m.add_child(_box_node("高い塔", Vector3(3, 16, 6), Vector3(-9, 12, -45)))
+	var rig := WeaponRig.new()
+	rig.setup(s, m)
+	var tris := DeckMap.triangles(s, m, rig.turret_nodes())
+	var gc := GunClear.new()
+	gc.build(tris, GunClear.shapes(rig.mounts))
+	# めり込みは、本当の箱の形で確かめる
+	var boxes: Array[AABB] = [AABB(Vector3(7.5, 5.5, -48), Vector3(3, 3, 6)), AABB(Vector3(-10.5, 4, -48), Vector3(3, 16, 6)), AABB(Vector3(-8, -5, -80), Vector3(16, 10, 160)), AABB(Vector3(-4, 5, -7), Vector3(8, 16, 14))]
+	GunClear.pair(rig.mounts)
+	for i in 2:
+		rig.mounts[i].merge({"lo": -PI, "hi": PI, "emin": -0.09, "emax": 0.8})
+		GunClear.apply(rig.mounts[i], gc.gaps[i])
+	var a := rig.mounts[0]
+	check("高い塔の手前までしか回れない", a.hi > deg_to_rad(20.0) and a.hi < deg_to_rad(80.0), "左 %.0f°、右 %.0f°" % [rad_to_deg(a.hi), rad_to_deg(-a.lo)])
+	check("低い台の向こうまで回れる", a.lo < deg_to_rad(-130.0))
+	var top := 0.0
+	var hits := 0
+	for want: Vector2 in [Vector2(-2.3, 0.0), Vector2(0.4, 0.05), Vector2(-PI * 0.5, 0.0), Vector2(0.0, 0.0)]:
+		for i in 500:
+			var to := GunClear.step(a, want.x, want.y, 0.1, 0.12, 0.1)
+			rig.set_angles(a, to.x, to.y)
+			top = maxf(top, to.y)
+			for q: Array in GunClear._segs(a, a.yaw, a.elev):
+				for k in range(9, 21):
+					var at := (q[0] as Vector3).lerp(q[1], k / 20.0)
+					hits += 1 if boxes.any(func(b: AABB): return b.grow(0.2).has_point(at)) else 0
+		if want.is_equal_approx(Vector2(-PI * 0.5, 0.0)):
+			check("台の上では砲身を下げきらず、撃てないと分かる", a.elev > 0.05 and not GunClear.fits(a, want.x, want.y), "%.0f°" % rad_to_deg(a.elev))
+		else:
+			check("狙いの向き %.0f° まで回りきる" % rad_to_deg(want.x), absf(a.yaw - want.x) < 0.01 and absf(a.elev - want.y) < 0.01, "%.0f° 仰角 %.0f°" % [rad_to_deg(a.yaw), rad_to_deg(a.elev)])
+	check("旋回中に砲身が船体へめり込まない", hits == 0 and top > 0.05, "めり込み %d、上げた仰角 %.0f°" % [hits, rad_to_deg(top)])
+	s.free()
+	# 横に並んだ 2 基が、互いの方を向こうとする
+	s = Node3D.new()
+	root.add_child(s)
+	for i in 2:
+		var g := Node3D.new()
+		g.name = "%d番主砲" % (i + 1)
+		g.position = Vector3(-9.0 + 18.0 * i, 5, 0)
+		s.add_child(g)
+		var t := Node3D.new()
+		t.name = "砲塔"
+		g.add_child(t)
+		t.add_child(_box_node("箱", Vector3(6, 3, 8), Vector3(0, 1.5, 0)))
+		var b := Node3D.new()
+		b.name = "1番砲"
+		b.position = Vector3(0, 2.0, -4.0)
+		b.rotation.x = -PI * 0.5
+		t.add_child(b)
+		b.add_child(_box_node("筒", Vector3(0.5, 9, 0.5), Vector3(0, 4.5, 0)))
+	rig = WeaponRig.new()
+	rig.setup(s, s)
+	GunClear.pair(rig.mounts)
+	var least := INF
+	for i in 600:
+		for k in 2:
+			var x := rig.mounts[k]
+			x["emax"] = 0.8
+			var to := GunClear.step(x, -1.2 if k == 0 else 1.2, 0.0, 0.1, 0.12, 0.1)
+			rig.set_angles(x, to.x, to.y)
+		least = minf(least, GunClear._gap_of(rig.mounts[0], rig.mounts[0].yaw, rig.mounts[0].elev, rig.mounts[1], rig.mounts[1].yaw, rig.mounts[1].elev))
+	check("隣の砲塔と砲身が重ならない", least > 0.0 and absf(rig.mounts[0].yaw) > 0.3, "すき間 %.2f m、%.0f° と %.0f°" % [least, rad_to_deg(rig.mounts[0].yaw), rad_to_deg(rig.mounts[1].yaw)])
 	s.queue_free()
 
 

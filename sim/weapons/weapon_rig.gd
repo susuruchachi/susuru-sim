@@ -396,7 +396,7 @@ func _make_mount(t: Array[Dictionary], i: int, turrets: Array[int], skins: Dicti
 		var ax := h.cross(up).normalized()   # 正で砲口が上がる
 		var j := _joint(t, k)
 		barrels.append({"joint": j, "root": root, "dir": info.dir, "axis": ax, "elev0": asin(clampf(info.dir.dot(up), -1.0, 1.0)),
-			"len": info.len, "tips": info.tips, "sibling": not _under(t, k, i)})
+			"len": info.len, "tips": info.tips, "rad": _barrel_radius(bp, info), "sibling": not _under(t, k, i)})
 		fwd += h
 	var ln := 0.0
 	var tips := PackedVector3Array()
@@ -421,7 +421,64 @@ func _make_mount(t: Array[Dictionary], i: int, turrets: Array[int], skins: Dicti
 	for p in tips:
 		rad = maxf(rad, _flat(p - pivot, up).length())
 	m["radius"] = rad
+	m["body"] = _body(_points(t, i, skins, bi), pivot, up, m.fwd, barrels.is_empty())
 	return m
+
+
+## 砲身の太さの半径: 中ほどから先の点の、砲身の中心線からの距離 (多い方から 1 割は手すりなどとみなして除く)
+static func _barrel_radius(pts: PackedVector3Array, info: Dictionary) -> float:
+	var ds: Array[float] = []
+	var ln: float = info.len
+	var d: Vector3 = info.dir
+	for p in pts:
+		var best := INF
+		for t: Vector3 in info.tips:
+			var x := (t - p).dot(d)
+			if x < 0.6 * ln:
+				best = minf(best, (t - d * x).distance_to(p))
+		if best < INF:
+			ds.append(best)
+	if ds.is_empty():
+		return 0.02 * ln
+	ds.sort()
+	return clampf(ds[int(0.9 * (ds.size() - 1))], 0.004 * ln, 0.06 * ln)
+
+
+## 砲室の、軸のまわりに回した形: {r (一番広い半径), h0, dh, prof (高さごとの半径)}。
+## 砲身が分かれていない砲 (whole) は、後ろ半分の広さで見る
+static func _body(pts: PackedVector3Array, pivot: Vector3, up: Vector3, fwd: Vector3, whole: bool) -> Dictionary:
+	const N := 12
+	var lo := INF
+	var hi := -INF
+	for p in pts:
+		var h := (p - pivot).dot(up)
+		lo = minf(lo, h)
+		hi = maxf(hi, h)
+	if lo >= hi:
+		return {}
+	var dh := (hi - lo) / N * 1.0001
+	var prof := PackedFloat32Array()
+	prof.resize(N)
+	var big := 0.0
+	for p in pts:
+		var d := p - pivot
+		if whole and d.dot(fwd) > 0.0:
+			continue
+		var h := d.dot(up)
+		var q := (d - up * h).length()
+		var k := clampi(int((h - lo) / dh), 0, N - 1)
+		prof[k] = maxf(prof[k], q)
+		big = maxf(big, q)
+	# 平らな壁は上下の端にしか点が無いので、間の段は上下の小さい方で埋める
+	for k in N:
+		var a := 0.0
+		var b := 0.0
+		for i in k + 1:
+			a = maxf(a, prof[i])
+		for i in range(k, N):
+			b = maxf(b, prof[i])
+		prof[k] = maxf(prof[k], minf(a, b))
+	return {"r": big, "h0": lo, "dh": dh, "prof": prof}
 
 
 ## 点の集まりの一番長い向き (root から見て遠い側を正)
