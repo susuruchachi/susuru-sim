@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -4619,6 +4619,45 @@ func _gun_ship_model() -> Node3D:
 
 
 ## 舷側・艦底の砲塔 (「砲塔」の Y 軸が横・下向き) は、その軸で回る。砲身と平行な軸なら真上のまま
+## 宇宙船の雲は、マストや翼の先からだけ出る
+func test_craft_tips() -> void:
+	var box := func(c: Vector3, s: Vector3) -> PackedVector3Array:
+		return Transform3D(Basis.IDENTITY, c) * _box_node("x", s, Vector3.ZERO).mesh.get_faces()
+	var hull: PackedVector3Array = box.call(Vector3.ZERO, Vector3(20, 14, 160))
+	check("つるりとした船体からは出さない", ThinTips.find(hull, 8).is_empty(), str(ThinTips.find(hull, 8)))
+	hull.append_array(box.call(Vector3(0, 22, -20), Vector3(0.6, 30, 0.6)))
+	hull.append_array(box.call(Vector3(22, 0, 50), Vector3(26, 0.5, 12)))
+	var t := ThinTips.find(hull, 8)
+	var near := func(p: Vector3) -> bool: return t.any(func(x): return x[0].distance_to(p) < 3.0)
+	check("マストの先と、翼の端の角を見つける", near.call(Vector3(0, 37, -20)) and (near.call(Vector3(35, 0, 44)) or near.call(Vector3(35, 0, 56))), str(t))
+	check("ほかの所は選ばない", t.all(func(x): return x[0].y > 34.0 or x[0].x > 32.0), str(t))
+	var b := RocketBuilder.build("cruiser")
+	var a := GravityShip.new(b[1])
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.set_visual(b[0])
+	a.linear_velocity = Vector3(0, 0, -250)
+	a.load_factor = 6.0
+	a.ias = 250.0
+	a.airspeed = 250.0
+	for i in 400:
+		a.fx.update(0.016, a, 0.8, Transform3D.IDENTITY)
+		if not a.fx._tips.is_empty():
+			break
+		OS.delay_msec(5)
+		await process_frame
+	var tris := EntryShell.sample(DeckMap.join(RocketFx.hull(a)))
+	tris.append_array(DeckMap.join(RocketFx.hull(a)))
+	var off := 0.0
+	for x: Array in a.fx._tips:
+		var d := INF
+		for p in tris:
+			d = minf(d, p.distance_to(x[0]))
+		off = maxf(off, d)
+	check("雲の出どころは、どれも機体の上", a.fx._tips.size() >= 3 and off < 4.0, "%d か所 %.2f m" % [a.fx._tips.size(), off])
+	a.free()
+
+
 ## 突入の光る膜が、機体の形に沿う
 func test_entry_shell() -> void:
 	var b := RocketBuilder.build("cruiser")

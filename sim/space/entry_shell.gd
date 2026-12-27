@@ -13,11 +13,10 @@ const NARROW := 0.22       # 上流の輪郭が、流れるにつれて細る割
 
 const THIN := 21           # まわりの升 (5×5×5) がこれより少なければ、細い物とみなす
 
-## 三角形の集まり → 表面にまんべんなく置いた点 (別スレッドで)
-static func sample(tris: PackedVector3Array) -> PackedVector3Array:
-	var out := PackedVector3Array()
+## 三角形の集まり → 表面が通る升 {升: その中の点の合計と数 (升の単位)}。at に [升の数/m, 箱の隅] を入れる
+static func cells(tris: PackedVector3Array, at: Array) -> Dictionary:
 	if tris.size() < 3:
-		return out
+		return {}
 	var bb := AABB(tris[0], Vector3.ZERO)
 	for p in tris:
 		bb = bb.expand(p)
@@ -36,15 +35,31 @@ static func sample(tris: PackedVector3Array) -> PackedVector3Array:
 				var c := Vector3i(q)
 				var w: Vector4 = sum.get(c, Vector4.ZERO)
 				sum[c] = w + Vector4(q.x, q.y, q.z, 1.0)
+	at.assign([inv, bb.position])
+	return sum
+
+
+## c のまわり 5×5×5 の升のうち、表面が通る数
+static func around(sum: Dictionary, c: Vector3i) -> int:
+	var near := 0
+	for j in 125:
+		if sum.has(c + Vector3i(j % 5 - 2, j / 5 % 5 - 2, j / 25 - 2)):
+			near += 1
+	return near
+
+
+## 三角形の集まり → 表面にまんべんなく置いた点 (別スレッドで)
+static func sample(tris: PackedVector3Array) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	var at := []
+	var sum := cells(tris, at)
+	if sum.is_empty():
+		return out
 	# マストや索のような細い物は、薄い膜しか作らないので数えない。太い物のそば (船首の先など) は残す
 	var thin := {}
 	if sum.size() > 400:
 		for c: Vector3i in sum:
-			var near := 0
-			for j in 125:
-				if sum.has(c + Vector3i(j % 5 - 2, j / 5 % 5 - 2, j / 25 - 2)):
-					near += 1
-			if near < THIN:
+			if around(sum, c) < THIN:
 				thin[c] = true
 	for c: Vector3i in sum:
 		# 中に埋まった升は要らない
@@ -61,7 +76,7 @@ static func sample(tris: PackedVector3Array) -> PackedVector3Array:
 			if not by:
 				continue
 		var w: Vector4 = sum[c]
-		out.append(Vector3(w.x, w.y, w.z) / w.w / inv + bb.position)
+		out.append(Vector3(w.x, w.y, w.z) / w.w / float(at[0]) + (at[1] as Vector3))
 	return out
 
 

@@ -58,6 +58,18 @@ func _canopy(r: float, n: int, rope: float, spread: float) -> MeshInstance3D:
 	return mi
 
 
+## 今の機体の三角形のもと (機体の座標)。別スレッドで DeckMap.join に渡す
+static func hull(r: Rocket) -> Array:
+	var vis := r.get_node_or_null("Visual") as Node3D
+	if vis == null:
+		return []
+	var gone := {}   # 切り離したばかりで、まだ消えていない段
+	for n in vis.find_children("*", "Node3D", true, false):
+		if n.is_queued_for_deletion():
+			gone[n] = true
+	return DeckMap.pieces(r, vis, gone)
+
+
 static func _cg(r: Rocket) -> Vector3:
 	return Vector3(0, 0, r._cg) + r._cxy
 
@@ -81,22 +93,17 @@ func _fit(r: Rocket, v: Vector3) -> void:
 	if v.length() < 0.5 or _shape == shape and _along.dot(v) > 0.9997:
 		return
 	var pts := _pts
-	var tris := PackedVector3Array()
+	var hold := []
 	if _shape != shape:
 		pts = PackedVector3Array()
 		_shape = shape
-		var vis := r.get_node_or_null("Visual") as Node3D
-		if vis:
-			var gone := {}   # 切り離したばかりで、まだ消えていない段
-			for n in vis.find_children("*", "Node3D", true, false):
-				if n.is_queued_for_deletion():
-					gone[n] = true
-			tris = Transform3D(Basis.IDENTITY, _cg(r)) * DeckMap.triangles(r, vis, gone)
+		hold = hull(r)
+	var cg := Transform3D(Basis.IDENTITY, _cg(r))
 	var out := [null]
 	_job = out
 	_want = v
 	BgJobs.fire(func():
-		var p := pts if tris.is_empty() else EntryShell.sample(tris)
+		var p := pts if hold.is_empty() else EntryShell.sample(cg * DeckMap.join(hold))
 		var d := EntryShell.build(p, v)
 		d["pts"] = p
 		out[0] = d)

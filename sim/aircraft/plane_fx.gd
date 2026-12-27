@@ -28,6 +28,8 @@ var _tyre := 0.0
 var _fast := 0.0
 var _mach := 0.0
 var _t := 0.0
+var _tips := []             # 宇宙船: 薄い所・細い所の先 [[場所, 突き出た長さ]…]
+var _seek := []             # それを探す計算の置き場: [] = まだ、[null] = 計算中、[結果]
 static var _shell: ArrayMesh
 
 
@@ -200,11 +202,14 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 	# ---- 翼端の雲 ----
 	var g := clampf((absf(a.load_factor) - (3.4 - 1.6 * wet)) / 2.5, 0.0, 1.0) * clampf((a.ias - a.spec.stall_clean * 1.1) / 40.0, 0.0, 1.0)
 	if g > 0.05 and not a.on_ground and not a.spec.heli:
-		var w := a.spec.wing()
-		for sx in [-1.0, 1.0]:
-			var tip := Vector3(sx * w.half, w.root.y + tan(w.dihedral) * w.half, w.root.z + w.sweep + w.c1 * 0.5)
-			_along("w%d" % sx, xf * tip, v, go, dt, 0.035 * a.spec.span, 0.03 * a.spec.span, func(p, age, seg):
-				puffs.puff(p, Vector3.ZERO, 0.03 * a.spec.span, 0.09 * a.spec.span, 0.9, Color(1, 1, 1, 0.55 * g), 1.0, 0.0, age, seg))
+		if a is Rocket:
+			_craft_tips(dt, a, xf, v, go, g)
+		else:
+			var w := a.spec.wing()
+			for sx in [-1.0, 1.0]:
+				var tip := Vector3(sx * w.half, w.root.y + tan(w.dihedral) * w.half, w.root.z + w.sweep + w.c1 * 0.5)
+				_along("w%d" % sx, xf * tip, v, go, dt, 0.035 * a.spec.span, 0.03 * a.spec.span, func(p, age, seg):
+					puffs.puff(p, Vector3.ZERO, 0.03 * a.spec.span, 0.09 * a.spec.span, 0.9, Color(1, 1, 1, 0.55 * g), 1.0, 0.0, age, seg))
 	_blow(a, xf)
 	var sea := a.over_water and a.ocean != null and (xf.origin.y >= 60.0 or a.ground_h == a.ocean.height_at(a.global_position.x, a.global_position.z))
 	# ---- ロケットの煙・地面からの巻き上げ ----
@@ -272,6 +277,23 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 		it[1].visible = on
 		if on:
 			it[1].material_override.set_shader_parameter("power", clampf(a.spool, 0.0, 1.0))
+
+
+## 宇宙船には決まった翼がないので、形から見つけたマストや安定翼の先に雲を引く。見つからなければ出さない
+func _craft_tips(dt: float, r: Rocket, xf: Transform3D, v: Vector3, go: float, g: float) -> void:
+	if _seek.is_empty():
+		var out := [null]
+		_seek = out
+		var hold := RocketFx.hull(r)
+		var n: int = [6, 10, 12][clampi(GraphicsQuality.value("spray"), 0, 2)]
+		BgJobs.fire(func(): out[0] = ThinTips.find(DeckMap.join(hold), n))
+	if _seek[0] == null:
+		return
+	_tips = _seek[0]
+	for i in _tips.size():
+		var w := clampf(_tips[i][1] * 0.05, 0.12, _size * 0.006 + 0.12)
+		_along("w%d" % i, xf * (_tips[i][0] as Vector3), v, go, dt, w * 1.2, w, func(p, age, seg):
+			puffs.puff(p, Vector3.ZERO, w, w * 3.0, 0.9, Color(1, 1, 1, 0.55 * g), 1.0, 0.0, age, seg))
 
 
 ## フロート・艇体が切る水: 段の両脇から外へ開くしぶきと、段の後ろに立つ水の尾
