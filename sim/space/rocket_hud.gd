@@ -232,8 +232,10 @@ func _paint(c: Control) -> void:
 	if not _e.is_empty() and (r.height_now > 40000.0 or Solar.away() and r.agl > 3000.0 and r.agl < 1.0e8) and not (r is GravityShip and r.lit):
 		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.66), "遠地点 " + dist(_e.apo), s.x * 0.3, fs, LINE)
 		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.76), "近地点 " + dist(_e.peri), s.x * 0.3, fs, GREEN if float(_e.peri) > _safe() else AMBER)
+	elif Rocket.density(r.height_now) < PlaneFx.NO_AIR:
+		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.66), "空気なし", s.x * 0.3, fs, DIM)
 	else:
-		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.66), "マッハ %.1f" % (r.airspeed / Airplane.sound(r.height_now)), s.x * 0.3, fs, LINE)
+		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.66), "マッハ %.1f" % (r.airspeed / Rocket.sound(r.height_now)), s.x * 0.3, fs, LINE)
 		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.76), "風圧 %d kPa" % roundi(r.q_dyn / 1000.0), s.x * 0.3, fs, LINE)
 	_fit(c, f, Vector2(s.x * 0.02, s.y * 0.66), "T%s" % ("−" if r.met < 0.0 else "+" + RocketPilot.clock(r.met)), s.x * 0.28, fs, LINE)
 	if r.heat > 300.0:

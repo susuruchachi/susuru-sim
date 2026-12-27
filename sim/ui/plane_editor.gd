@@ -1567,6 +1567,11 @@ func _spots() -> Array:
 	return rows
 
 
+## その点を調整するページ
+func _tab_of(_id: String) -> String:
+	return part_tab
+
+
 ## 3D の部品を押して選ぶ (動かさずに離したとき)
 func _input(e: InputEvent) -> void:
 	if not active or c.is_empty():
@@ -1601,5 +1606,5 @@ func _input(e: InputEvent) -> void:
 	if id != "":
 		select(id)
 		for i in panel.tabs.get_tab_count():
-			if panel.tabs.get_tab_title(i) == part_tab:
+			if panel.tabs.get_tab_title(i) == _tab_of(id):
 				panel.tabs.current_tab = i

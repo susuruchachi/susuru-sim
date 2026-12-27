@@ -51,7 +51,7 @@ func _physics_process(dt: float) -> void:
 	var a := Vector3.ZERO
 	if h < 90000.0:
 		var v := orbit.ground_velocity()
-		var k := 0.5 * Airplane.density(h) * v.length() * 0.012
+		var k := 0.5 * Rocket.density(h) * v.length() * 0.012
 		a = (-v * k).limit_length(200.0)
 	orbit.step(t, a)
 	_b = (Basis(_spin.normalized(), _spin.length() * t) * _b).orthonormalized()

@@ -816,7 +816,7 @@ func _auto_parts() -> void:
 	if _ignite_at > 0.0 and stage_t > _ignite_at:
 		_ignite_at = -1.0
 		ignite()
-	if now().capsule and not wrecked:
+	if now().capsule and not wrecked and density(height_now) > PlaneFx.NO_AIR:
 		var v := linear_velocity.length()
 		if chute == 0 and height_now < 7300.0 and linear_velocity.y < -20.0 and v < 320.0:
 			chute = 1
