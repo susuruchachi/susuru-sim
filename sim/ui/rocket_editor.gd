@@ -4,11 +4,11 @@ extends PlaneEditor
 ## ページ (モデル・重さ・推力・噴射口・飛び方) と設定の形 (RocketBuilder.to_cfg、record.plane.rocket) が違う。
 ## 座標は機体の座標: 先端が -Z、いちばん後ろが Z = 0、軸が X = Y = 0。
 
-const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "姿勢制御", "views": "視点"}
-const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8"), "views": Color("ffe98a")}
+const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "姿勢制御", "views": "視点", "vitals": "重要区画"}
+const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8"), "views": Color("ffe98a"), "vitals": Color("7cff8a")}
 const TF := 9806.65          # 1 t の力 [N]
 ## 向きを変えて形から作り直しても残す数字
-const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "inertia", "gyro", "vcap", "acap", "wmax"]
+const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "inertia", "gyro", "vcap", "acap", "wmax", "weapons"]
 
 var _group := "engines"
 var _pick_group: OptionButton
@@ -20,6 +20,10 @@ var _field_cards: Array[Control] = []     # 重力場機関のときだけ出す
 var _fuel_cards: Array[Control] = []      # 化学ロケットのときだけ出すカード
 var _notes := {}
 var _cog_on: CheckBox
+var _rig := WeaponRig.new()          # 3D に出しているモデルの砲塔
+var _guns: HFlowContainer
+var _gun_box: VBoxContainer
+var _gun := 0
 var _rcs_free: Button        # 噴射口ごとの推力をやめて、強さをまとめて決める
 
 
@@ -37,6 +41,7 @@ func _make_pages() -> void:
 	_make_power_page()
 	_make_nozzle_page()
 	_make_flight_page()
+	_make_arms_page()
 
 
 func _apply() -> void:
@@ -477,7 +482,8 @@ func _add_part() -> void:
 		n = {"engines": {"p": [0.0, 0.0, 0.0], "d": [0.0, 0.0, 1.0], "r": float(c.r) * 0.4},
 			"retros": {"p": [float(c.r), 0.0, -L * 0.1], "d": [0.3, 0.0, -1.0], "r": float(c.r) * 0.12},
 			"rcs": {"p": [float(c.r), 0.0, -L * 0.8], "d": [1.0, 0.0, 0.0], "r": float(c.r) * 0.03},
-			"views": {"p": [0.0, float(c.r) * 1.2, -L * 0.7], "d": [0.0, 0.0, -1.0], "r": L * 0.004, "kind": "bridge", "name": ""}}[_group].duplicate(true)
+			"views": {"p": [0.0, float(c.r) * 1.2, -L * 0.7], "d": [0.0, 0.0, -1.0], "r": L * 0.004, "kind": "bridge", "name": ""},
+			"vitals": {"p": [0.0, 0.0, -L * 0.5], "d": [0.0, 1.0, 0.0], "r": maxf(1.0, L * 0.04), "kind": "engine", "group": ""}}[_group].duplicate(true)
 	else:
 		n["p"][0] = float(n.p[0]) + maxf(float(n.r) * 3.0, L * 0.01)
 	c[_group].append(n)
@@ -557,6 +563,7 @@ func _refresh() -> void:
 		_shown = flight._model.duplicate()
 		_world.add_child(_shown)
 		_place_model()
+	_find_guns()
 	_fill_list()
 	select(sel)
 	_show_perf()
@@ -642,6 +649,16 @@ func _show_fields() -> void:
 			_changed())
 		_fields.add_child(e)
 		_note(_fields, "飛んでいるときに「視点」を押すと、操縦席の代わりにここから外を見ます。見る向きは下のボタンか、3D の「回転」で変えられます")
+	elif _group == "vitals":
+		_pick(g, "種類", SpaceArms.VITALS, String(n.get("kind", "engine")), func(k): n["kind"] = k)
+		_num_field(g, "大きさ（半径 m）", float(n.r), 0.1, 1000.0, 0.1, func(v): n["r"] = v)
+		if n.get("kind") == "fcs":
+			var names := {"": "全部の砲"}
+			for w: Dictionary in (c.weapons as Dictionary).get("groups", []):
+				names[w.id] = w.name
+			_pick(g, "受け持つ砲", names, String(n.get("group", "")), func(k): n["group"] = k)
+		_note(_fields, {"bridge": "傷むと、操作が遅れて弱くなります", "defense": "傷むと、受けるダメージが増えます", "engine": "傷むと、速さと加速・レーザーの充電が落ちます", "fcs": "傷むと、受け持つ砲の狙いが散ります"}.get(n.get("kind"), "") + "。演習で弾が当たると傷み、応急修理で直ります")
+		return
 	else:
 		_num_field(g, "口の半径 m", float(n.r), 0.005, 200.0, 0.005, func(v): n["r"] = v)
 		_engine_fields(g, n)
@@ -655,6 +672,142 @@ func _show_fields() -> void:
 		_btn(row, it[0], func():
 			n["d"] = RocketBuilder._arr(it[1])
 			_changed())
+
+
+# ---------------------------------------------------------------- 砲
+
+func _make_arms_page() -> void:
+	var vb := panel._page("砲", "gun", [kind])
+	var card := _card(vb, "砲塔（番号を押して選ぶ）")
+	_guns = HFlowContainer.new()
+	card.add_child(_guns)
+	_notes["guns"] = _note(card, "")
+	_gun_box = VBoxContainer.new()
+	vb.add_child(_gun_box)
+
+
+func _find_guns() -> void:
+	_rig = WeaponRig.new()
+	if _shown and not c.is_empty():
+		_rig.setup(_world, _shown)
+	_gun = clampi(_gun, 0, maxi(_rig.mounts.size() - 1, 0))
+	_show_guns()
+
+
+## 選んだ砲塔の設定 (無ければ作る)
+func _gun_set(k: String, v: Variant) -> void:
+	var w: Dictionary = c.weapons
+	if not w.has("mounts"):
+		w["mounts"] = {}
+	var key: String = _rig.mounts[_gun].key
+	if not w.mounts.has(key):
+		w.mounts[key] = {}
+	w.mounts[key][k] = v
+	_changed()
+
+
+func _gun_group(m: Dictionary) -> Dictionary:
+	var id := String(SpaceArms.mount_cfg(c.weapons, m).group)
+	for g: Dictionary in (c.weapons as Dictionary).get("groups", []):
+		if g.id == id and id != "":
+			return g
+	return {}
+
+
+func _show_guns() -> void:
+	for b in [_guns, _gun_box]:
+		for k in b.get_children():
+			b.remove_child(k)
+			k.queue_free()
+	var n := _rig.mounts.size()
+	_notes.guns.text = "砲塔が %d 基、射撃レーダー・測距儀が %d 基見つかりました" % [n, _rig.directors.size()] if n > 0 else "砲塔が見つかりませんでした。Blender などで、回る部品の名前に「砲塔」、その中の砲身の名前の終わりに「砲」、照準の装置に「射撃レーダー」「測距儀」を付けると、ここに出ます"
+	if n == 0:
+		return
+	for i in n:
+		var b := _btn(_guns, str(i + 1), func():
+			_gun = i
+			_show_guns())
+		b.custom_minimum_size = Vector2(38, 34)
+		b.flat = i != _gun
+	var m := _rig.mounts[_gun]
+	var s := SpaceArms.mount_cfg(c.weapons, m)
+	var card := _card(_gun_box, "%d: %s" % [_gun + 1, m.label])
+	var g := _grid(card)
+	_pick(g, "砲", SpaceArms.KINDS, s.kind, func(k):
+		_gun_set("kind", k)
+		_gun_set("type", "pulse" if k == "laser" else "ap")
+		_show_guns())
+	var types := {}
+	for t: String in SpaceArms.TYPES:
+		if (t in SpaceArms.LASERS) == (s.kind == "laser"):
+			types[t] = SpaceArms.TYPES[t][0]
+	_pick(g, "種類", types, s.type, func(k):
+		_gun_set("type", k)
+		_show_guns())
+	_num_field(g, "口径 mm", s.caliber, 1.0, 5000.0, 1.0, func(v): _gun_set("caliber", v))
+	_num_field(g, "装填 秒（0 = 目安の %.1f）" % SpaceArms.reload_of(s.merged({"reload": 0.0}, true)), SpaceArms.num(s, "reload"), 0.0, 600.0, 0.1, func(v): _gun_set("reload", v))
+	_num_field(g, "射程 km（0 = 目安の %d）" % roundi(SpaceArms.range_of(s.merged({"range": 0.0}, true)) / 1000.0), SpaceArms.num(s, "range") / 1000.0, 0.0, 1.0e12, 0.1, func(v): _gun_set("range", v * 1000.0))
+	for it in [["yawMax", "左へ回る °", -180, 180], ["yawMin", "右へ回る °（マイナスで）", -180, 180], ["elevMax", "上へ °", -90, 90], ["elevMin", "下へ °（マイナスで）", -90, 90]]:
+		_num_field(g, it[1], s[it[0]], it[2], it[3], 1.0, func(v): _gun_set(it[0], v))
+	_num_field(g, "旋回 °/秒（0 = 目安）", SpaceArms.num(s, "traverseRate"), 0.0, 360.0, 0.5, func(v): _gun_set("traverseRate", v))
+	_num_field(g, "上下 °/秒（0 = 目安）", SpaceArms.num(s, "elevRate"), 0.0, 360.0, 0.5, func(v): _gun_set("elevRate", v))
+	if s.kind == "laser":
+		var l := Label.new()
+		l.text = "光の色"
+		g.add_child(l)
+		var pick := ColorPickerButton.new()
+		pick.color = Color.from_string(String(s.color), Color.RED)
+		pick.edit_alpha = false
+		pick.custom_minimum_size = Vector2(120, 36)
+		pick.color_changed.connect(func(v): _gun_set("color", "#" + v.to_html(false)))
+		g.add_child(pick)
+	_btn(card, "同じ口径の砲塔に、この設定を写す", func():
+		for x in _rig.mounts:
+			if x != m and absf(float(SpaceArms.mount_cfg(c.weapons, x).caliber) - s.caliber) < 0.5:
+				var q: Dictionary = SpaceArms.mount_cfg(c.weapons, m)
+				q["group"] = SpaceArms.mount_cfg(c.weapons, x).group
+				c.weapons.get_or_add("mounts", {})[x.key] = q
+		_changed()
+		_msg.text = "写しました")
+	card = _card(_gun_box, "グループ")
+	var own := _gun_group(m)
+	var e := LineEdit.new()
+	e.text = String(own.get("name", SpaceArms.group_name(m.label)))
+	e.max_length = 20
+	e.text_submitted.connect(func(t): _set_group(t))
+	e.focus_exited.connect(func():
+		if e.is_inside_tree() and e.text != String(_gun_group(m).get("name", SpaceArms.group_name(m.label))):
+			_set_group(e.text))
+	card.add_child(e)
+	_note(card, "同じ名前の砲がひとまとまりになり、手で撃つか自動で撃つかを一緒に選べます")
+	g = _grid(card)
+	_pick(g, "飛び始めたとき", {"0": "手で撃つ", "25": "自動（レーザーは充電 25%）", "50": "自動（レーザーは充電 50%）", "100": "自動（レーザーは充電 最大）"},
+		str([0, 25, 50, 100].filter(func(x): return x <= (int(own.get("autoPower", 50)) if own.get("autoFire", false) else 0)).back()), func(k):
+			if own.is_empty():
+				_set_group(e.text, false)
+			var w := _gun_group(m)
+			w["autoFire"] = k != "0"
+			w["autoPower"] = maxf(float(k), 1.0) if k != "0" else 50.0)
+
+
+func _set_group(nm: String, show := true) -> void:
+	nm = nm.strip_edges()
+	if nm == "" or _rig.mounts.is_empty():
+		return
+	var list: Array = c.weapons.get_or_add("groups", [])
+	var id := ""
+	for g: Dictionary in list:
+		if g.name == nm:
+			id = g.id
+	if id == "":
+		var k := 1
+		while list.any(func(g): return g.id == "g%d" % k):
+			k += 1
+		id = "g%d" % k
+		list.append({"id": id, "name": nm, "autoFire": false, "autoPower": 50.0, "parent": ""})
+	_gun_set("group", id)
+	if show:
+		_show_guns()
 
 
 ## 口ごとの推力と機関の種類

@@ -195,6 +195,22 @@ static func pod_dirs(normal: Vector3) -> Array:
 	return [n, a, -a, b, -b]
 
 
+## 武装の設定。項目の名前はそのままで、空欄 (null) だけを除く
+static func weapons(w: Dictionary) -> Dictionary:
+	var out := {"mounts": {}, "groups": [], "directors": _sub(w, "directors")}
+	for k: String in _sub(w, "mounts"):
+		var m: Dictionary = _sub(w.mounts, k).duplicate()
+		for q in m.keys():
+			if m[q] == null:
+				m.erase(q)
+		out.mounts[k] = m
+	for g: Dictionary in _list(w, "groups"):
+		if g.get("id"):
+			out.groups.append({"id": String(g.id), "name": String(g.get("name", "グループ")), "autoFire": g.get("autoFire") == true, "autoPower": clampf(num(g.get("autoPower"), 50.0), 1.0, 100.0),
+				"parent": g.get("parent") if g.get("parent") is String else ""})
+	return out
+
+
 ## 設計 d → record.plane
 static func to_plane(d: Dictionary) -> Dictionary:
 	var size := dims(d)
@@ -264,4 +280,7 @@ static func to_plane(d: Dictionary) -> Dictionary:
 		c["g_twist"] = 1
 	c["views"] = _list(d, "viewpoints").map(func(w): return {"p": at.call(w.get("position")), "d": [0.0, 0.0, -1.0], "r": 0.004 * size.z,
 		"kind": w.get("kind") if w.get("kind") in RocketBuilder.VIEWS else "normal", "name": String(w.get("name")) if w.get("name") else ""})
+	c["vitals"] = _list(d, "vitals").filter(func(w): return SpaceArms.VITALS.has(w.get("kind", ""))).map(func(w): return {"p": at.call(w.get("position")), "d": [0.0, 1.0, 0.0],
+		"r": num(w.get("radius")) if num(w.get("radius")) > 0.0 else maxf(1.0, 0.04 * size[size.max_axis_index()]), "kind": w.kind, "group": w.get("group") if w.get("group") is String else ""})
+	c["weapons"] = weapons(_sub(d, "weapons"))
 	return {"craft": "rocket", "as_is": true, "rotation": ModelPanel._basis_to_array(base), "rocket": c, "sim": d}

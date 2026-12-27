@@ -415,7 +415,7 @@ func _field(dt: float) -> void:
 
 ## 目標の速度へ向ける加速度 (世界の座標)
 func _want_accel(u: Vector3, dt: float) -> Vector3:
-	var most := float(gd.accel)
+	var most := float(gd.accel) * (0.4 + 0.6 * health)
 	if steer_on:
 		_depth = 0.0
 		var a := ((steer_v.limit_length(safe_speed()) - u) * 1.2).limit_length(most)
@@ -427,7 +427,7 @@ func _want_accel(u: Vector3, dt: float) -> Vector3:
 	var w := b * Vector3(angular_velocity.dot(b.x), angular_velocity.dot(b.y), 0.0)
 	var a := w.cross(u)                          # 旋回: 速さは変えず、速度の向きだけを艦と一緒に回す
 	var uf := u.dot(f)
-	var want := minf(lever_speed(), safe_speed())
+	var want := minf(lever_speed() * (0.4 + 0.6 * health), safe_speed())
 	if retro:
 		want = -minf(want, 60.0)
 	var af := clampf((want - uf) * 1.2, -most, most)

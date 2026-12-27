@@ -48,6 +48,7 @@ var landed_t := 0.0
 var rcs_cmd := Vector3.ZERO      # 姿勢制御の噴射の強さ (機体の座標のモーメント、-1〜1)
 var pad := {}                    # 発射台 {lat, lon, r, y}
 var debris: Array = []
+var health := 1.0                # 機関の働き (演習で傷むと下がる)
 
 var _mass := 1.0
 var _cg := 0.0                   # 節の原点にしている重心 (モデルの座標の z)
@@ -588,6 +589,7 @@ func _thrust_now() -> Array:
 
 ## 設定した加速の上限と、手で操縦しているときの速さの上限 (低い所だけ。軌道では効かない) に収める
 func _capped(t: float) -> float:
+	t *= 0.4 + 0.6 * health
 	if rs.acap > 0.0:
 		t = minf(t, rs.acap * _mass)
 	if rs.vcap > 0.0 and autopilot == null and height_now < 100000.0 and linear_velocity.length() > rs.vcap:
