@@ -7392,6 +7392,9 @@ func test_space_arms() -> void:
 		b2.setup(g)
 		g.place_in_orbit(0.0, 140.0, 400000.0)
 		g.ignite()
+		g.orbit.vx = 0.0      # 止まった所から
+		g.orbit.vy = 0.0
+		g.orbit.vz = 0.0
 		b2.start_practice("easy")
 		while b2._task >= 0:
 			b2._process(0.01)
@@ -7407,8 +7410,14 @@ func test_space_arms() -> void:
 		b2.set_maneuver(how)
 		b2._t = 0.0
 		var hp2 := b2.hp
+		var back := 0.0
+		var jerk := 0.0
+		var v0 := g.rel_velocity().length()
 		for i in 60 * 20:
 			g.step(1.0 / 60.0)
+			back = minf(back, g.rel_velocity().dot(-g.global_basis.z))
+			jerk = maxf(jerk, absf(g.rel_velocity().length() - v0) * 60.0)
+			v0 = g.rel_velocity().length()
 			if i % 120 == 0 and i < 600:      # 今の動きを先読みした、まっすぐ当たる弾
 				b2._shots.append({"p": foe.p, "v": foe.v + SpaceArms.lead(-foe.p, -foe.v, 1200.0)[0] * 1200.0, "left": 60.0, "dmg": 50.0, "cal": 400.0, "col": Color.RED, "foe": true})
 			b2._process(1.0 / 60.0)
@@ -7417,6 +7426,7 @@ func test_space_arms() -> void:
 				b2.hp = hp2
 		if how == "keep":
 			check("重力場機関の艦が、自動操艦で動き続ける", g.steer_on and b2._drift.length() > 5.0, "%.1f m/s" % b2._drift.length())
+			check("自動操艦で後進せず、決まった加速のうちで動く", back > -1.0 and jerk < 60.0 * 1.2, "後ろへ %.1f m/s 加減速 %.0f m/s²" % [back, jerk])
 			b2.set_maneuver("off")
 			g.step(1.0 / 60.0)
 			check("自動操艦をやめると手の操縦に戻る", not g.steer_on and not g.guided)

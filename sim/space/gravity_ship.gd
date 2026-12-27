@@ -34,7 +34,9 @@ var level := false               # 水平に戻している
 var steer_on := false              # 自動操縦: 速度と向きを直に決める
 var steer_v := Vector3.ZERO        # 目標の速度 (基準に対して、世界の座標)
 var steer_dir := Vector3.FORWARD
-var guided := false                # 演習の自動操艦 (SpaceArms) が steer_v・steer_dir を決めている
+var guided := false                # 演習の自動操艦 (SpaceArms) が動かしている。手の操縦と同じ動き方で、船首 (steer_dir) を向け、前へ guide_v で進む
+var guide_v := 0.0                 # 前へ進む速さ [m/s]。後進はしない
+var guide_slip := Vector3.ZERO     # 弾をよける横・上下の滑り [m/s] (世界の座標)
 var inner := false               # 内空航行中
 var ship_v := 0.0                # 船速 [m/s]
 var compress_ratio := 1.0
@@ -525,7 +527,7 @@ func _field(dt: float) -> void:
 ## 目標の速度へ向ける加速度 (世界の座標)
 func _want_accel(u: Vector3, dt: float) -> Vector3:
 	var most := float(gd.accel) * (0.4 + 0.6 * health)
-	if steer_on:
+	if steer_on and not guided:
 		_depth = 0.0
 		var a := ((steer_v.limit_length(safe_speed()) - u) * 1.2).limit_length(most)
 		_output(a.length() / most, dt)
@@ -537,14 +539,18 @@ func _want_accel(u: Vector3, dt: float) -> Vector3:
 	var a := w.cross(u)                          # 旋回: 速さは変えず、速度の向きだけを艦と一緒に回す
 	var uf := u.dot(f)
 	var want := minf(lever_speed() * (0.4 + 0.6 * health), safe_speed())
-	if retro:
+	var slip := Vector3.ZERO
+	if steer_on:
+		want = minf(maxf(guide_v, 0.0) * (0.4 + 0.6 * health), safe_speed())
+		slip = guide_slip - f * guide_slip.dot(f)
+	elif retro:
 		want = -minf(want, 60.0)
 	var af := clampf((want - uf) * 1.2, -most, most)
 	a += f * af
 	accel_g = absf(af) / G
 	load_factor = accel_g
 	# 竜骨: 横滑りを消す
-	var side := u - f * uf
+	var side := u - f * uf - slip
 	var un := side.dot(n)
 	a -= (side - n * un) / KEEL_TIME
 	if absf(climb) > 0.05:
@@ -595,7 +601,7 @@ func _ground(_dt: float) -> void:
 	if v.y < low:
 		linear_velocity.y = low
 		_depth = 0.0
-	var rest := gap < 0.5 and v.y < 0.5 and climb < 0.05 and (not steer_on or steer_v.y <= 0.0)
+	var rest := gap < 0.5 and v.y < 0.5 and climb < 0.05 and (not steer_on or guided or steer_v.y <= 0.0)
 	splashed = rest and f[1]
 	on_ground = rest and not f[1]
 	if rest and gap > 0.0:
