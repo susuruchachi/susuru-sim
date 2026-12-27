@@ -6812,16 +6812,18 @@ func test_space_arms() -> void:
 	a._hurt(r.global_basis * mid, a.hp_max * 0.01, Vector3.DOWN)
 	check("砲身に当たると途中で折れ、その砲身は撃てない", k.has("cut") and k.cut.has(0) and int(tris.call()) < long, "%d → %d" % [long, tris.call()])
 	# 自動操艦: 遠い敵へ近づく
-	for f in a.foes.slice(1):
-		f.hp = 0.0
-	a.foes = a.foes.slice(0, 1)
-	var one: Dictionary = a.foes[0]
+	var one: Dictionary = a.foes.filter(func(f): return not f.cls in ["ac", "ms"])[0]
+	for f in a.foes:
+		if f != one:
+			f.hp = 0.0
+	a.foes.assign([one])
 	one.cls = "bb"
-	one.p = Vector3(40000, 0, 0)
+	one.p = Vector3(90000, 0, 0)
+	one.o = Vector3.ZERO
 	one.load = 1.0e9
 	a.set_maneuver("close")
 	run.call(5.0)
-	check("自動操艦で敵の方へ動き、砲を向ける向きへ回す", a._drift.x > 0.2 and r.nudge.x > 0.0 and r.aim == Rocket.Aim.PILOT, "%.2f m/s" % a._drift.x)
+	check("自動操艦で敵の方へ動き、砲を向ける向きへ回す", a._drift.x > 0.2 and r.nudge.x > 0.0 and r.aim == Rocket.Aim.PILOT, "%.2f m/s 敵 %.0f 押す力 %.2f 向き %d" % [a._drift.x, one.hp, r.nudge.x, r.aim])
 	a.stop_practice()
 	check("やめると、砲身と船体が元に戻る", not k.has("cut") and int(tris.call()) == long and a.maneuver == "off" and r.nudge == Vector3.ZERO)
 	check("演習をやめると元通り", a.foes.is_empty() and r.health == 1.0 and a.works("bridge") == 1.0)
