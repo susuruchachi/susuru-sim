@@ -63,7 +63,7 @@ func _ready() -> void:
 	_info.add_theme_color_override("font_color", Color(0.75, 0.86, 0.95))
 	_vb.add_child(_info)
 	var set := _btn("機体の設定（重さ・最高速・翼・舵・エンジン・脚・重心）", Color(1.0, 0.85, 0.5))
-	set.pressed.connect(func(): flight.main.open_plane_editor())
+	set.pressed.connect(func(): flight.main.open_craft_editor("plane"))
 	_vb.add_child(set)
 	_resume = _btn("", Color(0.6, 1.0, 0.75))
 	_resume.pressed.connect(func():
@@ -229,7 +229,7 @@ func refresh() -> void:
 		b.pressed.connect(func(): flight.choose(t))
 		_types.add_child(b)
 	for r in VehicleLibrary.list():
-		if r.get("kind", "") != "plane":
+		if Flight.kind_of(r) != "plane":
 			continue
 		var nm := String(r.get("name", "?"))
 		Glyphs.can_show(nm)

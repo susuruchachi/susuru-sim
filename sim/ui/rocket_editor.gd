@@ -1,0 +1,544 @@
+class_name RocketEditor
+extends PlaneEditor
+## 「乗り物」の画面で種類が宇宙船のときの中身。3D・元に戻す・保存は PlaneEditor と共通で、
+## ページ (モデル・重さ・推力・噴射口・飛び方) と設定の形 (RocketBuilder.to_cfg、record.plane.rocket) が違う。
+## 座標は機体の座標: 先端が -Z、いちばん後ろが Z = 0、軸が X = Y = 0。
+
+const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "姿勢制御"}
+const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8")}
+const TF := 9806.65          # 1 t の力 [N]
+## 向きを変えて形から作り直しても残す数字
+const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g"]
+
+var _group := "engines"
+var _pick_group: OptionButton
+var _count: SpinBox
+var _endless: CheckBox
+var _notes := {}
+
+
+func _init(f: Flight, p: ModelPanel) -> void:
+	super(f, p)
+	name = "RocketEditor"
+	kind = "spacecraft"
+	part_tab = "噴射口"
+	views_list = [["斜め", Vector2(0.6, -0.35)], ["横", Vector2(PI * 0.5, 0.0)], ["前", Vector2(PI, 0.0)], ["後ろ", Vector2(0.0, 0.0)], ["上", Vector2(PI * 0.5, -PI * 0.5)]]
+
+
+func _make_pages() -> void:
+	_make_model_page()
+	_make_power_page()
+	_make_nozzle_page()
+	_make_flight_page()
+
+
+func _apply() -> void:
+	await flight.edit_rocket(c)
+	_place_model()      # 向きを戻したときは、計算が終わってから置き方が決まる
+
+
+func _sample() -> String:
+	return "saturn5"
+
+
+# ---------------------------------------------------------------- 飛び始める所
+
+func _make_foot() -> void:
+	super()
+	var b: Button = _foot.get_child(_foot.get_child_count() - 1)
+	b.text = "この宇宙船で飛ぶ"
+	for s in _from.item_selected.get_connections():
+		_from.item_selected.disconnect(s.callable)
+	_from.item_selected.connect(func(i):
+		flight.space_from = _from.get_item_id(i)
+		flight._remember())
+
+
+func _fill_from() -> void:
+	_from.clear()
+	_from.add_item("今いる所のそばから", Flight.Space.HERE)
+	for i in RocketBuilder.SITES.size():
+		_from.add_item(RocketBuilder.SITES[i].name, Flight.Space.SITE + i)
+	_from.add_item("軌道の上から（400 km）", Flight.Space.ORBIT)
+	_from.select(maxi(_from.get_item_index(flight.space_from), 0))
+
+
+# ---------------------------------------------------------------- ページ
+
+func _make_model_page() -> void:
+	var vb: VBoxContainer = panel.craft_box[kind]
+	_make_open_card(vb, "宇宙船のモデル", RocketBuilder.TYPES, "細長いモデルの軸と先端は、形から見つけます。サンダーバード 3 号は名前で見分けて、噴射口を設定資料どおりに置きます。保存した宇宙船は「保存・一覧」から開けます")
+	_builtin = panel._note(vb, "内蔵のロケットの設定は決まっています。自分の 3D モデルを開くと、大きさ・重さ・推力・噴射口の位置をここで決められます")
+	var card := _card(vb, "向き")
+	_note(card, "細くなっている先端が右奥を向くのが正しい向きです。下のボタンは、向きを変えて噴射口を形から作り直します")
+	var row := HFlowContainer.new()
+	card.add_child(row)
+	for t in [["前後を逆に", Basis(Vector3.UP, PI)], ["左へ90°", Basis(Vector3.UP, PI / 2)], ["縦へ90°", Basis(Vector3.RIGHT, PI / 2)], ["軸で90°回す", Basis(Vector3.BACK, PI / 2)]]:
+		_btn(row, t[0], _turn.bind(t[1]))
+	card = _card(vb, "大きさ")
+	var g := _grid(card)
+	_all["len"] = panel._spin(g, "全長 m", 0.5, 5000.0, 0.01)
+	_all.len.value_changed.connect(func(v):
+		if not _busy and not c.is_empty():
+			_resize(v / _length()))
+	_note(card, "噴射口の位置と大きさも一緒に付いてきます。重さと推力は変わりません")
+	card = _card(vb, "モデルの位置合わせ")
+	_note(card, "噴射口はその場に残して、モデルだけを動かします")
+	g = _grid(card)
+	_field(g, "roll", "軸まわりに回す °", -360.0, 360.0, 0.5)
+	for i in 3:
+		_all["sh%d" % i] = _all_spin(g, ["左右 m", "上下 m", "前後 m"][i], -1000.0, 1000.0, 0.01, func(v): c.shift[i] = v)
+	card = _card(vb, "作り直す・種類")
+	_btn(card, "噴射口を、モデルの形から作り直す", func(): _turn(Basis.IDENTITY))
+	_btn(card, "飛行機として飛ばす", _change_kind.bind("plane"))
+
+
+func _make_power_page() -> void:
+	var vb := panel._page("重さ・推力", "size", [kind])
+	var card := _card(vb, "重さと燃料")
+	var g := _grid(card)
+	_field(g, "dry", "燃料なしの重さ t", 0.001, 10000000.0, 0.001, 1000.0)
+	_endless = CheckBox.new()
+	_endless.text = "燃料が減らない"
+	_endless.focus_mode = Control.FOCUS_NONE
+	_endless.toggled.connect(func(on):
+		if not _busy and not c.is_empty():
+			c["endless"] = on
+			_changed()
+			_refresh_all())
+	card.add_child(_endless)
+	g = _grid(card)
+	_field(g, "prop", "燃料 t", 0.0, 10000000.0, 0.001, 1000.0)
+	_field(g, "isp", "比推力 秒", 1.0, 1000000.0, 1.0)
+	_notes["fuel"] = _note(card, "")
+	card = _card(vb, "推力（全部の噴射口の合計）")
+	g = _grid(card)
+	_field(g, "thrust", "主エンジン t", 0.0, 100000000.0, 0.01, TF)
+	_field(g, "retro", "逆噴射 t", 0.0, 100000000.0, 0.01, TF)
+	_notes["twr"] = _note(card, "")
+	var row := HFlowContainer.new()
+	card.add_child(row)
+	for m in [0.5, 0.9, 1.1, 2.0]:
+		_btn(row, "×%s" % m, func():
+			c["thrust"] = float(c.thrust) * m
+			_changed()
+			_refresh_all())
+	card = panel._card(vb, "性能")
+	_perf = panel._note(card, "")
+
+
+func _make_nozzle_page() -> void:
+	var vb := panel._page("噴射口", "nozzle", [kind])
+	var card := _card(vb, "噴射口（押して選ぶ。3D の点を押しても選べます）")
+	_pick_group = OptionButton.new()
+	_pick_group.focus_mode = Control.FOCUS_NONE
+	_pick_group.custom_minimum_size.y = 40
+	for k: String in GROUPS:
+		_pick_group.add_item(GROUPS[k])
+	_pick_group.item_selected.connect(func(i):
+		_group = GROUPS.keys()[i]
+		select("%s:0" % _group)
+		_fill_list())
+	card.add_child(_pick_group)
+	_list = HFlowContainer.new()
+	card.add_child(_list)
+	var row := HFlowContainer.new()
+	card.add_child(row)
+	_btn(row, "足す", _add_part)
+	_btn(row, "左右反対に写す", _mirror)
+	_btn(row, "削除", _delete)
+	card = _card(vb, "選んだ噴射口")
+	_title = card.get_child(0)
+	_fields = VBoxContainer.new()
+	card.add_child(_fields)
+	card = _card(vb, "輪に並べる")
+	_note(card, "選んだ噴射口を、機体の軸のまわりに同じ間かくで並べます")
+	row = HFlowContainer.new()
+	card.add_child(row)
+	_count = panel._spin(_grid(row), "全部で（個）", 2, 48, 1)
+	_count.value = 3
+	_btn(row, "並べる", _ring)
+
+
+func _make_flight_page() -> void:
+	var vb := panel._page("飛び方", "orbit", [kind])
+	var card := _card(vb, "自動の操縦")
+	var g := _grid(card)
+	_field(g, "orbit_km", "軌道の高さ km", 120.0, 2000.0, 1.0)
+	_field(g, "max_g", "加速の上限 G", 1.3, 100.0, 0.1)
+	_note(card, "「自動で軌道へ」が目ざす高さと、出してよい加速です。帰りは、噴射しながら立って降ります")
+	card = _card(vb, "向きの変え方")
+	g = _grid(card)
+	_field(g, "gimbal", "主エンジンの首振り °", 0.0, 30.0, 0.5)
+	_field(g, "rcs_accel", "姿勢制御の強さ °/秒²", 0.1, 180.0, 0.1, PI / 180.0)
+	card = _card(vb, "形")
+	g = _grid(card)
+	_field(g, "stand_r", "立つ足の半径 m", 0.2, 500.0, 0.01)
+	_field(g, "r", "胴の半径 m", 0.1, 500.0, 0.01)
+	_field(g, "plume", "炎の長さ（倍）", 0.1, 20.0, 0.1)
+
+
+## 設定 key の欄。unit: 欄の 1 が、設定ではいくつか
+func _field(g: GridContainer, key: String, t: String, lo: float, hi: float, step: float, unit := 1.0) -> void:
+	var s := _all_spin(g, t, lo, hi, step, func(v): c[key] = v * unit)
+	s.set_meta("unit", unit)
+	_all[key] = s
+
+
+# ---------------------------------------------------------------- 機体が替わった
+
+func _flight_changed() -> void:
+	if not active or _loading or not _mine():
+		return
+	var own := flight.type == "" and is_instance_valid(flight._model)
+	var key := [flight.type, flight._model.get_instance_id() if own else 0, flight.record.get("id", "")]
+	if key == _key:
+		_show_perf()
+		return
+	if flight.type == "" and (not own or flight.busy):
+		_msg.text = "モデルを読み込んでいます…"
+		if not own and not flight.busy and not flight.record.is_empty():
+			flight.choose_record(flight.record)
+		return
+	_key = key
+	_msg.text = ""
+	c = _read() if own else {}
+	own = not c.is_empty()
+	if flight.type == "" and not own:
+		_msg.text = "この形は宇宙船として読めませんでした"
+	for n in _own:
+		n.visible = own
+	_builtin.visible = not own
+	_undo.clear()
+	_redo.clear()
+	_last = JSON.stringify(c)
+	history_changed.emit()
+	sel = "%s:0" % _group
+	panel._name.text = flight.craft_name()
+	panel._name.editable = own
+	_refresh()
+	_cam.distance = 1.5 * maxf(_length(), 3.0)
+	_cam.yaw = 0.6
+	_cam.pitch = -0.35
+
+
+## 今の機体の設定。まだ直していなければ、形から決めたもの
+func _read() -> Dictionary:
+	if flight._spec == null or flight._spec.rocket == null:
+		return {}
+	var d: Dictionary = flight.record.get("plane", {})
+	var made := RocketBuilder.to_cfg(flight._spec.rocket)
+	var out: Dictionary = (d.get("rocket", {}) as Dictionary).duplicate(true)
+	for k in made:
+		if not out.has(k):
+			out[k] = made[k]
+	out["rot"] = ModelPanel._basis_to_array(Flight.cfg_from(d)["rotation"])
+	return out
+
+
+## モデルの向きを変えて、噴射口を形から作り直す。重さや推力は残す
+func _turn(r: Basis) -> void:
+	if flight.busy or flight.type != "" or c.is_empty():
+		return
+	var keep := {}
+	for k in KEEP:
+		keep[k] = c[k]
+	var old := c
+	var d: Dictionary = flight.record.get("plane", {})
+	d["rotation"] = ModelPanel._basis_to_array(r * (Flight.cfg_from(d)["rotation"] as Basis))
+	d.erase("rocket")
+	flight.record["plane"] = d
+	_wait = -1.0
+	_loading = true
+	await flight._analyze()
+	_loading = false
+	c = _read()
+	if c.is_empty():
+		c = old
+		_msg.text = "この向きでは宇宙船として読めませんでした"
+	elif r != Basis.IDENTITY:
+		c.merge(keep, true)
+	select("%s:0" % _group)
+	_changed()
+	_refresh()
+
+
+func _length() -> float:
+	if not c.is_empty():
+		return maxf(float(c.len), 0.01)
+	return 111.0
+
+
+func _size() -> float:
+	return _length()
+
+
+## 大きさを k 倍に。位置と口の大きさも付いてくる
+func _resize(k: float) -> void:
+	for key in ["len", "r", "stand_r"]:
+		c[key] = float(c[key]) * k
+	c["shift"] = RocketBuilder._arr(RocketBuilder.vec(c.shift) * k)
+	for g: String in GROUPS:
+		for n: Dictionary in c[g]:
+			n["p"] = RocketBuilder._arr(RocketBuilder.vec(n.p) * k)
+			n["r"] = float(n.r) * k
+	_changed()
+	_refresh()
+	_cam.distance *= k
+
+
+## 戻す・やり直しで大きさが変わったら、カメラの遠さも合わせる
+func _step(from: Array[String], to: Array[String]) -> void:
+	var was := _length()
+	super(from, to)
+	_cam.distance *= _length() / was
+
+
+# ---------------------------------------------------------------- 選ぶ・動かす
+
+func _item(id := sel) -> Dictionary:
+	var k := id.split(":")
+	if c.is_empty() or k.size() != 2 or not GROUPS.has(k[0]) or int(k[1]) >= (c[k[0]] as Array).size():
+		return {}
+	return c[k[0]][int(k[1])]
+
+
+func _spots() -> Array:
+	var out := []
+	for g: String in GROUPS:
+		for i in c[g].size():
+			out.append(["%s:%d" % [g, i], RocketBuilder.vec(c[g][i].p)])
+	return out
+
+
+static func _aim(d: Vector3) -> Basis:
+	return Basis.looking_at(d, Vector3.UP if absf(d.normalized().y) < 0.95 else Vector3.BACK)
+
+
+func _place_gizmo() -> void:
+	var n := _item()
+	_gizmo.visible = not n.is_empty()
+	if n.is_empty():
+		return
+	_gizmo.allow_rotate = true
+	_gizmo.global_transform = Transform3D(_aim(RocketBuilder.vec(n.d, Vector3.BACK)), RocketBuilder.vec(n.p))
+
+
+func _moved(xf: Transform3D) -> void:
+	var n := _item()
+	if n.is_empty():
+		return
+	n["p"] = RocketBuilder._arr(xf.origin.snappedf(0.001))
+	if Gizmo3D.edit_mode == "rotate":
+		n["d"] = RocketBuilder._arr((xf.basis * Vector3.FORWARD).normalized())
+	_draw_marks()
+
+
+func select(id: String) -> void:
+	sel = id
+	var g := id.get_slice(":", 0)
+	if g != _group and GROUPS.has(g):
+		_group = g
+		_pick_group.select(GROUPS.keys().find(g))
+		_fill_list()
+	for b in _list.get_children():
+		b.modulate = Color(1, 1, 1) if b.get_meta("id", "") == sel else Color(0.75, 0.75, 0.75)
+		b.flat = b.get_meta("id", "") != sel
+	_place_gizmo()
+	_draw_marks()
+	_show_fields()
+
+
+func _fill_list() -> void:
+	for k in _list.get_children():
+		_list.remove_child(k)
+		k.queue_free()
+	if c.is_empty():
+		return
+	for i in c[_group].size():
+		var id := "%s:%d" % [_group, i]
+		var b := _btn(_list, "%d" % (i + 1), select.bind(id))
+		b.add_theme_font_size_override("font_size", 13)
+		b.add_theme_color_override("font_color", (HUES[_group] as Color).lightened(0.25))
+		b.custom_minimum_size = Vector2(38, 34)
+		b.set_meta("id", id)
+		b.flat = id != sel
+	if c[_group].is_empty():
+		_note(_list, "%sはありません。「足す」で付けられます" % GROUPS[_group])
+
+
+func _add_part() -> void:
+	var L := _length()
+	var n: Dictionary = _item().duplicate(true)
+	if n.is_empty() or sel.get_slice(":", 0) != _group:
+		n = {"engines": {"p": [0.0, 0.0, 0.0], "d": [0.0, 0.0, 1.0], "r": float(c.r) * 0.4},
+			"retros": {"p": [float(c.r), 0.0, -L * 0.1], "d": [0.3, 0.0, -1.0], "r": float(c.r) * 0.12},
+			"rcs": {"p": [float(c.r), 0.0, -L * 0.8], "d": [1.0, 0.0, 0.0], "r": float(c.r) * 0.03}}[_group]
+	else:
+		n["p"][0] = float(n.p[0]) + maxf(float(n.r) * 3.0, L * 0.01)
+	c[_group].append(n)
+	_after_list()
+
+
+func _mirror() -> void:
+	var n: Dictionary = _item().duplicate(true)
+	if n.is_empty():
+		return
+	n["p"][0] = -float(n.p[0])
+	n["d"][0] = -float(n.d[0])
+	c[_group].append(n)
+	_after_list()
+
+
+func _delete() -> void:
+	if _item().is_empty():
+		return
+	c[_group].remove_at(int(sel.get_slice(":", 1)))
+	_after_list(maxi(int(sel.get_slice(":", 1)) - 1, 0))
+
+
+## 選んだ噴射口を、軸のまわりに n 個並べる
+func _ring() -> void:
+	var o := _item()
+	if o.is_empty():
+		return
+	var at := RocketBuilder.vec(o.p)
+	if Vector2(at.x, at.y).length() < 0.01:
+		_msg.text = "軸の真ん中にある噴射口は、輪に並べられません。先に外へ動かしてください"
+		return
+	var n := int(_count.value)
+	for k in range(1, n):
+		var b := Basis(Vector3.BACK, TAU * k / n)
+		c[_group].append({"p": RocketBuilder._arr(b * at), "d": RocketBuilder._arr(b * RocketBuilder.vec(o.d)), "r": o.r})
+	_after_list(int(sel.get_slice(":", 1)))
+
+
+func _after_list(i := -1) -> void:
+	sel = "%s:%d" % [_group, i if i >= 0 else c[_group].size() - 1]
+	_changed()
+	_fill_list()
+	select(sel)
+
+
+# ---------------------------------------------------------------- 出す
+
+func _show_live() -> void:
+	pass
+
+
+func _show_perf() -> void:
+	if flight.type == "":
+		_perf.text = "計算しています…" if flight.busy else (flight._spec.rocket.describe() if flight._spec and flight._spec.rocket else "")
+
+
+func _refresh() -> void:
+	if _shown:
+		_shown.queue_free()
+		_shown = null
+	_marks.visible = not c.is_empty()
+	_cam.target.position = Vector3(0, 0, -_length() * 0.5)
+	if c.is_empty():
+		_gizmo.visible = false
+		if RocketBuilder.TYPES.has(flight.type):
+			var r := RocketBuilder.build(flight.type)
+			_shown = r[0]
+			_world.add_child(_shown)
+			_perf.text = r[1].rocket.describe()
+		return
+	_refresh_all()
+	if is_instance_valid(flight._model) and flight._spec:
+		_shown = flight._model.duplicate()
+		_world.add_child(_shown)
+		_place_model()
+	_fill_list()
+	select(sel)
+	_show_perf()
+
+
+func _place_model() -> void:
+	if _shown and not c.is_empty() and flight._spec and flight._spec.rocket:
+		_shown.transform = RocketBuilder.placed(flight._spec.rocket, c)
+
+
+func _after() -> void:
+	super()
+	_place_model()
+
+
+func _refresh_all() -> void:
+	if c.is_empty():
+		return
+	_busy = true
+	for k: String in _all:
+		var s: SpinBox = _all[k]
+		if k.begins_with("sh"):
+			s.value = float(c.shift[int(k[2])])
+		else:
+			s.value = float(c[k]) / float(s.get_meta("unit", 1.0))
+	_endless.button_pressed = bool(c.endless)
+	_busy = false
+	var dry := float(c.dry)
+	var full := dry + (0.0 if c.endless else float(c.prop))
+	var twr := float(c.thrust) * RocketBuilder.SEA / (full * RocketSpec.G0)
+	_notes.twr.text = "打ち上げのときの推力は、重さの %.2f 倍です。%s" % [twr, "1 倍より大きくないと上がれません" if twr <= 1.0 else "軽々と上がれます" if twr > 1.5 else "上がれますが、1.2 倍より大きいと安心です" if twr < 1.2 else "ふつうのロケットと同じくらいです"]
+	for k in ["prop", "isp"]:
+		_all[k].editable = not c.endless
+	if c.endless:
+		_notes.fuel.text = "燃料を気にせず、どこまでも飛べます"
+	else:
+		var dv := float(c.isp) * RocketSpec.G0 * log(full / dry)
+		_notes.fuel.text = "燃料で出せる速さは %.1f km/s。軌道へは約 10 km/s、帰って立って降りるにはさらに 0.7 km/s ほど要ります%s" % [dv / 1000.0, "" if dv > 10000.0 else "。今のままでは軌道に届きません"]
+
+
+func _show_fields() -> void:
+	for k in _fields.get_children():
+		_fields.remove_child(k)
+		k.queue_free()
+	var n := _item()
+	if n.is_empty():
+		_title.text = "選んだ噴射口"
+		_note(_fields, "上の番号か、3D の点を押してください")
+		return
+	_title.text = "%s %d" % [GROUPS[_group], int(sel.get_slice(":", 1)) + 1]
+	var g := _grid(_fields)
+	for i in 3:
+		_num_field(g, ["左右 m", "上下 m", "前後 m（0 がいちばん後ろ、マイナスが先端の側）"][i], float(n.p[i]), -5000.0, 5000.0, 0.01, func(v): n["p"][i] = v)
+	_num_field(g, "口の半径 m", float(n.r), 0.005, 200.0, 0.005, func(v): n["r"] = v)
+	_note(_fields, "噴く向き。3D の「回転」でも変えられます")
+	var row := HFlowContainer.new()
+	_fields.add_child(row)
+	var at := RocketBuilder.vec(n.p)
+	var out := Vector3(at.x, at.y, 0.0)
+	out = out.normalized() if out.length() > 0.01 else Vector3.UP
+	for it in [["後ろへ", Vector3.BACK], ["前へ", Vector3.FORWARD], ["外へ", out], ["右回りの横へ", Vector3(-out.y, out.x, 0.0)], ["左回りの横へ", Vector3(out.y, -out.x, 0.0)]]:
+		_btn(row, it[0], func():
+			n["d"] = RocketBuilder._arr(it[1])
+			_changed())
+
+
+## 噴射口の印: 口の輪と、噴く向きの円すい
+func _draw_marks() -> void:
+	if c.is_empty():
+		_marks.mesh = null
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var L := _length()
+	for g: String in GROUPS:
+		for i in c[g].size():
+			var n: Dictionary = c[g][i]
+			var on: bool = "%s:%d" % [g, i] == sel
+			var r := maxf(float(n.r), L * 0.0035)
+			var b := _aim(RocketBuilder.vec(n.d, Vector3.BACK))
+			var o := RocketBuilder.vec(n.p)
+			var tip := o - b.z * r * (5.0 if g == "rcs" else 3.5)
+			var col := Color(HUES[g], 0.95 if on else 0.5)
+			if on:
+				r *= 1.4
+			for k in 10:
+				var p := o + b * Vector3(cos(TAU * k / 10.0), sin(TAU * k / 10.0), 0.0) * r
+				var q := o + b * Vector3(cos(TAU * (k + 1) / 10.0), sin(TAU * (k + 1) / 10.0), 0.0) * r
+				for v in [[p, col], [q, col], [tip, Color(col, 0.15)], [p, col], [q, col], [o, col]]:
+					st.set_color(v[1])
+					st.add_vertex(v[0])
+	_marks.mesh = st.commit()

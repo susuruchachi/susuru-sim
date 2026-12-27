@@ -10,6 +10,7 @@ var cam: OrbitCamera
 var model_panel: ModelPanel
 var vehicle_editor: VehicleEditor
 var plane_editor: PlaneEditor
+var rocket_editor: RocketEditor
 var sky: SkyTime
 var clip: ClipRecorder
 var settings_panel: SettingsPanel
@@ -1312,7 +1313,7 @@ func _make_crash_note() -> void:
 		hud.toast(t, 15.0)
 	var n := CrashNote.new()
 	n.info = func() -> Dictionary:
-		var plane := flight.active or vehicle_editor.visible and plane_editor.active
+		var plane := flight.active or vehicle_editor.visible and (plane_editor.active or rocket_editor.active)
 		return {"craft": flight.craft_name() if plane else model_panel._name.text,
 			"scene": "乗り物の画面" if vehicle_editor.visible else ("飛行中" if flight.active else "航行中")}
 	add_child(n)
@@ -1343,7 +1344,9 @@ func _make_flight() -> void:
 	p.panel = model_panel
 	hud.add_panel(p)
 	plane_editor = PlaneEditor.new(flight, model_panel)
-	vehicle_editor.add_plane(plane_editor)
+	vehicle_editor.add_craft(plane_editor)
+	rocket_editor = RocketEditor.new(flight, model_panel)
+	vehicle_editor.add_craft(rocket_editor)
 	space = SpaceWorld.new()
 	space.name = "Space"
 	space.main = self
@@ -1355,19 +1358,25 @@ func _make_flight() -> void:
 	hud.add_menu_button("船", "宇宙船", Color(0.75, 0.8, 1.0)).pressed.connect(func(): hud.toggle_panel(rp))
 	hud.add_menu_button("船", "飛行機", Color(0.6, 1.0, 0.75)).pressed.connect(func(): hud.toggle_panel(p))
 	# 「乗り物」の画面で開いた飛行機は、その画面のまま直す。「この飛行機で飛ぶ」でそのまま飛び始める
-	plane_editor.fly_wanted.connect(func(w):
-		vehicle_editor.close()
-		hud.close_panels()
-		flight.start_from(w))
+	for e: PlaneEditor in [plane_editor, rocket_editor]:
+		e.fly_wanted.connect(func(w):
+			flight.keep_peek()
+			vehicle_editor.close()
+			hud.close_panels()
+			flight.start_from(w))
 	model_panel.plane_picked.connect(func(path, bytes, fname):
+		var k := "spacecraft" if model_panel.current_kind() == "spacecraft" or RocketBuilder.is_tb3(fname) else "plane"
 		if vehicle_editor.visible:
-			model_panel.reset_kind("plane")
-			await plane_editor.flush()
-		flight.open_model(path, bytes, fname))
+			if flight.keep_settings:
+				k = model_panel.current_kind()
+			await _open_craft_page(k)
+		await flight.open_model(path, bytes, fname, {}, k)
+		# 前のフライトシムのファイルは、読むまで種類が分からない
+		if vehicle_editor.visible and flight.type == "" and model_panel.current_kind() in ModelPanel.CRAFT:
+			model_panel.reset_kind(flight.picked_kind()))
 	model_panel.plane_opened.connect(func(r):
 		if vehicle_editor.visible:
-			model_panel.reset_kind("plane")
-			await plane_editor.flush()
+			await _open_craft_page(Flight.kind_of(r))
 		flight.choose_record(r))
 	model_panel.plane_deleted.connect(func(id):
 		if flight.record.get("id") == id:
@@ -1377,12 +1386,19 @@ func _make_flight() -> void:
 			flight.choose_record(r))
 
 
-## 「乗り物」の画面を、飛行機の設定で開く
-func open_plane_editor() -> void:
+## 「乗り物」の画面を、飛行機・宇宙船 (kind) の設定で開く
+func open_craft_editor(kind: String) -> void:
 	hud.close_panels()
 	hud.visible = false
-	model_panel.reset_kind("plane")
+	model_panel.reset_kind(kind)
 	vehicle_editor.open()
+
+
+## 直しかけを残してから、飛行機・宇宙船のページに替える
+func _open_craft_page(kind: String) -> void:
+	await plane_editor.flush()
+	await rocket_editor.flush()
+	model_panel.reset_kind(kind)
 
 
 ## 飛行機に乗った (first: 船から乗り換えた)

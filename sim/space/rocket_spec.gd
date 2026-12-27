@@ -45,6 +45,10 @@ var tail := 0.0                   # いちばん下の点
 var nose := -100.0
 ## 宇宙船の状態の名前 (打ち上げの場所の選び方に使う)
 var site := ""
+## 読み込んだモデルの、元の大きさでの置き方・全長・幅 (設定を替えるときに、形を調べ直さずに済ませる)
+var model_base := Transform3D.IDENTITY
+var model_len := 0.0
+var model_width := 0.0
 
 
 func mass_above(i: int) -> float:
