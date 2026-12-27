@@ -108,14 +108,16 @@ func splash(p: Vector3, cal: float, scale := 1.0) -> void:
 
 
 ## 船や陸に当たった爆発。he = 炸薬 [kg]
-func explosion(p: Vector3, he: float) -> void:
+## air: 空気のない天体では、煙が立ちのぼらず、音も伝わらない
+func explosion(p: Vector3, he: float, air := true) -> void:
 	var r := clampf(2.2 * pow(maxf(he, 0.05), 1.0 / 3.0), 0.8, 30.0)
 	for i in 12:
 		puff(p + _rnd() * r * 0.3, _rnd() * r * 5.0 + Vector3(0, r * 2.0, 0), r * 0.7, r * 2.0, randf_range(0.25, 0.6), 1)
-	for i in 14:
+	for i in 14 if air else 0:
 		puff(p + _rnd() * r * 0.5, _rnd() * r * 4.0 + Vector3(0, r * 3.0, 0), r, r * 5.0, randf_range(3.0, 7.0), 2, 1.2)
 	_light(p + Vector3(0, r, 0), r * 5.0)
-	sound("blast", p, 100.0 * pow(maxf(he, 0.1), 1.0 / 3.0))
+	if air:
+		sound("blast", p, 100.0 * pow(maxf(he, 0.1), 1.0 / 3.0))
 
 
 func sound(kind: String, p: Vector3, cal: float) -> void:

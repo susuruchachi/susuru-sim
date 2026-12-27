@@ -8,6 +8,8 @@ const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "�
 const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8"), "views": Color("ffe98a"), "vitals": Color("7cff8a")}
 const TF := 9806.65          # 1 t の力 [N]
 ## 向きを変えて形から作り直しても残す数字
+const FIELD := "field"        # 密度境界面を選んでいるときの sel
+const FIELD_TAB := "機関"
 const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "inertia", "gyro", "vcap", "acap", "wmax", "weapons", "dock"]
 
 var _group := "engines"
@@ -25,6 +27,9 @@ var _guns: HFlowContainer
 var _gun_box: VBoxContainer
 var _gun := 0
 var _dock_grid: GridContainer
+var _drive_page: Control
+var _field_mesh: MeshInstance3D      # 密度境界面の表示
+var _field_text: Label3D
 var _rcs_free: Button        # 噴射口ごとの推力をやめて、強さをまとめて決める
 
 
@@ -107,7 +112,8 @@ func _make_model_page() -> void:
 
 
 func _make_drive_page() -> void:
-	var vb := panel._page("機関", "field", [kind])
+	var vb := panel._page(FIELD_TAB, "field", [kind])
+	_drive_page = vb.get_parent()
 	var card := _card(vb, "機関の種類")
 	_drive = _choice(card, RocketBuilder.DRIVES.values(), func(i): _set_drive(RocketBuilder.DRIVES.keys()[i]))
 	_notes["drive"] = _note(card, "")
@@ -122,7 +128,7 @@ func _make_drive_page() -> void:
 	_field_cards.append(card.get_parent())
 	g = _grid(card)
 	_field(g, "g_boundary", "面の高さ m（艦の中心から）", -2000.0, 2000.0, 0.1)
-	_note(card, "艦が浮かぶ「水面」の高さです。3D の水色の線がその面で、艦はこの高さを中心に回り、引き波もここに立ちます。海に浮かぶときは、ここまで水につかります")
+	_note(card, "艦が浮かぶ「水面」の高さです。3D の水色の面がそれで、緑の矢印を引くと上下に動かせます。艦はこの高さを中心に回り、引き波もここに立ちます。海に浮かぶときは、ここまで水につかります")
 	card = _card(vb, "内空航行")
 	_field_cards.append(card.get_parent())
 	g = _grid(card)
@@ -159,6 +165,7 @@ func _set_drive(t: String) -> void:
 		c["g_comp"] = RocketBuilder.INNER[t][1]
 	_changed()
 	_refresh_all()
+	_show_live()
 	_draw_marks()
 
 
@@ -420,7 +427,96 @@ func _spots() -> Array:
 	for g: String in GROUPS:
 		for i in c[g].size():
 			out.append(["%s:%d" % [g, i], RocketBuilder.vec(c[g][i].p)])
+	if _has_field():
+		out.append([FIELD, _field_at()])
 	return out
+
+
+func _tab_of(id: String) -> String:
+	return FIELD_TAB if id == FIELD else super(id)
+
+
+# ---------------------------------------------------------------- 密度境界面
+
+func _has_field() -> bool:
+	return not c.is_empty() and String(c.drive) != "" and flight._spec != null and flight._spec.rocket != null
+
+
+## 船体より少し広い面の、置き場所と広さ [中心, 横の半分, 前後の半分]
+func _field_box() -> Array:
+	var h := flight._spec.rocket.hull
+	var L := maxf(h.size.z, 0.1)
+	var o := h.get_center()
+	return [Vector3(o.x, o.y + float(c.g_boundary), o.z), maxf(h.size.x * 0.5 + L * 0.06, L * 0.16), L * 0.56]
+
+
+## 取っ手の場所: 船首の少し先 (船体に隠れない)
+func _field_at() -> Vector3:
+	var b := _field_box()
+	return b[0] - Vector3(0, 0, b[2])
+
+
+## 面・ふちの太い線・船体の中心からの寸法線・高さの文字
+func _draw_field() -> void:
+	if _field_mesh == null:
+		_field_mesh = MeshInstance3D.new()
+		_field_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_world.add_child(_field_mesh)
+		_field_text = Label3D.new()
+		_field_text.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_field_text.no_depth_test = true
+		_field_text.fixed_size = true
+		_field_text.pixel_size = 0.0011
+		_field_text.font_size = 30
+		_field_text.outline_size = 10
+		_field_text.modulate = Color(0.75, 0.93, 1.0)
+		_field_text.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+		_field_text.render_priority = 11
+		_field_text.outline_render_priority = 10
+		_world.add_child(_field_text)
+	var on := _has_field()
+	_field_mesh.visible = on
+	_field_text.visible = on and sel == FIELD
+	if not on:
+		return
+	var b := _field_box()
+	var o: Vector3 = b[0]
+	var x: float = b[1]
+	var z: float = b[2]
+	var m := ArrayMesh.new()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for v in [Vector3(-x, 0, -z), Vector3(x, 0, -z), Vector3(x, 0, z), Vector3(-x, 0, -z), Vector3(x, 0, z), Vector3(-x, 0, z)]:
+		st.add_vertex(o + v)
+	st.commit(m)
+	# ふち: 真横から見ても消えないように、厚みのある棒にする
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var w := z * (0.009 if sel == FIELD else 0.005)
+	var bar := func(at: Vector3, size: Vector3) -> void:
+		var q := BoxMesh.new()
+		q.size = size
+		st.append_from(q, 0, Transform3D(Basis.IDENTITY, at))
+	for k in [-1.0, 1.0]:
+		bar.call(o + Vector3(x * k, 0, 0), Vector3(w, w, z * 2.0 + w))
+		bar.call(o + Vector3(0, 0, z * k), Vector3(x * 2.0 + w, w, w))
+	if sel == FIELD:
+		var up := -float(c.g_boundary)
+		bar.call(o + Vector3(0, up * 0.5, -z), Vector3(w, absf(up), w) * Vector3(0.6, 1, 0.6))
+		bar.call(o + Vector3(0, up, -z), Vector3(z * 0.12, w * 0.6, w * 0.6))
+	st.commit(m)
+	var s := ShaderMaterial.new()
+	s.shader = preload("res://sim/ui/field_plane.gdshader")
+	s.set_shader_parameter("cell", z * 0.1)
+	s.set_shader_parameter("strong", 1.0 if sel == FIELD else 0.55)
+	m.surface_set_material(0, s)
+	var e := StandardMaterial3D.new()
+	e.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	e.albedo_color = Color(0.35, 0.85, 1.0) if sel == FIELD else Color(0.3, 0.65, 0.85)
+	m.surface_set_material(1, e)
+	_field_mesh.mesh = m
+	_field_text.position = _field_at()
+	_field_text.offset = Vector2(0, -28)
+	_field_text.text = "密度境界面\n中心から %+.1f m・船底から %.1f m" % [float(c.g_boundary), o.y - flight._spec.rocket.hull.position.y]
 
 
 static func _aim(d: Vector3) -> Basis:
@@ -429,14 +525,25 @@ static func _aim(d: Vector3) -> Basis:
 
 func _place_gizmo() -> void:
 	var n := _item()
-	_gizmo.visible = not n.is_empty()
+	var field := sel == FIELD and _has_field()
+	_gizmo.visible = field or not n.is_empty()
+	_gizmo.set_only(Vector3i(0, 1, 0) if field else Vector3i.ONE, not field)
+	if field:
+		_gizmo.global_transform = Transform3D(Basis.IDENTITY, _field_at())
+		return
 	if n.is_empty():
 		return
-	_gizmo.allow_rotate = true
 	_gizmo.global_transform = Transform3D(_aim(RocketBuilder.vec(n.d, Vector3.BACK)), RocketBuilder.vec(n.p))
 
 
 func _moved(xf: Transform3D) -> void:
+	if sel == FIELD:
+		c["g_boundary"] = clampf(snappedf(xf.origin.y - flight._spec.rocket.hull.get_center().y, 0.1), -2000.0, 2000.0)
+		_busy = true
+		_all.g_boundary.value = c.g_boundary
+		_busy = false
+		_draw_field()
+		return
 	var n := _item()
 	if n.is_empty():
 		return
@@ -540,7 +647,10 @@ func _after_list(i := -1) -> void:
 # ---------------------------------------------------------------- 出す
 
 func _show_live() -> void:
-	pass
+	# 「機関」のページを開いている間は、密度境界面の取っ手を出す
+	var on := active and _has_field() and panel.tabs.get_current_tab_control() == _drive_page
+	if on != (sel == FIELD):
+		select(FIELD if on else "%s:0" % _group)
 
 
 func _show_perf() -> void:
@@ -858,6 +968,7 @@ func _engine_fields(g: GridContainer, n: Dictionary) -> void:
 
 ## 噴射口の印: 口の輪と、噴く向きの円すい
 func _draw_marks() -> void:
+	_draw_field()
 	if c.is_empty():
 		_marks.mesh = null
 		return
@@ -894,20 +1005,4 @@ func _draw_marks() -> void:
 				for v in [-a - b, a - b, a + b, -a - b, a + b, -a + b]:
 					st.set_color(Color(1, 1, 1, 0.95))
 					st.add_vertex(o + v)
-	if String(c.drive) != "" and flight._spec and flight._spec.rocket:
-		# 密度境界面: 船体の箱の輪郭
-		var h := flight._spec.rocket.hull
-		var y := h.get_center().y + float(c.g_boundary)
-		var w := L * 0.004
-		var q := [Vector3(h.position.x, y, h.position.z), Vector3(h.end.x, y, h.position.z), Vector3(h.end.x, y, h.end.z), Vector3(h.position.x, y, h.end.z)]
-		for i in [0, 1, 2, 0, 2, 3]:
-			st.set_color(Color(0.4, 0.8, 1.0, 0.12))
-			st.add_vertex(q[i])
-		for i in 4:
-			var a: Vector3 = q[i]
-			var b: Vector3 = q[(i + 1) % 4]
-			var o := (b - a).normalized().cross(Vector3.UP) * w
-			for v in [a - o, b - o, b + o, a - o, b + o, a + o]:
-				st.set_color(Color(0.4, 0.8, 1.0, 0.9))
-				st.add_vertex(v)
 	_marks.mesh = st.commit()

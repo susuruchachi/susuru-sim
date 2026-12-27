@@ -9,6 +9,7 @@ signal boom               # 音速を超えた・割った
 const POOL: Array[int] = [350, 700, 1200]
 const TRAIL_FROM := 7000.0
 const TRAIL_FULL := 9500.0
+const NO_AIR := 0.004      # これより薄いと、雲も音も煙も生まれない [kg/m³] (地球では高さ 40 km あたり)
 
 var puffs := PlanePuffs.new()
 var _cone: MeshInstance3D
@@ -192,16 +193,23 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 	var v := a.linear_velocity
 	var h := a.alt()
 	var go := v.length() * dt
-	var mach := a.airspeed / Airplane.sound(h)
+	# 宇宙船はほかの天体も飛ぶ。空気の濃さと音の速さはその天体のもの
+	var craft := a as Rocket
+	var away := craft != null and Solar.away()
+	var rho := Rocket.density(h) if craft else Airplane.density(h)
+	var air := rho > NO_AIR
+	var mach := a.airspeed / (Rocket.sound(h) if craft else Airplane.sound(h))
+	if away:
+		wet = 0.0
 	# ---- 飛行機雲 ----
 	var k := clampf((h - TRAIL_FROM) / (TRAIL_FULL - TRAIL_FROM), 0.0, 1.0) * clampf(0.35 + wet, 0.0, 1.0) * clampf(a.spool * 2.0, 0.0, 1.0)
-	if k > 0.02 and not a.wrecked:
+	if k > 0.02 and not a.wrecked and not away:
 		for i in _emit.size():
 			_along("t%d" % i, xf * (_emit[i] as Vector3), v, go, dt, 0.25 * a.spec.span, 0.14 * a.spec.span, func(p, age, seg):
 				puffs.puff(p, Vector3.ZERO, 0.14 * a.spec.span, 0.9 * a.spec.span, 16.0, Color(1, 1, 1, 0.5 * k), 1.0, 0.0, age, seg))
 	# ---- 翼端の雲 ----
 	var g := clampf((absf(a.load_factor) - (3.4 - 1.6 * wet)) / 2.5, 0.0, 1.0) * clampf((a.ias - a.spec.stall_clean * 1.1) / 40.0, 0.0, 1.0)
-	if g > 0.05 and not a.on_ground and not a.spec.heli:
+	if g > 0.05 and air and not a.on_ground and not a.spec.heli:
 		if a is Rocket:
 			_craft_tips(dt, a, xf, v, go, g)
 		else:
@@ -213,7 +221,9 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 	_blow(a, xf)
 	var sea := a.over_water and a.ocean != null and (xf.origin.y >= 60.0 or a.ground_h == a.ocean.height_at(a.global_position.x, a.global_position.z))
 	# ---- ロケットの煙・地面からの巻き上げ ----
-	for i in _rockets.size():
+	if not air:
+		_dust(dt, a, xf)
+	for i in _rockets.size() if air else 0:
 		var e: AircraftSpec.Motor = _rockets[i][0]
 		var out := 0.0 if a.wrecked or not a.group_on[e.group] else (sqrt(a.lift.spool) if _rockets[i][2] and a.lift else a.spool)
 		if out < 0.03:
@@ -238,7 +248,7 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 				q.y = gy + from * 0.45
 			# 海へ吹きつけている間は、凹みとしぶきが煙に隠れないように薄く
 			puffs.puff(q, vel, from, to, randf_range(4.0, 7.0), Color(0.93, 0.94, 0.96, (0.09 if sea and a.agl < _size * 1.5 and dir.y < -0.5 else 0.42) * minf(out * 2.0, 1.0)), 0.9, from * 0.12, age))
-	for i in _bundles.size():
+	for i in _bundles.size() if air else 0:
 		var e: AircraftSpec.Motor = _bundles[i][0][0]
 		var from: float = _bundles[i][2]
 		var out := 0.0 if a.wrecked or not a.group_on[e.group] else (sqrt(a.lift.spool) if e in a.spec.lifts and a.lift else a.spool)
@@ -269,9 +279,9 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 			for w in a.spec.wheels:
 				if not w.steer or w.share > 0.3:
 					puffs.puff(xf * w.pos + Vector3(0, 0.3, 0), v * 0.25 + _rand() * 1.5, 0.6, 3.5, 2.2, Color(0.8, 0.8, 0.78, 0.5), 1.4, 1.2))
-	_sonic(dt, a, xf, mach, wet)
+	_sonic(dt, a, xf, mach if air else 0.0, wet, clampf(rho * 4.0, 0.0, 1.0))
 	var eye := get_viewport().get_camera_3d()
-	var near := eye != null and eye.global_position.distance_to(xf.origin) < _size * 6.0 + 40.0      # 画面の写しを取るので、近くだけ
+	var near := air and eye != null and eye.global_position.distance_to(xf.origin) < _size * 6.0 + 40.0      # 画面の写しを取るので、近くだけ
 	for it: Array in _haze:
 		var on: bool = near and a.spool > 0.25 and not a.wrecked and not a.reverse and a.group_on[it[0].group]
 		it[1].visible = on
@@ -294,6 +304,26 @@ func _craft_tips(dt: float, r: Rocket, xf: Transform3D, v: Vector3, go: float, g
 		var w := clampf(_tips[i][1] * 0.05, 0.12, _size * 0.006 + 0.12)
 		_along("w%d" % i, xf * (_tips[i][0] as Vector3), v, go, dt, w * 1.2, w, func(p, age, seg):
 			puffs.puff(p, Vector3.ZERO, w, w * 3.0, 0.9, Color(1, 1, 1, 0.55 * g), 1.0, 0.0, age, seg))
+
+
+## 空気のない所の噴射: 煙は残らない。地面の近くでは、砂が渦を巻かずに低くまっすぐ飛び散る
+func _dust(dt: float, a: Airplane, xf: Transform3D) -> void:
+	if a.wrecked or a.agl > _size * 2.0 or not Solar.main.solid():
+		return
+	var out := 0.0
+	for it: Array in _rockets:
+		var e: AircraftSpec.Motor = it[0]
+		if a.group_on[e.group] and (xf.basis * e.dir).y > 0.5:
+			out = maxf(out, a.spool)
+	var k := minf(out * 2.0, 1.0) * (1.0 - a.agl / (_size * 2.0))
+	if k < 0.03:
+		return
+	var tint := Color(0.6, 0.58, 0.55) * Color(Solar.main.tint, 1.0)
+	_every("dust", dt, 0.02, func():
+		var c := Vector2.from_angle(randf() * TAU)
+		var side := Vector3(c.x, 0.0, c.y)
+		var p := Vector3(xf.origin.x, a.ground_h + 0.2, xf.origin.z) + side * _size * randf_range(0.03, 0.2)
+		puffs.puff(p, side * randf_range(25.0, 60.0) + Vector3.UP * randf_range(1.0, 5.0), _size * 0.03, _size * 0.2, randf_range(0.7, 1.3), Color(tint, 0.3 * k), 0.0, -1.5))
 
 
 ## フロート・艇体が切る水: 段の両脇から外へ開くしぶきと、段の後ろに立つ水の尾
@@ -323,7 +353,7 @@ func _spray(dt: float, a: Airplane, xf: Transform3D) -> void:
 				puffs.puff(p, v * 0.3 + Vector3.UP * U * 0.07, w * 0.5, w * 1.3 + 0.04 * U, randf_range(0.6, 1.1), Color(0.93, 0.97, 1.0, 0.42 * k), 1.6, -1.6))
 
 
-func _sonic(dt: float, a: Airplane, xf: Transform3D, mach: float, wet: float) -> void:
+func _sonic(dt: float, a: Airplane, xf: Transform3D, mach: float, wet: float, thick: float) -> void:
 	var s := a.spec
 	var amt := clampf((mach - 0.92) / 0.07, 0.0, 1.0) * clampf((1.12 - mach) / 0.1, 0.0, 1.0) * clampf(wet * 1.3 + 0.15, 0.0, 1.0) * clampf(1.0 - xf.origin.y / 12000.0, 0.1, 1.0)
 	_cone.visible = amt > 0.02
@@ -331,7 +361,7 @@ func _sonic(dt: float, a: Airplane, xf: Transform3D, mach: float, wet: float) ->
 		var r := 0.36 * s.span
 		_cone.transform = Transform3D(Basis.from_scale(Vector3(r, r, 0.6 * s.span)), Vector3(0.0, 0.0, s.wing().ac_z() - 0.2 * s.span))
 		_cone.material_override.set_shader_parameter("amount", 0.85 * amt * (0.85 + 0.15 * sin(_t * 31.0)))
-	if _mach > 0.0 and (_mach < 1.0) != (mach < 1.0) and _ring_t > 1.5:
+	if _mach > 0.0 and mach > 0.0 and (_mach < 1.0) != (mach < 1.0) and _ring_t > 1.5:
 		_ring_t = 0.0
 		_ring_v = a.linear_velocity * 0.75
 		_ring.global_transform = Transform3D(xf.basis, xf.origin)
@@ -343,7 +373,7 @@ func _sonic(dt: float, a: Airplane, xf: Transform3D, mach: float, wet: float) ->
 		var u := _ring_t / 1.1
 		var r := s.span * lerpf(0.5, 3.0, sqrt(u))
 		_ring.global_transform = Transform3D(_ring.global_basis.orthonormalized() * Basis.from_scale(Vector3(r, r, r)), _ring.global_position + _ring_v * dt)
-		_ring.material_override.set_shader_parameter("amount", 0.45 * (1.0 - u) * (1.0 - u))
+		_ring.material_override.set_shader_parameter("amount", 0.45 * thick * (1.0 - u) * (1.0 - u))
 
 
 static func _rand() -> Vector3:

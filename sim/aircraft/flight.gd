@@ -1630,10 +1630,10 @@ func _sound(delta: float) -> void:
 func _on_crash(pos: Vector3, speed: float) -> void:
 	_crash_t = 3.0
 	if main.blast_fx:
-		if pos.y < 1.0 and is_nan(main.terrain.height_at(pos)) or plane.in_water:
+		if not Solar.away() and (pos.y < 1.0 and is_nan(main.terrain.height_at(pos)) or plane.in_water):
 			main.blast_fx.splash(pos, 0.4)
 		if speed > 15.0:
-			main.blast_fx.explosion(pos, clampf(plane.spec.mass * 0.01, 5.0, 300.0))
+			main.blast_fx.explosion(pos, clampf(plane.spec.mass * 0.01, 5.0, 300.0), not plane is Rocket or Rocket.density(plane.alt()) > PlaneFx.NO_AIR)
 	changed.emit()
 
 

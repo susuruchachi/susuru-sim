@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -4619,6 +4619,93 @@ func _gun_ship_model() -> Node3D:
 
 
 ## 舷側・艦底の砲塔 (「砲塔」の Y 軸が横・下向き) は、その軸で回る。砲身と平行な軸なら真上のまま
+## 境界面の航跡: 止まると後ろから消え、後進へ移っても折り畳まれない
+func test_field_wake() -> void:
+	var b := RocketBuilder.build("cruiser")
+	var a := GravityShip.new(b[1])
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.set_visual(b[0])
+	a.lit = true
+	a.splashed = false
+	a.height_now = 500.0
+	var g := a._gfx
+	# v [m/s] で t 秒。面が折り返していた (船尾から離れる向きに並んでいない) コマの数を返す
+	var fly := func(v: float, t: float) -> int:
+		var bad := 0
+		a.linear_velocity = Vector3(0, 0, -v)
+		for i in roundi(t * 60.0):
+			a.global_position.z -= v / 60.0
+			a.reset_physics_interpolation()
+			g.update(1.0 / 60.0, a)
+			var p = g._wmat.get_shader_parameter("u_path")
+			if g._wake.visible and p:
+				for j in g.PATH_N - 1:
+					if (p[j + 1].z - p[j].z) * g._way < 0.0:
+						bad += 1
+						break
+		return bad
+	var w := func(i: int) -> float: return g._wmat.get_shader_parameter("u_path")[i].w
+	fly.call(120.0, 20.0)
+	check("走ると航跡が端まで伸びる", w.call(1) > 0.9 and w.call(20) > 0.9, "%.2f %.2f" % [w.call(1), w.call(20)])
+	fly.call(0.0, 10.0)
+	check("止まると後ろの方から消える", w.call(3) > 0.9 and w.call(20) < 0.01, "%.2f %.2f" % [w.call(3), w.call(20)])
+	fly.call(0.0, 16.0)
+	check("しばらくすると全部消える", not g._wake.visible)
+	fly.call(120.0, 20.0)
+	var bad := 0
+	for v: float in [60.0, 20.0, 5.0, 0.0, -5.0, -20.0, -60.0]:
+		bad += fly.call(v, 1.0)
+	bad += fly.call(-60.0, 15.0)
+	check("前進から後進へ移っても折り畳まれない", bad == 0, "%d コマ" % bad)
+	check("後進の航跡は船首の先へ伸びる", g._way < 0.0 and g._wake.visible and w.call(4) > 0.9)
+	a.free()
+
+
+## 大気のない天体では、音速・雲・煙・風の音がない
+func test_airless_fx() -> void:
+	var b := RocketBuilder.build("cruiser")
+	var a := GravityShip.new(b[1])
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.set_visual(b[0])
+	var booms := []
+	a.fx.boom.connect(func(): booms.append(1))
+	var e := AircraftSpec.Motor.new()
+	e.dir = Vector3.UP
+	a.fx._rockets = [[e, 1.0, false]]
+	var fly := func(id: String) -> Array:
+		Solar.use(Solar.body(id))
+		booms.clear()
+		var from := a.fx.puffs._at
+		a.fx._ring_t = 9.0
+		a.fx._mach = 0.0
+		a.height_now = 2000.0
+		a.agl = 2000.0
+		a.load_factor = 6.0
+		a.spool = 1.0
+		a.fx._tips = []
+		for v: float in [150.0, 240.0, 290.0, 330.0, 420.0, 700.0]:
+			a.linear_velocity = Vector3(0, 0, -v)
+			a.airspeed = v
+			a.ias = v * sqrt(Rocket.density(2000.0) / 1.225)
+			a.fx.update(0.016, a, 1.0, Transform3D.IDENTITY)
+			if a.fx._cone.visible:
+				booms.append("雲")
+		return [booms.size(), a.fx.puffs._at - from]
+	var moon: Array = fly.call("moon")
+	var home: Array = fly.call("earth")
+	check("月では衝撃波も雲も煙も出ない", moon == [0, 0], str(moon))
+	check("地球では今までどおり出る", home[0] > 0 and home[1] > 0, str(home))
+	Solar.use(Solar.body("moon"))
+	a.agl = 5.0
+	a.fx.update(0.05, a, 1.0, Transform3D.IDENTITY)
+	check("月の地面の近くでは、砂が飛び散る", a.fx.puffs._at > moon[1] + home[1])
+	check("月には風の音のもとがない", Rocket.density(10.0) == 0.0)
+	Solar.use(Solar.body("earth"))
+	a.free()
+
+
 ## 宇宙船の雲は、マストや翼の先からだけ出る
 func test_craft_tips() -> void:
 	var box := func(c: Vector3, s: Vector3) -> PackedVector3Array:
