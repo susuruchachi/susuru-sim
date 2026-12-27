@@ -1,12 +1,14 @@
 class_name Orbit
 extends RefCounted
-## 地球のまわりの運動。地球の中心を原点にした回らない座標 (Z = 北極) を 64 bit で持ち、万有引力のもとで進める。
+## 天体のまわりの運動。はじめは地球で、ほかの天体へ行くと中心が替わる (Solar)。天体の中心を原点にした回らない座標 (Z = 北極) を 64 bit で持ち、万有引力のもとで進める。
 ## GDScript の Vector3 は 32 bit で、軌道の速さ (7.8 km/s) に 1 刻みの加速を足すと 1 % 近く丸められて軌道がずれるため、数を 1 つずつ持つ。
-## 世界の座標 (x = 東、y = 上、z = 南) との橋渡しもここで行う。地球は半径 Geo.R の球として扱う。
+## 世界の座標 (x = 東、y = 上、z = 南) との橋渡しもここで行う。地球は半径 Geo.R の球、ほかの天体は Solar の半径と扁平率の楕円体として扱う。
 
-const MU := 3.986004418e14
-const R := Geo.R
-const OMEGA := 7.2921159e-5      # 地球の自転 [rad/s]
+## 中心の天体の値。Solar.use が入れ替える
+static var MU := 3.986004418e14
+static var R := Geo.R
+static var OMEGA := 7.2921159e-5  # 自転 [rad/s]
+static var FLAT := 0.0            # 扁平率
 
 var x := R
 var y := 0.0
@@ -37,8 +39,8 @@ func copy() -> Orbit:
 func set_local(lat: float, lon: float, h: float, v: Vector3) -> void:
 	var p := deg_to_rad(lat)
 	var a := deg_to_rad(lon) + ang
-	var r := R + h
 	var sp := sin(p)
+	var r := R * (1.0 - FLAT * sp * sp) + h
 	var cp := cos(p)
 	var sa := sin(a)
 	var ca := cos(a)
@@ -58,7 +60,14 @@ func radius() -> float:
 
 
 func alt() -> float:
-	return radius() - R
+	var r := radius()
+	return r - R * (1.0 - FLAT * z * z / (r * r)) if FLAT > 0.0 else r - R
+
+
+## その位置 (回らない座標) の高さ [m]
+static func height_at(px: float, py: float, pz: float) -> float:
+	var r := sqrt(px * px + py * py + pz * pz)
+	return r - R * (1.0 - FLAT * pz * pz / (r * r))
 
 
 func lat() -> float:
@@ -107,15 +116,20 @@ func push(dv: Vector3) -> void:
 
 
 ## dt 秒進める。a: 重力のほかの加速度 (世界の座標、この間は回らない座標で一定)。4 次のルンゲ・クッタ
-func step(dt: float, a := Vector3.ZERO, longest := 10.0) -> void:
+func step(dt: float, a := Vector3.ZERO, longest := INF) -> void:
 	var f := frame() * a
 	var ax := float(f.x)
 	var ay := float(f.y)
 	var az := float(f.z)
-	var n := maxi(ceili(dt / longest), 1)
+	var d2 := maxf(x * x + y * y + z * z, 1.0)
+	var gm := MU
+	if d2 < R * R and Solar.main:
+		gm *= Solar.pull(Solar.main, sqrt(d2))      # 天体の中では、外側の分は引かない
+	# 1 周の 600 分の 1 より細かく
+	var n := clampi(ceili(dt / minf(longest, maxf(0.01 * sqrt(d2 * sqrt(d2) / gm), 0.02))), 1, 2000)
 	var h := dt / n
 	for i in n:
-		var k := -MU / pow(x * x + y * y + z * z, 1.5)
+		var k := -gm / pow(x * x + y * y + z * z, 1.5)
 		var a1 := k * x + ax
 		var b1 := k * y + ay
 		var c1 := k * z + az
@@ -125,7 +139,7 @@ func step(dt: float, a := Vector3.ZERO, longest := 10.0) -> void:
 		var p2 := vx + 0.5 * h * a1
 		var q2 := vy + 0.5 * h * b1
 		var r2 := vz + 0.5 * h * c1
-		k = -MU / pow(x2 * x2 + y2 * y2 + z2 * z2, 1.5)
+		k = -gm / pow(x2 * x2 + y2 * y2 + z2 * z2, 1.5)
 		var a2 := k * x2 + ax
 		var b2 := k * y2 + ay
 		var c2 := k * z2 + az
@@ -135,7 +149,7 @@ func step(dt: float, a := Vector3.ZERO, longest := 10.0) -> void:
 		var p3 := vx + 0.5 * h * a2
 		var q3 := vy + 0.5 * h * b2
 		var r3 := vz + 0.5 * h * c2
-		k = -MU / pow(x3 * x3 + y3 * y3 + z3 * z3, 1.5)
+		k = -gm / pow(x3 * x3 + y3 * y3 + z3 * z3, 1.5)
 		var a3 := k * x3 + ax
 		var b3 := k * y3 + ay
 		var c3 := k * z3 + az
@@ -145,7 +159,7 @@ func step(dt: float, a := Vector3.ZERO, longest := 10.0) -> void:
 		var p4 := vx + h * a3
 		var q4 := vy + h * b3
 		var r4 := vz + h * c3
-		k = -MU / pow(x4 * x4 + y4 * y4 + z4 * z4, 1.5)
+		k = -gm / pow(x4 * x4 + y4 * y4 + z4 * z4, 1.5)
 		x += h / 6.0 * (vx + 2.0 * p2 + 2.0 * p3 + p4)
 		y += h / 6.0 * (vy + 2.0 * q2 + 2.0 * q3 + q4)
 		z += h / 6.0 * (vz + 2.0 * r2 + 2.0 * r3 + r4)

@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_space_sim_carry", "test_space_arms", "test_space_dock", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_space_sim_carry", "test_space_arms", "test_space_dock", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -6719,7 +6719,7 @@ func test_space_sim_carry() -> void:
 	await process_frame
 
 
-## 重力場機関の宇宙船: 水に浮き、面に支えられて飛び、軌道・内空航行・帰還ができる
+
 ## 宇宙船の武装: 設定の引き継ぎ → 照準 → 実弾とレーザーの命中 → 演習の被弾と修理
 func test_space_arms() -> void:
 	var m := _gun_ship_model()
@@ -6922,6 +6922,7 @@ func test_space_dock() -> void:
 	SpacePorts._data = {}
 
 
+## 重力場機関の宇宙船: 水に浮き、面に支えられて飛び、軌道・内空航行・帰還ができる
 func test_gravity_ship() -> void:
 	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
 	Geo.origin_lat = 34.0
@@ -6980,8 +6981,8 @@ func test_gravity_ship() -> void:
 	a.stick.y = 0.0
 	a.toggle_inner()
 	a.throttle = 1.0
-	_fly_rocket(a, 60.0, func(): return not a.inner)
-	check("内空航行で 500 万 km まで行き、光速を超える", a.height_now > 4.9e9 and not a.inner, "%d km" % roundi(a.height_now / 1000.0))
+	_fly_rocket(a, 60.0, func(): return not a.inner or a.height_now > 4.9e9 or Solar.away())
+	check("内空航行で地球の重力の外まで行き、光速を超える", a.eff > 3.0e8 and Solar.away(), "%d km" % roundi(a.height_now / 1000.0))
 	a.autopilot = GravityPilot.fly(a, "home", Vector2(34.0, 140.0))
 	_fly_rocket(a, 6000.0, func(): return a.autopilot == null)
 	var ll := Geo.to_latlon(a.global_position)
@@ -7076,3 +7077,85 @@ func test_thunderbird3() -> void:
 ## 星は OpenGL でも一番遠くに描く (前は手前に出て、船や機体に重なって見えた)
 func test_stars_far() -> void:
 	check("星は一番遠く", (load("res://sim/env/stars.gdshader") as Shader).code.contains("CLIP_SPACE_FAR"))
+
+
+## 太陽系: 天体の場所と向き、重力の中心の替わり方、月面への着陸と離陸、天体の間の自動の旅
+func test_solar() -> void:
+	Solar.use(Solar.body("earth"))
+	# 空の太陽・月 (Astro) と同じ所にあるか
+	Solar.set_jd(2461401.5)
+	Solar.refresh(Solar.by.moon)
+	Solar.refresh(Solar.by.mars)
+	var e: Solar.Body = Solar.by.earth
+	var m: Solar.Body = Solar.by.moon
+	var d := Vector3(m.x - e.x, m.y - e.y, m.z - e.z)
+	var s := Vector3(-e.x, -e.y, -e.z)
+	var ast := Astro.moon_ecliptic(Solar.jd())
+	var want := (Astro.precession(Solar.jd()).transposed() * Astro.ecliptic(ast.x, ast.y))
+	check("月の向きが、空の月と合う", rad_to_deg(d.normalized().angle_to(want)) < 0.6 and absf(d.length() / 1000.0 - 384400.0) < 23000.0, "%.2f° %.0f km" % [rad_to_deg(d.normalized().angle_to(want)), d.length() / 1000.0])
+	var sun := Astro.precession(Solar.jd()).transposed() * Astro.ecliptic(Astro.sun_longitude(Solar.jd()), 0.0)
+	check("太陽の向きが、空の太陽と合う", rad_to_deg(s.normalized().angle_to(sun)) < 0.1, "%.3f°" % rad_to_deg(s.normalized().angle_to(sun)))
+	for id in ["io", "titan", "triton", "charon"]:
+		var b := Solar.body(id)
+		Solar.refresh(b)
+		var q := Solar.from_j2000(b, b.up.x - b.x, b.up.y - b.y, b.up.z - b.z)
+		var lon := wrapf(atan2(q[1], q[0]) - Solar.spin_angle(b), -PI, PI)
+		check("%sは親に同じ面を向ける" % b.name, absf(lon) < 0.12, "%.3f" % lon)
+	# 中心を替えても、星から見た位置と速度は変わらない
+	var o := Orbit.new()
+	o.ang = Solar.spin_angle(e)
+	o.set_local(10.0, 20.0, 3.4e8, Vector3(500, 200, -300))
+	var p := Solar.ship(o)
+	Solar.switch_to(o, m)
+	var p2 := Solar.ship(o)
+	check("中心を月に替えても、場所は同じ", absf(p[0] - p2[0]) + absf(p[1] - p2[1]) + absf(p[2] - p2[2]) < 2.0, "%.3f m" % absf(p[0] - p2[0]))
+	Solar.switch_to(o, e)
+	check("戻すと元の速さ", (o.ground_velocity() - Vector3(500, 200, -300)).length() < 0.05, str(o.ground_velocity()))
+	# 地形
+	var t := BodyTerrain.new()
+	root.add_child(t)
+	Solar.use(m)
+	t.ensure(m)
+	check("月のコペルニクスは周りより低い", t.height(9.6, -20.0) < t.height(9.6, -23.0) - 1000.0, "%.0f %.0f" % [t.height(9.6, -20.0), t.height(9.6, -23.0)])
+	# ふつうのロケットで月面に立ち、重力で落ちて止まる
+	var r := RocketBuilder.build("saturn5")
+	var a := Rocket.new(r[1])
+	a.terrain = FlatSea.new()
+	root.add_child(a)
+	a.set_physics_process(false)
+	a.set_visual(r[0])
+	a.ground = t
+	while a.stage < a.rs.stages.size() - 2:
+		a._drop(false)
+	a._shed_extras(true)
+	var h := t.height(0.7, 23.4)
+	a.place_on_body(0.7, 23.4, h + a.now().z1 - a._cg + 2.0)
+	_fly_rocket(a, 12.0, func(): return false)
+	check("月面に立つ", a.landed() and not a.wrecked and absf(a.height_now - h - a.now().z1 + a._cg) < 1.5 and a.linear_velocity.length() < 0.05, "%.2f m %.3f m/s" % [a.height_now - h, a.linear_velocity.length()])
+	a.autopilot = RocketPilot.launch(a)
+	_fly_rocket(a, 1500.0, func(): return a.autopilot == null)
+	var el := a.orbit.elements()
+	check("月から軌道に乗る", el.peri > 30000.0 and el.apo < 900000.0, "%.0f〜%.0f km" % [el.peri / 1000.0, el.apo / 1000.0])
+	a.free()
+	# 重力場機関で、月から火星へ行き、木星と太陽の中へ
+	r = RocketBuilder.build("cruiser")
+	var g := GravityShip.new(r[1])
+	g.terrain = FlatSea.new()
+	root.add_child(g)
+	g.set_physics_process(false)
+	g.set_visual(r[0])
+	g.ground = t
+	g.place_on_body(0.7, 23.4, h + 40.0)
+	_fly_rocket(g, 5.0, func(): return false)
+	check("月の上で浮いて止まる", g.linear_velocity.length() < 0.2 and g.height_now - h > 30.0, "%.2f" % g.linear_velocity.length())
+	for id in ["mars", "jupiter", "io", "sun", "itokawa", "earth"]:
+		var b := Solar.body(id)
+		var t0 := g.elapsed
+		g.autopilot = GravityPilot.travel(g, b) if id != "earth" else GravityPilot.fly(g, "home", Vector2(34.0, 140.0))
+		var ph := [g.autopilot]
+		_fly_rocket(g, 4000.0, func(): return g.autopilot == null or id == "earth" and Solar.main.id == "earth" and not g.inner)
+		var far := Solar.dist(b, Solar.ship(g.orbit)) - b.r
+		check("%sに着く" % b.name, Solar.main == b and far < maxf(b.r * 3.0, 3.0e9 if id == "sun" else 5.0e7) and far > 0.0 and not g.wrecked, "%s のそば %.0f km %.0f 秒 %s" % [Solar.main.name, far / 1000.0, g.elapsed - t0, ph[0].status()])
+	g.free()
+	t.free()
+	Solar.use(e)

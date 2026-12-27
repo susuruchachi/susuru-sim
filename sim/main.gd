@@ -27,6 +27,7 @@ var funnel_smoke: FunnelSmoke
 var weather: Weather
 ## 高い空と宇宙の世界
 var space: SpaceWorld
+var rocket_panel: RocketPanel
 ## 飛行機 (乗っている間は flight.active)
 var flight: Flight
 var airports: Airports
@@ -1360,6 +1361,7 @@ func _make_flight() -> void:
 	dock_panel.flight = flight
 	hud.add_panel(dock_panel)
 	var rp := RocketPanel.new()
+	rocket_panel = rp
 	rp.flight = flight
 	rp.panel = model_panel
 	hud.add_panel(rp)
@@ -1620,7 +1622,7 @@ func _process(delta: float) -> void:
 		var alt := space.eye_alt() if space else cam.global_position.y
 		sky.set_viewer_altitude(alt)
 		# 見える所の遠さ: 海面近くは 60 km (遠くの山が見える)、高い所からは水平線 (√(2Rh)) の先まで
-		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 1500000.0) if not (space and space.active) else 100000.0
+		cam.far = clampf(sqrt(2.0 * 6371000.0 * maxf(alt, 0.0)) + 30000.0, 60000.0, 1500000.0) if not (space and space.active) else 200000.0 if Solar.away() else 100000.0
 		terrain.view_range = minf(cam.far, 250000.0)
 	# 遠くから見ても船の上の影 (甲板・プロムナード) が消えないよう、影の届く距離をカメラから船の向こう端までに広げる
 	if ship and cam:

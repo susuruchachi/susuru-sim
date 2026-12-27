@@ -39,6 +39,7 @@ func make(plain: Callable) -> void:
 			["aim_dn", "向き ◀", func(r): _next_aim(r, -1)], ["aim", "向き：手動", func(r): _aim_button(r)],
 			["slow", "時間 ◀", func(r): r.next_warp(-1)], ["warp", "時間 ×1", func(r): r.next_warp(1)],
 			["rise", "▲ 上昇", func(_r): pass], ["sink", "▼ 下降", func(_r): pass],
+			["trip", "行き先", func(_r): _trip()], ["ghost", "中へ入る", func(r): _ghost(r)],
 			["arms", "兵装", func(_r): flight.main.hud.toggle_panel(flight.main.arms_panel)], ["port", "港", func(_r): flight.main.hud.toggle_panel(flight.main.dock_panel)], ["lockon", "次の目標", func(_r): flight.arms.next_target()],
 			["aim_gun", "照準", func(_r): flight.toggle_arms()], ["shoot", "撃て", func(_r): flight.arms.fire()],
 			["view", "視点", func(_r): flight.next_view()], ["again", "もう一度", func(_r): flight.restart()]]:
@@ -52,6 +53,21 @@ func make(plain: Callable) -> void:
 	for it in [["rise", 1.0], ["sink", -1.0]]:
 		_btns[it[0]].button_down.connect(func(): flight.touch_climb = it[1])
 		_btns[it[0]].button_up.connect(func(): flight.touch_climb = 0.0)
+
+
+## 選んである天体へ。まだ選んでいなければ「宇宙船」の画面で選ぶ
+func _trip() -> void:
+	var r := rocket()
+	if r is GravityShip and r.autopilot is GravityPilot and r.autopilot.trip:
+		flight.rocket_auto("")
+		return
+	flight.main.hud.toggle_panel(flight.main.rocket_panel)
+
+
+## 地面をすり抜けて、天体の中へ入れるようにする
+func _ghost(r: Rocket) -> void:
+	r.ghost = not r.ghost
+	flight.message.emit("地面をすり抜けます。「▼ 下降」で中へ" if r.ghost else "地面に当たるように戻しました")
 
 
 func _aim_button(r: Rocket) -> void:
@@ -136,10 +152,12 @@ func _process(dt: float) -> void:
 	else:
 		_show("aim", "向き：" + Rocket.AIM_NAMES[r.aim], r.aim != Rocket.Aim.MANUAL)
 	_show("warp", "時間 ×%d" % int(r.warp), r.warp > 1.0)
-	var show := {"retro": gs != null or r.now().retro > 0.0, "stage": gs != null or r.next_stage() != null, "aim_dn": gs == null, "rise": gs != null, "sink": gs != null}
+	_show("trip", "行き先", gs != null and pl is GravityPilot and (pl as GravityPilot).trip != null)
+	_show("ghost", "中へ入る", r.ghost)
+	var show := {"trip": r.in_space, "ghost": Solar.away() and Solar.main.solid() and r.in_space and r.height_now < 60000.0, "retro": gs != null or r.now().retro > 0.0, "stage": gs != null or r.next_stage() != null, "aim_dn": gs == null, "rise": gs != null, "sink": gs != null}
 	var am := flight.arms
 	var armed := am != null and am.has_guns()
-	show.merge({"port": flight.dock != null and r.height_now > 100000.0, "arms": am != null, "aim_gun": armed, "shoot": armed and am.aiming, "lockon": armed and am.aiming})
+	show.merge({"port": flight.dock != null and not Solar.away() and r.height_now > 100000.0, "arms": am != null, "aim_gun": armed, "shoot": armed and am.aiming, "lockon": armed and am.aiming})
 	if armed:
 		_show("aim_gun", "照準やめ" if am.aiming else "照準", am.aiming)
 	var moved := false
@@ -150,7 +168,7 @@ func _process(dt: float) -> void:
 	if moved:
 		get_parent().fit(_scale)
 	_dial.queue_redraw()
-	_map.visible = r.height_now > 60000.0 and r.height_now < 1.0e8 and not (gs and gs.inner) and not _e.is_empty()
+	_map.visible = (r.height_now > 60000.0 or Solar.away() and r.height_now > Orbit.R * 0.01 and not r.landed()) and r.height_now < maxf(1.0e8, Orbit.R * 8.0) and not (gs and gs.inner) and not _e.is_empty()
 	if _map.visible:
 		_map.queue_redraw()
 
@@ -167,8 +185,10 @@ static func dist(m: float) -> String:
 		return "∞"
 	if absf(m) < 10000.0:
 		return "%d m" % roundi(m)
-	if absf(m) >= 1.0e8:
+	if absf(m) >= 1.0e8 and absf(m) < 1.0e11:
 		return "%.1f 万km" % (m / 1.0e7)
+	if absf(m) >= 1.0e11:
+		return "%.2f 億km" % (m / 1.0e11)
 	return "%.1f km" % (m / 1000.0) if absf(m) < 1.0e6 else "%d km" % roundi(m / 1000.0)
 
 
@@ -199,14 +219,14 @@ func _paint(c: Control) -> void:
 	var vi := r.orbit.inertial_velocity().length() if r.high else r.linear_velocity.length()
 	if r is GravityShip and r.lit and not r.inner:
 		vi = r.rel_velocity().length()
-	var fast := r.high and r.height_now > 60000.0
+	var fast := r.high and (r.height_now > 60000.0 or Solar.away() and r.agl > 20000.0)
 	_cell(c, f, 0.02, 0.0, "軌道の速さ" if fast else "速さ", "%.3f km/s" % (vi / 1000.0) if vi > 1500.0 else "%d m/s" % roundi(vi), big, fs)
 	_cell(c, f, 0.02, 0.3, "上下", "%+d m/s" % roundi(r.linear_velocity.y), int(big * 0.8), fs)
-	_cell(c, f, 0.69, 0.0, "高さ", dist(r.height_now if r.height_now > 5000.0 else r.agl), big, fs)
+	_cell(c, f, 0.69, 0.0, "高さ", dist(r.height_now if r.height_now > 5000.0 or r.agl > 1.0e8 or r.ghost else r.agl), big, fs)
 	_cell(c, f, 0.69, 0.3, "加速", "%.1f G" % r.accel_g, int(big * 0.8), fs)
-	if not _e.is_empty() and r.height_now > 40000.0 and not (r is GravityShip and r.lit):
+	if not _e.is_empty() and (r.height_now > 40000.0 or Solar.away() and r.agl > 3000.0 and r.agl < 1.0e8) and not (r is GravityShip and r.lit):
 		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.66), "遠地点 " + dist(_e.apo), s.x * 0.3, fs, LINE)
-		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.76), "近地点 " + dist(_e.peri), s.x * 0.3, fs, GREEN if float(_e.peri) > 120000.0 else AMBER)
+		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.76), "近地点 " + dist(_e.peri), s.x * 0.3, fs, GREEN if float(_e.peri) > _safe() else AMBER)
 	else:
 		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.66), "マッハ %.1f" % (r.airspeed / Airplane.sound(r.height_now)), s.x * 0.3, fs, LINE)
 		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.76), "風圧 %d kPa" % roundi(r.q_dyn / 1000.0), s.x * 0.3, fs, LINE)
@@ -240,8 +260,33 @@ func _paint(c: Control) -> void:
 		line = "着水しています" if r.splashed else "着陸しています"
 	if line != "":
 		_line(c, f, -fs * 0.5, line, fs, GREEN)
+	if Solar.away():
+		_line(c, f, -fs * 2.0, _where(r), fs, LINE)
 	if r.wrecked:
-		_line(c, f, -fs * 2.0, "機体が壊れました", int(fs * 1.3), RED)
+		_line(c, f, -fs * 3.6, "機体が壊れました", int(fs * 1.3), RED)
+
+
+## 落ちてこない軌道の、いちばん低い高さ [m]
+static func _safe() -> float:
+	return 120000.0 if not Solar.away() else maxf(Solar.main.top(), Solar.main.r * 0.004)
+
+
+## いる天体と、大気や中のようす
+func _where(r: Rocket) -> String:
+	var b := Solar.main
+	var w: Dictionary = flight.main.space.view.where
+	var t := b.name
+	if w.is_empty() or r.height_now > maxf(b.top(), 1.0e5) and b.up:
+		return t + ("" if r.height_now < b.r * 3.0 or b.up == null else "のまわり")
+	if String(w.get("name", "")) != "":
+		t += "・" + w.name
+	var c := float(w.T) - 273.15
+	t += "　%s ℃" % (String.num(roundf(c)) if absf(c) < 10000.0 else "%d万" % roundi(c / 10000.0))
+	var p := float(w.p)
+	t += "・%s 気圧" % ("%.3f" % p if p < 0.1 else "%.1f" % p if p < 100.0 else "%d" % roundi(p) if p < 1.0e4 else "%d万" % roundi(p / 1.0e4) if p < 1.0e8 else "%d億" % roundi(p / 1.0e8))
+	if p > 1000.0 or c > 1500.0:
+		t += "（本物の船なら耐えられません）"
+	return t
 
 
 func _cell(c: Control, f: Font, x: float, y: float, head: String, v: String, big: int, fs: int) -> void:
@@ -306,7 +351,7 @@ func _paint_map(c: Control) -> void:
 	var rp := Orbit.R + float(_e.peri)
 	var ra := Orbit.R + (float(_e.apo) if is_finite(float(_e.apo)) else 6.0 * Orbit.R)
 	var k := s.x * 0.36 / maxf(ra, Orbit.R)
-	c.draw_circle(o, Orbit.R * k, Color(0.12, 0.33, 0.55))
+	c.draw_circle(o, Orbit.R * k, Color(0.12, 0.33, 0.55) if not Solar.away() else Color(0.34, 0.31, 0.28) * Color(Solar.main.tint, 1.0))
 	c.draw_arc(o, Orbit.R * k, 0, TAU, 64, Color(0.5, 0.75, 1.0), 1.0, true)
 	var nu0 := float(_e.nu)
 	var p := rp * (1.0 + ecc)
@@ -321,7 +366,7 @@ func _paint_map(c: Control) -> void:
 			continue
 		pts.append(o + Vector2(cos(a), -sin(a)) * d * k)
 	if pts.size() > 1:
-		c.draw_polyline(pts, GREEN if float(_e.peri) > 120000.0 else AMBER, 1.5, true)
+		c.draw_polyline(pts, GREEN if float(_e.peri) > _safe() else AMBER, 1.5, true)
 	c.draw_circle(o + Vector2(cos(nu0), -sin(nu0)) * r.orbit.radius() * k, 4.0, Color.WHITE)
 	var f := get_theme_default_font()
 	var fs := int(s.y * 0.075)

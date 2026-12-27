@@ -8,6 +8,22 @@ var _dist := 0.0
 var _way := Vector3.FORWARD
 
 
+## ほかの天体への旅: 高く昇る → 内空航行で向かう → 着いたら円い軌道へ
+var trip: Solar.Body
+var touchdown := false                # 着いたら地面 (雲の上) まで降りる
+
+
+static func travel(r: GravityShip, b: Solar.Body) -> GravityPilot:
+	var p := GravityPilot.new()
+	if not r.lit:
+		r.ignite()
+	r.retro = false
+	r.ghost = false
+	p.trip = b
+	p.phase = Phase.GUIDE
+	return p
+
+
 static func fly(r: GravityShip, what: String, at := Vector2(NAN, NAN)) -> GravityPilot:
 	var p := GravityPilot.new()
 	if not r.lit:
@@ -16,7 +32,7 @@ static func fly(r: GravityShip, what: String, at := Vector2(NAN, NAN)) -> Gravit
 	match what:
 		"orbit":
 			p.phase = Phase.ASCENT
-			p.target_alt = r.rs.orbit_alt
+			p.target_alt = r.rs.orbit_alt if not Solar.away() else Solar.main.orbit_h()
 		"circle":
 			p.phase = Phase.CIRCLE
 			p.target_alt = r.height_now
@@ -24,13 +40,19 @@ static func fly(r: GravityShip, what: String, at := Vector2(NAN, NAN)) -> Gravit
 			v.y = 0.0
 			p._way = v.normalized() if v.length() > 500.0 else Vector3.RIGHT
 		_:
-			p.phase = Phase.COAST if r.height_now > 3.0e6 else Phase.ENTRY
+			if Solar.away():
+				p.trip = Solar.body("earth")
+				p.touchdown = true
+				p.phase = Phase.GUIDE
+			else:
+				p.phase = Phase.COAST if r.height_now > 3.0e6 else Phase.ENTRY
 			p.goal = at if at.is_finite() else Vector2(r.orbit.lat(), r.orbit.lon()) if r.high else Geo.to_latlon(r.global_position)
 	return p
 
 
 func status() -> String:
 	match phase:
+		Phase.GUIDE: return "%sへ: %s" % [trip.name, _say]
 		Phase.ASCENT: return "軌道へ: 場に支えられて上がっています"
 		Phase.CIRCLE: return "軌道を円くしています"
 		Phase.COAST: return "帰還: 内空航行で地球へ"
@@ -47,6 +69,7 @@ func step(ship: Rocket, _dt: float) -> void:
 	var r := ship as GravityShip
 	until = INF
 	match phase:
+		Phase.GUIDE: _travel(r)
 		Phase.ASCENT, Phase.CIRCLE: _orbit(r)
 		Phase.COAST: _back(r)
 		Phase.ENTRY, Phase.FINAL: _home(r)
@@ -66,7 +89,7 @@ func _orbit(r: GravityShip) -> void:
 	var dh := target_alt - r.height_now
 	var vc := Orbit.circular(target_alt)
 	var way := Vector3.RIGHT if phase == Phase.ASCENT else _way
-	var go := vc * smoothstep(30000.0, 0.8 * target_alt, r.height_now) if phase == Phase.ASCENT else vc
+	var go := vc * smoothstep(minf(30000.0, target_alt * 0.2), 0.8 * target_alt, r.height_now) if phase == Phase.ASCENT else vc
 	var v := way * go - r._ref() * (go / vc)      # 地面と一緒に回る速さから、軌道の速さへ
 	v.y = clampf(_run(dh, a * 0.3), -3000.0, minf(3000.0, float(r.gd.vmax)))
 	r.steer_on = true
@@ -78,6 +101,66 @@ func _orbit(r: GravityShip) -> void:
 			phase = Phase.DONE
 			_finish(r, true, "高さ %d km の軌道に乗りました。場を止めて、重力だけで回ります" % roundi(r.height_now / 1000.0))
 			r.cutoff()
+
+
+var _say := ""
+
+
+func _travel(r: GravityShip) -> void:
+	var p := Solar.ship(r.orbit) if r.high else PackedFloat64Array()
+	if not r.high or r.height_now < GravityShip.inner_floor(Solar.main) * 1.3 and Solar.main != trip and not r.inner:
+		_say = "高く昇っています"
+		r.steer_on = true
+		var up := minf(maxf(200.0, (r.height_now + 3000.0) * 0.1), minf(float(r.gd.vmax), 6000.0))
+		r.steer_v = Vector3(0.0, up, 0.0)
+		r.steer_dir = -r.global_basis.z * Vector3(1, 0, 1) + Vector3(0, 0.3, 0)
+		return
+	Solar.refresh(trip)
+	var o := Solar.world_from_j2000(r.orbit)
+	var to := o * Vector3(trip.x - p[0], trip.y - p[1], trip.z - p[2])
+	var d := Solar.dist(trip, p)
+	var stop := trip.r + maxf(trip.orbit_h(), GravityShip.inner_floor(trip) * 1.3)
+	_say = "あと %s" % RocketHud.dist(d - trip.r)
+	r.steer_on = true
+	r.steer_v = Vector3.ZERO if not r.inner else r.steer_v
+	if d < stop * 1.02 + 200.0:
+		r.leave_inner()
+		r._check_body()
+		if Solar.main == trip or trip.r < 3.0e4:
+			r.steer_v = Vector3.ZERO
+			if touchdown and trip.id == "earth":
+				phase = Phase.ENTRY
+				if not goal.is_finite():
+					goal = Vector2(r.orbit.lat(), r.orbit.lon())
+				trip = null
+				return
+			_say = "着きました。止まるところです"
+			if r.rel_velocity().length() < 30.0:
+				phase = Phase.DONE
+				_finish(r, true, "%sに着きました。場に支えられて止まっています。「▼ 下降」で近づけます" % trip.name if trip.r > 3.0e4 else "%sに着きました" % trip.name)
+			return
+	var f := to / maxf(to.length(), 1.0)
+	# 途中の天体をよける
+	for b: Solar.Body in [Solar.main, Solar.by.sun, Solar.main.up if Solar.main.up else trip.up]:
+		if b == trip or b == null:
+			continue
+		Solar.refresh(b)
+		var c := o * Vector3(b.x - p[0], b.y - p[1], b.z - p[2])
+		var along := c.dot(f)
+		if along <= 0.0 or along > to.length():
+			continue
+		var off := f * along - c
+		var least := b.r * 1.35 + GravityShip.inner_floor(b)
+		if off.length() < least:
+			var side := off.normalized() if off.length() > b.r * 0.01 else f.cross(Vector3(0.3, 0.9, 0.2)).normalized()
+			f = (c + side * (least * 1.25)).normalized() if c.length() > least * 1.05 else (side + f * 0.1 - c.normalized() * 0.4).normalized()
+			_say += "（%sをよけています）" % b.name
+			break
+	r.steer_dir = f
+	if not r.inner and -r.global_basis.z.dot(f) > 0.995 and d > stop * 1.05:
+		r.enter_inner()
+	if r.inner:
+		r.throttle = 1.0
 
 
 func _back(r: GravityShip) -> void:

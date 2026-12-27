@@ -10,6 +10,12 @@ var _types: HFlowContainer
 var _info: Label
 var _craft: CheckBox
 var _back: Button
+var _groups: HFlowContainer
+var _stars: HFlowContainer
+var _body: Label
+var _go: Array[Button] = []
+var _group := 0
+var _pick := "moon"
 var _about := {}                 # 内蔵のロケットの説明
 
 
@@ -44,10 +50,20 @@ func _ready() -> void:
 	_btn(f, "今いる所のそば", Color(0.6, 1.0, 0.75), func(): _start(flight.start_pad_here))
 	_btn(f, "軌道の上から（高さ 400 km）", Color(0.75, 0.8, 1.0), func(): _start(flight.start_orbit))
 	_label("「自動で軌道へ」で打ち上げ、「自動で帰還」で地上へ戻ります。立って降りられる機体は発射台へ、カプセルは近くの海へ降ります。「飛行機」の画面で目的地を選んでおくと、立って降りる機体はそこへ降ります。", Color(0.65, 0.75, 0.82))
+	_head("太陽系の天体へ")
+	_groups = _flow()
+	_stars = _flow()
+	_body = _label("", Color(0.75, 0.86, 0.95))
+	var g := _flow()
+	_go.append(_btn(g, "軌道の上から", Color(0.75, 0.8, 1.0), func(): _start(flight.start_body.bind(_pick, Flight.At.ORBIT))))
+	_go.append(_btn(g, "地面から", Color(0.75, 0.8, 1.0), func(): _start(flight.start_body.bind(_pick, Flight.At.GROUND))))
+	_go.append(_btn(g, "今の船で向かう", Color(0.6, 1.0, 0.75), func():
+		flight.main.hud.close_panels()
+		flight.travel_to(_pick)))
 	_back = _btn(_vb, "船に戻る", Color(1.0, 0.8, 0.45), func():
 		flight.main.hud.close_panels()
 		flight.leave())
-	_label("地球の画像: Solar System Scope (CC BY 4.0)", Color(0.5, 0.6, 0.68))
+	_label("地球・惑星の画像: Solar System Scope (CC BY 4.0)、NASA / JPL / USGS / JAXA。地形: USGS。軌道: JPL Horizons", Color(0.5, 0.6, 0.68))
 	flight.changed.connect(func():
 		if visible:
 			refresh())
@@ -91,8 +107,59 @@ func refresh() -> void:
 			made[0].free()
 		_info.text = sp.rocket.describe() if sp else String(_about.get(flight.type, ""))
 	_info.visible = _info.text != ""
+	_bodies()
 	_back.visible = flight.active
 	_shrink()
+
+
+const GROUPS := ["太陽と惑星", "月・衛星", "小惑星・準惑星・彗星"]
+
+
+static func group_of(b: Solar.Body) -> int:
+	return 1 if b.up and b.up.id != "sun" else 0 if b.id == "sun" or not b.std.is_empty() and b.id != "pluto" else 2
+
+
+func _bodies() -> void:
+	Solar.setup()
+	for c in _groups.get_children() + _stars.get_children():
+		c.queue_free()
+	var on := Color(0.6, 1.0, 0.75)
+	var off := Color(0.88, 0.95, 1.0)
+	for i in GROUPS.size():
+		_btn(_groups, GROUPS[i], on if i == _group else off, func():
+			_group = i
+			for b in Solar.bodies:
+				if group_of(b) == i and b.id != "earth":
+					_pick = b.id
+					break
+			refresh())
+	for b in Solar.bodies:
+		if group_of(b) != _group or b.id == "earth":
+			continue
+		_btn(_stars, b.name, on if b.id == _pick else off, func():
+			_pick = b.id
+			flight.main.space.view.target = b.id
+			refresh())
+	var b := Solar.body(_pick)
+	_body.text = about(b)
+	_go[1].text = "地面から" if b.solid() else "雲の上から（中へ入れます）" if b.up else "表面の上から（中へ入れます）"
+	var r := flight.rocket()
+	_go[2].visible = r is GravityShip and Solar.main != b
+
+
+static func about(b: Solar.Body) -> String:
+	var g := b.gm / (b.r * b.r)
+	var day := absf(TAU / b.spin) / 3600.0 if b.spin != 0.0 else 0.0
+	var t := "%s: 直径 %s・重力 地球の %s 倍" % [b.name, RocketHud.dist(b.r * 2.0), String.num(g / 9.81, 2 if g > 0.1 else 6)]
+	if day > 0.0:
+		t += "・自転 " + ("%.1f 時間" % day if day < 72.0 else "%.1f 日" % (day / 24.0))
+	if b.solid() and not b.air.is_empty() and b.air.p0 > 0.0001:
+		t += "・気圧 %s 気圧・気温 %d ℃" % [String.num(b.air.p0, 3), roundi(b.air.T - 273.0)]
+	if b.note != "":
+		t += "。" + b.note
+	if b.guess:
+		t += "\n（表面の全体の写真がないので、模様は似た天体から想像したものです）"
+	return t
 
 
 ## 中身の高さに合わせる (画面より長ければ、なぞって送る)

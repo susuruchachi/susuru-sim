@@ -344,7 +344,7 @@ func _hold_attitude() -> void:
 func _physics_process(_dt: float) -> void:
 	if not on or not is_instance_valid(r):
 		return
-	if not r.high or r.wrecked:
+	if not r.high or r.wrecked or Solar.away():      # 港は地球の軌道にある
 		on = false
 		let_go()
 		visible = false

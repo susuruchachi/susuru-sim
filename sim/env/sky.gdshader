@@ -51,6 +51,14 @@ float airmass(float sin_elev) {
 	return 1.0 / (sin(radians(max(e, 0.0))) + 0.50572 * pow(e + 6.07995, -1.6364));
 }
 
+// ほかの天体と遠い宇宙 (SolarView が天体を描く): 地球の空気なし。明るさの地図には、近くの天体の照り返しと空の色を入れる
+uniform bool deep = false;
+uniform vec3 deep_up = vec3(0.0);     // 上からの光
+uniform vec3 deep_down = vec3(0.0);   // 下 (deep_dir の向き) からの光
+uniform vec3 deep_dir = vec3(0.0, -1.0, 0.0);
+uniform float deep_cos = 0.0;         // 下の光が届く広がり
+uniform bool discs = false;           // 太陽と月は SolarView が描く
+
 const float EARTH_KM = 6371.0;
 
 // 高さ h [km] より上にある空気の鉛直の光学的厚さ (空気の分子は 8 km、霞は 1.5 km 昇るごとに 1/e)
@@ -67,8 +75,8 @@ float lowest(float y) {
 	return y >= 0.0 ? altitude_km : (EARTH_KM + altitude_km) * sqrt(1.0 - y * y) - EARTH_KM;
 }
 
-void sky() {
-	vec3 dir = EYEDIR;
+void earth_sky(vec3 EYE, bool cube, vec2 frag, out vec3 result) {
+	vec3 dir = EYE;
 	vec3 sd = normalize(sun_dir_u);
 	vec3 e0 = vec3(sun_e0);
 	float view_up = max(dir.y, 0.0);
@@ -77,7 +85,7 @@ void sky() {
 	float dip = sqrt(max(1.0 - cd * cd, 0.0));
 	bool ground = dir.y < -dip;
 	// 映り込みの地図は遠くの霧の色にも使われるので、下向きは地表近くの霞の色にする
-	bool haze = ground && AT_CUBEMAP_PASS;
+	bool haze = ground && cube;
 	float h_view = haze ? 0.0 : max(lowest(dir.y), 0.0);
 	float h_low = min(h_view, max(lowest(sd.y), 0.0));
 	vec3 tau_r = tau_r_at(h_low);
@@ -114,9 +122,9 @@ void sky() {
 	float tw = smoothstep(-0.21 - dip, -dip, sd.y);
 	vec3 col = (single + multi) * 3.14159 * tw * tw;
 	// 太陽の円盤 (周辺減光つき)。地平線の下では見えない。
-	if (dir.y > -dip - 0.01) {
+	if (dir.y > -dip - 0.01 && !discs) {
 		float d = smoothstep(sun_disk_cos - 0.000015, sun_disk_cos, c);
-		col += e0 * b * d * (AT_CUBEMAP_PASS ? 0.0 : 3000.0) * pow(1.0 - overcast, 3.0);
+		col += e0 * b * d * (cube ? 0.0 : 3000.0) * pow(1.0 - overcast, 3.0);
 	}
 	// 夜: 夜空の明るさ + 街明かり + 月明かりの散乱 (太陽と同じ式を月の光で) + 天の川 + 月の円盤
 	vec3 city = vec3(0.0);
@@ -136,13 +144,13 @@ void sky() {
 		vec3 ncol = night_sky * (1.6 - 0.8 * view_up) * mix(air, 1.0, night * 0.3) + moon_e * p2 * tv * path2 * 3.14159 * mvis + city;
 		float ad = max(dot(dir, aurora_dir) * 0.5 + 0.5, 0.0);
 		// 映り込みの地図には幕そのものが描かれないので、幕の平均の明るさまで上げる
-		ncol += aurora_light * ad * ad * ad * (AT_CUBEMAP_PASS ? 18.0 : 1.0);
+		ncol += aurora_light * ad * ad * ad * (cube ? 18.0 : 1.0);
 		if (milky_gain > 0.0 && dir.y > -dip - 0.01) {
 			vec3 q = dir * sky_basis;   // 世界 → 赤道座標 (転置を掛ける)
 			float m = texture(milky_way, vec2(atan(q.y, q.x) / 6.2831853, acos(clamp(q.z, -1.0, 1.0)) / 3.14159265)).r;
 			ncol += vec3(0.92, 0.95, 1.0) * m * m * milky_gain * ext / (1.0 + city_glow(dir) * air);
 		}
-		if (!AT_CUBEMAP_PASS && dir.y > -dip - 0.01) {
+		if (!discs && !cube && dir.y > -dip - 0.01) {
 			float md_disk = smoothstep(0.99995, 0.99997, c2);
 			// 月の満ち欠け: 円盤の各点の月面の向き (見る人の側の半球) と太陽の向きから、光っている所だけ明るく
 			vec3 q = (dir - md * c2) / 0.00894;
@@ -162,16 +170,32 @@ void sky() {
 		vec3 hz = col;
 		float dy = -dir.y - dip;
 		// 空の映り込み用の地図 (霧の色にも使われる) では地平線の明るさを保つ。遠くの海は空を映して明るいため
-		col = AT_CUBEMAP_PASS ? hz * mix(1.0, 0.55, clamp(dy * 8.0, 0.0, 1.0)) : mix(hz, sea_color * (sun_ground.g + 0.05) * 3.0 * b + hz * mix(0.08, 1.0, smoothstep(0.0, 3.0, altitude_km)), clamp((dy - 0.004) * 8.0, 0.0, 1.0));
+		col = cube ? hz * mix(1.0, 0.55, clamp(dy * 8.0, 0.0, 1.0)) : mix(hz, sea_color * (sun_ground.g + 0.05) * 3.0 * b + hz * mix(0.08, 1.0, smoothstep(0.0, 3.0, altitude_km)), clamp((dy - 0.004) * 8.0, 0.0, 1.0));
 		col = mix(col, cloud_floor.rgb, cloud_floor.a);
 	}
-	COLOR = col * sky_energy;
+	result = col * sky_energy;
 	// 暗い空の明るさの段が縞に見えないよう、1 段ぶん (スマホの描画は 10 bit) の細かいざらつきを混ぜる
-	if (dark > 0.0 && !AT_CUBEMAP_PASS) {
-		COLOR = max(COLOR + (fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 512.0, vec3(0.0));
+	if (dark > 0.0 && !cube) {
+		result = max(result + (fract(52.9829189 * fract(dot(frag, vec2(0.06711056, 0.00583715)))) - 0.5) / 512.0, vec3(0.0));
 	}
 	// 映り込みとまわりの光の地図 (数コマかけて作り直される) は空のまま残す。水の色にすると、水から出た後も船が青く残る
-	if (uw_on && !AT_CUBEMAP_PASS) {
-		COLOR = out_color(water_radiance(EYEDIR));
+	if (uw_on && !cube) {
+		result = out_color(water_radiance(EYE));
+	}
+}
+
+void sky() {
+	if (deep) {
+		vec3 q = EYEDIR * sky_basis;
+		float m = texture(milky_way, vec2(atan(q.y, q.x) / 6.2831853, acos(clamp(q.z, -1.0, 1.0)) / 3.14159265)).r;
+		vec3 c = vec3(0.92, 0.95, 1.0) * m * m * milky_gain;
+		if (AT_CUBEMAP_PASS) {
+			c = mix(deep_up, deep_down, smoothstep(deep_cos - 0.25, deep_cos + 0.25, dot(EYEDIR, deep_dir)));
+		}
+		COLOR = c * sky_energy;
+	} else {
+		vec3 c;
+		earth_sky(EYEDIR, AT_CUBEMAP_PASS, FRAGCOORD.xy, c);
+		COLOR = c;
 	}
 }

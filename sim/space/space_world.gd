@@ -8,11 +8,12 @@ extends Node
 
 var main: Node3D
 var globe := Globe.new()
+var view := SolarView.new()       # 太陽・惑星・衛星・小惑星
 var active := false
 var _off: Array = []             # [節, 前の process_mode, 前の visible]
 var _from := Vector2.ZERO        # 地上の物が覚えている座標の原点 (緯度, 経度)
 var _clock := NAN                # 世界時 [時] (その日の 0 時から。24 を超えてもそのまま)
-var _elapsed := 0.0
+var _solar := 0.0                # _clock のときの Solar.t
 var _t := 0.0
 var _nav := true
 
@@ -21,6 +22,10 @@ func _ready() -> void:
 	globe.name = "Globe"
 	globe.sky = main.sky
 	add_child(globe)
+	view.name = "Solar"
+	view.sky = main.sky
+	view.globe = globe
+	add_child(view)
 
 
 func rocket() -> Rocket:
@@ -36,8 +41,22 @@ func eye_alt() -> float:
 
 func watch(r: Rocket) -> void:
 	r.space_changed.connect(func(on: bool): enter() if on else leave())
+	r.ground = view.terrain
+	r.body_changed.connect(_turned)
 	_clock = NAN
-	_elapsed = r.elapsed
+	Solar.use(Solar.body("earth"))
+	Solar.set_jd(main.sky._jd(main.sky.hour))
+
+
+## 中心の天体が替わって世界の座標の向きが変わった。カメラの向きは、星から見て同じにする
+func _turned(turn: Basis) -> void:
+	var cam: OrbitCamera = main.cam
+	if cam.rigid or cam.bridge:
+		return
+	var d := turn * Vector3(sin(cam.yaw) * cos(cam.pitch), -sin(cam.pitch), cos(cam.yaw) * cos(cam.pitch))
+	cam.yaw = atan2(d.x, d.z)
+	cam.pitch = clampf(-asin(clampf(d.y, -1.0, 1.0)), -1.45, 1.3)
+
 
 
 func enter() -> void:
@@ -66,6 +85,9 @@ func leave() -> void:
 	if not active:
 		return
 	active = false
+	view.off()
+	var lost := Solar.away()
+	Solar.use(Solar.body("earth"))
 	main.hud.nav.visible = main.hud.nav.visible or _nav
 	for e in _off:
 		if is_instance_valid(e[0]):
@@ -77,15 +99,21 @@ func leave() -> void:
 	var to := Vector2(Geo.origin_lat, Geo.origin_lon)
 	Geo.origin_lat = _from.x
 	Geo.origin_lon = _from.y
-	main.rebase_world(Geo.to_world(to.x, to.y))
+	if not lost:
+		main.rebase_world(Geo.to_world(to.x, to.y))
 	_time(true)
 
 
 func _process(dt: float) -> void:
 	if main.cam == null:
 		return
-	globe.update(dt, main.cam, eye_alt())
 	var r := rocket()
+	if r == null and Solar.away():
+		Solar.use(Solar.body("earth"))
+	if active and r:
+		view.names = GameSettings.value("names") > 0.5
+		view.update(dt, main.cam, r.orbit, r.ghost)
+	globe.update(dt, main.cam, eye_alt())
 	if r and (active or r.high):
 		_t -= dt
 		if _t <= 0.0:
@@ -99,11 +127,9 @@ func _time(last: bool) -> void:
 	var r := rocket()
 	if is_nan(_clock):
 		_clock = sky.hour - sky.longitude / 15.0
-		if r:
-			_elapsed = r.elapsed
-	if r:
-		_clock += (r.elapsed - _elapsed) / 3600.0
-		_elapsed = r.elapsed
+		_solar = Solar.t
+	_clock += (Solar.t - _solar) / 3600.0
+	_solar = Solar.t
 	var h := _clock + Geo.origin_lon / 15.0
 	if last:
 		# 日付ごと進める

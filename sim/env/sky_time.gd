@@ -272,8 +272,82 @@ func sun_elevation_deg() -> float:
 	return rad_to_deg(asin(clampf(sun_dir.y, -1.0, 1.0)))
 
 
+## 地球の空を使わない所 (SolarView が毎コマ渡す)。null でなければ、空は星と天の川だけにして、光は太陽の向きと強さのまま
+var deep := false
+var _deep_basis := Basis()
+var _deep_amb := []
+
+
+## s: 太陽の向き、col: 日差し (明るさを掛けた色)、stars: J2000 → 世界、up・down・dir・spread: まわりの光、clarity: 星の見え方
+func set_deep(s: Vector3, col: Color, stars: Basis, up: Color, down: Color, dir: Vector3, spread: float, expo: float, clarity: float) -> void:
+	var first := not deep
+	deep = true
+	sun_dir = s
+	light_dir = s
+	sun_color = col
+	light_color = col
+	night = 0.0
+	horizon_color = up
+	zenith_color = up
+	exposure = expo
+	var top := maxf(maxf(col.r, maxf(col.g, col.b)), 1.0e-4)
+	sun.look_at_from_position(Vector3.ZERO, -s, Vector3.UP if absf(s.y) < 0.99 else Vector3.FORWARD)
+	sun.light_color = col / top
+	sun.light_energy = top
+	sun.visible = top > 0.002
+	_sun_col = sun.light_color
+	_sun_e = top
+	_sun_up = top > 0.05
+	sun.shadow_enabled = _sun_up and _shadows
+	environment.tonemap_exposure = expo
+	if first:
+		environment.fog_density = 0.0
+		environment.fog_sky_affect = 0.0
+		sky_material.set_shader_parameter("deep", true)
+		night_view.show_aurora(false)
+	var g := 3.0 / expo
+	var sm := night_view.star_material
+	sm.set_shader_parameter("sky_basis", stars)
+	sm.set_shader_parameter("clarity", clarity)
+	night_view.show_stars(clarity > 0.01)
+	if first:
+		sm.set_shader_parameter("moon_wash", 0.0)
+		sm.set_shader_parameter("air", 0.0)
+		sm.set_shader_parameter("dip", 2.0)
+		sm.set_shader_parameter("twilight_limit", 7.0)
+		sm.set_shader_parameter("moon_dir", Vector3.ZERO)
+	sm.set_shader_parameter("gain", g)
+	# 空の値を変えると、まわりの光の地図が作り直しになる。目に見えて変わったときだけ
+	if first or not _deep_basis.is_equal_approx(stars) and _deep_basis.get_rotation_quaternion().angle_to(stars.get_rotation_quaternion()) > 0.002:
+		_deep_basis = stars
+		sky_material.set_shader_parameter("sky_basis", stars)
+	var now := [up, down, dir, spread, clarity]
+	if first or _deep_amb.is_empty() or absf(now[3] - _deep_amb[3]) > 0.04 or (dir - _deep_amb[2]).length() > 0.06 or absf(clarity - _deep_amb[4]) > 0.02 \
+			or _far_col(up, _deep_amb[0]) or _far_col(down, _deep_amb[1]):
+		_deep_amb = now
+		sky_material.set_shader_parameter("milky_gain", 0.1 * g * _faint.y * clarity)
+		sky_material.set_shader_parameter("deep_up", Vector3(up.r, up.g, up.b))
+		sky_material.set_shader_parameter("deep_down", Vector3(down.r, down.g, down.b))
+		sky_material.set_shader_parameter("deep_dir", dir)
+		sky_material.set_shader_parameter("deep_cos", spread)
+
+
+static func _far_col(a: Color, b: Color) -> bool:
+	return absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b) > 0.03 * (a.r + a.g + a.b) + 0.003
+
+
+func leave_deep() -> void:
+	if not deep:
+		return
+	deep = false
+	sky_material.set_shader_parameter("deep", false)
+	set_hour(hour)
+
+
 func set_hour(h: float) -> void:
 	hour = h
+	if deep:
+		return
 	var jd := _jd(hour)
 	# その日の春分点の赤道座標 → 世界。太陽・月・星はこれで一緒に回る
 	var frame := Astro.sky_basis(jd, latitude, hour)
@@ -512,6 +586,8 @@ func set_viewer_altitude(y: float) -> void:
 
 ## 目の高さに合わせた霧
 func _update_fog() -> void:
+	if deep:
+		return
 	# 霞 (エアロゾル) は高さ約 1.5 km で薄くなるので、高い所からは遠くまで見える。
 	# 視線に沿った平均の濃さを、海面の濃さ × H / (H + 高さ) で近似する
 	var above := _above()
