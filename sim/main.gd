@@ -46,6 +46,7 @@ var blast_fx: BlastFx
 var weapon_panel: WeaponPanel
 var _weapon_btn: Button
 var dock_panel: DockPanel      # 宇宙の港
+var voyage_panel: VoyagePanel  # 宇宙の定期航路
 var arms_panel: ArmsPanel      # 宇宙船の兵装・演習
 var _helm_btn: Button
 ## ほかの船 (AI 船)
@@ -1360,6 +1361,9 @@ func _make_flight() -> void:
 	dock_panel = DockPanel.new()
 	dock_panel.flight = flight
 	hud.add_panel(dock_panel)
+	voyage_panel = VoyagePanel.new()
+	voyage_panel.flight = flight
+	hud.add_panel(voyage_panel)
 	var rp := RocketPanel.new()
 	rocket_panel = rp
 	rp.flight = flight

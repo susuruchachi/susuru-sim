@@ -186,6 +186,10 @@ const PLACES := {"home": "母港", "moon": "月", "mercury": "水星", "venus": 
 	"andromeda1": "アンドロメダ", "cradle346": "クレイドル宇宙ステーション", "tarantula": "タランチュラ港"}
 
 
+## まだ無い、ほかの星系・銀河の行き先
+const FAR := ["proxima_b", "trappist1_e", "teegarden_b", "andromeda1", "cradle346", "tarantula"]
+
+
 static func voyage_text() -> String:
 	var v: Dictionary = data().voyage
 	if int(v.get("count", 0)) <= 0:

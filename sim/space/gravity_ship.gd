@@ -37,6 +37,7 @@ var steer_dir := Vector3.FORWARD
 var inner := false               # 内空航行中
 var ship_v := 0.0                # 船速 [m/s]
 var compress_ratio := 1.0
+var speed_cap := INF             # 内空航行の速さの上限 (定期航路の足止め) [m/s]
 var eff := 0.0                   # 実効の速さ [m/s]
 var out_k := 0.0                 # 機関の出力 (炎の見た目)
 
@@ -317,7 +318,7 @@ func _inner_step(dt: float) -> void:
 	var f := -global_basis.z
 	var up := maxf(f.y, 0.0)
 	# 天体の近くでは、表面までの距離に応じて圧縮を弱める
-	var lim := _inner_limit(f, up)
+	var lim := minf(_inner_limit(f, up), speed_cap)
 	var top := float(gd.ikn) * IKN
 	var want := minf(pow(throttle, 2.0) * top * float(gd.compress), lim)
 	ship_v = minf(ship_v + clampf(minf(want, top) - ship_v, -IS_DOWN * IKN * dt, IS_UP * IKN * dt), maxf(want, 0.0))
