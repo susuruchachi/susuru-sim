@@ -61,6 +61,7 @@ var acap := 0.0                   # エンジンで出す加速の上限 [m/s²]
 var wmax := 0.0                   # 回る速さの上限 [rad/s]
 var views: Array = []             # 艦内の視点 {kind, name, pos, dir}
 var vitals: Array = []            # 重要区画 {kind, pos, r, group}
+var dock := {}                    # 港に着ける面 {axis, u, v, tilt_u, tilt_v} (SpaceDock)。空なら重心を合わせる
 var weapons := {}                 # 武装の設定 {mounts, groups} (SpaceArms)
 
 

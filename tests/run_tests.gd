@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_space_sim_carry", "test_space_arms", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_space_sim_carry", "test_space_arms", "test_space_dock", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -6697,6 +6697,21 @@ func test_space_sim_carry() -> void:
 	h.queue_free()
 	t.undo()
 	check("宇宙船シム: 取り消す", not VehicleLibrary.list().any(func(r): return r.id in ids))
+	# 港と成績だけのファイル
+	var pd := SpacePorts.dir
+	SpacePorts.dir = "user://test_ports_carry"
+	SpacePorts.set_data({"dir": SpacePorts.dir, "ports": [], "target": "", "voyage": {}})
+	var only := JSON.stringify({"format": SpaceSimPack.FORMAT, "items": [], "extras": {"ports": [{"port": {"id": "p1", "name": "箱の港", "position": {"x": 1, "y": 2, "z": 3}, "quaternion": {"x": 0, "y": 0, "z": 0, "w": 1}}}], "voyage": {"count": 2, "income": 10, "best": {}}}}).to_utf8_buffer()
+	check("宇宙船シム: 港だけのファイルも受け取る", t.take("", only, "x.json") and t.entries.is_empty() and t._extra.visible, t._extra.text)
+	await t.run()
+	check("宇宙船シム: 港と成績を引き継ぐ", SpacePorts.data().ports.size() == 1 and int(SpacePorts.data().voyage.get("count", 0)) == 2)
+	t.undo()
+	check("宇宙船シム: 港も取り消せる", SpacePorts.data().ports.is_empty())
+	for q in DirAccess.get_files_at(SpacePorts.dir):
+		DirAccess.remove_absolute(SpacePorts.dir + "/" + q)
+	DirAccess.remove_absolute(SpacePorts.dir)
+	SpacePorts.dir = pd
+	SpacePorts._data = {}
 	for i in ids:
 		VehicleLibrary.delete_record(i)
 	p.queue_free()
@@ -6781,10 +6796,130 @@ func test_space_arms() -> void:
 	var b: Dictionary = a.parts.filter(func(x): return x.kind == "bridge")[0]
 	b.hp = 0.0
 	check("艦橋が傷むと舵が遅れる", a.steer(Vector2.ZERO, Vector2.RIGHT, 0.1).x < 0.1)
+	# 船体の穴と、折れる砲身
+	b.hp = b.max
+	var tris := func() -> int:
+		var c1 := 0
+		for mi: MeshInstance3D in k.barrels[0].joint.node.find_children("*", "MeshInstance3D", true, false):
+			for v: Vector3 in mi.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]:
+				c1 = maxi(c1, roundi(mi.position.y + v.y))
+		return c1
+	var long: int = tris.call()
+	a._hurt(r.global_basis * Vector3(8, 0, 20), a.hp_max * 0.01, r.global_basis * Vector3.LEFT)
+	check("同じ所に当たると船体に穴が開く", a._spots[-1].hole and r.get_children().any(func(x): return x.has_meta("damage_mark")))
+	var foot: Vector3 = WeaponRig._about(k.pivot, k.axis, k.yaw) * (k.barrels[0].root as Vector3)
+	var mid := foot + WeaponRig.dir_of(k, k.yaw, k.elev) * 4.5
+	a._hurt(r.global_basis * mid, a.hp_max * 0.01, Vector3.DOWN)
+	check("砲身に当たると途中で折れ、その砲身は撃てない", k.has("cut") and k.cut.has(0) and int(tris.call()) < long, "%d → %d" % [long, tris.call()])
+	# 自動操艦: 遠い敵へ近づく
+	for f in a.foes.slice(1):
+		f.hp = 0.0
+	a.foes = a.foes.slice(0, 1)
+	var one: Dictionary = a.foes[0]
+	one.cls = "bb"
+	one.p = Vector3(40000, 0, 0)
+	one.load = 1.0e9
+	a.set_maneuver("close")
+	run.call(5.0)
+	check("自動操艦で敵の方へ動き、砲を向ける向きへ回す", a._drift.x > 0.2 and r.nudge.x > 0.0 and r.aim == Rocket.Aim.PILOT, "%.2f m/s" % a._drift.x)
 	a.stop_practice()
+	check("やめると、砲身と船体が元に戻る", not k.has("cut") and int(tris.call()) == long and a.maneuver == "off" and r.nudge == Vector3.ZERO)
 	check("演習をやめると元通り", a.foes.is_empty() and r.health == 1.0 and a.works("bridge") == 1.0)
 	a.free()
 	r.free()
+
+
+## 宇宙の港: 前のシムの書き出しから取り込み → 自動の入港 → 出港、横から・奥からの進入、港の壁
+func test_space_dock() -> void:
+	var was := SpacePorts.dir
+	SpacePorts.dir = "user://test_ports"
+	SpacePorts.set_data({"dir": SpacePorts.dir, "ports": [], "target": "", "voyage": {}})
+	var glb := (func():
+		var n := _box_node("壁", Vector3(60, 60, 4), Vector3(0, 0, -100))
+		var d := GLTFDocument.new()
+		var g := GLTFState.new()
+		var o := Node3D.new()
+		o.add_child(n)
+		n.owner = o
+		d.append_from_scene(o, g)
+		var out := d.generate_buffer(g)
+		o.free()
+		return out).call() as PackedByteArray
+	var x := {"ports": [{"port": {"id": "p1", "name": "第一ドック", "position": {"x": 0, "y": 100, "z": -3000}, "quaternion": {"x": 0, "y": sin(PI / 4.0), "z": 0, "w": cos(PI / 4.0)}, "updatedAt": 5},
+			"model": {"format": "glb", "fileName": "d.glb", "glbDataUrl": "data:x;base64," + Marshalls.raw_to_base64(glb), "adjust": {"rotationDeg": {"x": 0, "y": 0, "z": 0}, "scale": 1, "offset": {"x": 0, "y": 0, "z": 0}}}}],
+		"dockingTarget": {"position": {"x": 0, "y": 100, "z": -3000}, "quaternion": {"x": 0, "y": sin(PI / 4.0), "z": 0, "w": cos(PI / 4.0)}},
+		"voyage": {"income": 12345.0, "count": 3, "best": {"home>moon": {"score": 88, "rank": "A", "time": 125}}}}
+	var bytes := JSON.stringify({"format": SpaceSimPack.FORMAT, "items": [], "extras": x}, "", false).to_utf8_buffer()
+	SpaceSimPack.entries_in(bytes)
+	check("書き出しの港と成績を見つける", SpacePorts.describe(SpaceSimPack.extras.x) == "宇宙の港 1 か所・定期航路の成績 3 回分", SpacePorts.describe(SpaceSimPack.extras.x))
+	check("港を取り込み、目的地を選ぶ", SpacePorts.take(SpaceSimPack.extras.x, bytes, SpaceSimPack.extras.cuts) == 1 and SpacePorts.target().name == "第一ドック")
+	SpacePorts._data = {}
+	check("書いたものを読み直せる", SpacePorts.target().name == "第一ドック" and SpacePorts.voyage_text().contains("母港 → 月  A（88 点・2:05）") and SpacePorts.voyage_text().contains("12,345"), SpacePorts.voyage_text())
+	check("同じファイルをもう一度読んでも増えない", SpacePorts.take(SpaceSimPack.extras.x, bytes, SpaceSimPack.extras.cuts) == 0 and SpacePorts.data().ports.size() == 1)
+	var m := _gun_ship_model()
+	var c := Flight.cfg_from(SpaceSimPack.to_plane({"hull": {"hasModel": true, "scale": 1.0, "dims": {"x": 16, "y": 33, "z": 160}}, "mass": 1.0e6, "inertiaFactor": 1.0,
+		"mains": [{"position": {"x": 0, "y": 0, "z": 80}, "thrust": 1.0e7, "diameter": 5}], "gyro": {"torque": 1.0e8}, "dockingFace": {"axis": "px", "offsetU": 5, "offsetV": 0},
+		"rcs": {"thrust": 5.0e5, "pods": [{"position": {"x": 8, "y": 0, "z": -60}, "normal": {"x": 1, "y": 0, "z": 0}}, {"position": {"x": -8, "y": 0, "z": 60}, "normal": {"x": -1, "y": 0, "z": 0}}]}}))
+	var r := Rocket.new(RocketBuilder.from_model(AircraftAnalyzer.from_model(m)._tris, "入港艦", c))
+	root.add_child(r)
+	r.set_physics_process(false)
+	r.set_visual(m)
+	r.place_in_orbit(20.0, 140.0, 400000.0)
+	var d := SpaceDock.new()
+	root.add_child(d)
+	d.set_physics_process(false)
+	d.setup(r)
+	var log := []
+	d.message.connect(func(t): log.append(t))
+	d.place(SpacePorts.target(), false)
+	var run := func(t: float, stop: Callable) -> float:
+		var k := 0.0
+		while k < t and not stop.call():
+			r.step(1.0 / 60.0)
+			d._physics_process(1.0 / 60.0)
+			k += 1.0 / 60.0
+		return k
+	run.call(30.0, func(): return false)
+	check("何もしなければ、港に対してほとんど動かない (潮汐の力だけ)", d.vel.length() < 0.2, "%.4f m/s" % d.vel.length())
+	var far := d.distance()
+	d.start_auto()
+	var t: float = run.call(900.0, func(): return d.phase == SpaceDock.Phase.DOCKED)
+	check("自動で入港する", d.phase == SpaceDock.Phase.DOCKED, "%.0f m から %.0f 秒 残り %.2f m %s" % [far, t, d.distance(), str(log)])
+	# 右舷の面 (前へ 5 m) が港の点に来て、右舷が港の奥を向く
+	var x0 := Transform3D(d.to_world().inverse() * r.global_basis, d.at)
+	var f := SpaceDock.face(r.rs, Vector3(0, 0, r._cg) + r._cxy)
+	check("接舷する面が港の点に重なる", (x0 * f.origin).distance_to(Vector3(0, 100, -3000)) < 0.05 and (x0.basis.x).distance_to(-d.gate.basis.z) < 0.02, str(x0 * f.origin))
+	run.call(60.0, func(): return false)
+	check("入港中は港と一緒に回る", d.phase == SpaceDock.Phase.DOCKED and d.distance() < 0.01)
+	d.leave_port()
+	run.call(20.0, func(): return false)
+	check("出港して離れる", d.phase == SpaceDock.Phase.FREE and d.distance() > 5.0, "%.1f m" % d.distance())
+	# 港の奥の側から
+	d.at = d.goal.origin - d.gate.basis.z * 500.0
+	d.vel = Vector3.ZERO
+	d._put()
+	d._was = d.at
+	d._touch = false
+	d.start_auto()
+	t = run.call(1500.0, func(): return d.phase in [SpaceDock.Phase.DOCKED, SpaceDock.Phase.FREE])
+	check("奥の側からでも、回り込んで入港する", d.phase == SpaceDock.Phase.DOCKED, "%.0f 秒 %s" % [t, str(log.slice(-2))])
+	# 壁へ向かって進む
+	d.let_go()
+	d.at = d.goal.origin - d.gate.basis.z * 200.0
+	d.vel = d.gate.basis.z * 5.0
+	d._put()
+	d._was = d.at
+	d._touch = false
+	log.clear()
+	run.call(40.0, func(): return not log.is_empty())
+	check("港の壁を通り抜けない", log.size() > 0 and String(log[0]).begins_with("港にぶつかりました"), str(log))
+	d.free()
+	r.free()
+	for q in DirAccess.get_files_at(SpacePorts.dir):
+		DirAccess.remove_absolute(SpacePorts.dir + "/" + q)
+	DirAccess.remove_absolute(SpacePorts.dir)
+	SpacePorts.dir = was
+	SpacePorts._data = {}
 
 
 func test_gravity_ship() -> void:

@@ -23,6 +23,7 @@ const MAX_TRACERS := 400
 const MAX_SPARKS := 260
 const JAM := 0.5             # 砲塔の働きがこれより下だと回らない
 const NO_FIRE := 0.2         # これより下だと撃てない
+const MANEUVERS := {"off": "手で操縦", "keep": "間合いを保つ", "close": "接近する", "open": "離れる"}
 const CREWS := 20            # 同時に修理できる数
 const MIN_CHARGE := 0.05
 
@@ -44,6 +45,8 @@ var hp_max := 1.0
 var parts: Array[Dictionary] = []     # 重要区画・射撃レーダー・砲塔 {key, kind, label, pos, r, max, hp, fix, group}
 var auto_repair := true
 var practice := false
+var dock: SpaceDock          # 宇宙の港 (演習や自動操艦のときは離れる)
+var maneuver := "off"        # 自動操艦 (MANEUVERS)
 
 var _shots: Array[Dictionary] = []
 var _sparks: Array[Dictionary] = []
@@ -57,6 +60,14 @@ var _wait := 0.0             # 次の波まで
 var _main_cal := 0.0
 var _t := 0.0
 var _fix_t := 0.0
+var _drift := Vector3.ZERO   # 自動操艦で出した速さ (演習を始めたときの動きに対して、世界の座標)
+var _base := Vector3.ZERO    # 自動操艦を始めたときの速さ (重力場機関)
+var _far := {}               # 接近の相手
+var _best := Basis.IDENTITY
+var _best_t := 0.0
+var _hand_t := 0.0
+var _spots: Array[Dictionary] = []    # 被弾の跡 {q (艦の座標), dmg, half, hole}
+var _ember_t := 0.0
 var _ships := {}             # 航行中の船 → 目標
 
 
@@ -333,7 +344,11 @@ func _solve(m: Dictionary, t: Dictionary) -> Array:
 
 ## 向き d (世界) の [旋回角, 仰角]。範囲の外なら空
 func _angles(m: Dictionary, d: Vector3) -> Array:
-	var a := WeaponRig.angles_to(m, r.global_basis.inverse() * d)
+	return _angles_in(m, r.global_basis.inverse() * d)
+
+
+func _angles_in(m: Dictionary, d: Vector3) -> Array:
+	var a := WeaponRig.angles_to(m, d)
 	for y: float in [a.x, a.x + TAU, a.x - TAU]:
 		if y >= m.lo - 1.0e-6 and y <= m.hi + 1.0e-6:
 			return [y, a.y] if a.y >= m.emin - 1.0e-6 and a.y <= m.emax + 1.0e-6 else []
@@ -443,6 +458,8 @@ func _ready_barrel(m: Dictionary) -> int:
 		return -1
 	var need := maxf(m.g.mode / 100.0, MIN_CHARGE)
 	for i in m.load.size():
+		if m.has("cut") and m.cut.has(i):
+			continue
 		if (1.0 - m.load[i] / m.reload_s >= need - 1.0e-6) if m.laser else m.load[i] <= 0.0:
 			return i
 	return -1
@@ -581,8 +598,11 @@ func _destroy(t: Dictionary) -> void:
 
 func start_practice(lv := level) -> void:
 	stop_practice()
+	if dock:
+		dock.let_go()
 	level = lv
 	practice = true
+	_drift = Vector3.ZERO
 	wave = 0
 	_make_grid()
 	_make_parts_again()
@@ -594,9 +614,18 @@ func _make_parts_again() -> void:
 	for p in parts:
 		p.hp = p.max
 		p.fix = -1.0
+	if not _spots.is_empty():
+		_spots.clear()
+		DamageFx.clear(r)
+	for m in rig.mounts:
+		if m.has("cut"):
+			for i: int in m.cut:
+				BarrelCut.restore(m.barrels[i].joint.node)
+			m.erase("cut")
 
 
 func stop_practice() -> void:
+	set_maneuver("off")
 	for f in foes:
 		if is_instance_valid(f.node):
 			f.node.queue_free()
@@ -650,7 +679,7 @@ func _foe(cls: String, p: Vector3, v := Vector3.ZERO) -> Dictionary:
 	var rnd := func(a: Array) -> float: return randf_range(a[0], a[1])
 	_ids += 1
 	var type: String = c.types[randi() % c.types.size()]
-	var f := {"id": _ids, "cls": cls, "label": c.label, "node": n, "p": p, "v": v, "hp": c.hp, "max": c.hp, "size": 26.0 if cls == "ms" else c.size[0] * 0.45, "type": type, "cal": rnd.call(c.cal),
+	var f := {"id": _ids, "cls": cls, "label": c.label, "node": n, "p": p, "v": v, "o": v + _drift, "hp": c.hp, "max": c.hp, "size": 26.0 if cls == "ms" else c.size[0] * 0.45, "type": type, "cal": rnd.call(c.cal),
 		"reload": rnd.call(c.reload), "far": rnd.call(c.standoff), "rel": c.rel * randf_range(0.8, 1.2), "turn": 1.0 if randf() < 0.5 else -1.0, "left": 60.0, "spd": 500.0, "out": 0}
 	f["load"] = 2.0 + randf() * f.reload
 	f["ms_t"] = 8.0 + randf() * (c.missile[1] if c.has("missile") else 0.0)
@@ -683,7 +712,8 @@ func _move_foes(dt: float) -> void:
 			var side := to.cross(Vector3.UP)
 			side = side.normalized() if side.length() > 0.001 else Vector3.RIGHT
 			want = side * t.turn * minf(t.rel * 0.7, t.far * 0.15) + to * clampf((dist - t.far) * 0.05, -t.rel, t.rel)
-		t.v = (t.v as Vector3).lerp(want, 1.0 - exp(-dt / c.tau))
+		t.o = (t.o as Vector3).lerp(want, 1.0 - exp(-dt / c.tau))
+		t.v = t.o - _drift
 		t.p = p + t.v * dt
 		if t.p.y < low and t.cls != "ms":
 			t.p.y = low
@@ -695,7 +725,7 @@ func _move_foes(dt: float) -> void:
 			_spark(t.p, Vector3.ZERO, 5.0 + dist * 0.0015, 1.0, 0.1, Color(1.0, 0.7, 0.35))
 			var h := _own_hit(p, t.p)
 			if h != Vector3.INF:
-				_hurt(h, 60.0 * SpaceFoes.LEVELS[level].dmg)
+				_hurt(h, 60.0 * SpaceFoes.LEVELS[level].dmg, (t.p - p).normalized())
 				_destroy(t)
 			elif t.left <= 0.0:
 				_destroy(t)
@@ -734,7 +764,7 @@ func _foe_fire(t: Dictionary, reach: float) -> void:
 		var h := _own_hit(t.p, t.p + d * reach)
 		_beam(t.p, d, t.p.distance_to(h) if h != Vector3.INF else minf(reach, t.p.length() * 1.5), maxf(0.3, t.cal * 0.0015), t.col, 0.25, null)
 		if h != Vector3.INF:
-			_hurt(h, dmg)
+			_hurt(h, dmg, d)
 	else:
 		_shots.append({"p": t.p, "v": d * speed, "left": minf(60.0, reach / speed), "dmg": dmg, "cal": t.cal, "col": Color(1.0, 0.32, 0.32), "foe": true})
 
@@ -750,13 +780,14 @@ func _own_hit(a: Vector3, b: Vector3) -> Vector3:
 
 # ---------------------------------------------------------------- 被弾と応急修理
 
-func _hurt(p: Vector3, dmg: float) -> void:
+func _hurt(p: Vector3, dmg: float, dir := Vector3.ZERO) -> void:
 	if hp <= 0.0 or not practice:
 		return
 	dmg *= 2.0 - works("defense")
 	hp = maxf(hp - dmg, 0.0)
 	_burst(p, clampf(sqrt(dmg) * 0.8, 2.0, 20.0), Color(1.0, 0.5, 0.3))
 	var q := r.global_basis.inverse() * p
+	_scar(q, dmg, r.global_basis.inverse() * dir)
 	for x in parts:
 		var d: float = q.distance_to(x.pos)
 		if d > x.r * 2.0:
@@ -771,6 +802,205 @@ func _hurt(p: Vector3, dmg: float) -> void:
 	if hp <= 0.0:
 		message.emit("大破しました。演習を終えます（第 %d 波）" % wave)
 		stop_practice.call_deferred()
+
+
+## 被弾の跡: 同じ所に当たり続けると穴が開く。砲身をかすめた弾は、砲身を折る
+func _scar(q: Vector3, dmg: float, dir: Vector3) -> void:
+	var s := _size()
+	var half := maxf(grid.cell * 1.3, s * 0.009)
+	var spot := {}
+	for x in _spots:
+		if q.distance_to(x.q) < half * 1.6:
+			spot = x
+			break
+	if spot.is_empty():
+		if _spots.size() >= 60:
+			_spots.remove_at(0)
+		spot = {"q": q, "dmg": 0.0, "hole": false, "t": 25.0}
+		_spots.append(spot)
+	spot.dmg += dmg
+	if not spot.hole and spot.dmg > hp_max * 0.006:
+		spot.hole = true
+		var n := Vector3.ZERO      # 外の向き: 空いている升目の側
+		for x in range(-2, 3):
+			for y in range(-2, 3):
+				for z in range(-2, 3):
+					var o := Vector3(x, y, z)
+					if not grid.has(q + o * grid.cell):
+						n += o
+		if n.length() < 1.0 or dir != Vector3.ZERO and n.dot(dir) > 0.0:
+			n = -dir if dir != Vector3.ZERO else Vector3.UP
+		var k := half * clampf(sqrt(spot.dmg / (hp_max * 0.006)), 1.0, 2.0)
+		DamageFx.add_mark(r, q, n.normalized(), Vector2(k, k * randf_range(0.75, 1.0)), "hole")
+	if dir == Vector3.ZERO or dmg < hp_max * 0.002:
+		return
+	for m in rig.mounts:
+		if m.joint.is_empty() or m.joint.bone >= 0 or q.distance_to(m.pivot) > m.len * 1.6 + half:
+			continue
+		var ry := WeaponRig._about(m.pivot, m.axis, m.yaw)
+		var d := WeaponRig.dir_of(m, m.yaw, m.elev)
+		for i in m.barrels.size():
+			var b: Dictionary = m.barrels[i]
+			if b.joint.bone >= 0 or m.has("cut") and m.cut.has(i) or (b.tips as PackedVector3Array).is_empty():
+				continue
+			var root: Vector3 = ry * (b.root as Vector3)
+			var L := (b.tips[0] as Vector3).distance_to(b.root)
+			var c := Geometry3D.get_closest_points_between_segments(q - dir * L * 2.0, q, root, root + d * L)
+			var t := (c[1] - root).dot(d) / maxf(L, 0.01)
+			if c[0].distance_to(c[1]) < m.cal * 0.002 + half * 0.35 and t > 0.08 and t < 0.97:
+				if not m.has("cut"):
+					m["cut"] = {}
+				m.cut[i] = t
+				BarrelCut.cut(b.joint.node, r.global_transform, root, d, L * t)
+				message.emit("%s: 砲身が折れました" % m.label)
+				if m.cut.size() >= m.barrels.size():
+					message.emit("%s: 撃てる砲身がなくなりました" % m.label)
+				return
+
+
+## 開いたばかりの穴からは、火の粉と熱い煙が出る
+func _embers(dt: float) -> void:
+	_ember_t -= dt
+	if _ember_t > 0.0:
+		return
+	_ember_t = 0.08
+	var hot := _spots.filter(func(x): return x.hole and x.t > 0.0)
+	for x in hot:
+		x.t -= 0.08
+	for i in mini(hot.size(), 3):
+		var x: Dictionary = hot[randi() % hot.size()]
+		var s := maxf(grid.cell, 0.3)
+		var v := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * s * 1.5 + r.global_basis * ((x.q as Vector3) * Vector3(1, 1, 0)).normalized() * s * 3.0
+		_spark(r.global_basis * x.q, v, s * 0.9, s * 0.2, randf_range(0.4, 1.2), Color(1.0, 0.45, 0.15) * (0.3 + 0.7 * x.t / 25.0))
+
+
+# ---------------------------------------------------------------- 自動操艦
+
+## 演習中、砲をいちばん多く向けられる向きに艦を回し、間合いを合わせる (前の宇宙船シムと同じ)
+func set_maneuver(k: String) -> void:
+	if k == maneuver:
+		return
+	if k != "off" and not practice:
+		message.emit("自動操艦は、演習を始めると使えます")
+		return
+	if k != "off" and dock:
+		dock.let_go()
+	var was := maneuver
+	maneuver = k
+	_best_t = 0.0
+	_far = {}
+	if was == "off":
+		_base = (r as GravityShip).rel_velocity() - _drift if r is GravityShip else Vector3.ZERO
+	if k == "off":
+		r.nudge = Vector3.ZERO
+		if r is GravityShip and r.lit:
+			(r as GravityShip).release()
+		if r.aim == Rocket.Aim.PILOT:
+			r.aim = Rocket.Aim.MANUAL
+			r.aim_up = Vector3.ZERO
+			r._holding = false
+	else:
+		r.autopilot = null
+	changed.emit()
+
+
+func maneuver_range() -> float:
+	var most := 0.0
+	var least := INF
+	for m in rig.mounts:
+		most = maxf(most, m.reach)
+		least = minf(least, m.reach)
+	match maneuver:
+		"close": return clampf(least * 0.5, 1500.0, 10000.0)
+		"open": return maxf(minf(most, 60000.0) * 0.9, 5000.0)
+	return clampf(most * 0.45, 3000.0, 15000.0)
+
+
+func _maneuver(dt: float) -> void:
+	if maneuver == "off":
+		return
+	if r.autopilot or r.warp > 4.0:
+		set_maneuver("off")
+		return
+	_hand_t = 2.0 if r.stick.length() > 0.05 or absf(r.pedal) > 0.05 else _hand_t - dt
+	# 艦だけを相手にする (攻撃機とミサイルに引っぱられない)
+	var list := foes.filter(func(t): return t.hp > 0.0 and not t.cls in ["ms", "ac"])
+	if list.is_empty():
+		list = foes.filter(func(t): return t.hp > 0.0 and t.cls != "ms")
+	var acc := Vector3.ZERO
+	var g := r as GravityShip
+	var most: float = minf(float(g.gd.accel), 150.0) if g and g.lit else minf(r.slide_most(Vector3.RIGHT), minf(r.slide_most(Vector3.UP), minf(r.slide_most(Vector3.FORWARD), r.slide_most(Vector3.BACK))))
+	if list.is_empty():
+		acc = (-_drift).limit_length(most)
+	else:
+		var d := Vector3.ZERO
+		var sum := 0.0
+		var dist := 0.0
+		var near := INF
+		var far := {}
+		for t in list:
+			var L := maxf((t.p as Vector3).length(), 1000.0)
+			var w: float = t.max / L
+			d += (t.p as Vector3).normalized() * w
+			sum += w
+			dist += L * w
+			near = minf(near, L)
+			if far.is_empty() or L > (far.p as Vector3).length():
+				far = t
+		dist /= sum
+		if maneuver == "close":
+			if not alive(_far) or (far.p as Vector3).length() > (_far.p as Vector3).length() * 1.25:
+				_far = far
+			d = _far.p
+			dist = d.length()
+		elif maneuver == "open":
+			dist = near
+		if d.length() < 1.0e-6:
+			d = list[0].p
+		d = d.normalized()
+		var top := 150.0 if maneuver == "keep" else 3000.0
+		if r.rs.vcap > 0.0:
+			top = minf(top, r.rs.vcap)
+		var v := clampf((dist - maneuver_range()) * (0.05 if maneuver == "keep" else 0.1), -top, top)
+		acc = (d * v - _drift).limit_length(most)
+		_best_t -= dt
+		if _best_t <= 0.0:
+			_best_t = 1.5
+			_best = _best_basis(d)
+		if _hand_t <= 0.0:
+			if g and g.lit:
+				g.steer_dir = -_best.z
+			else:
+				r.aim = Rocket.Aim.PILOT
+				r.aim_dir = -_best.z
+				r.aim_up = _best.y
+	_drift += acc * dt
+	if g and g.lit:
+		g.steer_on = _hand_t <= 0.0
+		g.steer_v = _base + _drift
+		if _hand_t > 0.0:
+			_base = g.rel_velocity() - _drift
+	else:
+		r.nudge = acc
+
+
+## 目標の向き d に、いちばん多くの砲を向けられる艦の向き。同じくらいなら、回す量の少ない方
+func _best_basis(d: Vector3) -> Basis:
+	var b := r.global_basis
+	var best := b
+	var top := -INF
+	for yaw in range(-180, 180, 15):
+		for pitch in [-20, 0, 20]:
+			var c := Basis(b.y, deg_to_rad(yaw)) * b * Basis(Vector3.RIGHT, deg_to_rad(pitch))
+			var l := c.inverse() * d
+			var s := -(absf(yaw) / 180.0 + absf(pitch) / 40.0) * 0.5
+			for m in rig.mounts:
+				if not _angles_in(m, l).is_empty():
+					s += damage(m.c.type, m.cal) * m.load.size()
+			if s > top:
+				top = s
+				best = c
+	return best.orthonormalized()
 
 
 func repair_all() -> int:
@@ -835,7 +1065,9 @@ func _process(delta: float) -> void:
 		stop_practice()
 	_watch_ships()
 	if practice:
+		_maneuver(dt)
 		_move_foes(dt)
+		_embers(dt)
 		_repair(dt)
 		if _wait > 0.0:
 			_wait -= dt
@@ -890,7 +1122,7 @@ func _fly(dt: float) -> void:
 		if s.foe:
 			var h := _own_hit(a, b)
 			if h != Vector3.INF:
-				_hurt(h, s.dmg)
+				_hurt(h, s.dmg, s.v.normalized())
 				done = true
 		else:
 			var h := _first_hit(a, b, dt)

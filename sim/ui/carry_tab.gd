@@ -15,6 +15,8 @@ var _path := ""           # 開いている .zip ("" = .json)
 var _waiting := false     # このページのボタンからファイルを選んでいる
 var _busy := false
 var _list: VBoxContainer
+var _extra: CheckBox      # 宇宙の港と航海の成績
+var _ports_before := ""    # 取り消し用
 var _pick_card: Control
 var _part_card: Control
 var _checks := {}
@@ -57,6 +59,11 @@ func _init(p: ModelPanel) -> void:
 		row.add_child(b)
 	_list = VBoxContainer.new()
 	card.add_child(_list)
+	_extra = CheckBox.new()
+	_extra.focus_mode = Control.FOCUS_NONE
+	_extra.visible = false
+	_extra.toggled.connect(func(_on): _label())
+	card.add_child(_extra)
 
 	card = panel._card(self, "引き継ぐ設定")
 	_part_card = card.get_parent()
@@ -105,6 +112,7 @@ func take(path: String, bytes: PackedByteArray, fname: String) -> bool:
 	if head.size() < 2:
 		return false
 	var got := []
+	var _extras := false
 	var zip := ""
 	if head.get_string_from_ascii() == "PK":
 		zip = path
@@ -127,9 +135,11 @@ func take(path: String, bytes: PackedByteArray, fname: String) -> bool:
 			bytes = FileAccess.get_file_as_bytes(path)
 		if SpaceSimPack.is_pack(bytes):
 			got = SpaceSimPack.entries_in(bytes)
-			if got.is_empty():
+			if got.is_empty() and SpacePorts.describe(SpaceSimPack.extras.get("x")) == "":
 				return false
 			_bytes = bytes
+			_extras = true
+			got.append({"kind": "extras", "name": SpacePorts.describe(SpaceSimPack.extras.get("x")), "cfg": {}, "file": "", "model": null})
 		# 先頭に印 (BOM) や空白があっても読む。JSON でないものは何も見つからない
 		var j := JSON.new()
 		if got.is_empty() and j.parse(bytes.get_string_from_utf8()) == OK:
@@ -144,11 +154,20 @@ func take(path: String, bytes: PackedByteArray, fname: String) -> bool:
 	if _path == TMP and zip != TMP:
 		DirAccess.remove_absolute(TMP)
 	_path = zip
-	if got[0].kind != "spacecraft":
+	_extra.visible = false
+	if _extras:
+		var x: Dictionary = got.pop_back()
+		_extra.text = "%s も引き継ぐ" % x.name
+		_extra.visible = x.name != ""
+		_extra.button_pressed = _extra.visible
+	if not _extras:
 		_bytes = PackedByteArray()
 	entries = got
 	_match()
-	_say("%d 台の設定が見つかりました。引き継ぐ乗り物と入れる先を確かめて、下のボタンを押してください。" % entries.size())
+	if entries.is_empty():
+		_say("%s が見つかりました。下のボタンで引き継ぎます。" % _extra.text.trim_suffix(" も引き継ぐ"))
+	else:
+		_say("%d 台の設定が見つかりました。引き継ぐ乗り物と入れる先を確かめて、下のボタンを押してください。" % entries.size())
 	_show()
 	panel.tabs.current_tab = panel.tabs.get_tab_idx_from_control(_page())
 	return true
@@ -210,7 +229,7 @@ func _model_from(e: Dictionary) -> Dictionary:
 
 
 func _show() -> void:
-	_pick_card.visible = not entries.is_empty()
+	_pick_card.visible = not entries.is_empty() or _extra.visible
 	_part_card.visible = _pick_card.visible
 	_go.visible = _pick_card.visible
 	for c in _list.get_children():
@@ -249,8 +268,9 @@ func _show() -> void:
 
 func _label() -> void:
 	var n := entries.filter(func(e): return e.on).size()
-	_go.text = "選んだ %d 台の設定を引き継ぐ" % n
-	_go.disabled = n == 0 or _busy
+	var more := _extra.visible and _extra.button_pressed
+	_go.text = "選んだ %d 台の設定を引き継ぐ" % n if n > 0 or not more else "引き継ぐ"
+	_go.disabled = n == 0 and not more or _busy
 
 
 func _say(t: String) -> void:
@@ -310,12 +330,21 @@ func run() -> void:
 			bad.append("・%s: %s" % [e.name, why.trim_prefix("!")])
 	if zr:
 		zr.close()
+	var more := ""
+	_ports_before = ""
+	if _extra.visible and _extra.button_pressed:
+		_ports_before = JSON.stringify(SpacePorts.data())
+		var b := _bytes
+		var x: Dictionary = SpaceSimPack.extras
+		var got: int = await panel.sync.threaded(func(): return SpacePorts.take(x.x, b, x.cuts))
+		more = "\n宇宙の港と航海の成績も引き継ぎました（港 %d か所）。飛んでいるときの「港」の画面に出ます。" % got
+		_extra.button_pressed = false
 	_busy = false
-	if not before.is_empty():
+	if not before.is_empty() or more != "":
 		_before = before
-	_undo.visible = not _before.is_empty()
+	_undo.visible = not _before.is_empty() or more != ""
 	_after(before.map(func(r): return r.id))
-	_say("%d 台の設定を引き継いで保存しました。%s" % [done, "\n" + "\n".join(bad) if not bad.is_empty() else ""])
+	_say("%d 台の設定を引き継いで保存しました。%s%s" % [done, more, "\n" + "\n".join(bad) if not bad.is_empty() else ""])
 
 
 ## 戻り値: 気をつけること。"!" で始まれば引き継げなかった理由
@@ -395,8 +424,11 @@ func _ship(e: Dictionary, rec: Dictionary, zr: ZIPReader, use: Array, hold: bool
 
 ## 直前の引き継ぎを取り消す
 func undo() -> void:
-	if _busy or _before.is_empty():
+	if _busy or _before.is_empty() and _ports_before == "":
 		return
+	if _ports_before != "":
+		SpacePorts.set_data(JSON.parse_string(_ports_before))
+		_ports_before = ""
 	var ids := []
 	for r: Dictionary in _before:
 		ids.append(r.id)
