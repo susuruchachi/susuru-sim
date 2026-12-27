@@ -193,6 +193,13 @@ static func steady_basis(b: Basis, share: float, most: float) -> Basis:
 	return Basis(q.slerp(level, minf(share, most / a)))
 
 
+## 前と上の向きはそのままで、左右の裏返し・大きさを除いた姿勢。
+## 裏返しの姿勢をカメラに入れると、そのあとずっと反対を向き、機体が映らなくなる
+static func unmirrored(b: Basis) -> Basis:
+	b = b.orthonormalized()
+	return b if b.determinant() > 0.0 else Basis(b.y.cross(b.z), b.y, b.z)
+
+
 ## 追尾の枠を、機首がまっすぐ前 (水平) の姿勢から始める
 static func chase_start(nose: Vector3) -> Basis:
 	var h := Vector3(nose.x, 0.0, nose.z)
@@ -293,11 +300,13 @@ func _process(_delta: float) -> void:
 			var ship_yaw := atan2(-fw.x, -fw.z)
 			global_basis = Basis(Vector3.UP, ship_yaw + look_yaw) * Basis(Vector3.RIGHT, look_pitch)
 		else:
-			var b := xf.basis.orthonormalized()
+			var b := unmirrored(xf.basis)
 			if target is Ship:
 				b = steady_basis(b, steady, steady_max)
 			global_basis = b * Basis(Vector3.UP, look_yaw) * Basis(Vector3.RIGHT, look_pitch)
 		return
+	# look_at は前の大きさ (裏返しも) を引き継ぐので、まっさらにしてから向ける
+	global_basis = Basis.IDENTITY
 	# 手前の切り口を離れた視点ほど遠くに置き、遠くの深さの精度 (海岸と海面の重なり) を上げる
 	near = clampf(distance * 0.02, 0.1, 4.0)
 	var c := target.get_global_transform_interpolated().origin + pan

@@ -358,6 +358,27 @@ func test_steady_views() -> void:
 	cam.to_free()
 	check("追尾から自由へ: 見ている所が変わらない", cam._offset().distance_to(was) < 0.001 and not cam.chasing)
 	cam.free()
+	# 姿勢が裏返しの機体でも、操縦席から外の視点へ戻れば機体が映る
+	var craft := Node3D.new()
+	root.add_child(craft)
+	craft.global_transform = Transform3D(Basis(Vector3.LEFT, Vector3.UP, Vector3.BACK), Vector3(5, 6, 7))
+	cam = OrbitCamera.new()
+	root.add_child(cam)
+	cam.target = craft
+	cam.bridge = true
+	cam._process(dt)
+	check("操縦席: 裏返しの機体でもカメラは裏返らない", cam.global_basis.determinant() > 0.0 and (-cam.global_basis.z).dot(Vector3.FORWARD) > 0.99)
+	# 前の版で裏返ったカメラからも戻る
+	cam.global_basis = Basis(Vector3.LEFT, Vector3.UP, Vector3.BACK)
+	cam.bridge = false
+	for m in 3:
+		cam.rigid = m == 1
+		cam.chasing = m == 2
+		cam._process(dt)
+		var to := (craft.global_position - cam.global_position).normalized()
+		check("操縦席のあと: 外の視点 %d で機体のほうを向く" % m, (-cam.global_basis.z).dot(to) > 0.999 and cam.global_basis.determinant() > 0.0)
+	cam.free()
+	craft.free()
 	# 船橋: 5 度の縦揺れは 1.25 度に。向きは変わらない
 	var s := Basis(Vector3.UP, 0.7) * Basis(Vector3.RIGHT, deg_to_rad(5.0))
 	var st := OrbitCamera.steady_basis(s, 0.75, deg_to_rad(12.0))
