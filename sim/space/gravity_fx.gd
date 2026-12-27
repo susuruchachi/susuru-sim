@@ -238,6 +238,11 @@ func _trail(dt: float, r: GravityShip, u: float, L: float, k: float, fr: float) 
 	var xf := r.get_global_transform_interpolated()
 	var b := r.field_basis
 	var v := -xf.basis.z * u * _way if r.inner else r.rel_velocity()
+	# 上昇・下降は境界面ごと動くので、引いた航跡も一緒に上下する。横滑りも、面が折れない角度までにする
+	var fwd := -xf.basis.z
+	var sx := (b.x - fwd * b.x.dot(fwd)).normalized()
+	var vf := v.dot(fwd)
+	v = fwd * vf + sx * clampf(v.dot(sx), -0.3 * absf(vf), 0.3 * absf(vf))
 	var go := v * dt
 	var up := xf.basis.y * r.boundary()
 	var aft := xf.basis.z * _way

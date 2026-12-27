@@ -59,7 +59,6 @@ func update(dt: float, cam: Camera3D, alt: float) -> void:
 	mat.set_shader_parameter("e_axis", Vector3(-sin(lo), cos(lo), 0.0))
 	mat.set_shader_parameter("u_axis", Vector3(cos(la) * cos(lo), cos(la) * sin(lo), sin(la)))
 	mat.set_shader_parameter("s_axis", Vector3(sin(la) * cos(lo), sin(la) * sin(lo), -cos(la)))
-	mat.set_shader_parameter("h", alt / 1000.0)
 	mat.set_shader_parameter("fade", smoothstep(FROM, FULL, alt))
 	var px := deg_to_rad(cam.fov) / maxf(cam.get_viewport().get_visible_rect().size.y, 200.0)
 	mat.set_shader_parameter("px", px)
@@ -77,6 +76,16 @@ func update(dt: float, cam: Camera3D, alt: float) -> void:
 		if _have[i] > 0.0 and _have[i] < 1.0:
 			_have[i] = minf(_have[i] + dt * 2.0, 1.0)
 	mat.set_shader_parameter("have", _have)
+
+
+## 描く直前に、カメラの今の高さへ合わせる (空の大気の層と同じ値を使い、ふちがずれないようにする)。
+## space: 地形を描いていない高さ。そこでは一番遠くに描く (手前に描くと、離れて見た船や敵が隠れる)
+func place(cam: Camera3D, alt: float, space: bool) -> void:
+	if not visible:
+		return
+	global_position = cam.global_position
+	mat.set_shader_parameter("h", alt / 1000.0)
+	mat.set_shader_parameter("reach", 0.0 if space else alt * 0.45)      # 箱の角は 1.73 倍遠い
 
 
 func _want(ll: Vector2, alt: float, px: float) -> void:

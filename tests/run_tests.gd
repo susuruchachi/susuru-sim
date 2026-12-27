@@ -4678,6 +4678,21 @@ func test_field_wake() -> void:
 	bad += fly.call(-60.0, 15.0)
 	check("前進から後進へ移っても折り畳まれない", bad == 0, "%d コマ" % bad)
 	check("後進の航跡は船首の先へ伸びる", g._way < 0.0 and g._wake.visible and w.call(4) > 0.9)
+	# 上昇・下降: 航跡は境界面ごと上下し、船尾で折れない
+	fly.call(0.0, 30.0)
+	fly.call(60.0, 20.0)
+	var most := 0.0
+	for vy: float in [300.0, -300.0]:
+		a.linear_velocity = Vector3(40.0, vy, -60.0)
+		for i in 300:
+			a.global_position += a.linear_velocity / 60.0
+			a.reset_physics_interpolation()
+			g.update(1.0 / 60.0, a)
+			var p = g._wmat.get_shader_parameter("u_path")
+			for j in g.PATH_N - 1:
+				var d := Vector3(p[j + 1].x - p[j].x, p[j + 1].y - p[j].y, p[j + 1].z - p[j].z)
+				most = maxf(most, d.angle_to(Vector3.BACK))
+	check("上昇・下降や横滑りで、航跡が折れない", g._wake.visible and most < 0.35, "%.1f°" % rad_to_deg(most))
 	a.free()
 
 
@@ -7623,6 +7638,19 @@ func test_thunderbird3() -> void:
 ## 星は OpenGL でも一番遠くに描く (前は手前に出て、船や機体に重なって見えた)
 func test_stars_far() -> void:
 	check("星は一番遠く", (load("res://sim/env/stars.gdshader") as Shader).code.contains("CLIP_SPACE_FAR"))
+	# 地球は船や敵より向こうに描く。空の大気の層は、地球と同じ毎コマの高さを使う
+	check("宇宙から見た地球も一番遠く", (load("res://sim/space/globe.gdshader") as Shader).code.contains("CLIP_SPACE_FAR"))
+	var g := Globe.new()
+	root.add_child(g)
+	var cam := Camera3D.new()
+	root.add_child(cam)
+	g.visible = true
+	g.place(cam, 400000.0, true)
+	var out := [g.mat.get_shader_parameter("h"), g.mat.get_shader_parameter("reach")]
+	g.place(cam, 20000.0, false)
+	check("地形のある高さでは、地面より手前で船より向こう", out == [400.0, 0.0] and g.mat.get_shader_parameter("reach") * 1.74 < 20000.0 and g.mat.get_shader_parameter("reach") > 5000.0)
+	g.free()
+	cam.free()
 
 
 ## ふつうのロケットの自動の旅: サターンVで発射台 → 月の軌道 → 地球の海。燃料が減らない機体で火星 → 木星

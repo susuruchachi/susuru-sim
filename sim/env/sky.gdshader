@@ -29,6 +29,9 @@ uniform float overcast_e = 0.0;    // 曇り空の水平面の明るさ (晴れ�
 // 夜空そのものの明るさ (大気光・星の光の合計。sky_time.gd の NIGHT_SKY と同じ)
 // 目の高さ [km]。高く昇るほど上に残る空気が減り、空は濃い青から紺、黒へ変わる
 uniform float altitude_km = 0.0;
+// 画面の空に使う、毎コマ正確な目の高さ [km] (負 = 無し)。altitude_km は映り込みの地図を作り直す時だけ変わるので、
+// 速く昇り降りすると、毎コマ描き直す地球 (globe.gdshader) のふちと大気の層がずれて、ぶれて見える
+global uniform float eye_km;
 uniform float air_height_km = 8.0;   // 空気の濃さが 1/e になる高さ
 // 昼でも星が見える高さ (0..1。空気が無くなるほど 1)
 uniform float space = 0.0;
@@ -71,32 +74,33 @@ vec3 tau_a_at(float h) {
 }
 
 // 目から向き y (= sin 仰角) へ伸ばした線の、いちばん低い所の高さ [km]。負なら地面に当たる
-float lowest(float y) {
-	return y >= 0.0 ? altitude_km : (EARTH_KM + altitude_km) * sqrt(1.0 - y * y) - EARTH_KM;
+float lowest(float y, float alt) {
+	return y >= 0.0 ? alt : (EARTH_KM + alt) * sqrt(1.0 - y * y) - EARTH_KM;
 }
 
 void earth_sky(vec3 EYE, bool cube, vec2 frag, out vec3 result) {
 	vec3 dir = EYE;
+	float alt = cube || eye_km < 0.0 ? altitude_km : eye_km;
 	vec3 sd = normalize(sun_dir_u);
 	vec3 e0 = vec3(sun_e0);
 	float view_up = max(dir.y, 0.0);
 	// 地球は丸いので、水平線は目の高さより下に見える (高さ 10 km で約 3°)
-	float cd = EARTH_KM / (EARTH_KM + altitude_km);
+	float cd = EARTH_KM / (EARTH_KM + alt);
 	float dip = sqrt(max(1.0 - cd * cd, 0.0));
 	bool ground = dir.y < -dip;
 	// 映り込みの地図は遠くの霧の色にも使われるので、下向きは地表近くの霞の色にする
 	bool haze = ground && cube;
-	float h_view = haze ? 0.0 : max(lowest(dir.y), 0.0);
-	float h_low = min(h_view, max(lowest(sd.y), 0.0));
+	float h_view = haze ? 0.0 : max(lowest(dir.y, alt), 0.0);
+	float h_low = min(h_view, max(lowest(sd.y, alt), 0.0));
 	vec3 tau_r = tau_r_at(h_low);
 	vec3 tau_a = tau_a_at(h_low);
 	vec3 tau = tau_r + tau_a;
-	vec3 tau_eye = tau_r_at(altitude_km) + tau_a_at(altitude_km);
+	vec3 tau_eye = tau_r_at(alt) + tau_a_at(alt);
 	float mv = airmass(haze ? 0.0 : abs(dir.y));
 	float ms = airmass(sd.y);
 	// 視線に沿った光学的厚さ。水平より下で地面に当たらない線は、いちばん低い所を通って反対側へ抜ける
 	vec3 tv = tau_eye * mv;
-	if (haze || altitude_km <= 0.0) {
+	if (haze || alt <= 0.0) {
 		tv = (tau_rayleigh + tau_aerosol) * airmass(view_up);
 	} else if (ground) {
 		tv = (tau_rayleigh + tau_aerosol - tau_eye) * mv;
@@ -170,7 +174,7 @@ void earth_sky(vec3 EYE, bool cube, vec2 frag, out vec3 result) {
 		vec3 hz = col;
 		float dy = -dir.y - dip;
 		// 空の映り込み用の地図 (霧の色にも使われる) では地平線の明るさを保つ。遠くの海は空を映して明るいため
-		col = cube ? hz * mix(1.0, 0.55, clamp(dy * 8.0, 0.0, 1.0)) : mix(hz, sea_color * (sun_ground.g + 0.05) * 3.0 * b + hz * mix(0.08, 1.0, smoothstep(0.0, 3.0, altitude_km)), clamp((dy - 0.004) * 8.0, 0.0, 1.0));
+		col = cube ? hz * mix(1.0, 0.55, clamp(dy * 8.0, 0.0, 1.0)) : mix(hz, sea_color * (sun_ground.g + 0.05) * 3.0 * b + hz * mix(0.08, 1.0, smoothstep(0.0, 3.0, alt)), clamp((dy - 0.004) * 8.0, 0.0, 1.0));
 		col = mix(col, cloud_floor.rgb, cloud_floor.a);
 	}
 	result = col * sky_energy;
