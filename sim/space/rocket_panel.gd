@@ -31,13 +31,13 @@ func _ready() -> void:
 	_head("機体")
 	_types = _flow()
 	_craft = CheckBox.new()
-	_craft.text = "この 3D モデルをロケットとして飛ばす"
+	_craft.text = "この 3D モデルを宇宙船として飛ばす"
 	_craft.focus_mode = Control.FOCUS_NONE
 	_craft.toggled.connect(func(on): flight.set_craft(on))
 	_vb.add_child(_craft)
 	_info = _label("", Color(0.75, 0.86, 0.95))
 	_btn(_vb, "自分の宇宙船を作る・直す", Color(0.6, 1.0, 0.75), func(): flight.main.open_craft_editor("spacecraft"))
-	_head("打ち上げ（押すと、その場所の発射台に立ちます）")
+	_head("打ち上げ（押すと、その場所の発射台に立ちます。重力場機関の船は水や地面から）")
 	var f := _flow()
 	for s: Dictionary in RocketBuilder.SITES:
 		_btn(f, s.name, Color(0.88, 0.95, 1.0), func(): _start(flight.start_pad.bind(s.lat, s.lon, s.name, s.y)))
@@ -76,7 +76,7 @@ func refresh() -> void:
 	if own:
 		var nm := String(flight.record.get("name", ""))
 		Glyphs.can_show(nm)
-		_craft.text = "「%s」をロケットとして飛ばす" % nm
+		_craft.text = "「%s」を宇宙船として飛ばす" % nm
 		_craft.set_pressed_no_signal(Flight.is_rocket(flight.record))
 	var ok := flight.picked_rocket()
 	if flight.busy:

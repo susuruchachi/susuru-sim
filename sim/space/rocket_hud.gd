@@ -35,8 +35,9 @@ func make(plain: Callable) -> void:
 	for it in [["fire", "点火", func(r): r.toggle_engine()], ["stage", "切り離し", func(r): r.separate()], ["retro", "逆噴射", func(r): r.toggle_retro()],
 			["up", "自動で軌道へ", func(_r): flight.rocket_auto("orbit")], ["circ", "軌道を円く", func(_r): flight.rocket_auto("circle")],
 			["home", "自動で帰還", func(_r): flight.rocket_auto("home")],
-			["aim_dn", "向き ◀", func(r): _next_aim(r, -1)], ["aim", "向き：手動", func(r): _next_aim(r, 1)],
+			["aim_dn", "向き ◀", func(r): _next_aim(r, -1)], ["aim", "向き：手動", func(r): _aim_button(r)],
 			["slow", "時間 ◀", func(r): r.next_warp(-1)], ["warp", "時間 ×1", func(r): r.next_warp(1)],
+			["rise", "▲ 上昇", func(_r): pass], ["sink", "▼ 下降", func(_r): pass],
 			["view", "視点", func(_r): flight.next_view()], ["again", "もう一度", func(_r): flight.restart()]]:
 		var b: Button = plain.call(it[1])
 		b.pressed.connect(func():
@@ -45,6 +46,16 @@ func make(plain: Callable) -> void:
 				it[2].call(r))
 		box.add_child(b)
 		_btns[it[0]] = b
+	for it in [["rise", 1.0], ["sink", -1.0]]:
+		_btns[it[0]].button_down.connect(func(): flight.touch_climb = it[1])
+		_btns[it[0]].button_up.connect(func(): flight.touch_climb = 0.0)
+
+
+func _aim_button(r: Rocket) -> void:
+	if r is GravityShip:
+		r.toggle_level()
+	else:
+		_next_aim(r, 1)
 
 
 func _canvas(f: Callable) -> Control:
@@ -109,22 +120,29 @@ func _process(dt: float) -> void:
 			_e = r.orbit.elements()
 		else:
 			_e = {}
-	_show("fire", "停止" if r.lit else "点火", r.lit)
-	_show("retro", "逆噴射", r.retro)
-	_show("stage", "切り離し", false)
+	var gs := r as GravityShip
+	_show("fire", ("停止" if r.lit else "点火") if gs == null else ("重力場 入" if r.lit else "重力場 切"), r.lit)
+	_show("retro", "逆噴射" if gs == null else "後進", r.retro)
+	_show("stage", "切り離し" if gs == null else "内空航行", gs != null and gs.inner)
 	var pl := r.autopilot
 	_show("up", "自動で軌道へ", pl != null and pl.phase <= RocketPilot.Phase.GUIDE)
 	_show("circ", "軌道を円く", pl != null and pl.phase == RocketPilot.Phase.CIRCLE)
 	_show("home", "自動で帰還", pl != null and pl.phase >= RocketPilot.Phase.WAIT)
-	_show("aim", "向き：" + Rocket.AIM_NAMES[r.aim], r.aim != Rocket.Aim.MANUAL)
+	if gs:
+		_show("aim", "水平に戻す", gs.level)
+	else:
+		_show("aim", "向き：" + Rocket.AIM_NAMES[r.aim], r.aim != Rocket.Aim.MANUAL)
 	_show("warp", "時間 ×%d" % int(r.warp), r.warp > 1.0)
-	var show := [r.now().retro > 0.0, r.next_stage() != null]
-	if _btns.retro.visible != show[0] or _btns.stage.visible != show[1]:
-		_btns.retro.visible = show[0]
-		_btns.stage.visible = show[1]
+	var show := {"retro": gs != null or r.now().retro > 0.0, "stage": gs != null or r.next_stage() != null, "aim_dn": gs == null, "rise": gs != null, "sink": gs != null}
+	var moved := false
+	for k: String in show:
+		if _btns[k].visible != show[k]:
+			_btns[k].visible = show[k]
+			moved = true
+	if moved:
 		get_parent().fit(_scale)
 	_dial.queue_redraw()
-	_map.visible = r.height_now > 60000.0 and not _e.is_empty()
+	_map.visible = r.height_now > 60000.0 and r.height_now < 1.0e8 and not (gs and gs.inner) and not _e.is_empty()
 	if _map.visible:
 		_map.queue_redraw()
 
@@ -141,7 +159,14 @@ static func dist(m: float) -> String:
 		return "∞"
 	if absf(m) < 10000.0:
 		return "%d m" % roundi(m)
+	if absf(m) >= 1.0e8:
+		return "%.1f 万km" % (m / 1.0e7)
 	return "%.1f km" % (m / 1000.0) if absf(m) < 1.0e6 else "%d km" % roundi(m / 1000.0)
+
+
+static func _fast(v: float) -> String:
+	var c := v / 299792458.0
+	return "光速の %s 倍" % (("%.2f" if c < 10.0 else "%.0f") % c) if c >= 0.1 else "毎秒 %d km" % roundi(v / 1000.0)
 
 
 func _back(c: Control) -> void:
@@ -164,12 +189,14 @@ func _paint(c: Control) -> void:
 	var rad := s.y * 0.27
 	_ball(c, r, o, rad)
 	var vi := r.orbit.inertial_velocity().length() if r.high else r.linear_velocity.length()
+	if r is GravityShip and r.lit and not r.inner:
+		vi = r.rel_velocity().length()
 	var fast := r.high and r.height_now > 60000.0
 	_cell(c, f, 0.02, 0.0, "軌道の速さ" if fast else "速さ", "%.3f km/s" % (vi / 1000.0) if vi > 1500.0 else "%d m/s" % roundi(vi), big, fs)
 	_cell(c, f, 0.02, 0.3, "上下", "%+d m/s" % roundi(r.linear_velocity.y), int(big * 0.8), fs)
 	_cell(c, f, 0.69, 0.0, "高さ", dist(r.height_now if r.height_now > 5000.0 else r.agl), big, fs)
 	_cell(c, f, 0.69, 0.3, "加速", "%.1f G" % r.accel_g, int(big * 0.8), fs)
-	if not _e.is_empty() and r.height_now > 40000.0:
+	if not _e.is_empty() and r.height_now > 40000.0 and not (r is GravityShip and r.lit):
 		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.66), "遠地点 " + dist(_e.apo), s.x * 0.3, fs, LINE)
 		_fit(c, f, Vector2(s.x * 0.69, s.y * 0.76), "近地点 " + dist(_e.peri), s.x * 0.3, fs, GREEN if float(_e.peri) > 120000.0 else AMBER)
 	else:
@@ -195,6 +222,10 @@ func _paint(c: Control) -> void:
 	var line := ""
 	if r.autopilot:
 		line = r.autopilot.status()
+	elif r is GravityShip and r.inner:
+		line = "内空航行  船速 %.1f IKn・圧縮比 ×%d・実効 %s" % [r.ship_v / GravityShip.IKN, roundi(r.compress_ratio), _fast(r.eff)]
+	elif r is GravityShip and not r.lit:
+		line = "重力場を止めています（重力だけで動きます）"
 	elif r.clamped:
 		line = "「自動で軌道へ」か「点火」で打ち上げ"
 	elif r.landed():

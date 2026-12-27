@@ -689,7 +689,7 @@ func _make() -> bool:
 		return false
 	_leave_space()
 	var old := plane
-	var p: Airplane = Rocket.new(r[1]) if r[1].rocket else Airplane.new(r[1])
+	var p: Airplane = (Rocket.new(r[1]) if r[1].rocket.gravity.is_empty() else GravityShip.new(r[1])) if r[1].rocket else Airplane.new(r[1])
 	p.name = "Airplane"
 	p.ocean = main.ocean
 	p.terrain = main.terrain
@@ -1765,6 +1765,14 @@ func start_pad(lat: float, lon: float, nm := "", ground := 0.0) -> void:
 	_go_near(Geo.to_world(lat, lon))
 	_drop_pad()
 	var r := plane as Rocket
+	if r is GravityShip:      # 発射台は要らない。水に浮かぶか、地面に降りた所から
+		r.pad = {"lat": lat, "lon": lon, "r": 0.0}
+		r.place_hover(Geo.to_world(lat, lon), PI * 0.5)
+		_begin()
+		park = false
+		set_view(0, true)
+		message.emit("%s。「▲ 上昇」で浮き、出力レバーで進みます。「自動で軌道へ」で宇宙へ" % (nm if nm != "" else "重力場を起こしました"))
+		return
 	_pad = LaunchPad.new()
 	_pad.name = "LaunchPad"
 	_pad.terrain = main.terrain
@@ -1825,18 +1833,23 @@ func rocket_auto(what: String) -> void:
 		what = "orbit" if up else "home"
 	var p: RocketPilot
 	match what:
+		"orbit" when r is GravityShip:
+			if not up:
+				message.emit("もう軌道に乗っています")
+				return
+			p = GravityPilot.fly(r, what)
 		"orbit":
 			if r.now().thrust <= 0.0 or not up:
 				message.emit("もう軌道に乗っています" if not up else "この段にはエンジンがありません")
 				return
 			p = RocketPilot.launch(r)
 		"circle":
-			if not r.high or r.height_now < 100000.0 or r.now().thrust <= 0.0:
+			if not r.high or r.height_now < 100000.0 or r.now().thrust <= 0.0 and not r is GravityShip:
 				message.emit("「軌道を円く」は、高さ 100 km より上で、エンジンのある間に使えます")
 				return
-			p = RocketPilot.circularize(r)
+			p = RocketPilot.circularize(r) if not r is GravityShip else GravityPilot.fly(r, what)
 		"home":
-			if not r.high or r.height_now < 60000.0:
+			if not r is GravityShip and (not r.high or r.height_now < 60000.0):
 				message.emit("「自動で帰還」は、軌道に乗ってから使えます")
 				return
 			var at := Vector2(NAN, NAN)
@@ -1848,7 +1861,7 @@ func rocket_auto(what: String) -> void:
 					at = Geo.to_latlon(w.end(0).lerp(w.end(1), 0.5))
 				elif not r.pad.is_empty():
 					at = Vector2(r.pad.lat, r.pad.lon)
-			p = RocketPilot.land(r, at)
+			p = RocketPilot.land(r, at) if not r is GravityShip else GravityPilot.fly(r, what, at)
 	p.done.connect(func(_ok, t):
 		message.emit(t)
 		changed.emit())
@@ -1876,6 +1889,11 @@ func _fly_rocket(delta: float) -> void:
 	_key_pedal = move_toward(_key_pedal, ped, delta * 4.0)
 	r.stick = (_keys + touch_stick).clamp(-Vector2.ONE, Vector2.ONE)
 	r.pedal = clampf(_key_pedal + touch_pedal, -1.0, 1.0)
+	if r is GravityShip:
+		r.climb = clampf(touch_climb + (_axis([KEY_Z], [KEY_X]) if free else 0.0), -1.0, 1.0)
+		if r.autopilot and absf(r.climb) > 0.3:
+			rocket_auto("")
+			message.emit("手での操縦に戻しました")
 	if r.stick.length() > 0.3 or absf(r.pedal) > 0.3:
 		if r.autopilot:
 			rocket_auto("")
@@ -1918,6 +1936,7 @@ func _rocket_key(k: int) -> bool:
 		KEY_SPACE: r.toggle_engine()
 		KEY_B: r.separate()
 		KEY_N: r.toggle_retro()
+		KEY_T when r is GravityShip: r.toggle_level()
 		KEY_T: RocketHud._next_aim(r, 1)
 		KEY_BRACKETLEFT: r.next_warp(-1)
 		KEY_BRACKETRIGHT: r.next_warp(1)
@@ -1933,7 +1952,7 @@ func _rocket_key(k: int) -> bool:
 			restart()
 		_:
 			return k in [KEY_W, KEY_S, KEY_A, KEY_D, KEY_Q, KEY_E, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_COMMA, KEY_PERIOD,
-				KEY_PAGEUP, KEY_PAGEDOWN, KEY_SHIFT, KEY_CTRL]
+				KEY_PAGEUP, KEY_PAGEDOWN, KEY_SHIFT, KEY_CTRL, KEY_X, KEY_Z]
 	return true
 
 

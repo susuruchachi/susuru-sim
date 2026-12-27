@@ -20,6 +20,7 @@ signal shot_requested
 const SEA_NAMES: Array[String] = ["凪", "穏やか", "やや波", "波高い", "荒れ"]
 const SHIP_HELP := "W/S・↑↓ テレグラフ  X 停止  Q スタンバイ  E 機関終了  A/D・←→ 舵輪  C 舵中央  J/L・U/O スラスター  P 自動操船  , . 針路  1〜5 海況  T 時刻  G 画質  F 汽笛  PgUp/PgDn 潜航の深さ  N 照準・潜望鏡  I 捉える  Space 撃て・魚雷  V 視点  B 双眼鏡  R 計器  [ ] 距離  M 海図  F11 全画面  F12 撮影  H 説明を隠す  |  ドラッグ: 視点  ホイール: ズーム"
 const ROCKET_HELP := "Space 点火・停止   B 切り離し   ↑↓←→ (W/S/A/D) 向き   Q/E 回転   Shift/Ctrl 出力   T 向きの自動   N 逆噴射\nI 自動操縦 (軌道へ・帰還)   O 軌道を円く   K 帰還   [ ] 時間の速さ   Tab 視点   R もう一度   F 船に戻る"
+const GRAVITY_HELP := "↑↓←→ (W/S/A/D) 船首の向き   Q/E 横回転   Shift/Ctrl 速さ   X/Z 上昇・下降   N 後進   T 水平に戻す   B 内空航行   Space 重力場 入・切\nI 自動操縦 (軌道へ・帰還)   O 軌道を円く   K 帰還   [ ] 時間の速さ   Tab 視点   R もう一度   F 船に戻る"
 const FLIGHT_HELP := "↓/S 機首上げ  ↑/W 機首下げ  ←→・A/D 傾き  Q/E 方向舵  Shift/Ctrl 出力  V/C フラップ  G 脚  B ブレーキ  K スポイラー  N 逆噴射\nY/H・T トリム  M 操縦のしかた  O 高度維持  I 自動操縦  J ホバリング  X/Z 垂直の出力  P 駐機  L 着陸灯  U 水平器  Tab 視点  R 滑走路へ  F 船に戻る"
 const ACCENT := Color(0.0, 1.0, 0.8)
 
@@ -662,7 +663,7 @@ func set_flying(on: bool) -> void:
 		if n < 11 and ROWS[n][0] != "Sea":
 			_values[n].visible = not on
 			_body.get_child(n * 2).visible = not on
-	_help.text = (ROCKET_HELP if flight.plane is Rocket else FLIGHT_HELP) if on else SHIP_HELP
+	_help.text = (GRAVITY_HELP if flight.plane is GravityShip else ROCKET_HELP if flight.plane is Rocket else FLIGHT_HELP) if on else SHIP_HELP
 	_help.offset_top = -46 if on else -26
 	flight.hud.visible = on
 	if not on:

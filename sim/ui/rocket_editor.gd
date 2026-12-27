@@ -8,12 +8,16 @@ const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "�
 const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8")}
 const TF := 9806.65          # 1 t の力 [N]
 ## 向きを変えて形から作り直しても残す数字
-const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g"]
+const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist"]
 
 var _group := "engines"
 var _pick_group: OptionButton
 var _count: SpinBox
 var _endless: CheckBox
+var _drive: OptionButton
+var _twist: OptionButton
+var _field_cards: Array[Control] = []     # 重力場機関のときだけ出すカード
+var _fuel_cards: Array[Control] = []      # 化学ロケットのときだけ出すカード
 var _notes := {}
 
 
@@ -27,6 +31,7 @@ func _init(f: Flight, p: ModelPanel) -> void:
 
 func _make_pages() -> void:
 	_make_model_page()
+	_make_drive_page()
 	_make_power_page()
 	_make_nozzle_page()
 	_make_flight_page()
@@ -68,7 +73,7 @@ func _fill_from() -> void:
 func _make_model_page() -> void:
 	var vb: VBoxContainer = panel.craft_box[kind]
 	_make_open_card(vb, "宇宙船のモデル", RocketBuilder.TYPES, "細長いモデルの軸と先端は、形から見つけます。サンダーバード 3 号は名前で見分けて、噴射口を設定資料どおりに置きます。保存した宇宙船は「保存・一覧」から開けます")
-	_builtin = panel._note(vb, "内蔵のロケットの設定は決まっています。自分の 3D モデルを開くと、大きさ・重さ・推力・噴射口の位置をここで決められます")
+	_builtin = panel._note(vb, "内蔵の宇宙船の設定は決まっています。自分の 3D モデルを開くと、大きさ・重さ・機関・噴射口の位置をここで決められます")
 	var card := _card(vb, "向き")
 	_note(card, "細くなっている先端が右奥を向くのが正しい向きです。下のボタンは、向きを変えて噴射口を形から作り直します")
 	var row := HFlowContainer.new()
@@ -93,11 +98,67 @@ func _make_model_page() -> void:
 	_btn(card, "飛行機として飛ばす", _change_kind.bind("plane"))
 
 
+func _make_drive_page() -> void:
+	var vb := panel._page("機関", "field", [kind])
+	var card := _card(vb, "機関の種類")
+	_drive = _choice(card, RocketBuilder.DRIVES.values(), func(i): _set_drive(RocketBuilder.DRIVES.keys()[i]))
+	_notes["drive"] = _note(card, "")
+	card = _card(vb, "通常航行")
+	_field_cards.append(card.get_parent())
+	var g := _grid(card)
+	_field(g, "g_vmax", "最高速 km/s", 0.05, 100000.0, 0.05, 1000.0)
+	_field(g, "g_accel", "加速 m/s²", 1.0, 10000.0, 0.5)
+	_field(g, "g_turn", "旋回 °/秒", 0.5, 180.0, 0.5)
+	_note(card, "艦ごと場に包んで動かすので、強く加速しても中の人は重さを感じません")
+	card = _card(vb, "密度境界面")
+	_field_cards.append(card.get_parent())
+	g = _grid(card)
+	_field(g, "g_boundary", "面の高さ m（艦の中心から）", -2000.0, 2000.0, 0.1)
+	_note(card, "艦が浮かぶ「水面」の高さです。3D の水色の線がその面で、艦はこの高さを中心に回り、引き波もここに立ちます。海に浮かぶときは、ここまで水につかります")
+	card = _card(vb, "内空航行")
+	_field_cards.append(card.get_parent())
+	g = _grid(card)
+	_field(g, "g_ikn", "船速の最大 IKn", 0.1, 10000.0, 0.1)
+	_field(g, "g_comp", "圧縮比の最大（倍）", 1.0, 1.0e9, 1.0)
+	_notes["inner"] = _note(card, "")
+	card = _card(vb, "噴流の螺旋")
+	_twist = _choice(card, ["右巻き", "左巻き"], func(i):
+		c["g_twist"] = 1 if i == 0 else -1
+		_changed())
+	_field_cards.append(card.get_parent())
+	_note(card, "左の機関は、右の機関と反対向きに回ります")
+
+
+func _choice(card: Control, items: Array, f: Callable) -> OptionButton:
+	var o := OptionButton.new()
+	o.focus_mode = Control.FOCUS_NONE
+	o.custom_minimum_size.y = 40
+	for t: String in items:
+		o.add_item(t)
+	o.item_selected.connect(func(i):
+		if not c.is_empty():
+			f.call(i))
+	card.add_child(o)
+	return o
+
+
+func _set_drive(t: String) -> void:
+	c["drive"] = t
+	if RocketBuilder.INNER.has(t):
+		c["g_ikn"] = RocketBuilder.INNER[t][0]
+		c["g_comp"] = RocketBuilder.INNER[t][1]
+	_changed()
+	_refresh_all()
+	_draw_marks()
+
+
 func _make_power_page() -> void:
 	var vb := panel._page("重さ・推力", "size", [kind])
-	var card := _card(vb, "重さと燃料")
+	var card := _card(vb, "重さ")
 	var g := _grid(card)
 	_field(g, "dry", "燃料なしの重さ t", 0.001, 10000000.0, 0.001, 1000.0)
+	card = _card(vb, "燃料")
+	_fuel_cards.append(card.get_parent())
 	_endless = CheckBox.new()
 	_endless.text = "燃料が減らない"
 	_endless.focus_mode = Control.FOCUS_NONE
@@ -112,6 +173,7 @@ func _make_power_page() -> void:
 	_field(g, "isp", "比推力 秒", 1.0, 1000000.0, 1.0)
 	_notes["fuel"] = _note(card, "")
 	card = _card(vb, "推力（全部の噴射口の合計）")
+	_fuel_cards.append(card.get_parent())
 	g = _grid(card)
 	_field(g, "thrust", "主エンジン t", 0.0, 100000000.0, 0.01, TF)
 	_field(g, "retro", "逆噴射 t", 0.0, 100000000.0, 0.01, TF)
@@ -168,6 +230,7 @@ func _make_flight_page() -> void:
 	_field(g, "max_g", "加速の上限 G", 1.3, 100.0, 0.1)
 	_note(card, "「自動で軌道へ」が目ざす高さと、出してよい加速です。帰りは、噴射しながら立って降ります")
 	card = _card(vb, "向きの変え方")
+	_fuel_cards.append(card.get_parent())
 	g = _grid(card)
 	_field(g, "gimbal", "主エンジンの首振り °", 0.0, 30.0, 0.5)
 	_field(g, "rcs_accel", "姿勢制御の強さ °/秒²", 0.1, 180.0, 0.1, PI / 180.0)
@@ -275,7 +338,7 @@ func _size() -> float:
 
 ## 大きさを k 倍に。位置と口の大きさも付いてくる
 func _resize(k: float) -> void:
-	for key in ["len", "r", "stand_r"]:
+	for key in ["len", "r", "stand_r", "g_boundary"]:
 		c[key] = float(c[key]) * k
 	c["shift"] = RocketBuilder._arr(RocketBuilder.vec(c.shift) * k)
 	for g: String in GROUPS:
@@ -476,6 +539,18 @@ func _refresh_all() -> void:
 		else:
 			s.value = float(c[k]) / float(s.get_meta("unit", 1.0))
 	_endless.button_pressed = bool(c.endless)
+	var drive := String(c.drive)
+	_drive.select(RocketBuilder.DRIVES.keys().find(drive))
+	_twist.select(0 if int(c.g_twist) > 0 else 1)
+	for n in _field_cards:
+		n.visible = drive != ""
+	_twist.get_parent().get_parent().visible = drive == "gwave"
+	for n in _fuel_cards:
+		n.visible = drive == ""
+	_notes.drive.text = {"": "燃料を燃やして進みます。重さと推力は「重さ・推力」のページで決めます",
+		"gravity3": "重力場を 3 段に圧縮して推力にします。鋭い噴流と 3 つの輪が出ます。止まったまま空にも宇宙にも浮いていられます",
+		"gwave": "重力波を共振させます。長い噴流に 3 本の螺旋が巻き付きます。内空航行がいちばん速い機関です"}[drive]
+	_notes.inner.text = "実効の速さは最大で光速の %d 倍。1 IKn = 毎秒 525 km" % roundi(float(c.g_ikn) * GravityShip.IKN * float(c.g_comp) / 299792458.0)
 	_busy = false
 	var dry := float(c.dry)
 	var full := dry + (0.0 if c.endless else float(c.prop))
@@ -541,4 +616,20 @@ func _draw_marks() -> void:
 				for v in [[p, col], [q, col], [tip, Color(col, 0.15)], [p, col], [q, col], [o, col]]:
 					st.set_color(v[1])
 					st.add_vertex(v[0])
+	if String(c.drive) != "" and flight._spec and flight._spec.rocket:
+		# 密度境界面: 船体の箱の輪郭
+		var h := flight._spec.rocket.hull
+		var y := h.get_center().y + float(c.g_boundary)
+		var w := L * 0.004
+		var q := [Vector3(h.position.x, y, h.position.z), Vector3(h.end.x, y, h.position.z), Vector3(h.end.x, y, h.end.z), Vector3(h.position.x, y, h.end.z)]
+		for i in [0, 1, 2, 0, 2, 3]:
+			st.set_color(Color(0.4, 0.8, 1.0, 0.12))
+			st.add_vertex(q[i])
+		for i in 4:
+			var a: Vector3 = q[i]
+			var b: Vector3 = q[(i + 1) % 4]
+			var o := (b - a).normalized().cross(Vector3.UP) * w
+			for v in [a - o, b - o, b + o, a - o, b + o, a + o]:
+				st.set_color(Color(0.4, 0.8, 1.0, 0.9))
+				st.add_vertex(v)
 	_marks.mesh = st.commit()

@@ -1,0 +1,584 @@
+class_name GravityShip
+extends Rocket
+## 重力場機関の宇宙船。前の宇宙船シム (05-ship-controller.js GravityDrive・16-navigation.js の内空航法) の設計を移したもの。
+## - 艦は重力場の「密度境界面」に、水に浮かぶ船のように支えられる。面が重さを支えるので、止まったまま浮いていられる
+## - 旋回は面の向きを変えること。艦は面から 5° までしかずれず、離すと起き上がる。横滑りは竜骨のように消え、速さは旋回で変わらない
+## - 回る中心は、境界面の高さの点
+## - 内空航行: 船の速さ (IKn) は機関で上げ、通常空間の航路を圧縮して進む。実効の速さ = 船速 × 圧縮比
+## 場を止めると、重力だけで動く (軌道を回る・落ちる)。そのときの動きは Rocket と同じ。
+
+const IKN := 525000.0            # 1 IKn [m/s]
+const RESTORE_RATE := 3.0        # 本来の姿勢へ戻る速さ [1/s]
+const RESTORE_GRIP := 6.0
+const ROLL_OMEGA := 3.2          # 横揺れの固有角振動数 [rad/s]
+const ROLL_DAMPING := 0.45
+const HEEL_GAIN := 0.004         # 旋回中の傾き = この値 × 旋回の速さ × 前進の速さ
+const HEEL_MAX := 0.0698
+const HEEL_SPEED_MAX := 300.0
+const HEEL_TIME := 0.6
+const MAX_TILT := 0.0873         # 艦と境界面のずれの上限 (5°)
+const BUOY_OMEGA := 3.0
+const BUOY_DAMPING := 0.7
+const KEEL_TIME := 1.5
+const Q_MAX := 150000.0          # 大気の中で、これより風圧が上がらない速さに抑える [Pa]
+const IS_UP := 3.0               # 船速の上がり方・下がり方 [IKn/s]
+const IS_DOWN := 8.0
+const IS_FLOOR := 150000.0       # 内空へ入れる高さの下限
+const IS_FAR := 5.0e9            # 行き先の天体がまだ無いので、ここで止める [m]
+const CLIMB_MAX := 400.0
+
+var gd: Dictionary               # 機関の性能 (RocketSpec.gravity)
+var field_basis := Basis.IDENTITY # 境界面の向き
+var climb := 0.0                 # 上下の操作 (-1〜1)
+var level := false               # 水平に戻している
+var steer_on := false              # 自動操縦: 速度と向きを直に決める
+var steer_v := Vector3.ZERO        # 目標の速度 (基準に対して、世界の座標)
+var steer_dir := Vector3.FORWARD
+var inner := false               # 内空航行中
+var ship_v := 0.0                # 船速 [m/s]
+var compress_ratio := 1.0
+var eff := 0.0                   # 実効の速さ [m/s]
+var out_k := 0.0                 # 機関の出力 (炎の見た目)
+
+var _cy := 0.0
+var _half := 5.0
+var _heel := 0.0
+var _depth := 0.0                # 境界面の高さからのずれ [m]
+var _sea := NAN
+var _gfx: GravityFx
+
+
+func _init(s: AircraftSpec = null) -> void:
+	super(s)
+	if rs:
+		gd = rs.gravity
+		_cy = rs.hull.get_center().y
+		_half = rs.hull.size.y * 0.5
+
+
+func cg_z() -> float:
+	return rs.hull.get_center().z
+
+
+func active_length() -> float:
+	return rs.hull.size.z
+
+
+func mass() -> float:
+	return now().dry
+
+
+## 境界面の高さ (艦の中心から) [m]
+func boundary() -> float:
+	return float(gd.boundary)
+
+
+func _recenter(first := false) -> void:
+	super(first)
+	var vis := get_node_or_null("Visual") as Node3D
+	if vis and first:
+		vis.position.y -= _cy
+	get_node("Rcs").position.y = -_cy
+	# 炎は GravityFx が描き、煙は出ない
+	spec.engines.clear()
+	fx.queue_free()
+	fx = PlaneFx.new()
+	add_child(fx)
+	fx.setup(self, GraphicsQuality.value("spray"))
+	if extras:
+		extras.queue_free()
+		extras = null
+	if _gfx == null:
+		_gfx = GravityFx.new()
+		add_child(_gfx)
+		_gfx.setup(self)
+
+
+# ---------------------------------------------------------------- 置く
+
+## 水面・地面のすぐ上に置く
+func place_hover(p: Vector3, head: float) -> void:
+	_start()
+	global_basis = Basis(Vector3.UP, -head)
+	field_basis = global_basis
+	global_position = p
+	var f := _floor_y()
+	global_position.y = f[0]
+	height_now = global_position.y
+	lit = true
+	throttle = 0.0
+	splashed = f[1]
+	on_ground = not f[1]
+	met = 0.0
+	_look()
+	reset_physics_interpolation()
+
+
+func _start() -> void:
+	super()
+	autopilot = null
+	steer_on = false
+	climb = 0.0
+	level = false
+	inner = false
+	_depth = 0.0
+	_heel = 0.0
+	_sea = NAN
+	field_basis = global_basis
+
+
+func place_in_orbit(lat: float, lon: float, h: float, azimuth := 90.0) -> void:
+	super(lat, lon, h, azimuth)
+	field_basis = global_basis
+
+
+func restore(d: Dictionary) -> void:
+	super(d)
+	field_basis = global_basis
+	if d.get("field", false):
+		ignite()
+
+
+func save_state() -> Dictionary:
+	return super().merged({"field": lit})
+
+
+# ---------------------------------------------------------------- 操作
+
+## 場を起こす。今の速さのまま支えるように、レバーを合わせる
+func ignite() -> void:
+	if wrecked or lit:
+		return
+	set_warp(1.0)
+	lit = true
+	retro = false
+	field_basis = global_basis
+	_depth = 0.0
+	throttle = lever_for(maxf(-global_basis.z.dot(rel_velocity()), 0.0))
+	message.emit("重力場を起こしました。艦の重さを密度境界面が支えます")
+
+
+func cutoff() -> void:
+	if inner:
+		leave_inner()
+	lit = false
+	retro = false
+	steer_on = false
+	_hold = global_basis
+	_holding = true
+
+
+## 自動操縦をやめる: 今の速さと向きのまま、手の操縦へ
+func release() -> void:
+	steer_on = false
+	field_basis = global_basis
+	throttle = lever_for(maxf(-global_basis.z.dot(rel_velocity()), 0.0))
+
+
+func toggle_level() -> void:
+	level = not level
+	if level and not lit:
+		ignite()
+
+
+func toggle_engine() -> void:
+	if not lit:
+		ignite()
+	elif agl < 3000.0:
+		message.emit("低い所では場を止められません（落ちてしまうため）")
+	else:
+		cutoff()
+		message.emit("重力場を止めました。重力だけで動きます")
+
+
+## 後進
+func toggle_retro() -> void:
+	if not lit:
+		ignite()
+	retro = not retro
+	throttle = 0.35 if retro else 0.0
+
+
+func separate() -> void:
+	toggle_inner()
+
+
+func can_warp() -> bool:
+	if not lit:
+		return super()
+	return high and height_now > 110000.0 and not inner and throttle_still()
+
+
+func throttle_still() -> bool:
+	return stick.length() < 0.05 and absf(pedal) < 0.05 and absf(climb) < 0.05
+
+
+func set_warp(w: float, tell := false) -> void:
+	super(minf(w, 50.0) if lit else w, tell)
+
+
+func top_speed() -> float:
+	return float(gd.vmax)
+
+
+func lever_for(v: float) -> float:
+	return pow(clampf(v / top_speed(), 0.0, 1.0), 1.0 / 3.0)
+
+
+## レバーの位置での速さ。低い所ほど細かく決められるように 3 乗
+func lever_speed() -> float:
+	return pow(throttle, 3.0) * top_speed()
+
+
+## 空気が濃いほど遅く
+func safe_speed() -> float:
+	return sqrt(2.0 * Q_MAX / maxf(density(height_now), 1.0e-12)) if height_now < 150000.0 else INF
+
+
+# ---------------------------------------------------------------- 内空航行
+
+func toggle_inner() -> void:
+	if inner:
+		leave_inner()
+		message.emit("内空から出ました")
+		return
+	if height_now < IS_FLOOR + 30000.0:
+		message.emit("内空航行は、高さ %d km より上で使えます" % roundi((IS_FLOOR + 30000.0) / 1000.0))
+		return
+	enter_inner()
+	message.emit("内空航行に入りました。航路を圧縮して進みます（レバーで速さ、操縦で向き）")
+
+
+func enter_inner() -> void:
+	if not lit:
+		ignite()
+	set_warp(1.0)
+	inner = true
+	retro = false
+	ship_v = maxf(-global_basis.z.dot(orbit.inertial_velocity()), 0.0)
+	compress_ratio = 1.0
+	eff = ship_v
+	throttle = maxf(throttle, 0.7)
+
+
+## 圧縮が解けて、船速 (通常航行の最高速まで) で機首の向きへ進み続ける
+func leave_inner() -> void:
+	if not inner:
+		return
+	inner = false
+	var v := minf(ship_v, top_speed())
+	_set_inertial(-global_basis.z * v)
+	throttle = lever_for(v)
+	_depth = 0.0
+	eff = 0.0
+
+
+func _set_inertial(v: Vector3) -> void:
+	var f := orbit.frame() * v
+	orbit.vx = f.x
+	orbit.vy = f.y
+	orbit.vz = f.z
+	_from_orbit()
+
+
+func _inner_step(dt: float) -> void:
+	var f := -global_basis.z
+	var up := maxf(f.y, 0.0)
+	# 天体の近くでは、表面までの距離に応じて圧縮を弱める
+	var lim := maxf(height_now - IS_FLOOR, 0.0) * 0.5 * (1.0 + 2.0 * up * up)
+	var top := float(gd.ikn) * IKN
+	var want := minf(pow(throttle, 2.0) * top * float(gd.compress), lim)
+	ship_v = minf(ship_v + clampf(minf(want, top) - ship_v, -IS_DOWN * IKN * dt, IS_UP * IKN * dt), maxf(want, 0.0))
+	var c := clampf(want / maxf(ship_v, 1.0), 1.0, float(gd.compress))
+	compress_ratio = pow(10.0, move_toward(log(compress_ratio) / log(10.0), log(c) / log(10.0), 1.5 * dt))
+	eff = minf(ship_v * compress_ratio, lim * 1.05)
+	var la := deg_to_rad(orbit.lat())
+	var az := deg_to_rad(orbit.lon()) + orbit.ang
+	var d := orbit.frame() * f
+	var go := eff * dt
+	orbit.x += float(d.x) * go
+	orbit.y += float(d.y) * go
+	orbit.z += float(d.z) * go
+	orbit.ang += Orbit.OMEGA * dt
+	_turn(la, az)
+	_set_inertial(-global_basis.z * minf(ship_v, top_speed()))
+	if height_now < IS_FLOOR + 3000.0 and f.y < 0.0:
+		leave_inner()
+		message.emit("地球のすぐ近くまで来たので、内空から出ました")
+	elif height_now > IS_FAR and f.y > 0.0:
+		leave_inner()
+		throttle = 0.0
+		message.emit("地球から %d 万 km。行ける天体がまだ無いので、ここで内空から出ました" % roundi(IS_FAR / 1.0e7))
+
+
+## 回らない座標での向きを保つ。境界面も一緒に
+func _turn(la: float, az: float) -> void:
+	var was := global_basis
+	super(la, az)
+	field_basis = (global_basis * was.inverse() * field_basis).orthonormalized()
+
+
+# ---------------------------------------------------------------- 進める
+
+func step(dt: float) -> void:
+	if spec == null or rs == null:
+		return
+	if not lit:
+		# 低い所まで落ちてきたら、面が受け止める
+		if not wrecked and not landed() and agl < 3000.0 + maxf(-linear_velocity.y, 0.0) * 6.0 and height_now < 30000.0:
+			ignite()
+		else:
+			super(dt)
+			field_basis = global_basis
+			return
+	if warp > 4.0 and not can_warp():
+		warp = 1.0
+	var n := maxi(int(warp), 1) if warp <= 4.0 else ceili(warp / 5.0)
+	var h := dt * warp / n
+	for i in n:
+		if autopilot:
+			autopilot.step(self, h)
+		elif steer_on:
+			release()
+		if lit:
+			_field(h)
+
+
+## 速度の基準。低い所では地面と一緒に回り、高い所では回らない座標
+func _ref() -> Vector3:
+	if not high:
+		return Vector3.ZERO
+	return Vector3(Orbit.OMEGA * orbit.radius() * cos(deg_to_rad(orbit.lat())) * (1.0 - smoothstep(60000.0, 200000.0, height_now)), 0.0, 0.0)
+
+
+func rel_velocity() -> Vector3:
+	return orbit.inertial_velocity() - _ref() if high else linear_velocity
+
+
+func _field(dt: float) -> void:
+	stage_t += dt
+	met = maxf(met, 0.0) + dt
+	elapsed += dt
+	_look()
+	agl = maxf(agl - _half, 0.0)
+	if wrecked:
+		lit = false
+		return
+	var pivot := Vector3(0.0, boundary(), 0.0)
+	var at := global_basis * pivot
+	_attitude(dt)
+	var shift := at - global_basis * pivot      # 境界面の上の点を中心に回る
+	if inner:
+		spool = move_toward(spool, 1.0, dt)
+		out_k = spool
+		_inner_step(dt)
+		return
+	var u := rel_velocity()
+	var a := _want_accel(u, dt)
+	if not high:
+		linear_velocity = u + a * dt
+		_ground(dt)
+		global_position += linear_velocity * dt + shift
+		height_now = global_position.y
+		if height_now > HIGH_ON:
+			var ll := Geo.to_latlon(global_position)
+			orbit.set_local(ll.x, ll.y, global_position.y, linear_velocity)
+			high = true
+	else:
+		# 場が、重力と地球の丸みの分も打ち消す
+		var v := orbit.inertial_velocity()
+		var r := orbit.radius()
+		var t := tan(deg_to_rad(clampf(orbit.lat(), -85.0, 85.0)))
+		var c := Vector3(-v.x * v.y - v.x * v.z * t, v.x * v.x + v.z * v.z, -v.z * v.y + v.x * v.x * t) / r
+		c.y -= Orbit.MU / (r * r)
+		orbit.step(dt, a - c)
+		var d := orbit.frame() * shift
+		orbit.x += float(d.x)
+		orbit.y += float(d.y)
+		orbit.z += float(d.z)
+		_from_orbit()
+		if height_now < HIGH_OFF and not in_space:
+			high = false
+	_mass = mass()
+
+
+## 目標の速度へ向ける加速度 (世界の座標)
+func _want_accel(u: Vector3, dt: float) -> Vector3:
+	var most := float(gd.accel)
+	if steer_on:
+		_depth = 0.0
+		var a := ((steer_v.limit_length(safe_speed()) - u) * 1.2).limit_length(most)
+		_output(a.length() / most, dt)
+		return a
+	var b := global_basis
+	var f := -b.z
+	var n := field_basis.y
+	var w := b * Vector3(angular_velocity.dot(b.x), angular_velocity.dot(b.y), 0.0)
+	var a := w.cross(u)                          # 旋回: 速さは変えず、速度の向きだけを艦と一緒に回す
+	var uf := u.dot(f)
+	var want := minf(lever_speed(), safe_speed())
+	if retro:
+		want = -minf(want, 60.0)
+	var af := clampf((want - uf) * 1.2, -most, most)
+	a += f * af
+	accel_g = absf(af) / G
+	load_factor = accel_g
+	# 竜骨: 横滑りを消す
+	var side := u - f * uf
+	var un := side.dot(n)
+	a -= (side - n * un) / KEEL_TIME
+	if absf(climb) > 0.05:
+		# 上下は、面ごと動く。地面の近くではゆっくり
+		var vy := climb * clampf(agl * 0.4, 6.0, CLIMB_MAX)
+		a += n * clampf((vy - un) * 1.5, -most, most)
+		_depth = 0.0
+	elif _turning or _depth == 0.0 and absf(un) > 3.0:
+		a -= n * clampf(un / (KEEL_TIME if _turning else 0.7), -most, most)
+		_depth = 0.0
+	else:
+		# 浮力: 面の高さへ押し戻す
+		_depth = clampf(_depth + un * dt, -50.0, 50.0)
+		a -= n * clampf(BUOY_OMEGA * BUOY_OMEGA * _depth + 2.0 * BUOY_DAMPING * BUOY_OMEGA * un, -most, most)
+	_output(absf(af) / most, dt)
+	return a
+
+
+func _output(push: float, dt: float) -> void:
+	var want := clampf(throttle * 0.8 + 0.6 * push, 0.0, 1.0) if not steer_on else clampf(0.35 + 0.65 * push, 0.0, 1.0)
+	spool = lerpf(spool, want, 1.0 - exp(-dt * 2.0))
+	out_k = spool
+
+
+## 艦の中心がいられる、いちばん低い高さ [高さ, 水か]。水の上では、境界面と水面が一致する
+func _floor_y() -> Array:
+	var sf := _surface(global_position)
+	if sf[1] == 1:
+		_sea = sf[0] if is_nan(_sea) else lerpf(_sea, sf[0], 0.01)
+		return [_sea - boundary(), true]
+	_sea = NAN
+	return [sf[0] + _half, false]
+
+
+func _ground(_dt: float) -> void:
+	if agl > 400.0 + maxf(-linear_velocity.y, 0.0) * 3.0:
+		on_ground = false
+		splashed = false
+		return
+	var f := _floor_y()
+	var gap: float = global_position.y - f[0]
+	var v := linear_velocity
+	if gap < -_half and v.length() > 40.0:
+		_wreck(global_position, v.length(), "地面にぶつかって壊れました（毎秒 %d m）" % roundi(v.length()))
+		return
+	# 近づくほど降りる速さを抑える
+	var low := -maxf(gap, 0.0) * 0.8 if gap > 0.0 else -gap * 1.5
+	if v.y < low:
+		linear_velocity.y = low
+		_depth = 0.0
+	var rest := gap < 0.5 and v.y < 0.5 and climb < 0.05 and (not steer_on or steer_v.y <= 0.0)
+	splashed = rest and f[1]
+	on_ground = rest and not f[1]
+	if rest and gap > 0.0:
+		linear_velocity.y = -gap
+	if on_ground and lever_speed() < 0.5:
+		linear_velocity *= 0.98
+
+
+func landed() -> bool:
+	return (on_ground or splashed) and linear_velocity.length() < 1.5
+
+
+# ---------------------------------------------------------------- 姿勢
+
+var _turning := false
+
+
+## 前が f、上がなるべく up の向き。真上・真下を向いていて決まらないときは keep の上を使う
+static func _facing(f: Vector3, up: Vector3, keep: Basis) -> Basis:
+	return Basis.looking_at(f, up if absf(f.normalized().dot(up.normalized())) < 0.9995 else keep.y).orthonormalized()
+
+
+## 艦から境界面への回転 (艦の座標の回転ベクトル)
+func _error() -> Vector3:
+	var q := Quaternion((global_basis.inverse() * field_basis).orthonormalized())
+	if q.w < 0.0:
+		q = -q
+	var a := q.get_angle()
+	return q.get_axis() * a if a > 1.0e-6 else Vector3.ZERO
+
+
+func _attitude(dt: float) -> void:
+	var b := global_basis
+	var rate := deg_to_rad(float(gd.turn))
+	var w := b.inverse() * angular_velocity
+	var want := Vector3(stick.y, -stick.x, -pedal) * rate
+	if stick.length() > 0.03 and not steer_on:
+		# 左右は境界面の上で回る (艦が傾いていても、船首が上下にずれない)
+		var t := b.inverse() * (field_basis.y * want.y + field_basis.x * want.x)
+		want = Vector3(t.x, t.y, want.z)
+	var hand := stick.length() > 0.03 or absf(pedal) > 0.03
+	_turning = stick.length() > 0.03
+	var rolling := absf(pedal) > 0.03
+	if hand:
+		level = false
+	var near := (on_ground or splashed) and not steer_on
+	if steer_on or level or near:
+		# 面を水平に起こしながら、機首を向ける
+		var d := steer_dir if steer_on else -field_basis.z
+		if not steer_on:
+			d.y *= exp(-dt * 0.8)
+			if Vector2(d.x, d.z).length() < 0.01:
+				d -= field_basis.y * signf(d.y) * 0.01
+		var up := field_basis.y
+		if absf(b.z.y) < 0.95:      # 真上・真下を向いているときは「水平」が決まらない
+			up = up.slerp(Vector3.UP, 1.0 - exp(-dt * 1.5)) if up.y > -0.99 else b.x
+		if steer_on:
+			var e := b.inverse() * d.normalized()
+			want = Vector3(clampf(atan2(e.y, Vector2(e.x, e.z).length()) * 1.5, -rate, rate), clampf(atan2(-e.x, -e.z) * 1.5, -rate, rate), 0.0)
+			_turning = true
+			field_basis = _facing(-b.z, up, b)
+		elif not _turning:
+			field_basis = _facing(d, up, b)
+		else:
+			if want.x < 0.0 and b.z.y >= 0.0:
+				want.x = 0.0        # 水面・地面の上では、下は向けない
+			field_basis = _facing(-b.z, up, b)
+	elif _turning:
+		field_basis = _facing(-b.z, field_basis.y, b)
+	if rolling and not steer_on:
+		field_basis = _facing(-field_basis.z, b.y, b)
+	var e := _error()
+	var k := 1.0 - exp(-RESTORE_GRIP * dt)
+	if not _turning:
+		want.x = clampf(e.x * RESTORE_RATE, -rate, rate)
+		want.y = clampf(e.y * RESTORE_RATE, -rate, rate)
+	w.x += (want.x - w.x) * k
+	w.y += (want.y - w.y) * k
+	if rolling:
+		w.z += (want.z - w.z) * k
+	else:
+		# 横揺れ: 起き上がろうとするばね。旋回中は外側へ傾く
+		var v := clampf(-b.z.dot(rel_velocity()), -HEEL_SPEED_MAX, HEEL_SPEED_MAX)
+		var to := clampf(-HEEL_GAIN * w.y * v, -HEEL_MAX, HEEL_MAX)
+		_heel += (to - _heel) * (1.0 - exp(-dt / HEEL_TIME))
+		w.z += (ROLL_OMEGA * ROLL_OMEGA * (_heel + e.z) - 2.0 * ROLL_DAMPING * ROLL_OMEGA * w.z) * dt
+	var a := w.length()
+	if a > 1.0e-7:
+		b = (b * Basis(w / a, a * dt)).orthonormalized()
+	global_basis = b
+	# 面とのずれは 5° まで
+	e = _error()
+	a = e.length()
+	if a > MAX_TILT:
+		var ax := e / a
+		global_basis = (field_basis * Basis(ax, MAX_TILT).inverse()).orthonormalized()
+		w -= ax * minf(w.dot(ax), 0.0)
+	angular_velocity = global_basis * w
+	_hold = global_basis
+
+
+# ---------------------------------------------------------------- 見た目
+
+func show_fx(dt: float) -> void:
+	super(dt)
+	_gfx.update(dt, self)
