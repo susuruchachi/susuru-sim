@@ -1,6 +1,6 @@
 class_name DockPanel
 extends PanelContainer
-## 宇宙船の「港」の画面: 港を選ぶ、そばの軌道や港の中から始める、自動の入港、平行移動のボタン、航海の成績。
+## 宇宙船の「港」の画面: 港を選ぶ、そばの軌道や港の中から始める、自動の入港、平行移動のボタン。
 
 const COL := Color(0.5, 0.9, 1.0)
 
@@ -13,8 +13,6 @@ var _stop: Button
 var _del: Button
 var _here: Button
 var _move: GridContainer
-var _log: Label
-var _log_head: Label
 var _t := 0.0
 
 
@@ -71,8 +69,6 @@ func _ready() -> void:
 		var n: int = SpacePorts.data().ports.size() + 1
 		SpacePorts.add("港 %d" % n, d.at, d.to_world().inverse() * flight.plane.global_basis)
 		refresh())
-	_log_head = _label(vb, "定期航路の成績（前の宇宙船シムから）", COL)
-	_log = _label(vb, "")
 	visibility_changed.connect(func():
 		flight.touch_slide = Vector3.ZERO
 		refresh())
@@ -115,9 +111,6 @@ func refresh() -> void:
 		if p.id == now:
 			_pick.select(_pick.item_count - 1)
 	_del.visible = now != SpacePorts.DEFAULT.id
-	_log.text = SpacePorts.voyage_text()
-	_log.visible = _log.text != ""
-	_log_head.visible = _log.visible
 	_texts()
 
 

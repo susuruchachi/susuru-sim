@@ -124,8 +124,11 @@ func _travel(r: GravityShip) -> void:
 	r.steer_on = true
 	r.steer_v = Vector3.ZERO if not r.inner else r.steer_v
 	if d < stop * 1.02 + 200.0:
+		var was := r.inner
 		r.leave_inner()
 		r._check_body()
+		if was and trip.id == "earth" and not touchdown:      # 地球のそばで止まるときも、表面までに止まれる速さから
+			r._set_inertial(-r.global_basis.z * minf(minf(r.ship_v, r.top_speed()), sqrt(0.4 * float(r.gd.accel) * maxf(r.height_now, 1000.0))))
 		if Solar.main == trip or trip.r < 3.0e4:
 			r.steer_v = Vector3.ZERO
 			if touchdown and trip.id == "earth":

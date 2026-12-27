@@ -11,6 +11,7 @@ const RED := Color(1.0, 0.4, 0.35)
 var flight: Flight
 var box: GridContainer
 var _dial: Control
+var _card: VoyageCard
 var _map: Control
 var _btns := {}
 var _t := 0.0
@@ -26,6 +27,7 @@ func _init() -> void:
 
 func make(plain: Callable) -> void:
 	add_child(ArmsMarks.new(flight))
+	_card = VoyageCard.new(flight)
 	_dial = _canvas(_paint)
 	_map = _canvas(_paint_map)
 	box = GridContainer.new()
@@ -33,6 +35,7 @@ func make(plain: Callable) -> void:
 	box.add_theme_constant_override("v_separation", 6)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(box)
+	add_child(_card)
 	for it in [["fire", "点火", func(r): r.toggle_engine()], ["stage", "切り離し", func(r): r.separate()], ["retro", "逆噴射", func(r): r.toggle_retro()],
 			["up", "自動で軌道へ", func(_r): flight.rocket_auto("orbit")], ["circ", "軌道を円く", func(_r): flight.rocket_auto("circle")],
 			["home", "自動で帰還", func(_r): flight.rocket_auto("home")],
@@ -40,7 +43,7 @@ func make(plain: Callable) -> void:
 			["slow", "時間 ◀", func(r): r.next_warp(-1)], ["warp", "時間 ×1", func(r): r.next_warp(1)],
 			["rise", "▲ 上昇", func(_r): pass], ["sink", "▼ 下降", func(_r): pass],
 			["trip", "行き先", func(_r): _trip()], ["ghost", "中へ入る", func(r): _ghost(r)],
-			["arms", "兵装", func(_r): flight.main.hud.toggle_panel(flight.main.arms_panel)], ["port", "港", func(_r): flight.main.hud.toggle_panel(flight.main.dock_panel)], ["lockon", "次の目標", func(_r): flight.arms.next_target()],
+			["arms", "兵装", func(_r): flight.main.hud.toggle_panel(flight.main.arms_panel)], ["port", "港", func(_r): flight.main.hud.toggle_panel(flight.main.dock_panel)], ["line", "定期航路", func(_r): flight.main.hud.toggle_panel(flight.main.voyage_panel)], ["lockon", "次の目標", func(_r): flight.arms.next_target()],
 			["aim_gun", "照準", func(_r): flight.toggle_arms()], ["shoot", "撃て", func(_r): flight.arms.fire()],
 			["view", "視点", func(_r): flight.next_view()], ["again", "もう一度", func(_r): flight.restart()]]:
 		var b: Button = plain.call(it[1])
@@ -157,6 +160,7 @@ func _process(dt: float) -> void:
 	var show := {"trip": r.in_space, "ghost": Solar.away() and Solar.main.solid() and r.in_space and r.height_now < 60000.0, "retro": gs != null or r.now().retro > 0.0, "stage": gs != null or r.next_stage() != null, "aim_dn": gs == null, "rise": gs != null, "sink": gs != null}
 	var am := flight.arms
 	var armed := am != null and am.has_guns()
+	show["line"] = gs != null and flight.voyage != null
 	show.merge({"port": flight.dock != null and not Solar.away() and r.height_now > 100000.0, "arms": am != null, "aim_gun": armed, "shoot": armed and am.aiming, "lockon": armed and am.aiming})
 	if armed:
 		_show("aim_gun", "照準やめ" if am.aiming else "照準", am.aiming)
@@ -262,8 +266,13 @@ func _paint(c: Control) -> void:
 		_line(c, f, -fs * 0.5, line, fs, GREEN)
 	if Solar.away():
 		_line(c, f, -fs * 2.0, _where(r), fs, LINE)
+	var v := flight.voyage
+	if v and not v.trip.is_empty():
+		var late: float = v.trip.t - v.trip.sched
+		_line(c, f, -fs * 3.5, "航海 %sへ　%s ／ ダイヤ %s　乗り心地 %d%s" % [SpaceVoyage.label(v.trip.dest), SpaceVoyage.clock(v.trip.t), SpaceVoyage.clock(v.trip.sched), roundi(v.trip.comfort),
+			"　足止め %d 秒" % ceili(v.trip.hold) if v.trip.hold > 0.0 else ""], fs, LINE if late <= 0.0 else AMBER)
 	if r.wrecked:
-		_line(c, f, -fs * 3.6, "機体が壊れました", int(fs * 1.3), RED)
+		_line(c, f, -fs * 5.0, "機体が壊れました", int(fs * 1.3), RED)
 
 
 ## 落ちてこない軌道の、いちばん低い高さ [m]

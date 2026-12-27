@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_space_sim_carry", "test_space_arms", "test_space_dock", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_space_sim_carry", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -6925,6 +6925,69 @@ func test_space_dock() -> void:
 
 
 ## 重力場機関の宇宙船: 水に浮き、面に支えられて飛び、軌道・内空航行・帰還ができる
+## 定期航路: 見積もりどおりに着き、採点して、引き継いだ成績に足す
+func test_space_voyage() -> void:
+	var was := SpacePorts.dir
+	SpacePorts.dir = "user://test_ports_voyage"
+	SpacePorts.set_data({"dir": SpacePorts.dir, "ports": [], "target": "", "voyage": {"count": 3, "income": 1000.0, "best": {"home>moon": {"score": 20, "rank": "D", "time": 900}, "moon>mars": {"score": 100, "rank": "S", "time": 9}}}})
+	Solar.setup()
+	var e := Solar.body("earth")
+	Solar.use(e)
+	var r: Array = RocketBuilder.build("cruiser")
+	var g := GravityShip.new(r[1])
+	g.terrain = FlatSea.new()
+	root.add_child(g)
+	g.set_physics_process(false)
+	g.set_visual(r[0])
+	g.place_in_orbit(20.0, 140.0, 400000.0)
+	var v := SpaceVoyage.new()
+	root.add_child(v)
+	v.set_physics_process(false)
+	v.setup(g)
+	check("行き先に今いる所は出ない", v.here() == "home" and v.destinations() == SpaceVoyage.DESTS)
+	for key in ["moon", "mars", "titan", "pluto", "mercury", "home"]:
+		var from := v.here()
+		v.start(key)
+		if key != "titan":
+			v.trip.events.clear()
+		else:
+			v.trip.events = [{"ev": SpaceVoyage.EVENTS[2], "at": 25.0}, {"ev": SpaceVoyage.EVENTS[3], "at": 60.0}]
+		var sched: float = v.trip.sched
+		var est := v.estimate(key)
+		g.autopilot = GravityPilot.travel(g, SpaceVoyage.body_of(key))
+		var slow := INF
+		var held := false
+		var t := 0.0
+		while t < 3000.0 and not v.trip.is_empty():
+			g.step(1.0 / 60.0)
+			v.step(1.0 / 60.0)
+			if key == "titan" and not v.trip.is_empty():
+				if v.trip.card.get("id", "") == "distress":
+					v.choose(0)
+				if v.trip.hold > 5.0 and v.trip.hold < 10.0 and g.inner:
+					held = true
+					slow = minf(slow, g.eff)
+			t += 1.0 / 60.0
+		var s := v.result
+		check("%s → %s" % [SpaceVoyage.label(from), SpaceVoyage.label(key)], not s.is_empty() and v.here() == key and s.t < sched * (1.0 if key != "titan" else 1.5) and s.t > sched * 0.4 and s.score >= 85, "%.0f 秒 見積もり %.0f ダイヤ %.0f 秒 %s" % [s.get("t", t), est, sched, str([s.get("score"), s.get("rank"), s.get("fare")])])
+		if key == "titan":
+			check("足止めのあいだはゆっくり進み、時間切れなら安全な方を選ぶ", held and slow < 40000.0 and s.log == ["救難信号: 救助に向かう", "急病人: 船内で手当てを続ける"] and s.service == 18.0, "%.0f m/s %s" % [slow, str(s.log)])
+	var w: Dictionary = SpacePorts.data().voyage
+	check("引き継いだ成績に足し、良い方を残す", int(w.count) == 9 and float(w.income) > 1000.0 and int(w.best["home>moon"].score) >= 85 and int(w.best["moon>mars"].score) == 100 and w.best.has("mercury>home"), str(w.best.keys()))
+	v.start("moon")
+	g.autopilot = GravityPilot.travel(g, Solar.body("mars"))
+	v.step(0.1)
+	check("行き先を変えると航海は終わる", v.trip.is_empty() and int(SpacePorts.data().voyage.count) == 9)
+	g.free()
+	v.free()
+	Solar.use(e)
+	for q in DirAccess.get_files_at(SpacePorts.dir):
+		DirAccess.remove_absolute(SpacePorts.dir + "/" + q)
+	DirAccess.remove_absolute(SpacePorts.dir)
+	SpacePorts.dir = was
+	SpacePorts._data = {}
+
+
 func test_gravity_ship() -> void:
 	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
 	Geo.origin_lat = 34.0

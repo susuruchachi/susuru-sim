@@ -38,6 +38,7 @@ var attitude := true
 var park := false
 var view := 0              # 0 後ろから 1 操縦席 2 自由 3 機体固定
 var arms: SpaceArms        # 宇宙船の武装・演習
+var voyage: SpaceVoyage      # 宇宙の定期航路
 var dock: SpaceDock        # 宇宙の港
 var touch_slide := Vector3.ZERO
 var arms_eye := false      # 照準の視点
@@ -1492,6 +1493,16 @@ func _add_arms(r: Rocket) -> void:
 	dock.setup(r)
 	dock.arms = arms
 	arms.dock = dock
+	voyage = SpaceVoyage.new()
+	voyage.name = "SpaceVoyage"
+	main.add_child(voyage)
+	voyage.message.connect(func(t): message.emit(t))
+	voyage.setup(r)
+	voyage.changed.connect(func():
+		if voyage and not voyage.result.is_empty() and voyage.trip.is_empty():      # 着いたら成績を出す
+			if not main.voyage_panel.visible:
+				main.hud.toggle_panel(main.voyage_panel)
+		main.voyage_panel.refresh())
 
 
 func drop_arms() -> void:
@@ -1502,6 +1513,9 @@ func drop_arms() -> void:
 	if is_instance_valid(dock):
 		dock.queue_free()
 	dock = null
+	if is_instance_valid(voyage):
+		voyage.queue_free()
+	voyage = null
 	touch_slide = Vector3.ZERO
 
 
@@ -1978,6 +1992,24 @@ func travel_to(id: String) -> void:
 		return
 	_pilot(r, GravityPilot.travel(r, b))
 	message.emit("%sへ向かいます" % b.name)
+
+
+## 定期航路: 乗客を乗せて key (天体の番号か "home") へ
+func start_voyage(key: String) -> void:
+	var r := rocket() as GravityShip
+	if r == null or voyage == null or not voyage.trip.is_empty():
+		return
+	if arms and arms.practice:
+		message.emit("演習中は、定期航路に出られません")
+		return
+	if dock and dock.phase == SpaceDock.Phase.DOCKED:
+		message.emit("先に「出港」で港を離れてください")
+		return
+	if dock:
+		dock.let_go()
+	voyage.start(key)
+	travel_to("earth" if key == "home" else key)
+	main.hud.close_panels()
 
 
 ## 選んである港の近くの軌道から。docked なら、港に入った所から
