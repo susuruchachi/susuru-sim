@@ -266,6 +266,8 @@ func test_editor_pages() -> void:
 	p._kind.select(VehicleLibrary.KINDS.keys().find("plane"))
 	p._kind_changed()
 	check("乗り物の画面: 飛行機では飛行機のページと共通のページだけ", shown.call() == ["モデル", "引き継ぎ", "保存・一覧", "飛行機の試験"])
+	p.reset_kind("spacecraft")
+	check("乗り物の画面: 宇宙船を選べて、飛行機・船のページは出ない", p.current_kind() == "spacecraft" and shown.call() == ["モデル", "引き継ぎ", "保存・一覧"] and not p._kind.is_item_disabled(p._kind.selected))
 	check("乗り物の画面: 消えたページから先頭へ移る", lit.call() == ["モデル"])
 	p.queue_free()
 
@@ -6601,6 +6603,18 @@ func test_thunderbird3() -> void:
 		arms = arms and absf(Vector2(n.pos.x, n.pos.y).length() - 11.4) < 1.0
 	check("エンジンは腕の先の 3 個だけ (胴体には無い)", arms, str(s.nozzles.map(func(n): return n.pos)))
 	check("姿勢制御は 先端 20・中ほど 12・後ろ 24 (と腕の先 6)", s.rcs.size() == 62, str(s.rcs.size()))
+	# 「乗り物」の画面の設定: 書いて読んでも同じ、大きさ・燃料・噴射口を替えられる
+	var c: Dictionary = JSON.parse_string(JSON.stringify(RocketBuilder.to_cfg(sp.rocket)))
+	var t := RocketBuilder.with_cfg(sp.rocket, "x", c)
+	var s2 := t.rocket.stages[0]
+	check("設定に書いて戻しても同じ", s2.rcs.size() == 62 and s2.nozzles[1].pos.distance_to(s.nozzles[1].pos) < 0.001 and s2.retros[2].dir.distance_to(s.retros[2].dir) < 0.001
+		and is_equal_approx(s2.thrust, s.thrust) and t.model_transform.is_equal_approx(sp.model_transform) and is_equal_approx(t.mass, sp.mass))
+	c.merge({"len": 40.0, "endless": false, "prop": 2000000.0, "engines": [{"p": [0, 0, 0], "d": [0, 0, 1], "r": 2.0}]}, true)
+	t = RocketBuilder.with_cfg(sp.rocket, "x", c)
+	check("設定で大きさ・燃料・エンジンを替えられる", is_equal_approx(t.length, 40.0) and is_equal_approx(t.model_transform.basis.get_scale().x, 0.5) and t.rocket.stages[0].nozzles.size() == 1
+		and t.rocket.stages[0].nozzles[0].dir.z < -0.99 and is_equal_approx(t.mass, 2562000.0) and not t.rocket.endless)
+	check("前に飛行機として保存した 3 号も宇宙船に入る", Flight.kind_of({"kind": "plane", "name": "Thunderbird3"}) == "spacecraft" and Flight.kind_of({"kind": "plane", "name": "Zero"}) == "plane"
+		and Flight.kind_of({"kind": "spacecraft", "name": "X"}) == "spacecraft" and Flight.kind_of({"name": "X"}) == "ship")
 	check("逆噴射は前へ噴く", s.retros.size() == 6 and s.retros.all(func(n): return n.dir.z > 0.5 or n.dir.z < -0.5))
 	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
 	Geo.origin_lat = 28.6083
@@ -6615,6 +6629,21 @@ func test_thunderbird3() -> void:
 	_fly_rocket(a, 190000.0, func(): return a.landed())
 	var miss := Orbit.surface_dist(Geo.to_latlon(a.global_position), Vector2(28.6083, -80.6041))
 	check("噴射で、ねらった所に立って降りる", not a.wrecked and a.landed() and miss < 15.0 and -a.global_basis.z.y > 0.98, "ずれ %.1f m" % miss)
+	a.free()
+	# 燃料が減る 1 段の機体: 残りの少ない燃料で、止まりきって立って降りる
+	c.merge({"len": 60.0, "dry": 100000.0, "prop": 2000000.0, "thrust": 2000000.0 * 1.6 * 9.8, "isp": 400.0, "r": 3.0, "stand_r": 4.0, "retros": [], "rcs": []}, true)
+	Geo.origin_lat = 28.6083
+	Geo.origin_lon = -80.6041
+	a = _rocket_at(RocketBuilder.with_cfg(sp.rocket, "x", c))
+	a.set_visual(Node3D.new())
+	a.place_on_pad(Vector3.ZERO, 12.0)
+	a.autopilot = RocketPilot.launch(a)
+	_fly_rocket(a, 900.0, func(): return a.autopilot == null)
+	var up := a.high
+	var had := a.prop
+	a.autopilot = RocketPilot.land(a)
+	_fly_rocket(a, 30000.0, func(): return a.landed())
+	check("燃料が減る機体も、軌道へ行って立って降りる", up and a.landed() and not a.wrecked and a.prop > 0.0, "軌道で %.1f t、地上で %.1f t" % [had / 1000.0, a.prop / 1000.0])
 	a.free()
 	Geo.origin_lat = was.x
 	Geo.origin_lon = was.y

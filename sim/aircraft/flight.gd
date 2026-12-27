@@ -51,6 +51,7 @@ enum From { AIRPORT, AIR, DECK, WATER }
 var from: int = From.AIRPORT
 ## 部品の設定画面を開いている間は、直すたびに機体を入れ替えない
 var hold := false
+var holder: Node            # 今直している画面
 
 ## 自動操縦 (離陸から着陸まで)。使っていなければ null
 var pilot: PlanePilot
@@ -112,7 +113,7 @@ func _exit_tree() -> void:
 func _remember() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("flight", "type", type)
-	for k in ["control", "hold_attitude", "touch_ui", "attitude", "from", "vertical_up", "vertical"]:
+	for k in ["control", "hold_attitude", "touch_ui", "attitude", "from", "space_from", "vertical_up", "vertical"]:
 		cf.set_value("flight", k, get(k))
 	cf.set_value("flight", "record", String(record.get("id", "")))
 	cf.save(SETTINGS)
@@ -371,6 +372,7 @@ func craft_name() -> String:
 
 ## 内蔵の機体に替える
 func choose(t: String) -> void:
+	_peek = {}
 	_job += 1
 	type = t
 	record = {}
@@ -402,7 +404,8 @@ var keep_settings := false
 
 
 ## モデルのファイルを開いて、形から性能を決める
-func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) -> void:
+func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}, kind := "plane") -> void:
+	_peek = {}
 	_job += 1
 	var job := _job
 	busy = true
@@ -441,9 +444,9 @@ func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}) 
 	_ana = AircraftAnalyzer.from_model(m)
 	_file = {"name": fname, "path": path, "bytes": bytes}
 	if rec.is_empty():
-		rec = VehicleLibrary.new_record("plane")
+		rec = VehicleLibrary.new_record(kind)
 		rec["name"] = fname.get_basename()
-		rec["plane"] = {}
+		rec["plane"] = {"craft": "rocket"} if kind == "spacecraft" else {}
 	record = rec
 	type = ""
 	Glyphs.can_show(String(record["name"]))
@@ -458,6 +461,7 @@ static func cfg_from(d: Dictionary) -> Dictionary:
 		c[k] = float(d.get(k, 0.0))
 	c["power"] = String(d.get("power", "auto"))
 	c["rotation"] = ModelPanel._array_to_basis(d.get("rotation", []))
+	c["rocket"] = (d.get("rocket", {}) as Dictionary).duplicate(true)
 	return c
 
 
@@ -627,7 +631,7 @@ func save_model(nm: String) -> bool:
 	if type != "" or _file.is_empty():
 		return false
 	record["name"] = nm if nm.strip_edges() != "" else String(record.get("name", "飛行機"))
-	record["kind"] = "plane"
+	record["kind"] = kind_of(record)
 	var f := _file
 	var sync: VehicleSync = main.model_panel.sync
 	if String(record.get("model", {}).get("sha256", "")) == "":
@@ -721,7 +725,7 @@ func start_from(w: int) -> void:
 	while busy or hold:
 		await get_tree().process_frame
 	if picked_rocket():
-		start_pad_here()
+		start_space(w)
 		return
 	if type == "" and _spec == null:
 		message.emit("この機体はまだ飛べません。「部品」のページで主翼を確かめてください")
@@ -1618,7 +1622,83 @@ static func is_rocket(r: Dictionary) -> bool:
 	var c := String(r.get("plane", {}).get("craft", ""))
 	if c != "":
 		return c == "rocket"
+	if r.get("kind", "") == "spacecraft":
+		return true
 	return RocketBuilder.is_tb3(String(r.get("name", ""))) or RocketBuilder.is_tb3(String(r.get("model", {}).get("name", "")))
+
+
+## 「乗り物」の種類。前の版で飛行機として保存したサンダーバード 3 号なども、宇宙船に入れる
+static func kind_of(r: Dictionary) -> String:
+	var k := String(r.get("kind", "ship"))
+	return ("spacecraft" if is_rocket(r) else "plane") if k in ["plane", "spacecraft"] else k
+
+
+## 今選んでいる機体が宇宙船か (読み込みの途中でも分かる)
+func picked_kind() -> String:
+	if type != "":
+		return "spacecraft" if RocketBuilder.TYPES.has(type) else "plane"
+	return kind_of(record)
+
+
+var _peek := {}
+
+
+## 「乗り物」の画面で種類だけを見ている間、内蔵の機体 t を仮に出す。何も選ばずに閉じたら、前の機体に戻す
+func peek(t: String) -> void:
+	if _peek.is_empty():
+		_peek = {"type": type, "record": record, "spec": _spec}
+	type = t
+	record = {}
+	_spec = null
+	changed.emit()
+
+
+func unpeek() -> void:
+	if _peek.is_empty():
+		return
+	type = _peek.type
+	record = _peek.record
+	_spec = _peek.spec
+	_peek = {}
+	changed.emit()
+
+
+## 仮に出していた機体を、そのまま使う
+func keep_peek() -> void:
+	if not _peek.is_empty():
+		_peek = {}
+		_remember()
+
+
+## ロケットの設定 (RocketBuilder.to_cfg の形) を替える。向き (rot) が変わったときだけ、形から調べ直す
+func edit_rocket(c: Dictionary) -> void:
+	if type != "" or _ana == null:
+		return
+	var d: Dictionary = record.get("plane", {})
+	var turned: bool = c.has("rot") and not ModelPanel._array_to_basis(c.rot).is_equal_approx(ModelPanel._array_to_basis(d.get("rotation", [])))
+	if turned:
+		d["rotation"] = c.rot
+	d["rocket"] = c.duplicate(true)
+	record["plane"] = d
+	if turned or _spec == null or _spec.rocket == null:
+		await _analyze()
+		return
+	_spec = RocketBuilder.with_cfg(_spec.rocket, craft_name(), c)
+	_swap()
+
+
+enum Space { HERE, ORBIT, SITE }     # SITE + i = 発射場 i
+var space_from: int = Space.HERE
+
+
+func start_space(w: int) -> void:
+	if w >= Space.SITE and w - Space.SITE < RocketBuilder.SITES.size():
+		var s: Dictionary = RocketBuilder.SITES[w - Space.SITE]
+		start_pad(s.lat, s.lon, s.name, s.y)
+	elif w == Space.ORBIT:
+		start_orbit()
+	else:
+		start_pad_here()
 
 
 ## 今の機体をロケット / 飛行機として扱う
@@ -1628,6 +1708,7 @@ func set_craft(rocket_on: bool) -> void:
 	var d: Dictionary = record.get("plane", {})
 	d["craft"] = "rocket" if rocket_on else "plane"
 	record["plane"] = d
+	record["kind"] = kind_of(record)
 	# 滑走路と発射台は入れ替えられないので、飛んでいる途中なら船に戻る
 	if active and is_instance_valid(plane) and (plane is Rocket) != rocket_on:
 		leave()

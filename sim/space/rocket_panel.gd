@@ -36,6 +36,7 @@ func _ready() -> void:
 	_craft.toggled.connect(func(on): flight.set_craft(on))
 	_vb.add_child(_craft)
 	_info = _label("", Color(0.75, 0.86, 0.95))
+	_btn(_vb, "自分の宇宙船を作る・直す", Color(0.6, 1.0, 0.75), func(): flight.main.open_craft_editor("spacecraft"))
 	_head("打ち上げ（押すと、その場所の発射台に立ちます）")
 	var f := _flow()
 	for s: Dictionary in RocketBuilder.SITES:
@@ -65,7 +66,7 @@ func refresh() -> void:
 	for t in RocketBuilder.TYPES:
 		_btn(_types, RocketBuilder.TYPES[t], on if flight.type == t else off, func(): flight.choose(t))
 	for r in VehicleLibrary.list():
-		if r.get("kind", "") != "plane" or not Flight.is_rocket(r):
+		if Flight.kind_of(r) != "spacecraft":
 			continue
 		var nm := String(r.get("name", "?"))
 		Glyphs.can_show(nm)
@@ -81,7 +82,7 @@ func refresh() -> void:
 	if flight.busy:
 		_info.text = "モデルの形から、噴射口や重さを決めています…"
 	elif not ok:
-		_info.text = "ロケットを選んでください。自分の 3D モデルは、「飛行機」の画面で開いてから、ここで「ロケットとして飛ばす」に印を付けます。"
+		_info.text = "ロケットを選んでください。自分の 3D モデルは「自分の宇宙船を作る・直す」で開きます。"
 	else:
 		var sp: AircraftSpec = flight.plane.spec if flight.active and flight.plane and flight.plane.spec.rocket else flight._spec if flight.type == "" else null
 		if sp == null and flight.type != "" and not _about.has(flight.type):

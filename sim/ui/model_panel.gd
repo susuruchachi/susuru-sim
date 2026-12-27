@@ -87,8 +87,10 @@ var _src_path := ""
 var _src_bytes := PackedByteArray()
 var _name: LineEdit
 var _kind: OptionButton
-var plane_box: VBoxContainer
-var plane_use: Button
+## 飛行機・宇宙船。船と違い、機体の 3D とページは PlaneEditor / RocketEditor が受け持つ
+const CRAFT := ["plane", "spacecraft"]
+var craft_box := {}       # 種類 -> 「モデル」のページの中身
+var craft_use := {}       # 種類 -> 「今開いているモデルを使う」
 var _ship_rows: Array[Control] = []
 ## 船の種類 (航法の優先順位。NavRules.CLASSES)
 var _class: OptionButton
@@ -163,13 +165,13 @@ var _bridge_loading := false
 func _ready() -> void:
 	_make_frame()
 	var vb := _page("モデル", "model", [])
-	_make_plane_box(vb)
+	_make_craft_boxes(vb)
 	_name = LineEdit.new()
 	_name.placeholder_text = "名前"
 	_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name.custom_minimum_size = Vector2(0, 36)
 	_name.text_changed.connect(func(t):
-		if current_kind() == "plane":
+		if current_kind() in CRAFT:
 			plane_renamed.emit(t)
 		else:
 			_record["name"] = t)
@@ -179,7 +181,7 @@ func _ready() -> void:
 	_kind = OptionButton.new()
 	_kind.focus_mode = Control.FOCUS_NONE
 	for k in VehicleLibrary.KINDS:
-		var ready: bool = k in ["ship", "plane"]
+		var ready: bool = k == "ship" or k in CRAFT
 		_kind.add_item(VehicleLibrary.KINDS[k] + ("" if ready else "（準備中）"))
 		_kind.set_item_disabled(_kind.item_count - 1, not ready)
 	_kind.item_selected.connect(func(_i): _kind_changed())
@@ -276,7 +278,7 @@ func _ready() -> void:
 	var rot := HBoxContainer.new()
 	rcard.add_child(rot)
 	var xcard := _card(vb, "書き出し")
-	_ship_rows = [crow, card.get_parent(), rcard.get_parent(), xcard.get_parent()]
+	_ship_rows = [crow, irow, card.get_parent(), rcard.get_parent(), xcard.get_parent()]
 	vb = _page("寸法・重さ", "size")
 	var grid := _grid(_card(vb, "大きさと重さ"))
 	_len = _spin(grid, "全長 [m]", 0.5, 500.0, 0.1)
@@ -1517,7 +1519,7 @@ func records_changed(ids: Array) -> void:
 			open_record(r)
 	for id: String in ids:
 		var r := VehicleLibrary.load_record(id)
-		if r.get("kind", "") == "plane":
+		if r.get("kind", "") in CRAFT:
 			if r.get("deleted", false):
 				plane_deleted.emit(id)
 			else:
@@ -1640,7 +1642,7 @@ func _refresh_list() -> void:
 		_note(_list, "保存した乗り物はまだありません。")
 	# 種類ごとにまとめる。見出しを押すと開く・たたむ
 	for k: String in VehicleLibrary.KINDS:
-		var mine := recs.filter(func(r): return String(r.get("kind", "ship")) == k)
+		var mine := recs.filter(func(r): return Flight.kind_of(r) == k)
 		if mine.is_empty():
 			continue
 		# 多い種類は初めはたたんでおき、ほかの種類の見出しが下へ押し流されないようにする
@@ -1690,7 +1692,7 @@ func _list_row(box: Control, r: Dictionary) -> void:
 		sync.sync()
 		if _record.get("id") == r["id"]:
 			_record["rev"] = 0  # 画面の内容は残すが、もう上書きしない
-		if r.get("kind", "") == "plane":
+		if r.get("kind", "") in CRAFT:
 			plane_deleted.emit(r["id"])
 		_refresh_list())
 	row.add_child(del)
@@ -1698,7 +1700,7 @@ func _list_row(box: Control, r: Dictionary) -> void:
 
 ## 保存した乗り物を開く (モデルが見つからなければ、同じファイルを開いてもらう)
 func open_record(r: Dictionary) -> void:
-	if r.get("kind", "ship") == "plane":
+	if r.get("kind", "ship") in CRAFT:
 		plane_opened.emit(r)
 		return
 	reset_kind()
@@ -1845,19 +1847,22 @@ func _set_dirty() -> void:
 var _for_plane := false
 
 
-## 種類で「飛行機」を選んだときに、船のボタンの代わりに出すもの。作った飛行機は「飛行機」の画面で直して飛ばす
-func _make_plane_box(vb: VBoxContainer) -> void:
-	plane_box = VBoxContainer.new()   # 中身は PlaneEditor が入れる
-	plane_box.add_theme_constant_override("separation", 8)
-	plane_box.visible = false
-	vb.add_child(plane_box)
+## 種類で飛行機・宇宙船を選んだときに、船のボタンの代わりに出すもの (中身は PlaneEditor・RocketEditor が入れる)
+func _make_craft_boxes(vb: VBoxContainer) -> void:
+	for k: String in CRAFT:
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 8)
+		box.visible = false
+		vb.add_child(box)
+		craft_box[k] = box
 
 
 func _kind_changed() -> void:
-	var on := current_kind() == "plane"
-	plane_box.visible = on
-	if plane_use:
-		plane_use.visible = model != null and (_src_path != "" or not _src_bytes.is_empty())
+	var on := current_kind() in CRAFT
+	for k: String in CRAFT:
+		craft_box[k].visible = current_kind() == k
+	for k: String in craft_use:
+		craft_use[k].visible = model != null and (_src_path != "" or not _src_bytes.is_empty())
 	for c in _ship_rows:
 		c.visible = not on
 	_foot.visible = not on

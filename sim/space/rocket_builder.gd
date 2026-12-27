@@ -345,9 +345,86 @@ static func from_model(tris: PackedVector3Array, name: String, cfg: Dictionary) 
 			s.thrust *= m / s.dry
 			s.retro *= m / s.dry
 		s.dry = m
-	s.thrust_sl = s.thrust * 0.88
-	var out := to_spec(rs, title, width)
-	out.model_transform = Transform3D(b, off)
+	s.thrust_sl = s.thrust * SEA
+	rs.model_base = Transform3D(b, off)
+	rs.model_len = L
+	rs.model_width = width
+	var set: Dictionary = cfg.get("rocket", {})
+	return with_cfg(rs, title, set if not set.is_empty() else to_cfg(rs))
+
+
+# ---------------------------------------------------------------- 「乗り物」の画面の設定 (record.plane.rocket)
+
+const SEA := 0.88     # 海面での推力 (真空に対する割合)
+
+
+## 噴射口は {p: 位置 [m], d: 噴く向き, r: 口の半径 [m]}。座標は先端が -Z、いちばん後ろが Z = 0
+static func to_cfg(rs: RocketSpec) -> Dictionary:
+	var s := rs.stages[0]
+	var c := {"len": -rs.nose, "roll": 0.0, "shift": [0.0, 0.0, 0.0], "dry": s.dry, "prop": s.prop if s.prop > 0.0 else s.dry * 6.0, "endless": rs.endless,
+		"thrust": s.thrust, "isp": s.isp, "retro": s.retro, "gimbal": rad_to_deg(s.gimbal), "plume": s.plume, "rcs_accel": s.rcs_accel,
+		"r": s.r, "stand_r": rs.stand_r, "orbit_km": rs.orbit_alt / 1000.0, "max_g": rs.max_g}
+	for it in [["engines", s.nozzles, -1.0], ["retros", s.retros, -1.0], ["rcs", s.rcs, 1.0]]:
+		c[it[0]] = it[1].map(func(n): return {"p": _arr(n.pos), "d": _arr(n.dir * it[2]), "r": float(n.r)})
+	return c
+
+
+static func _arr(v: Vector3) -> Array:
+	return [v.x, v.y, v.z]
+
+
+static func vec(a: Variant, def := Vector3.ZERO) -> Vector3:
+	return Vector3(a[0], a[1], a[2]) if a is Array and a.size() == 3 else def
+
+
+## 設定 c のときの、モデルの置き方
+static func placed(rs: RocketSpec, c: Dictionary) -> Transform3D:
+	var k := float(c.get("len", rs.model_len)) / maxf(rs.model_len, 0.001)
+	return Transform3D(Basis(Vector3.BACK, deg_to_rad(float(c.get("roll", 0.0)))) * Basis.from_scale(Vector3.ONE * k), vec(c.get("shift"))) * rs.model_base
+
+
+## 1 段のロケット from (モデルから作ったもの) を、設定 c に替えたもの
+static func with_cfg(from: RocketSpec, title: String, c: Dictionary) -> AircraftSpec:
+	var o := from.stages[0]
+	var num := func(k: String, def: float) -> float: return float(c.get(k, def))
+	var rs := RocketSpec.new()
+	rs.model_base = from.model_base
+	rs.model_len = from.model_len
+	rs.model_width = from.model_width
+	var L: float = maxf(num.call("len", from.model_len), 0.5)
+	rs.nose = -L
+	rs.endless = bool(c.get("endless", true))
+	rs.vertical_landing = true
+	rs.orbit_alt = clampf(num.call("orbit_km", 200.0), 120.0, 2000.0) * 1000.0
+	rs.max_g = maxf(num.call("max_g", 4.0), 1.3)
+	rs.stand_r = maxf(num.call("stand_r", o.r), 0.2)
+	var s := RocketSpec.Stage.new()
+	s.name = o.name
+	s.z0 = -L
+	s.z1 = 0.0
+	s.min_throttle = o.min_throttle
+	s.heat = o.heat
+	s.tint = o.tint
+	s.dry = maxf(num.call("dry", o.dry), 1.0)
+	s.prop = 0.0 if rs.endless else maxf(num.call("prop", 0.0), 0.0)
+	s.thrust = maxf(num.call("thrust", o.thrust), 0.0)
+	s.isp = maxf(num.call("isp", o.isp), 1.0)
+	s.retro = maxf(num.call("retro", o.retro), 0.0)
+	s.gimbal = deg_to_rad(num.call("gimbal", 5.0))
+	s.plume = num.call("plume", o.plume)
+	s.rcs_accel = num.call("rcs_accel", 0.12)
+	s.r = maxf(num.call("r", o.r), 0.1)
+	for it in [["engines", s.nozzles, -1.0], ["retros", s.retros, -1.0], ["rcs", s.rcs, 1.0]]:
+		for n: Dictionary in c.get(it[0], []):
+			it[1].append({"pos": vec(n.get("p")), "dir": vec(n.get("d"), Vector3.BACK).normalized() * it[2], "r": float(n.get("r", 0.1)), "group": 1})
+	if s.nozzles.is_empty():
+		s.thrust = 0.0
+	if s.retros.is_empty():
+		s.retro = 0.0
+	s.thrust_sl = s.thrust * SEA
+	rs.stages = [s]
+	var out := to_spec(rs, title, from.model_width * L / maxf(from.model_len, 0.001))
+	out.model_transform = placed(rs, c)
 	return out
 
 
@@ -358,7 +435,7 @@ static func _tb3(rs: RocketSpec, s: RocketSpec.Stage, L: float) -> void:
 	s.name = "サンダーバード3号"
 	s.r = 5.5 * u
 	s.dry = 562000.0
-	s.thrust = 20017000.0 / 0.88     # 450 万ポンドは打ち上げ (海面) の値
+	s.thrust = 20017000.0 / SEA     # 450 万ポンドは打ち上げ (海面) の値
 	s.isp = 1000.0
 	s.gimbal = deg_to_rad(6.0)
 	s.plume = 3.2

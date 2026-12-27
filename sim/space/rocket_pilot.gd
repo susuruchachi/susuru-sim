@@ -458,7 +458,7 @@ func _entry(r: Rocket, dt: float) -> void:
 		if r.chute > 0:
 			phase = Phase.CHUTE
 			return
-	elif r.rs.vertical_landing and (r.height_now < 16000.0 or r.airspeed < 700.0 and r.height_now < 30000.0):
+	elif r.rs.vertical_landing and _time_to_burn(r):
 		phase = Phase.POWERED
 		_T = 60.0
 		return
@@ -491,6 +491,45 @@ func _entry(r: Rocket, dt: float) -> void:
 
 # ---------------------------------------------------------------- 噴射で降りる
 
+## 噴射を始める高さまで来たか。燃料が減る機体は、止まりきれるぎりぎり近くまで空気の抵抗で落ちて燃料を残し、
+## ねらいまで遠ければ、そこまで飛ばずに真下の近くへ降りる
+func _time_to_burn(r: Rocket) -> bool:
+	if r.rs.endless:
+		return r.height_now < 16000.0 or r.airspeed < 700.0 and r.height_now < 30000.0
+	var a := r.full_thrust() / r.mass()
+	if r.rs.max_g > 0.0:
+		a = minf(a, r.rs.max_g * G)
+	var v := r.linear_velocity
+	if v.length() > 500.0 and r.height_now > 6000.0 or r.height_now > 5000.0 + v.length_squared() * 0.5 / maxf(a * 0.6 - G, 2.0):
+		return false
+	var p := r.global_position
+	var to := Geo.to_world(goal.x, goal.y) if goal.is_finite() else p
+	if Vector2(p.x - to.x, p.z - to.z).length() > 2000.0:
+		goal = Geo.to_latlon(p + Vector3(v.x, 0.0, v.z) * 8.0)
+	return true
+
+
+## 燃料を残す降り方: 立ってから、止まりきれる速さの線まで落ちて、線に沿って減速する。横の速さは傾けて消す
+func _burn_down(r: Rocket, over: float, amax: float) -> void:
+	var v := r.linear_velocity
+	var brake := clampf(amax * 0.6 - G, 1.5, 15.0)
+	# エンジンが応えるまでの遅れの分、少し先の高さで決める
+	var left := maxf(over - 8.0 + v.y * 0.5, 0.0)
+	var want := sqrt(2.0 * brake * left) + 2.5
+	var need := G + brake * clampf(left / 10.0, 0.0, 1.0) + (-want - v.y) * 0.8
+	var side := (Vector3(-v.x, 0.0, -v.z) * 0.5).limit_length(G * 0.35)
+	_point(r, Vector3(side.x, G, side.z))
+	var face := -r.global_basis.z
+	var t := r.mass() * need / maxf(face.y, 0.5) / maxf(r.full_thrust(), 1.0)
+	var least := maxf(r.now().min_throttle, 0.03)
+	if face.y < 0.8 or t < least * 0.6 or not r.lit and -v.y < want * 0.92:
+		r.cutoff()
+		return
+	if not r.lit:
+		r.ignite()
+	r.throttle = clampf(t, least, 1.0)
+
+
 func _powered(r: Rocket, dt: float) -> void:
 	if r.landed():
 		r.cutoff()
@@ -513,6 +552,9 @@ func _powered(r: Rocket, dt: float) -> void:
 		amax = minf(amax, r.rs.max_g * G)
 	var away := Vector2(p.x - at.x, p.z - at.z).length()
 	var over := p.y - at.y
+	if not r.rs.endless:
+		_burn_down(r, over, amax)
+		return
 	var acc: Vector3
 	if phase == Phase.POWERED:
 		var goal_p := at + Vector3(0, 60.0, 0)

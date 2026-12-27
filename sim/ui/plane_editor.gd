@@ -14,6 +14,9 @@ const COLORS := {"wing": Color("3fa9ff"), "control_surface": Color("4fd18b"), "e
 const POINTS := {"": "翼ごと動かす", "rootLeading": "付け根・前の角", "rootTrailing": "付け根・後ろの角", "tipLeading": "先・前の角", "tipTrailing": "先・後ろの角",
 	"kinkLeading": "折れ目・前の角", "kinkTrailing": "折れ目・後ろの角"}
 
+var kind := "plane"         # 受け持つ種類 (VehicleLibrary.KINDS)
+var part_tab := "部品"      # 3D の点を押したときに開くページ
+var views_list := [["斜め", Vector2(0.6, -0.35)], ["横", Vector2(PI * 0.5, 0.0)], ["前", Vector2(PI, 0.0)], ["上", Vector2(0.0, -PI * 0.5)]]
 var flight: Flight
 var panel: ModelPanel
 var c := {}                 # 部品の設定 (PlaneConfig の形)
@@ -89,7 +92,7 @@ func _ready() -> void:
 	_views.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_views)
 	var seg := _strip()
-	for v in [["斜め", Vector2(0.6, -0.35)], ["横", Vector2(PI * 0.5, 0.0)], ["前", Vector2(PI, 0.0)], ["上", Vector2(0.0, -PI * 0.5)]]:
+	for v in views_list:
 		_flat(_btn(seg, v[0], func(): _cam.yaw = v[1].x; _cam.pitch = v[1].y; _cam.ortho = v[0] != "斜め"))
 	seg = _strip()
 	var grp := ButtonGroup.new()
@@ -99,10 +102,7 @@ func _ready() -> void:
 		b.button_group = grp
 		b.button_pressed = mv[1] == Gizmo3D.edit_mode
 	_make_foot()
-	_make_model_page()
-	_make_speed_page()
-	_make_parts_page()
-	_make_bones_page()
+	_make_pages()
 	flight.changed.connect(_flight_changed)
 	flight.message.connect(func(t): _msg.text = t)
 	panel.plane_renamed.connect(func(t):
@@ -110,6 +110,23 @@ func _ready() -> void:
 			flight.record["name"] = t
 			_dirty = true)
 	panel.tabs.tab_changed.connect(func(_i): _show_live())
+
+
+func _make_pages() -> void:
+	_make_model_page()
+	_make_speed_page()
+	_make_parts_page()
+	_make_bones_page()
+
+
+## 直した設定で計算し直す
+func _apply() -> void:
+	await flight.edit_build(c)
+
+
+## 今の機体が、この画面で直す種類か
+func _mine() -> bool:
+	return flight.picked_kind() == kind
 
 
 ## 左の欄の下に、どのページでも出る「保存」と「この飛行機で飛ぶ」
@@ -163,9 +180,9 @@ func fit(view: Rect2, views_at: Vector2, w: float) -> void:
 
 # ---------------------------------------------------------------- ページ
 
-func _make_model_page() -> void:
-	var vb := panel.plane_box
-	var card := panel._card(vb, "飛行機のモデル")
+## モデルを開くボタンと、内蔵の機体
+func _make_open_card(vb: VBoxContainer, title: String, types: Dictionary, note: String) -> void:
+	var card := panel._card(vb, title)
 	var row := HFlowContainer.new()
 	card.add_child(row)
 	var open := _btn(row, "3Dモデルを開く…", func():
@@ -181,22 +198,27 @@ func _make_model_page() -> void:
 	if OS.has_feature("web"):
 		other.button_down.connect(panel._open_file_web_armed)
 	_own.append(other)
-	panel.plane_use = _btn(row, "今開いているモデルを使う", func():
+	panel.craft_use[kind] = _btn(row, "今開いているモデルを使う", func():
 		flight.keep_settings = false
 		panel.plane_picked.emit(panel._src_path, panel._src_bytes, panel._file_name))
-	panel._note(card, "前のフライトシムの ZIP と設定 (.json) も開けます。保存した飛行機は「保存・一覧」から開けます")
+	panel._note(card, note)
 	row = HFlowContainer.new()
 	card.add_child(row)
-	for t: String in AircraftBuilder.TYPES:
-		_btn(row, AircraftBuilder.TYPES[t], func():
+	for t: String in types:
+		_btn(row, types[t], func():
 			await flush()
 			flight.choose(t))
 	_msg = panel._note(vb, "")
 	_msg.add_theme_color_override("font_color", EditorSkin.ACCENT)
+
+
+func _make_model_page() -> void:
+	var vb: VBoxContainer = panel.craft_box[kind]
+	_make_open_card(vb, "飛行機のモデル", AircraftBuilder.TYPES, "前のフライトシムの ZIP と設定 (.json) も開けます。保存した飛行機は「保存・一覧」から開けます")
 	_builtin = panel._note(vb, "内蔵の機体の設定は決まっています。自分の 3D モデルを開くと、向き・大きさ・重さ・部品をここで決められます")
-	card = _card(vb, "向き")
+	var card := _card(vb, "向き")
 	_note(card, "機首が右奥、背中が上を向くのが正しい向きです。下のボタンは、向きを変えて翼などの部品を形から作り直します")
-	row = HFlowContainer.new()
+	var row := HFlowContainer.new()
 	card.add_child(row)
 	for t in [["左へ90°", Basis(Vector3.UP, PI / 2)], ["前後を逆に", Basis(Vector3.UP, PI)], ["横へ90°", Basis(Vector3.BACK, PI / 2)], ["縦へ90°", Basis(Vector3.RIGHT, PI / 2)]]:
 		_btn(row, t[0], _turn.bind(t[1]))
@@ -241,6 +263,20 @@ func _make_model_page() -> void:
 	_note(card, "モデルだけが動き、部品はその場に残ります。左右の軸を選ぶと、機体がまっすぐ中央に来ます")
 	card = _card(vb, "部品")
 	_btn(card, "部品を、モデルの形から作り直す", func(): _turn(Basis.IDENTITY))
+	card = _card(vb, "種類")
+	_btn(card, "宇宙船（ロケット）として飛ばす", _change_kind.bind("spacecraft"))
+
+
+## 同じモデルを、飛行機 / 宇宙船として扱う
+func _change_kind(k: String) -> void:
+	if flight.busy or flight.type != "":
+		return
+	await flush()
+	await flight.set_craft(k == "spacecraft")
+	if int(flight.record.get("rev", 0)) > 0:
+		await flight.save_model(String(flight.record.get("name", "")))
+		panel._refresh_list()
+	panel.reset_kind(k)
 
 
 func _make_speed_page() -> void:
@@ -433,11 +469,19 @@ func activate() -> void:
 	_foot.visible = true
 	_fill_from()
 	flight.hold = true
+	flight.holder = self
+	if not _mine():
+		flight.peek(_sample())
 	_dirty = false
 	_edited = false
 	_key = []
 	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_flight_changed()
+
+
+## 種類だけを選んだときに、仮に見せる内蔵の機体
+func _sample() -> String:
+	return "light"
 
 
 func deactivate() -> void:
@@ -449,9 +493,10 @@ func deactivate() -> void:
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_drop_live()
 	await flush()
-	if active:
+	if active or flight.holder != self:
 		return
 	flight.hold = false
+	flight.unpeek()
 	# 保存だけして閉じたときも、飛ばしている機体を新しい設定にする
 	if _edited:
 		_edited = false
@@ -462,8 +507,8 @@ func deactivate() -> void:
 func flush() -> void:
 	if _wait >= 0.0:
 		_wait = -1.0
-		await flight.edit_build(c)
-	if _dirty and flight.type == "" and int(flight.record.get("rev", 0)) > 0:
+		await _apply()
+	if _dirty and flight.type == "" and _mine() and int(flight.record.get("rev", 0)) > 0:
 		_dirty = false
 		await flight.save_model(String(flight.record.get("name", "")))
 
@@ -474,7 +519,7 @@ func save() -> void:
 		return
 	if _wait >= 0.0:
 		_wait = -1.0
-		await flight.edit_build(c)
+		await _apply()
 	var ok: bool = await flight.save_model(panel._name.text)
 	_dirty = _dirty and not ok
 	_msg.text = "「%s」を保存しました" % flight.record.get("name", "") if ok else "保存できませんでした"
@@ -484,7 +529,7 @@ func save() -> void:
 
 ## 飛ばす機体が替わった・計算が終わった
 func _flight_changed() -> void:
-	if not active or _loading:
+	if not active or _loading or not _mine():
 		return
 	var own := flight.type == "" and is_instance_valid(flight._model)
 	var key := [flight.type, flight._model.get_instance_id() if own else 0, flight.record.get("id", "")]
@@ -713,7 +758,7 @@ func _process(dt: float) -> void:
 	_wait -= dt
 	if _wait < 0.0:
 		_wait = -1.0
-		flight.edit_build(c)
+		_apply()
 
 
 func _set_span(v: float) -> void:
@@ -1514,6 +1559,14 @@ func _draw_marks() -> void:
 	_marks.mesh = st.commit()
 
 
+## 3D で押して選べる点 [id, 位置]
+func _spots() -> Array:
+	var rows := [["cg", _mb() * PlaneConfig.v3(c.get("cg"))]]
+	for p: Dictionary in c.parts:
+		rows.append([p.id, _at(p)])
+	return rows
+
+
 ## 3D の部品を押して選ぶ (動かさずに離したとき)
 func _input(e: InputEvent) -> void:
 	if not active or c.is_empty():
@@ -1538,10 +1591,7 @@ func _input(e: InputEvent) -> void:
 		return
 	var best := 46.0
 	var id := ""
-	var rows := [["cg", _mb() * PlaneConfig.v3(c.get("cg"))]]
-	for p: Dictionary in c.parts:
-		rows.append([p.id, _at(p)])
-	for it in rows:
+	for it in _spots():
 		if _cam.is_position_behind(it[1]):
 			continue
 		var d := _cam.unproject_position(it[1]).distance_to(q)
@@ -1551,5 +1601,5 @@ func _input(e: InputEvent) -> void:
 	if id != "":
 		select(id)
 		for i in panel.tabs.get_tab_count():
-			if panel.tabs.get_tab_title(i) == "部品":
+			if panel.tabs.get_tab_title(i) == part_tab:
 				panel.tabs.current_tab = i

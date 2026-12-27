@@ -8,8 +8,8 @@ extends CanvasLayer
 signal closed
 
 var panel: ModelPanel
-## 種類が飛行機のときの 3D とページ (main が add_plane で足す)
-var plane: PlaneEditor
+## 種類が飛行機・宇宙船のときの 3D とページ (main が add_craft で足す)
+var crafts := {}
 var _vp: SubViewport
 var _svc: SubViewportContainer
 var _world: Node3D
@@ -184,31 +184,37 @@ func _ready() -> void:
 var _update_history: Callable
 
 
-## 飛行機の 3D とページを足す
-func add_plane(p: PlaneEditor) -> void:
-	plane = p
+## 飛行機・宇宙船の 3D とページを足す
+func add_craft(p: PlaneEditor) -> void:
+	if crafts.is_empty():
+		panel.kind_changed.connect(func(_k): _switch())
+	crafts[p.kind] = p
 	_svc.add_sibling(p)
 	p.history_changed.connect(_update_history)
-	panel.kind_changed.connect(func(_k): _switch())
 	_fit()
 
 
-## 元に戻す・やり直しの相手 (船は ModelPanel、飛行機は PlaneEditor)
+## 元に戻す・やり直しの相手 (船は ModelPanel、ほかは PlaneEditor・RocketEditor)
 func _history() -> Node:
-	return plane if plane and plane.active else panel
+	for p: PlaneEditor in crafts.values():
+		if p.active:
+			return p
+	return panel
 
 
-## 種類に合わせて、船の 3D と飛行機の 3D を入れ替える
+## 種類に合わせて、船の 3D と飛行機・宇宙船の 3D を入れ替える
 func _switch() -> void:
-	var on := visible and plane != null and panel.current_kind() == "plane"
+	var k := panel.current_kind()
+	var on := visible and crafts.has(k)
 	for n: Control in [_svc, _views, _stats, _tools]:
 		n.visible = not on
 	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if visible and not on else SubViewport.UPDATE_DISABLED
-	if plane:
-		if on:
-			plane.activate()
-		else:
-			plane.deactivate()
+	# 前の画面の直しかけを片づけてから、次の画面を出す (どちらも Flight の同じ機体を使う)
+	for p: PlaneEditor in crafts.values():
+		if not on or p.kind != k:
+			await p.deactivate()
+	if on and visible and panel.current_kind() == k:
+		crafts[k].activate()
 	_update_history.call()
 
 
@@ -274,8 +280,8 @@ func _fit() -> void:
 	_views.size = Vector2(vw, 48)
 	_stats.position = _views.position + Vector2(0, 54)
 	_stats.size = Vector2(vw, 0)
-	if plane:
-		plane.fit(view, _views.position, vw)
+	for p: PlaneEditor in crafts.values():
+		p.fit(view, _views.position, vw)
 	_tools_at = Vector2(x, view.end.y - 10.0)
 	_tools.size = Vector2(vw, 0)
 	_place_tools()
