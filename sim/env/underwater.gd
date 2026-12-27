@@ -19,6 +19,8 @@ var cam: OrbitCamera
 var get_ship: Callable
 ## 描く量 0〜2 (画質の「海面」)
 var quality := 1
+## 乗っている宇宙船の長さ [m] (0 = 乗っていない)
+var craft_len := 0.0
 
 ## 水の澄み具合。視程 [m] (0 = 自動)。実際の海は港で数 m〜十数 m、沖の澄んだ海で 50〜80 m
 const CLARITY_NAMES: Array[String] = ["自動 (場所と船の大きさ)", "濁っている (10 m)", "ふつう (30 m)", "澄んでいる (70 m)", "実物より澄んだ水 (500 m)"]
@@ -212,7 +214,7 @@ func _clear_target() -> float:
 func _update(c: Camera3D, delta: float) -> void:
 	_clear = move_toward(_clear, _clear_target(), delta * 0.3)
 	var own: Ship = get_ship.call()
-	visibility = visibility_for(clarity, _clear, own.hull_length if own else 0.0)
+	visibility = visibility_for(clarity, _clear, maxf(own.hull_length if own else 0.0, craft_len))
 	# 実物より澄ませた分は、深さ方向の弱まりも緩める
 	var real := lerpf(40.0, 75.0, _clear)
 	var kd := KD_COAST.lerp(KD_CLEAR, _clear) * clampf(real / visibility, 0.35, 1.0)

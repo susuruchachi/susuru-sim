@@ -58,6 +58,28 @@ func setup(r: GravityShip) -> void:
 	add_child(_wake)
 
 
+## 噴射が海面に当たって、水を押しのける。並んだ口は 1 本にまとめる
+func _blow(r: GravityShip) -> void:
+	if r.ocean == null or not r.lit or r.wrecked or r.high or not (r.over_water or r.dive):
+		return
+	var l: Array = _back if r.retro else _jets
+	if l.is_empty() or r.jet < 200.0:
+		return
+	var c := Vector3.ZERO
+	var d := Vector3.ZERO
+	var a := 0.0
+	for j: Node3D in l:
+		var q := pow(j.transform.basis.x.length() * 0.5, 2.0)
+		c += j.position * q
+		d += j.transform.basis.z.normalized() * q
+		a += q
+	if d.length() < 0.1 * a:
+		return
+	var xf := r.global_transform
+	r.ocean.blast.push("%d/g" % get_instance_id(), xf * (c / a), (xf.basis * d).normalized(), r.jet, sqrt(a), r.linear_velocity,
+		func(p: Vector3): return r._surface(p)[1] == 1)
+
+
 ## 噴く向き = +Z
 static func _aim(d: Vector3) -> Basis:
 	return Basis.looking_at(-d, Vector3.UP if absf(d.normalized().y) < 0.95 else Vector3.BACK)
@@ -220,6 +242,7 @@ func update(dt: float, r: GravityShip) -> void:
 		play(j, k * float(not r.retro), _t)
 	for j in _back:
 		play(j, k * float(r.retro), _t)
+	_blow(r)
 	var L := r.active_length()
 	var u := r.ship_v if r.inner else -r.global_basis.z.dot(r.rel_velocity())
 	# 前後の向きを変えたときは、今の航跡が消えてから、反対側に新しく引く
@@ -229,7 +252,7 @@ func update(dt: float, r: GravityShip) -> void:
 	var fr := maxf(u, 0.0) / sqrt(9.81 * L)
 	var k_now := smoothstep(0.08, 0.3, fr) * float(r.lit and not r.wrecked)
 	_trail(dt, r, u, L, k_now, minf(fr, FR_MAX))
-	_wake.visible = not _path.is_empty() and not (r.splashed or r.on_water)
+	_wake.visible = not _path.is_empty() and not (r.splashed or r.on_water or r.dive)
 
 
 ## 船尾の通った道を残し、面の形をシェーダーへ渡す。u = 航跡を引く向きの速さ (戻っているときはマイナス)。

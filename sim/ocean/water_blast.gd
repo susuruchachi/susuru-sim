@@ -83,6 +83,7 @@ static func strength(u: float) -> float:
 
 
 ## 今のコマの噴射を 1 本知らせる。key: 噴き出し口ごとの名前、dir: 風の出る向き、force: 推力 [N]、r: 半径 [m]、
+## 噴き出し口が水に沈んでいてもよい (浅ければ、水面が沸き立つ)。
 ## vel: 噴き出し口の、空気に対する速さ、wet: 当たる点が水面なら真を返すもの (省けばいつも水面)、
 ## swept: 進む分だけ噴流が後ろへ流される (偽 = 翼の吹き下ろしのように、機体と一緒に進む)
 func push(key: Variant, pos: Vector3, dir: Vector3, force: float, r: float, vel := Vector3.ZERO, wet := Callable(), swept := true) -> void:
@@ -92,7 +93,17 @@ func push(key: Variant, pos: Vector3, dir: Vector3, force: float, r: float, vel 
 	var ue := 0.6 * sqrt(force / (RHO_A * PI * r * r))
 	var d := (dir * ue - (vel if swept else Vector3.ZERO)).normalized()
 	var H := pos.y - ocean.height_at(pos.x, pos.z)
-	if H < -r or d.y > 0.12:
+	if H < -r:
+		# 水の中の噴き出し口: 噴流は水に混じって弱まりながら、後ろの水面を沸き立たせる
+		var deep := -H - r
+		if deep > 12.0 * r:
+			return
+		force *= exp(-deep / (4.0 * r))
+		pos += Vector3(d.x, 0.0, d.z) * 2.0 * deep
+		pos.y -= H
+		H = 0.0
+		d.y = minf(d.y, 0.0)
+	if d.y > 0.12:
 		return
 	var it := impact(H, maxf(-d.y, 0.0), force, r)
 	if it.u < 6.0:

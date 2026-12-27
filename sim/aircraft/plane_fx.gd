@@ -267,7 +267,7 @@ func update(dt: float, a: Airplane, wet: float, at_xf: Variant = null) -> void:
 			var p := Vector3(xf.origin.x, a.ground_h + 0.3, xf.origin.z) + out * _size * randf_range(0.2, 0.55)
 			puffs.puff(p, out * randf_range(7.0, 13.0) + a.wind_at(p) * 0.5, _size * 0.1, _size * 0.45, randf_range(1.2, 2.2), Color(0.9, 0.95, 1.0, 0.3 * near) if a.over_water else Color(0.62, 0.56, 0.47, 0.22 * near), 1.2, 0.5))
 	# ---- タイヤの煙 ----
-	if a.on_water:
+	if a.on_water and a.floats:
 		_spray(dt, a, xf)
 	if a.on_ground and not a.on_water and not _was and v.length() > 12.0 and _fast > 0.5 and not a.spec.heli:
 		_tyre = clampf(v.length() / 70.0, 0.2, 1.0) * 0.8

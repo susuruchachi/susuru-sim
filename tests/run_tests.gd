@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -7584,6 +7584,124 @@ func test_space_voyage() -> void:
 	DirAccess.remove_absolute(SpacePorts.dir)
 	SpacePorts.dir = was
 	SpacePorts._data = {}
+
+
+## 宇宙船と海: 浮く・波に揺られる・走る・潜る
+func test_craft_sea() -> void:
+	var was := Vector2(Geo.origin_lat, Geo.origin_lon)
+	Geo.origin_lat = 34.0
+	Geo.origin_lon = 140.0
+	# 箱の浮力
+	var bm := BoxMesh.new()
+	bm.size = Vector3(10, 8, 40)
+	var tris := PackedVector3Array(bm.get_faces())
+	var hy := CraftHydro.new()
+	hy._take(CraftHydro.shape(tris))
+	check("箱の体積", absf(hy.volume / 3200.0 - 1.0) < 0.06, "%.0f m³" % hy.volume)
+	check("半分沈んだ箱の浮力", absf(hy.rest(Basis.IDENTITY, 0.0)[0] / (1600.0 * 1025.0 * 9.80665) - 1.0) < 0.06)
+	var w := make_world(0)
+	var o: Ocean = w[1]
+	var make := func(k: String) -> Rocket:
+		var r := RocketBuilder.build(k)
+		var a: Rocket = Rocket.new(r[1]) if r[1].rocket.gravity.is_empty() else GravityShip.new(r[1])
+		a.terrain = FlatSea.new()
+		a.ocean = o
+		root.add_child(a)
+		a.set_physics_process(false)
+		a.set_visual(r[0])
+		return a
+	var run := func(a: Rocket, t: float, each := Callable()) -> void:
+		for i in int(t * 60.0):
+			o.time += 1.0 / 60.0
+			a.step(1.0 / 60.0)
+			if each.is_valid():
+				each.call()
+	# ---- 重力場機関の艦 ----
+	var a := make.call("cruiser") as GravityShip
+	a.place_hover(Vector3(0, 0, 0), 0.0)
+	a.hydro.ask_now(a)
+	run.call(a, 40.0)
+	check("凪: 境界面の高さに水平に浮く", a.afloat and a.on_water and absf(a.global_position.y + a.boundary()) < 1.0 and a.global_basis.y.y > 0.998, "%.2f m %s" % [a.global_position.y, a.global_basis.y])
+	a.throttle = a.lever_for(15.0)
+	run.call(a, 40.0)
+	check("海の上を走る", a.on_water and absf(-a.linear_velocity.z - 15.0) < 2.5, str(a.linear_velocity))
+	a.stick.x = 1.0
+	run.call(a, 3.0)
+	a.stick.x = 0.0
+	run.call(a, 5.0)
+	check("海の上で右へ曲がる", -a.global_basis.z.x > 0.5 and a.linear_velocity.normalized().dot(-a.global_basis.z) > 0.97, str(-a.global_basis.z))
+	o.set_sea_state(4)
+	var m := [0.0, 0.0, 0.0, 0.0]
+	run.call(a, 60.0, func():
+		m[0] = minf(m[0], a.global_position.y + a.boundary())
+		m[1] = maxf(m[1], a.global_position.y + a.boundary())
+		m[2] = maxf(m[2], absf(a.global_basis.z.y))
+		m[3] = maxf(m[3], absf(a.global_basis.x.y)))
+	check("荒れた海では波に揺られるが、ひっくり返らない", m[1] - m[0] > 0.5 and m[1] - m[0] < 20.0 and m[2] > 0.005 and m[2] < 0.4 and m[3] < 0.5, "上下 %.1f m 縦揺れ %.1f° 横揺れ %.1f°" % [m[1] - m[0], rad_to_deg(asin(m[2])), rad_to_deg(asin(m[3]))])
+	a.climb = -1.0
+	run.call(a, 8.0)
+	check("下降で潜る", a.dive and not a.on_water and a.global_position.y < -25.0, "%.0f m" % a.global_position.y)
+	a.climb = 0.0
+	run.call(a, 5.0)
+	var y := a.global_position.y
+	run.call(a, 10.0)
+	check("水中で深さを保って進む", a.dive and absf(a.global_position.y - y) < 1.0 and a.linear_velocity.length() > 10.0 and a.linear_velocity.length() < 62.0, "%.1f m %.1f m/s" % [a.global_position.y - y, a.linear_velocity.length()])
+	a.bed_at = func(_p: Vector3): return -150.0
+	a.climb = -1.0
+	run.call(a, 30.0)
+	check("海底で止まる", absf(a.global_position.y - (-150.0 + a._half)) < 2.0 and not a.wrecked, "%.1f" % a.global_position.y)
+	a.climb = 1.0
+	run.call(a, 40.0)
+	check("上昇で水から出て飛ぶ", not a.dive and not a.splashed and a.global_position.y > 20.0, "%.0f m" % a.global_position.y)
+	a.free()
+	# ---- ふつうのロケット ----
+	o.set_sea_state(0)
+	var s := make.call("saturn5") as Rocket
+	for i in 4:
+		s._drop(false)
+	s._shed_extras(true)
+	s.global_basis = Basis(Vector3.RIGHT, PI * 0.5)
+	s.global_position = Vector3(0, 6, 0)
+	s.linear_velocity = Vector3(0, -7, 0)
+	s.met = 100.0
+	run.call(s, 20.0)
+	check("カプセルは底を下にして浮く", s.splashed and not s.wrecked and -s.global_basis.z.y > 0.95 and absf(s.global_position.y) < 3.0, "%.2f m %s" % [s.global_position.y, -s.global_basis.z])
+	s.free()
+	var t := make.call("saturn5") as Rocket
+	for i in 2:
+		t._drop(false)
+	t._shed_extras(true)
+	t.global_basis = Basis(Vector3.RIGHT, PI * 0.5 - 0.1)
+	t.global_position = Vector3(0, 14, 0)
+	t.met = 100.0
+	run.call(t, 90.0)
+	check("背の高いロケットは倒れて、横になって浮く", t.on_water and absf(t.global_basis.z.y) < 0.35 and absf(t.global_position.y) < 5.0, "%.2f m %s" % [t.global_position.y, t.global_basis.z])
+	t.throttle = 1.0
+	t.ignite()
+	var top := [0.0]
+	run.call(t, 12.0, func(): top[0] = maxf(top[0], t.linear_velocity.length()))
+	check("噴射で水の上を走る", top[0] > 3.0 and t.global_position.is_finite(), "%.1f m/s" % top[0])
+	t.cutoff()
+	run.call(t, 40.0)
+	t.now().thrust = 3.0 * t.mass() * 9.81      # この段だけでは持ち上がらないので、強くして試す
+	t.now().thrust_sl = t.now().thrust
+	t._recenter()
+	t.autopilot = RocketPilot.launch(t)
+	run.call(t, 75.0)
+	check("海に横たわった所から、立ち上がって打ち上がる", not t.wrecked and not t.on_water and t.global_position.y > 500.0, "%.0f m %s" % [t.global_position.y, -t.global_basis.z])
+	t.free()
+	w[0].queue_free()
+	Geo.origin_lat = was.x
+	Geo.origin_lon = was.y
+	# 水に沈んだ噴き出し口
+	var bl := WaterBlast.new()
+	var oc := Ocean.new()
+	bl.ocean = oc
+	bl.push("s", Vector3(0, -3, 0), Vector3(0, 0, 1), 1.0e6, 1.0)
+	bl.push("d", Vector3(0, -30, 0), Vector3(0, 0, 1), 1.0e6, 1.0)
+	check("浅く沈んだ噴射は水面を沸き立たせ、深ければ届かない", bl._pushed.has("s") and not bl._pushed.has("d"))
+	bl.free()
+	oc.free()
 
 
 func test_gravity_ship() -> void:
