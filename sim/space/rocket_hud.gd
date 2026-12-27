@@ -224,8 +224,19 @@ func _paint(c: Control) -> void:
 	var vi := r.orbit.inertial_velocity().length() if r.high else r.linear_velocity.length()
 	if r is GravityShip and r.lit and not r.inner:
 		vi = r.rel_velocity().length()
+	elif r is GravityShip and r.inner:
+		vi = r.ship_v
 	var fast := r.high and (r.height_now > 60000.0 or Solar.away() and r.agl > 20000.0)
-	_cell(c, f, 0.02, 0.0, "軌道の速さ" if fast else "速さ", "%.3f km/s" % (vi / 1000.0) if vi > 1500.0 else "%d m/s" % roundi(vi), big, fs)
+	var head := "軌道の速さ" if fast else "速さ"
+	var speed := ("%.3f km/s" if vi < 1.0e5 else "%.0f km/s") % (vi / 1000.0) if vi > 1500.0 else "%d m/s" % roundi(vi)
+	if r is GravityShip and vi >= 1000.0:      # 重力場機関の艦には IKn を添える。速いときは IKn を大きく
+		head = "船速" if r.inner else "速さ"
+		if vi >= GravityShip.IKN * 0.1:
+			head += "（%s）" % speed
+			speed = GravityShip.ikn(vi)
+		else:
+			head += "（%s）" % GravityShip.ikn(vi)
+	_cell(c, f, 0.02, 0.0, head, speed, big, fs)
 	_cell(c, f, 0.02, 0.3, "上下", "%+d m/s" % roundi(r.linear_velocity.y), int(big * 0.8), fs)
 	_cell(c, f, 0.69, 0.0, "高さ", dist(r.height_now if r.height_now > 5000.0 or r.agl > 1.0e8 or r.ghost else r.agl), big, fs)
 	_cell(c, f, 0.69, 0.3, "加速", "%.1f G" % r.accel_g, int(big * 0.8), fs)
@@ -258,7 +269,7 @@ func _paint(c: Control) -> void:
 	if r.autopilot:
 		line = r.autopilot.status()
 	elif r is GravityShip and r.inner:
-		line = "内空航行  船速 %.1f IKn・圧縮比 ×%d・実効 %s" % [r.ship_v / GravityShip.IKN, roundi(r.compress_ratio), _fast(r.eff)]
+		line = "内空航行  船速 %s・圧縮比 ×%d・実効 %s" % [GravityShip.ikn(r.ship_v), roundi(r.compress_ratio), _fast(r.eff)]
 	elif r is GravityShip and not r.lit:
 		line = "重力場を止めています（重力だけで動きます）"
 	elif r.clamped:

@@ -243,6 +243,12 @@ func set_warp(w: float, tell := false) -> void:
 	super(minf(w, 50.0) if lit else w, tell)
 
 
+## 速さ [m/s] を IKn で
+static func ikn(v: float) -> String:
+	var n := v / IKN
+	return ("%.3f IKn" if n < 0.1 else "%.2f IKn" if n < 10.0 else "%.1f IKn") % n
+
+
 func top_speed() -> float:
 	return float(gd.vmax)
 

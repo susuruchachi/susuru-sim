@@ -708,7 +708,7 @@ func _foe(cls: String, p: Vector3, v := Vector3.ZERO) -> Dictionary:
 	_ids += 1
 	var type: String = c.types[randi() % c.types.size()]
 	var f := {"id": _ids, "cls": cls, "label": c.label, "node": n, "p": p, "v": v, "o": v + _drift, "hp": c.hp, "max": c.hp, "size": 26.0 if cls == "ms" else c.size[0] * 0.45, "type": type, "cal": rnd.call(c.cal),
-		"reload": rnd.call(c.reload), "far": rnd.call(c.standoff), "rel": c.rel * randf_range(0.8, 1.2), "turn": 1.0 if randf() < 0.5 else -1.0, "left": 60.0, "spd": 500.0, "out": 0}
+		"reload": rnd.call(c.reload), "far": rnd.call(c.standoff), "rel": c.rel * randf_range(0.8, 1.2), "turn": 1.0 if randf() < 0.5 else -1.0, "left": 60.0, "spd": 500.0, "top": rnd.call(c.ikn) * GravityShip.IKN, "out": 0}
 	f["load"] = 2.0 + randf() * f.reload
 	f["ms_t"] = 8.0 + randf() * (c.missile[1] if c.has("missile") else 0.0)
 	f["fly_t"] = 4.0 + randf() * 6.0
@@ -765,6 +765,10 @@ func _move_foes(dt: float) -> void:
 			var side := to.cross(Vector3.UP)
 			side = side.normalized() if side.length() > 0.001 else Vector3.RIGHT
 			want = side * t.turn * minf(t.rel * 0.7, t.far * 0.15) + to * clampf((dist - t.far) * 0.05, -t.rel, t.rel)
+		# 間合いの中では自分の速さで動き、離されると、艦の速さに向けて自分の機関で追う。
+		# 間に合うまで遅れるので、艦の加速に引っ張られては見えない
+		want += _drift * (1.0 if t.cls == "ms" else smoothstep(t.far, t.far * 2.0, dist))
+		want = want.limit_length(t.top)
 		t.o = (t.o as Vector3).lerp(want, 1.0 - exp(-dt / c.tau))
 		t.v = t.o - _drift
 		t.p = p + t.v * dt
