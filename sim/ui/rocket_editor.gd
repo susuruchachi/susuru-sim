@@ -487,7 +487,7 @@ func _refresh_all() -> void:
 		_notes.fuel.text = "燃料を気にせず、どこまでも飛べます"
 	else:
 		var dv := float(c.isp) * RocketSpec.G0 * log(full / dry)
-		_notes.fuel.text = "燃料で出せる速さは %.1f km/s。軌道へは約 10 km/s、帰って立って降りるにはさらに 0.7 km/s ほど要ります%s" % [dv / 1000.0, "" if dv > 10000.0 else "。今のままでは軌道に届きません"]
+		_notes.fuel.text = "燃料で出せる速さは %.1f km/s。高さ 200 km の軌道へは約 10.4 km/s、帰って立って降りるにはさらに 0.7 km/s ほど要ります%s" % [dv / 1000.0, "" if dv > 10400.0 else "。今のままでは軌道に届きません"]
 
 
 func _show_fields() -> void:

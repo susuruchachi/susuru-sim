@@ -6631,7 +6631,7 @@ func test_thunderbird3() -> void:
 	check("噴射で、ねらった所に立って降りる", not a.wrecked and a.landed() and miss < 15.0 and -a.global_basis.z.y > 0.98, "ずれ %.1f m" % miss)
 	a.free()
 	# 燃料が減る 1 段の機体: 残りの少ない燃料で、止まりきって立って降りる
-	c.merge({"len": 60.0, "dry": 100000.0, "prop": 1500000.0, "thrust": 1500000.0 * 1.6 * 9.8, "isp": 400.0, "r": 3.0, "stand_r": 4.0, "retros": [], "rcs": []}, true)
+	c.merge({"len": 60.0, "dry": 100000.0, "prop": 2000000.0, "thrust": 2000000.0 * 1.6 * 9.8, "isp": 400.0, "r": 3.0, "stand_r": 4.0, "retros": [], "rcs": []}, true)
 	Geo.origin_lat = 28.6083
 	Geo.origin_lon = -80.6041
 	a = _rocket_at(RocketBuilder.with_cfg(sp.rocket, "x", c))
@@ -6640,9 +6640,10 @@ func test_thunderbird3() -> void:
 	a.autopilot = RocketPilot.launch(a)
 	_fly_rocket(a, 900.0, func(): return a.autopilot == null)
 	var up := a.high
+	var had := a.prop
 	a.autopilot = RocketPilot.land(a)
 	_fly_rocket(a, 30000.0, func(): return a.landed())
-	check("燃料が減る機体も、軌道へ行って立って降りる", up and a.landed() and not a.wrecked and a.prop > 0.0, "残り %.1f t" % (a.prop / 1000.0))
+	check("燃料が減る機体も、軌道へ行って立って降りる", up and a.landed() and not a.wrecked and a.prop > 0.0, "軌道で %.1f t、地上で %.1f t" % [had / 1000.0, a.prop / 1000.0])
 	a.free()
 	Geo.origin_lat = was.x
 	Geo.origin_lon = was.y
