@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
-	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
+	["test_ballistics", "test_weapon_rig", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -3890,6 +3890,40 @@ func test_flood_rooms() -> void:
 	check("区切り方を変えても沈むまでの余裕は同じ", absf(got[0][2] - got[2][2]) < 0.01 * got[0][2])
 	var b := ShipFlooding.bounds({"cuts": [0.1, 0.5]}, 3, -10.0, 10.0)
 	check("区画の長さを変えられる", b.size() == 4 and absf(b[1] + 8.0) < 0.01 and absf(b[2]) < 0.01)
+
+
+## 8 区画の前の 4 つだけに穴をあける: 船首が沈み、水が隔壁を乗り越えて船尾の方へ順に広がる
+func test_flood_overtop() -> void:
+	var hz := Engine.physics_ticks_per_second
+	var w := make_world(0)
+	var s: Ship = w[2]
+	var f := s.flooding
+	s.bulkhead_cfg = {"n": 8}
+	f.pumps_on = false
+	await steps(hz * 4)
+	f.build(s)
+	var l := s.hull_length
+	for z: float in [-0.44, -0.31, -0.19, -0.06]:
+		f.breach(s, Vector3(0.5 * s.hull_beam, s.design_waterline - 0.3, z * l), 0.08, Vector2(0.05, 0.1), "gash")
+	var holed: int = f.comps.filter(func(c): return c.holed).size()
+	var first := {}
+	var spill := 0.0
+	for t in 240:
+		await steps(hz)
+		for i in f.comps.size():
+			if f.comps[i].water > 0.05 and not f.comps[i].holed and not first.has(i):
+				first[i] = t
+		for k in f.spills():
+			spill = maxf(spill, k.flow)
+		if f.sunk or first.size() >= 2:
+			break
+	var order: Array = first.keys()
+	order.sort_custom(func(a, b): return first[a] < first[b])
+	var sorted := order.duplicate()
+	sorted.sort()
+	check("船首の浸水が隔壁を乗り越え、船尾へ順に広がる", first.size() >= 2 and order == sorted and spill > 0.0,
+		"穴 %d / %d 区画, 広がった秒 %s, 最大 %.3f m³/s, 沈没 %s" % [holed, f.comps.size(), first, spill, f.sunk])
+	w[0].queue_free()
 
 
 func test_traffic_sinking() -> void:

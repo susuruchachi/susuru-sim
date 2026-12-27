@@ -272,6 +272,11 @@ func build(ship: Ship) -> void:
 	pump_capacity = 0.25 * PI * d * d * 2.0 * (3 if _len > 91.0 else 2)
 
 
+## いま隔壁の上を越えている水: [{pos (隔壁の上端), flow [m³/s] (正 = 船尾の側へ)}]
+func spills() -> Array[Dictionary]:
+	return _links.filter(func(l): return not l.door and absf(l.flow) > 1.0e-4)
+
+
 ## 隣り合う区画 a・b の間の、水の通り道。隔壁の高さは高い方の区画に合わせる。
 ## 隔壁を越えた水は、蓋の無い区画には入り、蓋のある区画では蓋の上の階を流れていく
 func _link_rooms(a: Dictionary, b: Dictionary, wings: bool) -> void:
@@ -285,11 +290,11 @@ func _link_rooms(a: Dictionary, b: Dictionary, wings: bool) -> void:
 		var side := 0.0 if sd == 0 else comps[ib if a.lid else ia].p[0].x
 		var width := _beam * (0.2 if sd != 0 else 1.0)
 		# 隔壁の上の通路・階段 (蓋の上どうしは広くあいている)
-		_links.append({"a": ia, "b": ib, "pos": Vector3(side, y, b.z0), "area": (0.15 if a.lid and b.lid else 0.04) * width, "door": false})
+		_links.append({"a": ia, "b": ib, "pos": Vector3(side, y, b.z0), "half": 0.35 * width if sd == 0 else 0.0, "area": (0.15 if a.lid and b.lid else 0.04) * width, "door": false, "flow": 0.0})
 	if a.main.has(0) and b.main.has(0):
 		var h := _wl - _keel
 		var dy := minf(_keel + 0.3 * h, minf(a.h, b.h))
-		_links.append({"a": a.main[0], "b": b.main[0], "pos": Vector3(0.0, dy, b.z0), "area": minf(2.0, 0.012 * _beam * h), "door": true})
+		_links.append({"a": a.main[0], "b": b.main[0], "pos": Vector3(0.0, dy, b.z0), "half": 0.0, "area": minf(2.0, 0.012 * _beam * h), "door": true, "flow": 0.0})
 
 
 ## 隔壁の前後の位置 (n + 1 個)。cfg.cuts = 船首から見た隔壁の位置 (全長を 1 とした割合)。無ければ等分
@@ -546,13 +551,15 @@ func step(ship: Ship, dt: float) -> void:
 	# 区画どうし
 	for i in range(_phase, _links.size(), PHASES):
 		var l := _links[i]
+		l.flow = 0.0
 		if l.door and not doors_open:
 			continue
 		var a := comps[l.a]
 		var b := comps[l.b]
 		if a.water <= 0.0 and b.water <= 0.0:
 			continue
-		var y := oy + (l.pos as Vector3).dot(up)
+		# 傾いていれば、隔壁の上端の低い側から越える
+		var y := oy + (l.pos as Vector3).dot(up) - absf(up.x) * float(l.half)
 		# 空の区画の水面は、ずっと下にあるとみなす
 		var la := oy + a.level if a.water > 0.0 else -1.0e6
 		var lb := oy + b.level if b.water > 0.0 else -1.0e6
@@ -564,6 +571,7 @@ func step(ship: Ship, dt: float) -> void:
 		q = clampf(q, -minf(b.water, a.cap - a.water), minf(a.water, b.cap - b.water))
 		_put(a, -q)
 		_put(b, q)
+		l.flow = q / h
 	# ポンプ (機関が止まると非常用の 1/3)
 	if pumps_on and not sunk:
 		var p := pump_capacity * dt * (0.33 if engine_dead else 1.0)
