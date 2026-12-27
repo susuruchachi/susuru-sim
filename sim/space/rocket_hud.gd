@@ -262,7 +262,7 @@ func _paint(c: Control) -> void:
 	elif r.now().prop > 0.0:
 		var k := r.prop / r.now().prop
 		c.draw_rect(Rect2(bar.position, Vector2(bar.size.x * k, bar.size.y)), GREEN.lerp(RED, 1.0 - clampf(k * 4.0, 0.0, 1.0)) * Color(1, 1, 1, 0.75))
-		_fit(c, f, Vector2(s.x * 0.78, y + fs * 0.95), "燃料 %d%%" % ceili(k * 100.0), s.x * 0.21, fs, LINE)
+		_fit(c, f, Vector2(s.x * 0.78, y + fs * 0.95), "燃料 %d%%%s" % [ceili(k * 100.0), "・%d 時間" % floori(r.prop / r.now().flow() / 3600.0) if r.now().isp > 1.0e5 else ""], s.x * 0.21, fs, LINE)
 	elif r.now().capsule:
 		_fit(c, f, Vector2(bar.position.x, y + fs * 0.95), ["パラシュート 待機", "減速用パラシュート", "主パラシュート"][r.chute], s.x * 0.55, fs, LINE)
 	var line := ""

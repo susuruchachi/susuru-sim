@@ -286,7 +286,11 @@ func restore(d: Dictionary) -> void:
 	_start()
 	while stage < mini(int(d.get("stage", 0)), rs.stages.size() - 1):
 		_drop(false)
-	prop = float(d.get("prop", prop))
+	# 燃料の種類が変わっていたら (原子力になる前の 3 号など)、満タンから
+	if is_equal_approx(float(d.get("isp", now().isp if now().isp < 1.0e5 else 0.0)), now().isp):
+		prop = float(d.get("prop", prop))
+	else:
+		prop = now().prop
 	if int(d.get("stage", 0)) > 0 or float(d.get("met", 0.0)) > 200.0:
 		_shed_extras(true)
 	met = float(d.get("met", 0.0))
@@ -310,7 +314,7 @@ func restore(d: Dictionary) -> void:
 
 
 func save_state() -> Dictionary:
-	return {"stage": stage, "prop": prop, "met": met, "basis": global_basis,
+	return {"stage": stage, "prop": prop, "isp": now().isp, "met": met, "basis": global_basis,
 		"body": Solar.main.id, "orbit": [orbit.x, orbit.y, orbit.z, orbit.vx, orbit.vy, orbit.vz, orbit.ang]}
 
 
