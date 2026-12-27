@@ -59,6 +59,7 @@ var seamarks: Seamarks
 var canal: PanamaCanal
 ## 海図の画面 (M キー / 上の「海図」)
 var chart: ChartPanel
+var star_map: StarMap
 ## 建物 (OpenStreetMap)
 var buildings: Buildings
 var skyline: Skyline
@@ -303,7 +304,18 @@ func _ready() -> void:
 	chart.get_ship = vehicle
 	chart.bathy = terrain.bathy
 	chart_layer.add_child(chart)
-	hud.add_top_button("海図", Color(0.95, 0.9, 0.6)).pressed.connect(chart.toggle)
+	var chart_btn := hud.add_top_button("海図", Color(0.95, 0.9, 0.6))
+	chart_btn.pressed.connect(chart.toggle)
+	star_map = StarMap.new(flight)
+	star_map.name = "StarMap"
+	star_map.chart = chart
+	chart_layer.add_child(star_map)
+	star_map.message.connect(func(t): hud.toast(t))
+	star_map.changed.connect(func(far): chart_btn.text = "星図" if far else "海図")
+	chart.divert = star_map.divert
+	chart.star_btn.pressed.connect(func():
+		chart.visible = false
+		star_map.open())
 	clip = ClipRecorder.new()
 	add_child(clip)
 	clip.seconds = GameSettings.value("clip")
@@ -316,8 +328,10 @@ func _ready() -> void:
 	hud.add_top_button("撮影", Color(1.0, 0.75, 0.8)).pressed.connect(shot.shoot)
 	# 海図は画面全体を隠すので、開いている間は後ろの 3D を描かない (電池と熱の節約)
 	get_viewport().disable_3d = false
-	chart.visibility_changed.connect(func():
-		get_viewport().disable_3d = chart.visible or vehicle_editor.visible)
+	for c: Control in [chart, star_map]:
+		c.visibility_changed.connect(func():
+			chart.star_btn.visible = star_map.rocket() != null
+			get_viewport().disable_3d = chart.visible or star_map.visible or vehicle_editor.visible)
 	chart.get_route = func(): return flight.route() if flight and flight.active else autopilot.remaining_route()
 	chart.start_requested.connect(start_at)
 	chart.autopilot_requested.connect(func(p):

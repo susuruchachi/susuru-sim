@@ -323,10 +323,29 @@ func _state(k: String, text: String, on: bool) -> void:
 # ---------------------------------------------------------------- 描く
 
 func _back(c: Control, r: Rect2, rad := 8.0) -> void:
+	if flight and flight.plane is Rocket:
+		c.draw_style_box(SpaceConsole.glass(0.62), r)
+		return
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.04, 0.1, 0.16, 0.62)
 	sb.set_corner_radius_all(int(rad))
 	c.draw_style_box(sb, r)
+
+
+## レバーのつまみ。宇宙船では、丸みのある金属の取っ手にする
+func _knob(c: Control, r: Rect2, col: Color) -> void:
+	if not flight.plane is Rocket:
+		c.draw_rect(r, col)
+		return
+	var wide := r.size.x > r.size.y
+	var solid := Color(col, minf(col.a + 0.25, 1.0))
+	c.draw_rect(r.grow(2.0), Color(0.0, 0.02, 0.04, 0.8))
+	const N := 7
+	for i in N:
+		var k := sin(PI * (i + 0.5) / N)
+		var q := Rect2(r.position + Vector2(0, r.size.y * i / N), Vector2(r.size.x, r.size.y / N + 0.5)) if wide else Rect2(r.position + Vector2(r.size.x * i / N, 0), Vector2(r.size.x / N + 0.5, r.size.y))
+		c.draw_rect(q, Color((solid * lerpf(0.35, 1.12, k)), solid.a))
+	c.draw_rect(r.grow(1.0), Color(0.45, 0.9, 1.0, 0.7), false, 1.0)
 
 
 ## 中央へ戻るレバー。触っていない間は、キーや姿勢の保持が当てている舵を映す
@@ -345,11 +364,11 @@ func _paint_axis(c: Control, vert: bool) -> void:
 	if vert:
 		c.draw_rect(Rect2(h.x * 0.3, minf(h.y, h.y * (1.0 + 0.8 * v)), h.x * 1.4, absf(v) * h.y * 0.8), Color(col, col.a * 0.5))
 		c.draw_line(Vector2(h.x * 0.2, h.y), Vector2(h.x * 1.8, h.y), Color(1, 1, 1, 0.5), 2.0)
-		c.draw_rect(Rect2(h.x * 0.2, h.y * (1.0 + 0.8 * v) - h.y * 0.07, h.x * 1.6, h.y * 0.14), col)
+		_knob(c, Rect2(h.x * 0.2, h.y * (1.0 + 0.8 * v) - h.y * 0.07, h.x * 1.6, h.y * 0.14), col)
 	else:
 		c.draw_rect(Rect2(minf(h.x, h.x * (1.0 + 0.8 * v)), h.y * 0.3, absf(v) * h.x * 0.8, h.y * 1.4), Color(col, col.a * 0.5))
 		c.draw_line(Vector2(h.x, h.y * 0.2), Vector2(h.x, h.y * 1.8), Color(1, 1, 1, 0.5), 2.0)
-		c.draw_rect(Rect2(h.x * (1.0 + 0.8 * v) - h.x * 0.07, h.y * 0.2, h.x * 0.14, h.y * 1.6), col)
+		_knob(c, Rect2(h.x * (1.0 + 0.8 * v) - h.x * 0.07, h.y * 0.2, h.x * 0.14, h.y * 1.6), col)
 	var f := get_theme_default_font()
 	var fs := int(minf(h.x, h.y) * 0.4)
 	var nm := ("上下旋回" if vert else "水平旋回") if rad else ("昇降舵" if vert else "補助翼")
@@ -372,7 +391,7 @@ func _paint_lever(c: Control) -> void:
 	c.draw_rect(Rect2(x - 4, y1, 8, y0 - y1), Color(0, 0, 0, 0.5))
 	c.draw_rect(Rect2(x - 4, lerpf(y0, y1, p.spool), 8, (y0 - y1) * p.spool), AMBER if p.reverse else GREEN)
 	var y := lerpf(y0, y1, p.throttle)
-	c.draw_rect(Rect2(s.x * 0.14, y - s.y * 0.05, s.x * 0.72, s.y * 0.1), Color(0.85, 0.9, 0.95))
+	_knob(c, Rect2(s.x * 0.14, y - s.y * 0.05, s.x * 0.72, s.y * 0.1), Color(0.85, 0.9, 0.95))
 	var fs := int(s.x * 0.21)
 	c.draw_string(get_theme_default_font(), Vector2(0, y + fs * 0.35), "%d%%" % roundi(p.throttle * 100.0), HORIZONTAL_ALIGNMENT_CENTER, s.x, fs, Color.BLACK)
 	# 100% のつまみに隠れないように、板の上に書く

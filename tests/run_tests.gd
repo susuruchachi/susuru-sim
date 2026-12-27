@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -7302,6 +7302,59 @@ func test_space_dock() -> void:
 
 
 ## 重力場機関の宇宙船: 水に浮き、面に支えられて飛び、軌道・内空航行・帰還ができる
+## 3D の星図: 軌道の線の形、海図との境目、輪の間隔、恒星の位置
+func test_star_map() -> void:
+	Solar.setup()
+	var earth := Solar.body("earth")
+	Solar.use(earth)
+	# 線の上の点は、どれも同じ楕円 (r = a(1 - e²) / (1 + e cos ν)) に乗り、今の位置を通る
+	var worst := 0.0
+	for id in ["mercury", "neptune", "moon"]:
+		var b := Solar.body(id)
+		var p := StarMap._vec(Solar.local(b, 0.0))
+		var v := (StarMap._vec(Solar.local(b, 600.0)) - StarMap._vec(Solar.local(b, -600.0))) / 1200.0
+		var c := StarMap.conic(p, v, b.up.gm + b.gm)
+		var lo := INF
+		var hi := 0.0
+		for q: Vector3 in c.pts:
+			var d: float = (p + q * c.a).length() / c.a
+			lo = minf(lo, d)
+			hi = maxf(hi, d)
+		worst = maxf(worst, maxf(absf(lo - (1.0 - c.e)), absf(hi - (1.0 + c.e))))
+		check("星図: 軌道は今の位置を通る (%s)" % id, c.pts[96].length() < 1.0e-6)
+	check("星図: 軌道の近い所と遠い所", worst < 0.002, str(worst))
+	# 双曲線 (脱出)
+	var h := StarMap.conic(Vector3(7.0e6, 0, 0), Vector3(0, 1.3e4, 0), earth.gm, 9.0e8)
+	var end: float = (Vector3(7.0e6, 0, 0) + (h.pts[-1] as Vector3) * h.a).length()
+	check("星図: 離れていく道は、重力の届く端まで", h.period == INF and absf(end / 9.0e8 - 1.0) < 0.01, str(end))
+	# 海図 ↔ 星図
+	var made: Array = RocketBuilder.build("saturn5")
+	var r := Rocket.new(made[1])
+	r.high = true
+	r.height_now = 3.6e7
+	check("静止軌道は海図のまま", not StarMap.beyond(r))
+	r.height_now = 3.9e7
+	check("境目で行き来しない", StarMap.beyond(r, true) and not StarMap.beyond(r, false))
+	r.height_now = 5.0e7
+	check("その外は星図", StarMap.beyond(r))
+	r.height_now = 1000.0
+	Solar.use(Solar.body("mars"))
+	check("ほかの天体では星図", StarMap.beyond(r))
+	Solar.use(earth)
+	r.free()
+	made[0].free()
+	var ok := true
+	for d in [3.0e3, 7.0e6, 4.0e8, 2.0e11, 9.0e12, 3.0e17]:
+		var k: float = StarMap.ring_step(d) / d
+		ok = ok and k > 0.09 and k <= 0.42
+	check("星図: 輪の間隔は、見る距離に合う", ok)
+	var n := StarMap.near_stars()
+	var s: int = n.names.find_key("シリウス")
+	check("星図: シリウスは 8.6 光年", absf((n.pos[s] as Vector3).length() - 8.6) < 0.1 and absf(n.mag[s] - 1.45) < 0.15, str(n.pos[s]))
+	# 計器の球: 機首の向きは真ん中 (手前)
+	check("計器の球の真ん中は機首", SpaceConsole.spot(Vector3.FORWARD) == Vector3(0, 0, 1) and SpaceConsole.spot(Vector3.RIGHT) == Vector3.RIGHT)
+
+
 ## 定期航路: 見積もりどおりに着き、採点して、引き継いだ成績に足す
 func test_space_voyage() -> void:
 	var was := SpacePorts.dir

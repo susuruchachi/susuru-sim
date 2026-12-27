@@ -3,6 +3,8 @@ extends Control
 ## 照準中の画面に重ねる印: 目標の枠 (種類・距離・耐久)、偏差をつけた狙う点、砲塔ごとの状態。
 
 var flight: Flight
+var low := 0.0                      # その下の端
+var left := 0.0                     # 左上の小さい星図の分だけ、右へ寄せる
 
 
 func _init(f: Flight) -> void:
@@ -62,7 +64,7 @@ func _draw() -> void:
 		_guns(a, f)
 	if a.practice:
 		var n := a.foes.filter(func(x): return x.hp > 0.0 and x.cls != "ms").size()
-		var at := Vector2(16.0, 84.0 + UiScale.top)
+		var at := Vector2(maxf(16.0, left), maxf(84.0 + UiScale.top, low))
 		draw_string(f, at, "第 %d 波  残り %d   船体 %d%%" % [a.wave, n, ceili(100.0 * a.hp / a.hp_max)], HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1.0, 0.85, 0.7))
 
 
@@ -88,7 +90,7 @@ func _guns(a: SpaceArms, f: Font) -> void:
 	var per := maxi(int(size.x * 0.2 / 20.0), 8)
 	for i in mini(n, per * 3):
 		var m := a.rig.mounts[i]
-		var p := Vector2(16.0 + (i % per) * 20.0, 96.0 + UiScale.top + (i / per) * 26.0)
+		var p := Vector2(maxf(16.0, left) + (i % per) * 20.0, 96.0 + UiScale.top + (i / per) * 26.0)
 		var c: Color = SpaceArms.COLORS[m.state]
 		draw_rect(Rect2(p, Vector2(17, 17)), Color(0, 0, 0, 0.45))
 		draw_rect(Rect2(p, Vector2(17, 17)), c, false, 1.5)
