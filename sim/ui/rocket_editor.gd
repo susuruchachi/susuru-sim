@@ -282,6 +282,11 @@ func _make_silo_page() -> void:
 	card.add_child(row)
 	_btn(row, "足す", _add_part)
 	_btn(row, "左右反対に写す", _mirror)
+	_btn(row, "船体に載せる", func():
+		if _group == "silos" and not _item().is_empty():
+			_land(_item())
+			_changed()
+			select(sel))
 	_btn(row, "削除", _delete)
 	card = _card(vb, "選んだサイロ")
 	_title = card.get_child(0)
@@ -629,7 +634,7 @@ func select(id: String) -> void:
 		if g != "silos":
 			_pick_group.select(GROUPS.keys().find(g))
 		_fill_list()
-	for b in _list.get_children():
+	for b in _list.get_children().filter(func(x): return x is Button):      # 空のときは説明の文だけ
 		b.modulate = Color(1, 1, 1) if b.get_meta("id", "") == sel else Color(0.75, 0.75, 0.75)
 		b.flat = b.get_meta("id", "") != sel
 	_place_gizmo()
@@ -672,12 +677,14 @@ func _add_part() -> void:
 			"rcs": {"p": [float(c.r), 0.0, -L * 0.8], "d": [1.0, 0.0, 0.0], "r": float(c.r) * 0.03},
 			"views": {"p": [0.0, float(c.r) * 1.2, -L * 0.7], "d": [0.0, 0.0, -1.0], "r": L * 0.004, "kind": "bridge", "name": ""},
 			"vitals": {"p": [0.0, 0.0, -L * 0.5], "d": [0.0, 1.0, 0.0], "r": maxf(1.0, L * 0.04), "kind": "engine", "group": ""},
-			"silos": {"p": [0.0, _top(), -L * 0.6], "d": [0.0, 1.0, 0.0], "r": maxf(L * 0.004, 0.05), "nx": 4, "ny": 2, "roll": 0.0}}[_group].duplicate(true)
+			"silos": {"p": [0.0, _top(), -L * 0.6], "d": [0.0, 1.0, 0.0], "r": maxf(L * 0.005, 0.05), "nx": 4, "ny": 2, "roll": 0.0}}[_group].duplicate(true)
 	elif _group == "silos":      # 縦の列の続きに置く
 		var q := Silos.pose(n)
 		n["p"] = RocketBuilder._arr(q * Vector3(0, 0, (Silos.side(n.ny) + 0.5) * Silos.STEP * float(n.r) * 2.0))
 	else:
 		n["p"][0] = float(n.p[0]) + maxf(float(n.r) * 3.0, L * 0.01)
+	if _group == "silos":
+		_land(n)
 	c[_group].append(n)
 	_after_list()
 
@@ -685,6 +692,25 @@ func _add_part() -> void:
 ## 船体のいちばん上
 func _top() -> float:
 	return flight._spec.rocket.hull.end.y if flight._spec and flight._spec.rocket else float(c.r)
+
+
+## サイロを、開く向きの外から見て最初に当たる船体の面に付ける
+func _land(n: Dictionary) -> void:
+	if _shown == null:
+		return
+	var d := RocketBuilder.vec(n.d, Vector3.UP).normalized()
+	var o := RocketBuilder.vec(n.p) + d * _length() * 2.0
+	var best := INF
+	for m: MeshInstance3D in _shown.find_children("*", "MeshInstance3D", true, false):
+		if m.mesh == null or not m.is_visible_in_tree():
+			continue
+		var inv := (_world.global_transform.affine_inverse() * m.global_transform).affine_inverse()
+		var t := m.mesh.generate_triangle_mesh()
+		var h := t.intersect_ray(inv * o, (inv.basis * d * -1.0).normalized()) if t else {}
+		if not h.is_empty():
+			best = minf(best, o.distance_to(inv.affine_inverse() * (h.position as Vector3)))
+	if best < INF:
+		n["p"] = RocketBuilder._arr((o - d * best).snappedf(0.001))
 
 
 func _mirror() -> void:
