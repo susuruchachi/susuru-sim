@@ -44,7 +44,7 @@ void fragment() {
 	t.a = clamp(t.a * (1.0 + g * 0.8 * smoothstep(0.02, 0.002, w)), 0.0, 1.0);
 	float dark = hit(at, sun, 1e4) ? 0.02 : 1.0;
 	// 太陽と同じ側から見ると明るく、裏からは透けた光だけ
-	float same = sign(cam.z) == sign(sun.z) ? 1.0 : 0.35;
+	float same = sign(cam.z) == sign(sun.z) ? 1.0 : 0.5;
 	float slant = 1.0 - exp(-t.a * 2.5 / max(abs(normalize(d).z), 0.05));
 	ALBEDO = t.rgb * sun_e * 0.62 * dark * same * (0.5 + 0.5 * min(abs(sun.z) * 4.0, 1.0));
 	ALPHA = mix(t.a, slant * step(0.02, t.a), 0.5);

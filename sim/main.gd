@@ -27,6 +27,7 @@ var funnel_smoke: FunnelSmoke
 var weather: Weather
 ## 高い空と宇宙の世界
 var space: SpaceWorld
+var rocket_panel: RocketPanel
 ## 飛行機 (乗っている間は flight.active)
 var flight: Flight
 var airports: Airports
@@ -1352,6 +1353,7 @@ func _make_flight() -> void:
 	space.main = self
 	add_child(space)
 	var rp := RocketPanel.new()
+	rocket_panel = rp
 	rp.flight = flight
 	rp.panel = model_panel
 	hud.add_panel(rp)

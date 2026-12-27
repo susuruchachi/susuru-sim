@@ -10,7 +10,7 @@ var _way := Vector3.FORWARD
 
 ## ほかの天体への旅: 高く昇る → 内空航行で向かう → 着いたら円い軌道へ
 var trip: Solar.Body
-var land := false                # 着いたら地面 (雲の上) まで降りる
+var touchdown := false                # 着いたら地面 (雲の上) まで降りる
 
 
 static func travel(r: GravityShip, b: Solar.Body) -> GravityPilot:
@@ -42,7 +42,7 @@ static func fly(r: GravityShip, what: String, at := Vector2(NAN, NAN)) -> Gravit
 		_:
 			if Solar.away():
 				p.trip = Solar.body("earth")
-				p.land = true
+				p.touchdown = true
 				p.phase = Phase.GUIDE
 			else:
 				p.phase = Phase.COAST if r.height_now > 3.0e6 else Phase.ENTRY
@@ -128,7 +128,7 @@ func _travel(r: GravityShip) -> void:
 		r._check_body()
 		if Solar.main == trip or trip.r < 3.0e4:
 			r.steer_v = Vector3.ZERO
-			if land and trip.id == "earth":
+			if touchdown and trip.id == "earth":
 				phase = Phase.ENTRY
 				if not goal.is_finite():
 					goal = Vector2(r.orbit.lat(), r.orbit.lon())

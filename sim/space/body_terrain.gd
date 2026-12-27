@@ -9,7 +9,7 @@ const TREK := "https://trek.nasa.gov/tiles/%s/1.0.0/default/default028mm/%d/%d/%
 var body: Solar.Body
 var shape: BodyShape
 var fetcher: TileFetcher
-var light := 1.0
+var under_h := 0.0               # 最後に調べた、真下の地面の高さ [m]
 var _jobs := BgJobs.new()
 var _nodes := {}                 # Vector3i(z, x, y) → Chunk
 var _busy := {}
@@ -133,7 +133,8 @@ func under(o: Orbit, p: Vector3) -> float:
 	var y := o.y + float(d.y)
 	var z := o.z + float(d.z)
 	var r := sqrt(x * x + y * y + z * z)
-	return height(rad_to_deg(asin(clampf(z / r, -1.0, 1.0))), rad_to_deg(atan2(y, x) - o.ang)) + body.r - r + p.y
+	under_h = height(rad_to_deg(asin(clampf(z / r, -1.0, 1.0))), rad_to_deg(atan2(y, x) - o.ang))
+	return under_h + body.r - r + p.y
 
 
 ## cx, cy, cz: カメラの位置 (天体の中心から、天体と一緒に回る座標 [m])、turn: その座標 → 世界、far: 描ける距離

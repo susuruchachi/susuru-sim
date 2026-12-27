@@ -10,6 +10,8 @@ const ARCS := 4
 const COLUMNS := 280
 const ROWS := 7
 
+## false: 惑星は SolarView が描く
+var planets_on := true
 var star_material := ShaderMaterial.new()
 var aurora_material := ShaderMaterial.new()
 var _stars: MeshInstance3D
@@ -111,7 +113,7 @@ func show_aurora(on: bool) -> void:
 
 func show_stars(on: bool) -> void:
 	_stars.visible = on
-	_planets.visible = on
+	_planets.visible = on and planets_on
 
 
 static func _aurora_mesh() -> ArrayMesh:

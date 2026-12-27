@@ -64,6 +64,12 @@ func alt() -> float:
 	return r - R * (1.0 - FLAT * z * z / (r * r)) if FLAT > 0.0 else r - R
 
 
+## その位置 (回らない座標) の高さ [m]
+static func height_at(px: float, py: float, pz: float) -> float:
+	var r := sqrt(px * px + py * py + pz * pz)
+	return r - R * (1.0 - FLAT * pz * pz / (r * r))
+
+
 func lat() -> float:
 	return rad_to_deg(asin(clampf(z / radius(), -1.0, 1.0)))
 
@@ -115,12 +121,12 @@ func step(dt: float, a := Vector3.ZERO, longest := INF) -> void:
 	var ax := float(f.x)
 	var ay := float(f.y)
 	var az := float(f.z)
-	var r2 := maxf(x * x + y * y + z * z, 1.0)
+	var d2 := maxf(x * x + y * y + z * z, 1.0)
 	var gm := MU
-	if r2 < R * R and Solar.main:
-		gm *= Solar.pull(Solar.main, sqrt(r2))      # 天体の中では、外側の分は引かない
+	if d2 < R * R and Solar.main:
+		gm *= Solar.pull(Solar.main, sqrt(d2))      # 天体の中では、外側の分は引かない
 	# 1 周の 600 分の 1 より細かく
-	var n := clampi(ceili(dt / minf(longest, maxf(0.01 * sqrt(r2 * sqrt(r2) / gm), 0.02))), 1, 2000)
+	var n := clampi(ceili(dt / minf(longest, maxf(0.01 * sqrt(d2 * sqrt(d2) / gm), 0.02))), 1, 2000)
 	var h := dt / n
 	for i in n:
 		var k := -gm / pow(x * x + y * y + z * z, 1.5)

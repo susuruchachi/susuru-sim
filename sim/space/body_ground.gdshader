@@ -33,7 +33,7 @@ void fragment() {
 	col *= tint;
 	// 近くの砂と小石: いちばん細かい段の 1 枚に 1 回と 9 回くり返す
 	float near = smoothstep(cell * 60.0, cell * 4.0, far);
-	vec3 n = NORMAL;
+	vec3 n = FRONT_FACING ? NORMAL : -NORMAL;      // 継ぎ目を隠す裾の裏側も、表と同じ明るさに
 	if (near > 0.0) {
 		vec2 q = fract(UV * finer / 64.0) * 64.0;
 		vec2 dq = UV * finer;
@@ -41,8 +41,8 @@ void fragment() {
 		vec2 dq2 = dq * 9.0;
 		vec2 q2 = fract(UV * finer * 9.0 / 64.0) * 64.0;
 		float c = textureGrad(grain, q2, dFdx(dq2), dFdy(dq2)).r;
-		float s = (a - 0.5) * 0.8 + (c - 0.5) * 0.9;
-		col *= 1.0 + s * near;
+		float s = (a - 0.5) * 0.7 + (c - 0.5) * 0.5 * smoothstep(cell * 6.0, cell * 0.8, far);
+		col *= 1.0 + s * 0.7 * near;
 		// むらの傾きで、細かい凹凸の影を付ける
 		vec3 dp = dFdx(VERTEX);
 		vec3 dr = dFdy(VERTEX);
@@ -52,7 +52,7 @@ void fragment() {
 		vec3 r2 = cross(n, dp);
 		float det = dot(dp, r1);
 		vec3 grad = sign(det) * (hx * r1 + hy * r2);
-		n = normalize(abs(det) * n - grad * cell * 0.012 * shrink * near);
+		n = normalize(abs(det) * n - grad * cell * 0.0018 * shrink * near);
 	}
 	NORMAL = n;
 	float f = 1.0 - exp(-far * fog);

@@ -146,6 +146,7 @@ void fragment() {
 				glow = mix(haze_col, air_col, smoothstep(-0.1, 0.3, s)) * k * sun_e * 0.55;
 				cover = max(cover, k * 0.8);
 			}
+			if (kind == 0) glow *= sun_e;
 			rgb = mix(glow, rgb, a);
 		}
 		ALBEDO = rgb * fade;

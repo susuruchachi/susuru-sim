@@ -14,12 +14,15 @@ uniform float dip = 0.0;              // 地平線の下がり (sin)
 // 雲の層: 高さは雲の大きさ (scale) を 1 とした、カメラからの差
 uniform float top = -1.0;
 uniform float bottom = -2.0;
+uniform float fill = 0.6;             // 1.4 = 上から見たとき。深い所ほど詰まって、底は見えない
 uniform float cover = 0.0;
 uniform float dense = 3.0;            // 雲の 1 の長さあたりの濃さ
 uniform vec3 cloud = vec3(1.0);       // 照らされた雲の色
 uniform vec3 shade = vec3(0.3);       // 影の側の色
 uniform vec3 fog_col = vec3(0.5);     // 雲のない所のもや
 uniform float fog = 0.2;
+uniform vec3 hot = vec3(1.0);        // 光る色
+uniform float fade = 1.0;
 uniform float glow = 0.0;             // 自分で光る (太陽・深い所)
 uniform float veins = 0.0;            // 岩の筋
 uniform vec2 at = vec2(0.0);          // カメラの横の位置 (模様の繰り返しの中)
@@ -44,10 +47,15 @@ float field(vec3 q, float lod) {
 	vec2 a = (q.xz * vec2(stretch, 1.0) + at) * 0.125;
 	float y = q.y;
 	float n = textureLod(noise, a + vec2(y * 0.031, y * 0.047), lod).r;
-	n += 0.5 * (textureLod(noise, a * 2.7 + vec2(-y * 0.13, y * 0.09) + time_s * 0.0006, lod + 1.4).r - 0.5);
-	n += 0.28 * (textureLod(noise, a * 8.1 + vec2(y * 0.37, -y * 0.29) - time_s * 0.001, lod + 2.0).r - 0.5);
-	n += 0.3 * (textureLod(noise, vec2(y * 0.21, a.x * 0.6 + a.y), lod).r - 0.5);
-	return n;
+	n += 0.55 * (textureLod(noise, a * 2.7 + vec2(-y * 0.13, y * 0.09) + time_s * 0.0006, lod + 1.4).r - 0.5);
+	n += 0.17 * (textureLod(noise, a * 8.1 + vec2(y * 0.37, -y * 0.29) - time_s * 0.001, lod + 2.0).r - 0.5);
+	n += 0.35 * (textureLod(noise, vec2(y * 0.21, a.x * 0.6 + a.y), lod).r - 0.5);
+	return (n - 0.5) * 1.7 + 0.5;
+}
+
+// 雲の濃さの元: 層の上の方ほど薄くして、もくもくした頭を作る
+float body(vec3 q, float lod) {
+	return field(q, lod) + clamp((top - q.y) * 0.3, 0.0, fill) - 0.6;
 }
 
 void fragment() {
@@ -90,14 +98,16 @@ void fragment() {
 				float ds = len * (2.0 * s / n_s + 1.0 / (n_s * n_s));
 				vec3 q = d * (t0 + x);
 				float lod = clamp(log2(1.0 + (t0 + x) * 0.35), 0.0, 5.0);
-				float n = field(q, lod);
+				float n = body(q, lod);
 				float edge = clamp((top - q.y) * 1.6, 0.0, 1.0) * clamp((q.y - bottom) * 1.6, 0.0, 1.0);
-				float den = smoothstep(1.02 - cover, 1.32 - cover * 0.9, n + 0.32) * edge;
+				float lo = 0.78 - 0.62 * cover;
+				float den = smoothstep(lo, lo + 0.2, n) * edge;
 				// 光の来る側の濃さとの差で、明るい面と影の面を分ける
-				float n2 = field(q + vec3(sun_dir.x, max(sun_dir.y, 0.25), sun_dir.z) * 0.35, lod);
-				float lit = clamp(0.55 + (n - n2) * 3.2, 0.0, 1.0);
+				float n2 = body(q + vec3(sun_dir.x, max(sun_dir.y, 0.25), sun_dir.z) * 0.5, lod);
+				float lit = clamp(0.5 + (n - n2) * 2.6 - max(n2 - lo, 0.0) * 0.7, 0.0, 1.0);
+				if (fill > 0.7) lit *= exp(-max(top - q.y - 1.0, 0.0) * 0.4);
 				vec3 col = mix(shade, cloud, lit);
-				if (glow > 0.0) col = cloud * glow * (0.35 + 1.2 * n * n * 1.4);
+				col += hot * glow * (0.3 + 2.4 * n * n);
 				if (veins > 0.0) col *= 0.55 + 0.9 * abs(fract(n * 5.0) - 0.5) * 2.0 * veins;
 				if (flash > 0.0) col += vec3(0.75, 0.82, 1.0) * flash * pow(max(dot(d, flash_dir), 0.0), 5.0) * (0.3 + n);
 				float od = (den * dense + fog * edge) * ds;
@@ -109,12 +119,12 @@ void fragment() {
 			}
 			// 遠くの残り
 			float rest = far < t1 ? 1.0 : 1.0 - exp(-(fog * 1.5 + cover * dense * 0.12) * max(t1 - far, 0.0));
-			sum += mix(fog_col, mix(shade, cloud, 0.55) * (glow > 0.0 ? glow : 1.0), cover * 0.5) * T * rest;
+			sum += mix(fog_col, mix(shade, cloud, 0.55) + hot * glow, cover * 0.5) * T * rest;
 			T *= 1.0 - rest;
 			rgb = sum + rgb * T;
 			a = 1.0 - (1.0 - a) * T;
 		}
 	}
-	ALBEDO = rgb;
-	ALPHA = a;
+	ALBEDO = rgb * fade;
+	ALPHA = a * fade;
 }

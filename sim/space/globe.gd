@@ -9,6 +9,8 @@ const FROM := 12000.0            # この高さから薄く出始める [m]
 const FULL := 22000.0
 
 var sky: SkyTime
+## 地球のそばにいない (円盤として SolarView が描く)
+var far_off := false
 var fetcher: TileFetcher
 var mat: ShaderMaterial
 var _arr: Texture2DArray
@@ -42,7 +44,7 @@ func _ready() -> void:
 
 ## alt: カメラの高さ [m]、p: カメラの世界の位置
 func update(dt: float, cam: Camera3D, alt: float) -> void:
-	visible = alt > FROM
+	visible = alt > FROM and not far_off
 	if not visible:
 		return
 	if not _loaded:
