@@ -55,6 +55,10 @@ var _hover = null
 var _pick_depth: Label
 
 var get_ship: Callable
+## 海図で表せない所にいるとき、代わりに星図を開く (開いたら true)
+var divert: Callable
+## 地球の近くの宇宙船から、星図を見る
+var star_btn: Button
 ## 自動航行でこれから通る道 (世界の x,z の点の列) を返す
 var get_route: Callable
 ## 地図の真ん中 (世界の点) と倍率 (地図タイルの段、小数つき)
@@ -137,6 +141,9 @@ func _ready() -> void:
 		zb.custom_minimum_size = Vector2(44, 0)
 		zb.pressed.connect(func(): _zoom_at(size * 0.5, d))
 		bar.add_child(zb)
+	star_btn = _button("星図")
+	star_btn.visible = false
+	bar.add_child(star_btn)
 	_info = Label.new()
 	_info.add_theme_font_size_override("font_size", 15)
 	_info.add_theme_color_override("font_color", Color(0.1, 0.15, 0.25))
@@ -209,6 +216,8 @@ func _button(t: String) -> Button:
 
 
 func toggle() -> void:
+	if not visible and divert.is_valid() and divert.call():
+		return
 	visible = not visible
 	if visible:
 		follow = true

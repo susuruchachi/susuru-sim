@@ -350,6 +350,8 @@ func panel_open() -> bool:
 
 ## レーダー → GPS → 海図 → レーダー+海図 → 気象 → 隠す → レーダー
 func cycle_nav() -> void:
+	if flight and flight.hud._rk.cycle_map():
+		return
 	if not nav.visible:
 		nav.visible = true
 		nav.mode = NavDisplay.Mode.RADAR
@@ -357,8 +359,16 @@ func cycle_nav() -> void:
 		nav.visible = false
 	else:
 		nav.mode = (nav.mode + 1) as NavDisplay.Mode
-	_nav_button.text = "計器: " + ("なし" if not nav.visible else ["レーダー", "GPS", "海図", "重ね", "気象"][nav.mode])
+	name_nav("")
 	nav.queue_redraw()
+
+
+## 「計器」のボタンの字。t: 宇宙船の計器の名前 (空なら地上の計器)
+func name_nav(t: String) -> void:
+	if t == "":
+		t = "なし" if not nav.visible else ["レーダー", "GPS", "海図", "重ね", "気象"][nav.mode]
+	if _nav_button.text != "計器: " + t:
+		_nav_button.text = "計器: " + t
 
 
 ## text: 視点の名前 (長い名前は、上のボタンの列があふれないよう縮める)。aboard: 船の上の視点
@@ -666,6 +676,7 @@ func set_flying(on: bool) -> void:
 	_help.text = (GRAVITY_HELP if flight.plane is GravityShip else ROCKET_HELP if flight.plane is Rocket else FLIGHT_HELP) if on else SHIP_HELP
 	_help.offset_top = -46 if on else -26
 	flight.hud.visible = on
+	name_nav.call_deferred("")
 	if not on:
 		_binoc_button.visible = false
 	_apply_ui_scale()
