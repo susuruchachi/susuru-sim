@@ -112,12 +112,28 @@ static func group_name(label: String) -> String:
 	return m.get_string() if m else "その他"
 
 
+## 名前の比べ方: 前のシムは部品の名前の「.」を消し、Godot は「_」に替えるので、どちらも除いて比べる
+static func _plain(s: String) -> String:
+	return s.replace(".", "").replace("_", "").replace(" ", "")
+
+
+## 砲塔 m に決めてある項目 (無ければ空)
+static func own_cfg(w: Dictionary, m: Dictionary) -> Dictionary:
+	var all: Dictionary = w.get("mounts", {})
+	for k: String in [m.key, m.label]:
+		if all.has(k):
+			return all[k]
+		for q: String in all:
+			if _plain(q) == _plain(k):
+				return all[q]
+	return {}
+
+
 ## 砲塔 m の設定。決めていない項目は既定値で埋める
 static func mount_cfg(w: Dictionary, m: Dictionary) -> Dictionary:
 	var c := {"kind": "kinetic", "type": "ap", "caliber": 0.0, "reload": 0.0, "color": "#ff3a2a", "yawMin": -150.0, "yawMax": 150.0, "elevMin": -5.0, "elevMax": 40.0,
 		"traverseRate": 0.0, "elevRate": 0.0, "range": 0.0, "group": ""}
-	var all: Dictionary = w.get("mounts", {})
-	var own: Dictionary = all.get(m.key, all.get(m.label, {}))
+	var own := own_cfg(w, m)
 	for k: String in own:
 		if own[k] != null:
 			c[k] = own[k]
@@ -349,6 +365,8 @@ func _angles(m: Dictionary, d: Vector3) -> Array:
 
 func _angles_in(m: Dictionary, d: Vector3) -> Array:
 	var a := WeaponRig.angles_to(m, d)
+	if m.hi - m.lo > TAU - 0.002:      # ひと回りできる砲塔は、近い方へ回る
+		return [m.yaw + wrapf(a.x - m.yaw, -PI, PI), a.y] if a.y >= m.emin - 1.0e-6 and a.y <= m.emax + 1.0e-6 else []
 	for y: float in [a.x, a.x + TAU, a.x - TAU]:
 		if y >= m.lo - 1.0e-6 and y <= m.hi + 1.0e-6:
 			return [y, a.y] if a.y >= m.emin - 1.0e-6 and a.y <= m.emax + 1.0e-6 else []
@@ -426,6 +444,8 @@ func _aim_guns(dt: float) -> void:
 					m.bad[m.target.id] = _t + 3.0
 			st = State.BLOCKED if m.shut else State.READY if _ready_barrel(m) >= 0 else State.RELOAD
 		m.state = st
+		if m.hi - m.lo > TAU - 0.002 and absf(ny) > PI:
+			ny = wrapf(ny, -PI, PI)
 		if absf(ny - m.yaw) > 1.0e-5 or absf(ne - m.elev) > 1.0e-5 or m.recoil > 0.0:
 			rig.set_angles(m, ny, ne, m.recoil)
 

@@ -56,6 +56,8 @@ static func is_director_name(n: String) -> bool:
 
 ## 名前に書いてある口径 [mm]。無ければ 0
 static func caliber_from_name(n: String) -> float:
+	# Godot は部品の名前の「.」を「_」に替える: 「10_2cm」は 10.2 cm
+	n = _rx("(?i)(?<!\\d)(\\d{1,2})_(\\d)(?=\\s*(cm|センチ))").sub(n, "$1.$2")
 	var m := _rx("(?i)(\\d+(?:\\.\\d+)?)\\s*(cm|mm|センチ|ミリ)").search(n)
 	if m == null:
 		return 0.0
@@ -354,6 +356,11 @@ func _make_mount(t: Array[Dictionary], i: int, turrets: Array[int], skins: Dicti
 				bi.append(k)
 	# 砲身の中の砲身 (「1番砲」の下のメッシュ「1番砲.001」など) は一番上だけ
 	bi = bi.filter(func(k): return not bi.any(func(a): return a != k and _under(t, k, a)))
+	# 舷側や艦底の砲塔: 「砲塔」の Y 軸が横や下を向き、砲身のボーンの向き (Y 軸) がそれと直角なら、その軸で回る (宇宙船シムと同じ決まり)。
+	# 砲身と平行なら、向きの付け方が違うモデルなので真上のまま
+	if not up_named and t[i].name.contains("砲塔") and not bi.is_empty() and bi.all(func(k):
+			return not t[k].mesh and not t[k].split and absf((t[k].rel as Transform3D).basis.y.normalized().dot(rel.basis.y.normalized())) < 0.5):
+		up = rel.basis.y.normalized()
 	var pts := _points(t, i, skins)
 	if pts.size() < 3:
 		return {}
