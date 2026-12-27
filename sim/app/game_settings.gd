@@ -11,6 +11,7 @@ const ITEMS: Array = [
 	["volume", "音量", "汽笛・雨・風・機関などすべて", [0.0, 0.25, 0.5, 0.75, 1.0], ["0", "25", "50", "75", "100%"], 4],
 	["look", "見回す速さ", "ドラッグで視点が回る速さ", [0.6, 1.0, 1.6], ["遅い", "標準", "速い"], 1],
 	["steady", "船上の視点の揺れ", "船橋など船の上からの視点が、船の揺れでどれだけ傾くか", [0.0, 0.75, 1.0], ["船と一緒", "やわらげる", "水平"], 1],
+	["roll", "追尾の傾き", "飛行機・宇宙船を後ろから追う視点が、機体の横の傾きにも付いていくか", [0, 1], ["水平のまま", "機体と一緒"], 1],
 	["damage", "船の損傷", "衝突・座礁・被弾で船体に穴があき、浸水して沈むか", [0, 1], ["なし", "あり"], 1],
 	["names", "宇宙で星の名前", "宇宙にいる間、惑星や衛星の名前と距離を画面に出すか", [0, 1], ["出さない", "出す"], 1],
 	["shot_ui", "撮影に計器", "「撮影」のスクショに、計器とボタンも写すか", [0, 1], ["写さない", "写す"], 0],
@@ -90,6 +91,7 @@ static func apply() -> void:
 	UiScale.user = value("ui")
 	OrbitCamera.sensitivity = value("look")
 	OrbitCamera.steady = value("steady")
+	OrbitCamera.chase_roll = value("roll") > 0.5
 	OrbitCamera.steady_max = deg_to_rad(60.0 if OrbitCamera.steady > 0.99 else 12.0)
 	_limit_master()
 	var vol := value("volume")
