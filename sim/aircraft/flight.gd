@@ -38,6 +38,8 @@ var attitude := true
 var park := false
 var view := 0              # 0 後ろから 1 操縦席 2 自由 3 機体固定
 var arms: SpaceArms        # 宇宙船の武装・演習
+var dock: SpaceDock        # 宇宙の港
+var touch_slide := Vector3.ZERO
 var arms_eye := false      # 照準の視点
 var seat := 0              # 艦内の視点の番号 (seats)
 var hud: FlightHud
@@ -1483,6 +1485,13 @@ func _add_arms(r: Rocket) -> void:
 	arms.sea_fx = main.blast_fx
 	arms.message.connect(func(t): message.emit(t))
 	arms.setup(r)
+	dock = SpaceDock.new()
+	dock.name = "SpaceDock"
+	main.add_child(dock)
+	dock.message.connect(func(t): message.emit(t))
+	dock.setup(r)
+	dock.arms = arms
+	arms.dock = dock
 
 
 func drop_arms() -> void:
@@ -1490,6 +1499,10 @@ func drop_arms() -> void:
 	if is_instance_valid(arms):
 		arms.queue_free()
 	arms = null
+	if is_instance_valid(dock):
+		dock.queue_free()
+	dock = null
+	touch_slide = Vector3.ZERO
 
 
 ## 照準を始める・やめる。射撃レーダー (無ければ船体の上) からの視点になる
@@ -1960,8 +1973,24 @@ func travel_to(id: String) -> void:
 			return
 		rocket_auto("home")
 		return
+	if dock and dock.phase == SpaceDock.Phase.DOCKED:
+		message.emit("先に「出港」で港を離れてください")
+		return
 	_pilot(r, GravityPilot.travel(r, b))
 	message.emit("%sへ向かいます" % b.name)
+
+
+## 選んである港の近くの軌道から。docked なら、港に入った所から
+func start_dock(docked := false) -> void:
+	if not picked_rocket():
+		return
+	start_orbit()
+	if dock == null or rocket() == null:
+		return
+	_again = start_dock.bind(docked)
+	dock.place(SpacePorts.target(), docked)
+	set_view(0, true)
+	message.emit("「%s」に入港しています。「出港」で離れます" % dock.port.name if docked else "「%s」の近くです。「港」の画面から自動で入港できます" % dock.port.name)
 
 
 ## 自動操縦: orbit 軌道へ / circle 円く / home 帰還 / 空なら様子に合わせて。動いていれば止める
@@ -2041,14 +2070,19 @@ func _fly_rocket(delta: float) -> void:
 	if free:
 		k.x = _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT])
 		k.y = _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
-		ped = _axis([KEY_Q, KEY_COMMA], [KEY_E, KEY_PERIOD])
+		var near: bool = dock != null and dock.on and not r.lit      # 港のそばでは , . PgUp PgDn は平行移動
+		ped = _axis([KEY_Q] if near else [KEY_Q, KEY_COMMA], [KEY_E] if near else [KEY_E, KEY_PERIOD])
 		if r.autopilot == null:
-			r.throttle = clampf(r.throttle + _axis([KEY_CTRL, KEY_PAGEDOWN], [KEY_SHIFT, KEY_PAGEUP]) * delta * 0.55, 0.0, 1.0)
+			r.throttle = clampf(r.throttle + _axis([KEY_CTRL] if near else [KEY_CTRL, KEY_PAGEDOWN], [KEY_SHIFT] if near else [KEY_SHIFT, KEY_PAGEUP]) * delta * 0.55, 0.0, 1.0)
 	_keys = _keys.move_toward(k, delta * (3.0 if k != Vector2.ZERO else 6.0))
 	_key_pedal = move_toward(_key_pedal, ped, delta * 4.0)
 	var want := (_keys + touch_stick).clamp(-Vector2.ONE, Vector2.ONE)
 	r.stick = arms.steer(r.stick, want, delta) if arms else want
 	r.pedal = clampf(_key_pedal + touch_pedal, -1.0, 1.0)
+	r.slide = touch_slide
+	if free and dock and dock.on and not r.lit:
+		r.slide += Vector3(_axis([KEY_COMMA], [KEY_PERIOD]), _axis([KEY_Z], [KEY_X]), _axis([KEY_PAGEUP], [KEY_PAGEDOWN]))
+	r.slide = r.slide.clampf(-1.0, 1.0)
 	if r is GravityShip:
 		r.climb = clampf(touch_climb + (_axis([KEY_Z], [KEY_X]) if free else 0.0), -1.0, 1.0)
 		if r.autopilot and absf(r.climb) > 0.3:

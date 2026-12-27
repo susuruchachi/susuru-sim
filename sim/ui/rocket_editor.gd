@@ -8,7 +8,7 @@ const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "�
 const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8"), "views": Color("ffe98a"), "vitals": Color("7cff8a")}
 const TF := 9806.65          # 1 t の力 [N]
 ## 向きを変えて形から作り直しても残す数字
-const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "inertia", "gyro", "vcap", "acap", "wmax", "weapons"]
+const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "inertia", "gyro", "vcap", "acap", "wmax", "weapons", "dock"]
 
 var _group := "engines"
 var _pick_group: OptionButton
@@ -24,6 +24,7 @@ var _rig := WeaponRig.new()          # 3D に出しているモデルの砲塔
 var _guns: HFlowContainer
 var _gun_box: VBoxContainer
 var _gun := 0
+var _dock_grid: GridContainer
 var _rcs_free: Button        # 噴射口ごとの推力をやめて、強さをまとめて決める
 
 
@@ -271,6 +272,9 @@ func _make_flight_page() -> void:
 	_field(g, "wmax", "回る速さの上限 °/秒（0 = 自動）", 0.0, 360.0, 0.1)
 	_field(g, "gimbal", "主エンジンの首振り °", 0.0, 30.0, 0.5)
 	_field(g, "rcs_accel", "姿勢制御の強さ °/秒²", 0.1, 180.0, 0.1, PI / 180.0)
+	card = _card(vb, "港に着ける面")
+	_dock_grid = _grid(card)
+	_note(card, "入港したとき、この面の真ん中が港の点に重なり、面が港の奥を向きます。「決めない」なら、艦の重心と船首を合わせます")
 	card = _card(vb, "速さと加速の上限（0 = なし）")
 	_fuel_cards.append(card.get_parent())
 	g = _grid(card)
@@ -564,6 +568,7 @@ func _refresh() -> void:
 		_world.add_child(_shown)
 		_place_model()
 	_find_guns()
+	_show_dock()
 	_fill_list()
 	select(sel)
 	_show_perf()
@@ -672,6 +677,26 @@ func _show_fields() -> void:
 		_btn(row, it[0], func():
 			n["d"] = RocketBuilder._arr(it[1])
 			_changed())
+
+
+func _show_dock() -> void:
+	for k in _dock_grid.get_children():
+		_dock_grid.remove_child(k)
+		k.queue_free()
+	var f: Dictionary = c.get("dock", {})
+	_pick(_dock_grid, "面", {"": "決めない", "nz": "船首", "pz": "船尾", "nx": "左舷", "px": "右舷", "py": "上", "ny": "下"}, String(f.get("axis", "")), func(k):
+		if k == "":
+			c["dock"] = {}
+		else:
+			var d: Dictionary = c.get("dock", {})
+			d["axis"] = k
+			c["dock"] = d
+		_changed()
+		_show_dock())
+	if String(f.get("axis", "")) == "":
+		return
+	for it in [["u", "面の中で横へ m", 1.0e4], ["v", "面の中で縦へ m", 1.0e4], ["tilt_u", "傾き（横の軸）°", 180.0], ["tilt_v", "傾き（縦の軸）°", 180.0]]:
+		_num_field(_dock_grid, it[1], float(f.get(it[0], 0.0)), -it[2], it[2], 0.1, func(v): c.dock[it[0]] = v)
 
 
 # ---------------------------------------------------------------- 砲

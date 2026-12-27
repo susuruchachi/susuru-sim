@@ -55,6 +55,9 @@ var ground: BodyTerrain
 ## 地面を通り抜けて、岩の天体の中へも入る
 var ghost := false
 var _rest := []                  # 降りて止まっている所 [緯度, 経度, 高さ]
+var slide := Vector3.ZERO          # 姿勢スラスターでの平行移動の操作 (機体の座標、-1〜1)
+var nudge := Vector3.ZERO          # 自動の入港・操艦が求める加速度 (世界の座標)
+var slid := Vector3.ZERO           # 実際に出している加速度 (機体の座標、噴射の見た目)
 var health := 1.0                # 機関の働き (演習で傷むと下がる)
 
 var _mass := 1.0
@@ -534,6 +537,7 @@ func _sub(dt: float) -> void:
 	var f: Vector3 = b.z * (-thrust[0] + thrust[1])
 	var air := _air(b)
 	f += air[0]
+	f += b * _slide(b) * _mass
 	accel_g = f.length() / (_mass * G)
 	load_factor = accel_g
 	var turn: Vector3 = air[1] + b * _push.cross(Vector3(0, 0, -thrust[0]))
@@ -688,6 +692,32 @@ func _inertia() -> Vector3:
 	var r := now().r
 	var t := _mass * (L * L / 12.0 + r * r * 0.25) * 0.8
 	return Vector3(t, t, _mass * r * r * 0.5)
+
+
+## 姿勢スラスター (重力場機関の艦は場) で、機体の座標の向き d へ動ける加速度 [m/s²]
+func slide_most(d: Vector3) -> float:
+	if not rs.gravity.is_empty():
+		return clampf(float(rs.gravity.accel) * 0.2, 0.5, 8.0)
+	var s := now()
+	var f := 0.0
+	for n: Dictionary in s.rcs:
+		f += float(n.get("t", 0.0)) * maxf((n.dir as Vector3).dot(-d), 0.0)
+	if s.rcs_torque == Vector3.ZERO:
+		f = maxf(f, _mass * s.rcs_accel * active_length() / 12.0)
+	return clampf(f / _mass, 0.05, 5.0)
+
+
+func _slide(b: Basis) -> Vector3:
+	slid = Vector3.ZERO
+	if height_now < 60000.0 or wrecked:
+		return slid
+	var a := b.inverse() * nudge
+	for i in 3:
+		var d := Vector3.ZERO
+		d[i] = signf(slide[i] if slide[i] != 0.0 else a[i])
+		if d[i] != 0.0:
+			slid[i] = slide[i] * slide_most(d) if slide[i] != 0.0 else d[i] * minf(absf(a[i]), slide_most(d))
+	return slid
 
 
 ## [前へ押す推力, 逆噴射] [N]
@@ -1043,7 +1073,7 @@ var _rfx: RocketFx
 func show_fx(dt: float) -> void:
 	var jets := get_node_or_null("Rcs") as RcsFx
 	if jets:
-		jets.update(rcs_cmd)
+		jets.update(rcs_cmd, slid / maxf(slide_most(Vector3.RIGHT), 0.01) if rs.gravity.is_empty() else Vector3.ZERO)
 	if _rfx == null:
 		_rfx = RocketFx.new()
 		add_child(_rfx)

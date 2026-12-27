@@ -10,6 +10,7 @@ var _groups: GridContainer
 var _level: OptionButton
 var _play: Button
 var _parts: Label
+var _man: OptionButton
 var _auto_fix: CheckBox
 var _fix: Button
 var _guns: Array[Control] = []
@@ -53,6 +54,20 @@ func _ready() -> void:
 			if a.has_guns() and not a.aiming:
 				flight.toggle_arms()
 		refresh())
+	row = HBoxContainer.new()
+	vb.add_child(row)
+	_guns.append(row)
+	_label(row, "自動操艦")
+	_man = OptionButton.new()
+	_man.focus_mode = Control.FOCUS_NONE
+	_man.custom_minimum_size = Vector2(170, 42)
+	for k: String in SpaceArms.MANEUVERS:
+		_man.add_item(SpaceArms.MANEUVERS[k])
+	_man.item_selected.connect(func(i):
+		if arms():
+			arms().set_maneuver(SpaceArms.MANEUVERS.keys()[i])
+			refresh())
+	row.add_child(_man)
 	_label(vb, "被弾と応急修理", COL)
 	_parts = _label(vb, "")
 	row = HBoxContainer.new()
@@ -148,6 +163,8 @@ func _texts() -> void:
 	_text.text = "\n".join(t)
 	_play.text = "演習をやめる" if a.practice else "演習を始める"
 	_level.disabled = a.practice
+	_man.disabled = not a.practice
+	_man.select(SpaceArms.MANEUVERS.keys().find(a.maneuver))
 	t = PackedStringArray(["船体の耐久 %d%%" % ceili(100.0 * a.hp / a.hp_max)])
 	var guns := 0
 	for p in a.parts:
