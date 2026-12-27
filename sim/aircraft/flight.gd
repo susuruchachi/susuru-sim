@@ -1336,7 +1336,7 @@ func _physics_process(delta: float) -> void:
 		_steady += delta
 		if _steady > FlightMemory.STABLE:
 			_tries = 0
-	plane.rough = 0.1 + 0.1 * main.weather.cloud + 0.12 * main.weather.rain if main.weather else 0.0
+	plane.rough = 0.1 + 0.1 * main.weather.cloud + 0.12 * main.weather.rain_here if main.weather else 0.0
 	rush = plane.linear_velocity.length() > (RUSH_V if not rush else RUSH_V * 0.9)
 	_control(delta)
 	if pilot:

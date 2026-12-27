@@ -361,7 +361,7 @@ func set_hour(h: float) -> void:
 	var sun_lon := Astro.sun_longitude(jd)
 	sun_dir = (frame * Astro.ecliptic(sun_lon, 0.0)).normalized()
 	var m := airmass(sun_dir.y)
-	var up := cloud * (1.0 - _above())   # 目より上にある雲の量
+	var up := cloud * (1.0 - above_clouds())   # 目より上にある雲の量
 	var dip := horizon_dip(altitude)
 	var ta := _tau(minf(altitude, maxf(_lowest(sun_dir.y, altitude), 0.0)))
 	var t := Vector3(exp(-ta.x * m), exp(-ta.y * m), exp(-ta.z * m))
@@ -473,7 +473,7 @@ func _update_night_view(jd: float, frame: Basis, el: float, moon: float) -> void
 	var j2000 := frame * Astro.precession(jd)
 	var clear := pow(1.0 - cloud, 1.5) * smoothstep(600.0, 8000.0, visibility)
 	var space := space_dark(altitude)
-	clear = lerpf(clear, 1.0, _above())
+	clear = lerpf(clear, 1.0, above_clouds())
 	night_view.show_stars((el < -2.0 or space > 0.0) and clear > 0.01)
 	night_view.update_planets(jd)
 	var sm := night_view.star_material
@@ -569,7 +569,7 @@ static func space_dark(h: float) -> float:
 
 
 ## 層の雲の上に出ている度合い。積乱雲の中 (storm) は、頂が 10 km を超えるので雲の中のまま
-func _above() -> float:
+func above_clouds() -> float:
 	return _above_clouds(altitude) * (1.0 - storm)
 
 
@@ -597,7 +597,7 @@ func _update_fog() -> void:
 		return
 	# 霞 (エアロゾル) は高さ約 1.5 km で薄くなるので、高い所からは遠くまで見える。
 	# 視線に沿った平均の濃さを、海面の濃さ × H / (H + 高さ) で近似する
-	var above := _above()
+	var above := above_clouds()
 	var density := _fog_base * 1500.0 / (1500.0 + altitude)
 	# 厚い雲の層: 中では真っ白、上に出ると下が雲で隠れる
 	var deck := smoothstep(0.6, 0.95, cloud)
