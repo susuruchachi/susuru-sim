@@ -26,11 +26,15 @@ uniform float have[72];               // タイルが届いたか (濃さ)
 uniform vec4 have_box[2];             // 段ごとの、番号の範囲 (x0, y0, x1, y1)
 
 const float R = 6378.137;
+uniform float reach = 0.0;            // 描く所の遠さ [m] (0 = 一番遠く)。地形より手前、船より向こうに置く
 varying vec3 dir;
 
 void vertex() {
 	dir = VERTEX;
-	POSITION = PROJECTION_MATRIX * mat4(mat3(VIEW_MATRIX)) * vec4(VERTEX * 1000.0, 1.0);
+	POSITION = PROJECTION_MATRIX * mat4(mat3(VIEW_MATRIX)) * vec4(VERTEX * (reach > 0.0 ? reach : 1000.0), 1.0);
+	if (reach <= 0.0) {
+		POSITION.z = POSITION.w * (CLIP_SPACE_FAR + 6e-7);
+	}
 }
 
 float hash(vec2 p) {

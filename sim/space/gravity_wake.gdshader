@@ -45,6 +45,10 @@ vec4 cubic(vec4 a, vec4 b, vec4 c, vec4 d, float t) {
 	return 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t);
 }
 
+vec3 cubic_way(vec3 a, vec3 b, vec3 c, vec3 d, float t) {
+	return (c - a) + 2.0 * (2.0 * a - 5.0 * b + 4.0 * c - d) * t + 3.0 * (3.0 * b - a - 3.0 * c + d) * t * t;
+}
+
 void vertex() {
 	float s = UV2.y;
 	float y = UV2.x * (0.22 + 0.36 * max(s, 0.0));
@@ -59,11 +63,13 @@ void vertex() {
 	} else {
 		float f = min((s - 1.0) / (REACH - 1.0) * float(N - 1), float(N - 1) - 0.001);
 		int i = int(f);
-		vec4 p0 = i > 0 ? u_path[i - 1] : vec4(2.0 * u_path[0].xyz - u_path[1].xyz, u_path[0].w);
+		// 船尾では、船体の向きからなめらかに曲がり始める
+		vec3 hull = normalize(u_path[0].xyz - u_bow) * length(u_path[1].xyz - u_path[0].xyz);
+		vec4 p0 = i > 0 ? u_path[i - 1] : vec4(u_path[1].xyz - 2.0 * hull, u_path[0].w);
 		vec4 p3 = u_path[min(i + 2, N - 1)];
 		c = cubic(p0, u_path[i], u_path[i + 1], p3, fract(f));
 		r = mix(u_side[i], u_side[i + 1], fract(f));
-		back = u_path[i + 1].xyz - u_path[i].xyz;
+		back = cubic_way(p0.xyz, u_path[i].xyz, u_path[i + 1].xyz, p3.xyz, fract(f));
 	}
 	back = length(back) > 1e-4 ? normalize(back) : vec3(0.0, 0.0, 1.0);
 	r.xyz = normalize(r.xyz);

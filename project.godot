@@ -156,3 +156,7 @@ town_night={
 "type": "float",
 "value": 0.0
 }
+eye_km={
+"type": "float",
+"value": -1.0
+}

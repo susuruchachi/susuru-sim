@@ -26,6 +26,20 @@ func _ready() -> void:
 	view.sky = main.sky
 	view.globe = globe
 	add_child(view)
+	RenderingServer.frame_pre_draw.connect(_late)
+
+
+func _exit_tree() -> void:
+	RenderingServer.global_shader_parameter_set("eye_km", -1.0)
+
+
+## 描く直前: カメラと船が動き終わった後の高さを、空と地球の両方へ
+func _late() -> void:
+	if main.cam == null or not main.cam.is_inside_tree():
+		return
+	var alt := eye_alt()
+	RenderingServer.global_shader_parameter_set("eye_km", alt / 1000.0 if alt >= 40.0 else 0.0)
+	globe.place(main.cam, alt, active)
 
 
 func rocket() -> Rocket:
