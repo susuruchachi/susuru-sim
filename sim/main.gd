@@ -51,6 +51,7 @@ var arms_panel: ArmsPanel      # 宇宙船の兵装・演習
 var _helm_btn: Button
 ## ほかの船 (AI 船)
 var traffic: Traffic
+var fleet: SavedFleet
 var ice: IceField
 ## 実在の地形 (地図タイル)
 var terrain: Terrain
@@ -1378,6 +1379,14 @@ func _make_flight() -> void:
 	space.name = "Space"
 	space.main = self
 	add_child(space)
+	fleet = SavedFleet.new()
+	fleet.name = "SavedFleet"
+	fleet.main = self
+	fleet.traffic = traffic
+	fleet.message.connect(func(t): hud.toast(t, 6.0))
+	add_child(fleet)
+	env_panel.fleet = fleet
+	env_panel.refresh()
 	arms_panel = ArmsPanel.new()
 	arms_panel.flight = flight
 	hud.add_panel(arms_panel)

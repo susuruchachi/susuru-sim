@@ -9,7 +9,7 @@ extends SceneTree
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
-		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_bridge", "test_nav_rules",
+		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_steady_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
@@ -2266,6 +2266,131 @@ func _traffic_pair(tr: Traffic, a_pos: Vector2, a_psi: float, b_pos: Vector2, b_
 		s.free()
 	tr.ships.clear()
 	return res
+
+
+## 保存した乗り物の自動航行: 写し (FleetStand) を作る・船が走る・飛行機が離陸、着陸して、また離陸する
+func test_saved_fleet() -> void:
+	# 細かい格子の船形: 三角形を減らしても大きさは変わらない。色の違う 2 つの材質は 1 つの面にまとまる
+	var model := Node3D.new()
+	for k in 2:
+		var mi := MeshInstance3D.new()
+		var sp := SphereMesh.new()
+		sp.radial_segments = 200
+		sp.rings = 100
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color.RED if k == 0 else Color.BLUE
+		sp.material = mat
+		mi.mesh = sp
+		mi.scale = Vector3(10, 10, 60)
+		mi.position.y = k * 5.0
+		model.add_child(mi)
+	var mesh := FleetStand.pack(model, Transform3D(Basis.IDENTITY, Vector3(0, 2, 0)), 6000)
+	var n := mesh.surface_get_array_index_len(0) / 3
+	var bb := mesh.get_aabb()
+	check("写し: 材質をまとめて三角形を減らす", mesh.get_surface_count() == 1 and n <= 9000 and n > 500, "%d 枚" % n)
+	check("写し: 大きさと位置は元のまま", bb.size.distance_to(Vector3(10, 15, 60)) < 1.0 and absf(bb.position.y + 3.0) < 0.5, str(bb))
+	var cols: PackedColorArray = mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
+	check("写し: 色は頂点に残る", Color.RED in cols and Color.BLUE in cols)
+	model.free()
+
+	# 船: AI の船と別に数え、船の種類の決まりも引き継ぐ
+	var w := make_world(0)
+	var tr := Traffic.new()
+	tr.ocean = w[1]
+	tr.get_ship = func(): return w[2]
+	w[0].add_child(tr)
+	tr.count = 0
+	var f := FleetStand.new()
+	f.mesh = mesh
+	f.id = "a"
+	f.title = "試験船"
+	f.length = 60.0
+	f.beam = 10.0
+	f.draft = 3.0
+	f.speed = 6.0
+	f.ship_class = "sail"
+	var give := [f]
+	tr.take_own = func() -> FleetStand: return give.pop_back() if not give.is_empty() else null
+	tr.set_own_count(1)
+	for i in 200:
+		await process_frame
+		if not tr.ships.is_empty():
+			break
+	check("保存した船が走り出す", tr.ships.size() == 1 and tr.ships[0].stand == f and tr.ships[0].u > 5.0)
+	check("保存した船の種類で航法を決める", not tr.ships.is_empty() and NavRules.of_traffic(tr.ships[0]).cls == "sail")
+	tr.set_count(0)
+	check("AI の船を 0 隻にしても残る", tr.ships.size() == 1)
+	tr.set_own_count(0)
+	check("自動航行を「なし」にすると消える", tr.ships.is_empty())
+	w[0].queue_free()
+
+	# 飛行機: 進入 → 接地 → 脇で休む → 離陸 → 上昇
+	var p := FleetStand.new()
+	p.kind = "plane"
+	p.mesh = mesh
+	p.length = 40.0
+	p.beam = 35.0
+	p.speed = 200.0
+	p.v_rotate = 70.0
+	p.v_approach = 68.0
+	p.stand_h = 3.0
+	p.wheels = true
+	check("短い滑走路は使わない", FleetFlyer.fits(p, 2500.0) and not FleetFlyer.fits(p, 700.0))
+	for sea: bool in [false, true]:
+		var a := FleetFlyer.new()
+		root.add_child(a)
+		a.setup(p)
+		a.height = func(q: Vector3) -> float: return 6.0 if not sea or absf(q.x) < 30.0 else 0.0
+		a.set_runway(Vector3(0, 6, 0), Vector3(0, 8, -2500), 45.0, 1)
+		a.set_exit(Vector2(9000, -30000), 1500.0)
+		a.start_approach(5000.0)
+		var seen := [a.phase]
+		var low := INF
+		var touch := NAN
+		var off_axis := 0.0
+		var sink := 0.0
+		var end := 0.0
+		var t := 0.0
+		while t < 1500.0 and not (a.phase == FleetFlyer.Phase.CRUISE and a.pos.y > 1400.0):
+			a.step(0.1)
+			t += 0.1
+			var s := a._along(a.pos)
+			if a.phase != seen[-1]:
+				seen.append(a.phase)
+				if a.phase == FleetFlyer.Phase.ROLL:
+					touch = s.x
+			if a.phase == FleetFlyer.Phase.APPROACH:
+				sink = a.vy
+			if a.on_ground():
+				end = maxf(end, s.x)
+				off_axis = maxf(off_axis, absf(s.y))
+			low = minf(low, a.pos.y - 3.0 - (a.height.call(a.pos) if sea or absf(s.y) > 27.0 else lerpf(6.0, 8.0, clampf(s.x / 2500.0, 0.0, 1.0))))
+		var P := FleetFlyer.Phase
+		var tag := "（脇が海）" if sea else ""
+		check("着陸して休み、また離陸する" + tag, seen == [P.APPROACH, P.ROLL, P.TAXI, P.WAIT, P.TAXI, P.TAKEOFF, P.CRUISE], "%s %.0f 秒" % [seen, t])
+		check("接地は滑走路の手前寄り、そっと" + tag, touch > 100.0 and touch < 800.0 and sink > -1.2, "%.0f m, %.2f m/s" % [touch, sink])
+		check("滑走路の中で止まり、地面にもぐらない" + tag, end < 2500.0 and low > -2.5 and off_axis < (30.0 if sea else 80.0), "%.0f m 低さ %.2f 横 %.0f" % [end, low, off_axis])
+		a.free()
+	# 山を越える
+	var c := FleetFlyer.new()
+	root.add_child(c)
+	c.setup(p)
+	c.height = func(q: Vector3) -> float: return 1500.0 * exp(-pow((q.x - 12000.0) / 2500.0, 2.0))
+	c.start_cruise(Vector2.ZERO, Vector2(24000, 0), 700.0)
+	var gap := INF
+	for i in 3000:
+		if c.gone:
+			break
+		c.step(0.1)
+		gap = minf(gap, c.pos.y - c.height.call(c.pos))
+	check("山を避けて飛ぶ", c.gone and gap > 80.0, "すき間 %.0f m" % gap)
+	c.free()
+
+	# 出せる乗り物の選び方
+	check("ふつうのロケットは空を横切らない", not SavedFleet.is_gravity({"plane": {"rocket": {}}}) and SavedFleet.is_gravity({"plane": {"rocket": {"drive": "gwave"}}}))
+	check("モデルが無い乗り物は出さない", not SavedFleet.usable({"kind": "ship", "model": {}}, false))
+	check("方角", SavedFleet.bearing(Vector3.ZERO, Vector3(100, 0, -100)) == "北東" and SavedFleet.distance(2340.0) == "2.3 km" and SavedFleet.distance(456.0) == "460 m")
+	check("読んでいないスレッドは裏の読み込みではない", not ModelLoader.on_side())
 
 
 func test_traffic() -> void:

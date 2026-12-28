@@ -21,6 +21,26 @@ static var last_info := ""
 ## 書き出した乗り物の .zip に入っていた設定 (vehicle.json)。無ければ空
 static var last_vehicle := {}
 
+## 裏のスレッドで読んでいる間の印 (begin_side〜end_side)。画面で開いているモデルの読み込みと、結果や展開先が混ざらないように分ける
+static var _side := -1
+static var side_fix: Array = []
+static var side_tex := 0
+
+
+static func begin_side(scale_fix: Array, tex_max: int) -> void:
+	side_fix = scale_fix
+	side_tex = tex_max
+	_side = OS.get_thread_caller_id()
+
+
+static func end_side() -> void:
+	_side = -1
+
+
+## 今のスレッドが裏の読み込みか
+static func on_side() -> bool:
+	return _side >= 0 and OS.get_thread_caller_id() == _side
+
 const SKP_MESSAGE := "SketchUp (.skp) は SketchUp 独自の形式で、まだ直接は読めません。SketchUp の「ファイル › エクスポート › 3D モデル」で COLLADA (.dae) にして、画像のフォルダごと .zip にまとめて読み込んでください"
 
 
@@ -139,8 +159,9 @@ static func _zip(path: String, name := "") -> Node3D:
 	var safe := ""
 	for ch in name:
 		safe += ch if ch.is_valid_identifier() or ch in "-_" or ch.unicode_at(0) > 127 else "_"
-	last_vehicle = {}
-	var dest := "user://imported".path_join(safe if safe != "" else "model")
+	if not on_side():
+		last_vehicle = {}
+	var dest := ("user://imported/_side" if on_side() else "user://imported").path_join(safe if safe != "" else "model")
 	_remove_dir(dest)
 	DirAccess.make_dir_recursive_absolute(dest)
 	var total := 0
@@ -165,7 +186,7 @@ static func _zip(path: String, name := "") -> Node3D:
 		var ext := f.get_extension().to_lower()
 		if f.get_file() == "vehicle.json":
 			var v = JSON.parse_string(data.get_string_from_utf8())
-			if v is Dictionary:
+			if v is Dictionary and not on_side():
 				last_vehicle = v
 		var r := ["glb", "gltf", "fbx", "dae", "obj", "stl", "ply"].find(ext)
 		if r >= 0:

@@ -86,7 +86,7 @@ func enter() -> void:
 	main.hud.nav.visible = false
 	_from = Vector2(Geo.origin_lat, Geo.origin_lon)
 	_off.clear()
-	var keep := [main.sky, main.cam, main.hud, main.flight, main.flight.plane, self, main.clip]
+	var keep := [main.sky, main.cam, main.hud, main.flight, main.flight.plane, self, main.clip, main.fleet]
 	for n in main.get_children():
 		if n in keep or n is RocketDebris or n is CanvasLayer or n is Control or n is Rocket or n is SpaceArms or n is SpaceDock or not (n is Node3D):
 			continue

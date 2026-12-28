@@ -38,7 +38,7 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 		return null
 	var L := _Lib.new()
 	L.read_file = read_file
-	L.set_scale_fix(scale_fix)
+	L.set_scale_fix(ModelLoader.side_fix if ModelLoader.on_side() else scale_fix)
 	L.index(doc)
 	var scene := L.find_scene(doc)
 	if scene.is_empty():

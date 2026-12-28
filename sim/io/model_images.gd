@@ -42,6 +42,6 @@ func _parse_image_data(_state: GLTFState, b: PackedByteArray, _mime: String, ret
 	elif b[0] == 0x52 and b[1] == 0x49 and b[8] == 0x57:
 		err = ret_image.load_webp_from_buffer(b)
 	if err == OK and not ret_image.is_empty():
-		fit(ret_image)
+		fit(ret_image, ModelLoader.side_tex if ModelLoader.on_side() else MAX_SIDE)
 		ret_image.generate_mipmaps()
 	return OK
