@@ -6032,6 +6032,15 @@ func test_flight_hud_text() -> void:
 	var nm := "Hartsfield Jackson Atlanta International Airport"
 	var t := FlightHud.shorten(f, "AUTO %s 11234 km" % nm, nm, 300.0, 16)
 	check("長い空港名は名前だけ縮めて、距離は残す", t.ends_with("… 11234 km") and wide.call(t, 16) <= 300.0, t)
+	for sz: Vector2 in [Vector2(1260, 540), Vector2(960, 540), Vector2(700, 540), Vector2(540, 1100), Vector2(400, 800)]:
+		var ail := FlightHud.ail_rect(1.0, sz)
+		var grid := GridContainer.new()
+		var bw := FlightHud.place_box(grid, 19, 102.0, 230.0, 1.0, sz)
+		var rows := ceili(19.0 / grid.columns)
+		check("右手のレバーは画面の右側 %s" % sz, ail.get_center().x > sz.x * 0.5 and ail.position.x >= 80.0 and ail.end.x <= sz.x - 80.0)
+		check("旋回ボタンと重ならない %s" % sz, not ail.intersects(Rect2(90, sz.y - 70, 190, 54)))
+		check("ボタンの表はレバーの上 %s" % sz, grid.position.y + rows * 46 - 6 <= ail.position.y and grid.position.x + bw <= sz.x and grid.position.y >= 0.0)
+		grid.free()
 	check("短い名前はそのまま", FlightHud.shorten(f, "Kobe 3 km", "Kobe", 300.0, 16) == "Kobe 3 km")
 
 

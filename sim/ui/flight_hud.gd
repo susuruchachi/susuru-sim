@@ -218,7 +218,8 @@ func fit(c: float) -> void:
 		_rk.box.visible = ui
 		_rk.fit(c, s)
 	_put(_ele, Vector2(14 * c, s.y - 216 * c), Vector2(66, 200) * c)
-	_put(_ail, Vector2(90 * c, s.y - 146 * c), Vector2(190, 66) * c)
+	# 機首は左手、傾き (宇宙船は左右の向き) は右手: 両手の親指で別々に動かせるように左右へ分ける
+	_put(_ail, ail_rect(c, s).position, ail_rect(c, s).size)
 	for i in 2:
 		_put(_yaw[i], Vector2((90 + 97 * i) * c, s.y - 70 * c), Vector2(93, 54) * c)
 		_yaw[i].add_theme_font_size_override("font_size", int(15 * c))
@@ -227,22 +228,44 @@ func fit(c: float) -> void:
 		_btns[k].custom_minimum_size = Vector2(84, 40) * c
 		_btns[k].add_theme_font_size_override("font_size", int(13 * c))
 	var n := _btns.values().filter(func(b): return b.visible).size()
-	var tall := s.x < 640.0 * c           # 縦長の画面: ボタンはレバーの上に並べる
-	_box.columns = maxi(int((s.x - 20.0 * c) / (90.0 * c)), 1) if tall else 3
-	var rows := ceili(float(n) / _box.columns)
-	var bw := (90 * _box.columns - 6) * c
-	_box.position = Vector2((s.x - bw) * 0.5 if tall else s.x - 90 * c - bw, s.y - (16.0 + 46 * rows - 6 + (212 if tall else 0)) * c)
-	_box.size = Vector2.ZERO
+	var tall := is_tall(c, s)
+	var bw := place_box(_box, n, 90.0, 190.0, c, s)
 	var left := 290.0 * c if ui else 0.0
 	var right := (s.x - 100.0 * c - bw) if ui else s.x
 	var w := minf(right - left, 330.0 * c)
 	if tall and ui or w < 190.0 * c:
 		w = minf(s.x - 20.0, 330.0 * c)
-		var top := (16.0 + 46 * rows + (212 if tall else 0)) * c if ui else 0.0
+		var top := s.y - _box.position.y + 6.0 * c if ui else 0.0
 		_put(_dial, Vector2((s.x - w) * 0.5, s.y - maxf(top, 230.0 * c) - w * 0.47 - 8.0), Vector2(w, w * 0.47))
 	else:
 		_put(_dial, Vector2((left + right - w) * 0.5, s.y - w * 0.47 - 14.0 * c), Vector2(w, w * 0.47))
 	_again.position = Vector2(s.x * 0.5 - 80, s.y * 0.42)
+
+
+## 縦長の画面: ボタンはレバーの上に並べる
+static func is_tall(c: float, s: Vector2) -> bool:
+	return s.x < 640.0 * c
+
+
+## 右手のレバー (補助翼・左右の向き)。出力レバーのすぐ左。縦長の画面では旋回ボタンとぶつからないよう 1 段上げる
+static func ail_rect(c: float, s: Vector2) -> Rect2:
+	var tall := is_tall(c, s)
+	var w := minf(190.0 * c, s.x - 180.0 * c) if tall else 190.0 * c
+	return Rect2(s.x - 90 * c - w, s.y - (146 if tall else 76) * c, w, (66 if tall else 60) * c)
+
+
+## ボタンの表を右手のレバーの上に置き、幅を返す。cell: ボタン 1 列の幅、dial: 計器に最低限残す幅
+static func place_box(box: GridContainer, n: int, cell: float, dial: float, c: float, s: Vector2) -> float:
+	var tall := is_tall(c, s)
+	box.columns = maxi(int((s.x - 20.0 * c) / (cell * c)), 1) if tall else 3
+	# ボタンが多いときは、横に余裕があれば 4 列にして高く積まない
+	if not tall and n > 12 and s.x >= (390.0 + cell * 4 + dial) * c:
+		box.columns = 4
+	var rows := ceili(float(n) / box.columns)
+	var bw := (cell * box.columns - 6) * c
+	box.position = Vector2((s.x - bw) * 0.5 if tall else s.x - 90 * c - bw, s.y - (46 * rows - 6 + (228 if tall else 84)) * c)
+	box.size = Vector2.ZERO
+	return bw
 
 
 func _put(c: Control, p: Vector2, sz: Vector2) -> void:
