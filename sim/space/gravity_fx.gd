@@ -2,6 +2,7 @@ class_name GravityFx
 extends Node3D
 ## 重力場機関の見た目: 三段圧縮 (鋭い炎と 3 つの輪)、重力波共振 (鋭い炎と 3 本の螺旋)、密度境界面の引き波。
 
+const GLOW := 28.0               # 炎の表面の明るさ (日差しは真昼で 3 くらい)
 const LEN := {"gravity3": 14.0, "gwave": 32.0}   # 口の直径の何倍か
 const FR_MAX := 0.34             # 波長の頭打ち (フルード数)。これより速くても、海を行く速い船と同じ波の並びのまま
 const REACH := 6.0               # 引き波の長さ (船体の何倍か)。gravity_wake.gdshader と同じ
@@ -17,6 +18,7 @@ static var _mesh := {}
 
 var _jets: Array = []
 var _back: Array = []            # 逆噴射の口の炎
+var _light: FlameLight           # 炎が船体や地面を照らす光
 var _wake: MeshInstance3D
 var _wmat: ShaderMaterial
 var _t := 0.0
@@ -31,6 +33,7 @@ var _way := 1.0                  # 1 = 前へ進んだ航跡、-1 = 後ろへ進
 
 func setup(r: GravityShip) -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	var glows := []
 	for n: Dictionary in r.now().nozzles + r.now().retros:
 		var type := String(n.get("type", r.gd.type))
 		if not LEN.has(type):
@@ -40,6 +43,14 @@ func setup(r: GravityShip) -> void:
 		add_child(j)
 		j.transform = Transform3D(_aim(-(n.dir as Vector3)) * Basis.from_scale(Vector3.ONE * float(n.r) * 2.0), (n.pos as Vector3) - Vector3(0.0, r._cy, r._cg))
 		(_jets if n in r.now().nozzles else _back).append(j)
+	for j: Node3D in _jets + _back:
+		var d := j.transform.basis.x.length()
+		# 炎は後ろほど急に細くなるので、光は根元の近くに集まっている
+		glows.append({"pos": j.position, "dir": j.transform.basis.z.normalized(), "len": LEN.gravity3 * d * 0.4, "r": d * 0.8, "glow": GLOW, "color": tint_of(1.0, String(j.get_meta("type")))[1]})
+	if not glows.is_empty():
+		_light = FlameLight.new()
+		add_child(_light)
+		_light.setup(glows, GraphicsQuality.value("lights"))
 	var L := r.active_length()
 	_wmat = ShaderMaterial.new()
 	_wmat.shader = preload("res://sim/space/gravity_wake.gdshader")
@@ -138,10 +149,10 @@ static func play(n: Node3D, k: float, t: float) -> void:
 		for c in h.get_children():
 			_power(c, 1.5 * (0.3 + 0.7 * k), t)
 		return
-	# 出力が低いと黄色、高いと青白。輪の間隔は後ろほど広く、出力が高いほど広がる
-	var q := clampf((k - 0.15) / 0.7, 0.0, 1.0)
-	var a := Color("ffd860").lerp(Color("d8ecff"), q)
-	var b := Color("ffb030").lerp(Color("8fbcff"), q)
+	# 輪の間隔は後ろほど広く、出力が高いほど広がる
+	var tint := tint_of(k, type)
+	var a: Color = tint[0]
+	var b: Color = tint[1]
 	var s := L * (0.07 + 0.09 * k)
 	var z := L * 0.35
 	for i in 3:
@@ -152,6 +163,14 @@ static func play(n: Node3D, k: float, t: float) -> void:
 		_power(r, (1.5 - i * 0.35) * (0.3 + 0.7 * k), t)
 		_tint(r, a, b)
 	_tint(cone, a, b)
+
+
+## 炎の色 [芯, まわり]。三段圧縮は、出力が低いと黄色、高いと青白
+static func tint_of(k: float, type: String) -> Array:
+	if type == "gwave":
+		return [Color.WHITE, Color(0.72, 0.85, 1.0)]
+	var q := clampf((k - 0.15) / 0.7, 0.0, 1.0)
+	return [Color("ffd860").lerp(Color("d8ecff"), q), Color("ffb030").lerp(Color("8fbcff"), q)]
 
 
 static func _power(m: MeshInstance3D, power: float, t: float) -> void:
@@ -244,6 +263,14 @@ func update(dt: float, r: GravityShip) -> void:
 		play(j, k * float(not r.retro), _t)
 	for j in _back:
 		play(j, k * float(r.retro), _t)
+	if _light:
+		var power := PackedFloat32Array()
+		power.resize(_jets.size() + _back.size())
+		for i in power.size():
+			var on := r.retro == (i >= _jets.size())
+			power[i] = (0.35 + 0.65 * k) * smoothstep(0.0, 0.05, k) * (1.0 + 0.06 * sin(_t * 23.0 + i)) if on and k > 0.01 else 0.0
+		_light.update(power)
+		_light.tint(tint_of(k, String((_jets + _back)[0].get_meta("type")))[1])
 	_blow(r)
 	var L := r.active_length()
 	var u := r.ship_v if r.inner else -r.global_basis.z.dot(r.rel_velocity())
