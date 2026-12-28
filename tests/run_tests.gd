@@ -7942,7 +7942,15 @@ func test_gravity_ship() -> void:
 	_fly_rocket(a, 60.0, func(): return not a.inner or a.height_now > 4.9e9 or Solar.away())
 	check("内空航行で地球の重力の外まで行き、光速を超える", a.eff > 3.0e8 and Solar.away(), "%d km" % roundi(a.height_now / 1000.0))
 	a.autopilot = GravityPilot.fly(a, "home", Vector2(34.0, 140.0))
-	_fly_rocket(a, 6000.0, func(): return a.autopilot == null)
+	var rec := [0.0, 0.0]     # 上下のボタンの動きを使った時間、舵で動いている間の横滑りの割合
+	_fly_rocket(a, 6000.0, func():
+		var u := a.rel_velocity()
+		if a.steer_on and not a.guided:
+			rec[0] += 1.0 / 60.0
+		elif not a.inner and u.length() > 200.0:
+			rec[1] = maxf(rec[1], u.cross(-a.global_basis.z).length() / u.length())
+		return a.autopilot == null)
+	check("自動操船は機首の向きへ進み、まっすぐ降りるのは最後だけ", rec[0] < 60.0 and rec[1] < 0.15, "%.0f 秒 %.2f" % rec)
 	var ll := Geo.to_latlon(a.global_position)
 	check("地球へ戻り、ねらいの所に静かに着水する", a.landed() and not a.wrecked and Orbit.surface_dist(ll, Vector2(34.0, 140.0)) < 80.0, "%s %.1f km" % [ll, Orbit.surface_dist(ll, Vector2(34.0, 140.0)) / 1000.0])
 	a.free()

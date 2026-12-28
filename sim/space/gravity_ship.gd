@@ -34,7 +34,7 @@ var level := false               # 水平に戻している
 var steer_on := false              # 自動操縦: 速度と向きを直に決める
 var steer_v := Vector3.ZERO        # 目標の速度 (基準に対して、世界の座標)
 var steer_dir := Vector3.FORWARD
-var guided := false                # 演習の自動操艦 (SpaceArms) が動かしている。手の操縦と同じ動き方で、船首 (steer_dir) を向け、前へ guide_v で進む
+var guided := false                # 自動操縦 (GravityPilot) と演習の自動操艦 (SpaceArms) が、舵で動かしている。手の操縦と同じ動き方で、船首 (steer_dir) を向け、前へ guide_v で進む
 var guide_v := 0.0                 # 前へ進む速さ [m/s]。後進はしない
 var guide_slip := Vector3.ZERO     # 弾をよける横・上下の滑り [m/s] (世界の座標)
 var inner := false               # 内空航行中
@@ -207,6 +207,7 @@ func cutoff() -> void:
 	lit = false
 	retro = false
 	steer_on = false
+	guided = false
 	_hold = global_basis
 	_holding = true
 
@@ -214,6 +215,7 @@ func cutoff() -> void:
 ## 自動操縦をやめる: 今の速さと向きのまま、手の操縦へ
 func release() -> void:
 	steer_on = false
+	guided = false
 	field_basis = global_basis
 	throttle = lever_for(maxf(-global_basis.z.dot(rel_velocity()), 0.0))
 
