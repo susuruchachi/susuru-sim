@@ -112,7 +112,7 @@ uniform vec4 u_mud_box = vec4(0.0);
 
 // 噴射・プロペラの風で凹んだ所 (water_blast.gd)
 const int DENT_MAX = 5;
-uniform vec4 u_dent[DENT_MAX * 2]; // 1 か所につき (x, z, 半径, 深さ), (しぶきの強さ, さざ波の高さ, 波数, 位相)
+uniform vec4 u_dent[DENT_MAX * 3]; // 1 か所につき (x, z, 半径, 深さ), (しぶきの強さ, さざ波の高さ, 波数, 位相), (谷の向き x, z, 長さの半分, 通り過ぎた跡の割合)
 uniform int u_dent_n = 0;
 #if QUALITY == 0
 const int DENT_MARKS = 6;
@@ -213,26 +213,44 @@ bool in_box(vec2 p, vec4 b) {
 	return p.x > b.x && p.y > b.y && p.x < b.z && p.y < b.w;
 }
 
+// 谷の真ん中の線から p への差 (丸い穴なら中心から)。t = 線に沿った位置
+vec2 dent_from(vec2 p, vec4 a, vec4 c, out float t) {
+	vec2 d = p - a.xy;
+	t = clamp(dot(d, c.xy), -c.z, c.z);
+	return d - c.xy * t;
+}
+
+// 谷に沿った深さの変わり方。water_blast.gd の along() と同じ式
+float dent_along(float t, float b, vec4 c) {
+	if (c.z < 0.01) return 1.0;
+	float u = t / c.z * 0.5 + 0.5;
+	float k = mix(mix(1.0, 0.3, smoothstep(0.1, 1.0, u)), smoothstep(-0.15, 0.3, u) * mix(1.0, -0.3, smoothstep(0.35, 0.95, u)), c.w);
+	return mix(1.0, k, clamp(c.z / b, 0.0, 1.0));
+}
+
 // 噴射で凹んだ水面の高さ [m]: 真ん中の穴、押しのけられて盛り上がった縁、外へ走る輪の波。
 // cell = 格子の間隔 (格子に収まらない細かい輪は描かない)
 float dent_height(vec2 p, float cell) {
 	float h = 0.0;
 	for (int i = 0; i < DENT_MAX; i++) {
 		if (i >= u_dent_n) break;
-		vec4 a = u_dent[i * 2];
-		vec4 b = u_dent[i * 2 + 1];
-		vec2 d = p - a.xy;
+		vec4 a = u_dent[i * 3];
+		vec4 b = u_dent[i * 3 + 1];
+		vec4 c = u_dent[i * 3 + 2];
+		float t;
+		vec2 d = dent_from(p, a, c, t);
 		float r = length(d);
 		if (r > a.z * 7.0 + 3.0) continue;
 		// 縁は丸くなく、いつも崩れて揺れている
-		float th = r > 1e-3 ? atan(d.y, d.x) : 0.0;
+		float th = r > 1e-3 ? atan(dot(d, vec2(-c.y, c.x)), dot(d, c.xy)) : 0.0;
+		float s = t / a.z;
 		float q = r / a.z;
-		float ql = q * (1.0 + smoothstep(0.3, 1.2, q) * (0.07 * sin(3.0 * th + u_time * 2.1) + 0.05 * sin(7.0 * th - u_time * 3.3) + 0.03 * sin(13.0 * th + u_time * 4.7)));
+		float ql = q * (1.0 + smoothstep(0.3, 1.2, q) * (0.07 * sin(3.0 * th + s * 1.9 + u_time * 2.1) + 0.05 * sin(7.0 * th + s * 4.3 - u_time * 3.3) + 0.03 * sin(13.0 * th + s * 7.9 + u_time * 4.7)));
 		float lip = (ql - 1.65) / 0.45;
-		h += a.w * (0.24 * exp(-lip * lip) - exp(-ql * ql));
+		h += a.w * dent_along(t, a.z, c) * (0.24 * exp(-lip * lip) - exp(-ql * ql));
 		float fit = smoothstep(2.0, 4.0, 6.2832 / (b.z * max(cell, 1e-3)));
 		h += b.y * fit * smoothstep(0.9, 1.7, q) * exp(-max(q - 1.7, 0.0) * 0.7) * (1.0 - smoothstep(5.0, 7.0, q))
-			* cos(b.z * r - b.w + 0.5 * sin(5.0 * th + u_time));
+			* cos(b.z * r - b.w + 0.5 * sin(5.0 * th + s + u_time));
 	}
 	return h;
 }
@@ -243,19 +261,27 @@ vec2 dent_foam(vec2 p, vec2 pt, float fp, out float ruffle) {
 	float now = 0.0;
 	for (int i = 0; i < DENT_MAX; i++) {
 		if (i >= u_dent_n) break;
-		vec4 a = u_dent[i * 2];
-		float k = u_dent[i * 2 + 1].x;
-		vec2 d = p - a.xy;
+		vec4 a = u_dent[i * 3];
+		float k = u_dent[i * 3 + 1].x;
+		vec4 c = u_dent[i * 3 + 2];
+		float t;
+		vec2 d = dent_from(p, a, c, t);
 		float q = length(d) / a.z;
 		if (q > 7.0) continue;
-		float th = atan(d.y, d.x) / 6.2832;
+		float th = atan(dot(d, vec2(-c.y, c.x)), dot(d, c.xy)) / 6.2832;
+		// 谷の壁の筋は、外へ行くほど下流へ流される
+		float s = 0.0;
+		if (c.z > 0.01) {
+			s = t / a.z - 0.9 * q * min(c.z / a.z, 1.0);
+			th = -abs(th);     // 左右の壁で同じ向きに (下流へ) 流す
+		}
 		// 角度の継ぎ目で模様が切れないよう、画像の細かさは自分で決める
 		float lod = clamp(log2(max(fp / a.z * 40.0, 1.0)), 0.0, 6.0);
-		float n1 = textureLod(foam_tex, vec2(th * 3.0, q * 0.10 - u_time * 0.22), lod).r;
-		float n2 = textureLod(foam_tex, vec2(th * 7.0 + 0.3, q * 0.22 - u_time * 0.37), lod).r;
+		float n1 = textureLod(foam_tex, vec2(th * 3.0 + s * 0.23, q * 0.10 - u_time * 0.22), lod).r;
+		float n2 = textureLod(foam_tex, vec2(th * 7.0 + s * 0.51 + 0.3, q * 0.22 - u_time * 0.37), lod).r;
 		float n = n1 * 0.55 + n2 * 0.45;
 		float reach = 1.8 + 3.2 * k;
-		float cover = sqrt(k) * (0.22 + 0.78 * smoothstep(0.5, 1.4, q)) * (1.0 - smoothstep(0.35 * reach, 1.25 * reach, q));
+		float cover = sqrt(k) * (mix(0.22, 0.0, clamp(c.z / a.z, 0.0, 1.0)) + 0.78 * smoothstep(0.5, 1.4, q)) * (1.0 - smoothstep(0.35 * reach, 1.25 * reach, q));
 		now = max(now, smoothstep(0.62 - 0.6 * cover, 0.95 - 0.6 * cover, n) * smoothstep(0.0, 0.12, cover));
 		ruffle = max(ruffle, smoothstep(0.0, 0.05, k) * (1.0 - smoothstep(3.0, 6.5, q)));
 	}
@@ -392,8 +418,9 @@ void vertex() {
 		v_h = h * v_fade;
 #endif
 	}
-	if (u_dent_n > 0 && v_fade > 0.0 && in_box(p.xz, u_dent_box)) {
-		p.y += dent_height(p.xz, u_is_near ? u_near_cell : u_coarse_step) * v_fade;
+	// (細かい海面は、波を付ける範囲の外にはみ出していても凹ませる。端は下で広い海面の形に合わせる)
+	if (u_dent_n > 0 && (u_is_near || v_fade > 0.0) && in_box(p.xz, u_dent_box)) {
+		p.y += dent_height(p.xz, u_is_near ? u_near_cell : u_coarse_step) * (u_is_near ? 1.0 : v_fade);
 	}
 	v_nb = 0.0;
 	if (u_is_near) {
@@ -668,10 +695,11 @@ void fragment() {
 	bool dent = u_dent_n + u_dent_mark_n > 0 && in_box(v_pxz, u_dent_box);
 	if (dent && u_dent_n > 0) {
 		float e = max(0.06, fp);
+		float dk = u_is_near ? mix(v_fade, 1.0, v_nb) : v_fade;
 		float d0 = dent_height(v_pxz, fp);
 		vec2 dg = vec2(dent_height(v_pxz + vec2(e, 0.0), fp) - d0, dent_height(v_pxz + vec2(0.0, e), fp) - d0) / e;
-		n = normalize(n + vec3(-dg.x, 0.0, -dg.y) * n.y * v_fade);
-		h += d0 * v_fade;
+		n = normalize(n + vec3(-dg.x, 0.0, -dg.y) * n.y * dk);
+		h += d0 * dk;
 	}
 
 	float slick;

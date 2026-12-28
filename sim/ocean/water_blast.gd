@@ -4,7 +4,8 @@ extends Node3D
 ##
 ## - 凹み: 噴流は進むほど太く弱くなる (乱れた自由噴流)。凹みから押しのけた水の重さ = 噴流が水面を押す力。
 ##   深すぎる穴は壁が崩れて横へ広がる。水には慣性があるので、遅れて凹み、噴射が止まると跳ね返って水柱が立つ
-## - 速く通り過ぎる噴流は、水が動く前に去るので凹まず、しぶきと泡の筋だけが残る
+## - 斜めに当たる噴流は、水面を細長い谷に掘る。海面すれすれを飛ぶ物のまわりの気流 (skim) も、下から後ろへ谷を引く
+## - 速く通り過ぎる弱い噴流は、水が動く前に去るのでほとんど凹まず、しぶきと泡の筋だけが残る
 ## 見た目だけで、船の浮力には効かない。形と泡は ocean.gdshader (dent_height, dent_foam)。
 
 const RHO_W := 1025.0
@@ -12,9 +13,11 @@ const RHO_A := 1.225
 const G := 9.81
 const SPREAD := 0.076       # 噴流の圧力の広がり [m/m] (速さの半値幅 0.1 から)
 const REACH := 250.0        # これより高い噴流は調べない [m]
+const LONG := 7.0           # 斜めの噴流の谷の長さは、幅の何倍までか
+const TRAIL := 240.0        # 通り過ぎた後ろに残る谷の、いちばん長いとき [m]
 const MARK_LIFE := 7.0      # 通った跡の泡が消えるまで [秒]
 const DROPS: Array[int] = [120, 260, 450]
-const MIST: Array[int] = [50, 100, 170]
+const MIST: Array[int] = [60, 130, 220]
 
 var ocean: Ocean
 ## 画質の「しぶき」 0〜2
@@ -23,7 +26,8 @@ var quality := 1:
 		if v != quality:
 			quality = v
 			_make_particles()
-## key → {x, z, b = 半径, h = 凹みの深さ, hv = その速さ, want = 目標の深さ, u = 水面の風の速さ, p = 圧力, dir, live, ph = さざ波の位相, wob}
+## key → {x, z, b = 半径, h = 凹みの深さ, hv = その速さ, want = 目標の深さ, u = 水面の風の速さ, p = 圧力, dir, live, ph = さざ波の位相, wob,
+## ax = 谷の向き (水平)、a = 谷の長さの半分 [m] (0 = 丸い穴)、tail = 通り過ぎた跡の谷の割合 0〜1}
 var dents := {}
 var drops: Spray
 var mist: PlanePuffs
@@ -41,7 +45,7 @@ var _due_mist := 0.0
 
 ## 噴流が水面に当たる様子。H = 噴き出し口の水面からの高さ、down = 向きの下向きの成分 (1 = 真下)、
 ## force = 推力 [N]、r = 噴き出し口の半径 [m]
-## → {s = 当たる所までの道のり, b = 広がり [m], h = 凹みの深さ [m], u = 水面の風 [m/s], p = 圧力 [Pa]}
+## → {s = 当たる所までの道のり, b = 広がり [m], long = 谷の長さ ÷ 幅 (真下なら 1), h = 凹みの深さ [m], u = 水面の風 [m/s], p = 圧力 [Pa]}
 static func impact(H: float, down: float, force: float, r: float) -> Dictionary:
 	H = maxf(H, 0.0)
 	var s := H / maxf(down, 0.01)
@@ -59,18 +63,39 @@ static func impact(H: float, down: float, force: float, r: float) -> Dictionary:
 				best = v
 				s = si
 				hit = exp(-off * off)
-	var b := _width(s, r)
-	var p := force * hit / (PI * b * b)
-	var push := force * hit * maxf(down, 0.08)
+	# 斜めに当たると、当たる所が前後に伸び、当たった後も水面をなめて谷を掘り進む
+	var long := minf(pow(maxf(down, 0.05), -1.2), LONG)
+	var p := force * hit / (PI * pow(_width(s, r), 2.0))
+	# 水面を押す力: 下向きの成分と、水面をこする力の分
+	var push := force * hit * minf(down + 0.3 * sqrt(maxf(1.0 - down * down, 0.0)), 1.0)
+	var b := 0.0
 	var h := 0.0
 	for i in 4:      # 穴の底までの分も広がる
 		b = _width(s + h, r)
-		h = lerpf(h, push / (RHO_W * G * PI * b * b), 0.6)
-	h = push / (RHO_W * G * PI * b * b)
+		h = lerpf(h, push / (RHO_W * G * PI * b * b * long), 0.6)
+	h = push / (RHO_W * G * PI * b * b * long)
 	if h > b:
-		b = pow(push / (RHO_W * G * PI), 1.0 / 3.0)
+		b = pow(push / (RHO_W * G * PI * long), 1.0 / 3.0)
 		h = b
-	return {"s": s, "b": b, "h": h, "p": p, "u": sqrt(2.0 * p / RHO_A)}
+	return {"s": s, "b": b, "long": long, "h": h, "p": p, "u": sqrt(2.0 * p / RHO_A)}
+
+
+## 海面すれすれを速く飛ぶ物のまわりの気流。L・W・T = 進む向きの長さ・幅・高さ [m]、H = いちばん低い所の海面からの高さ、
+## go = 速さ [m/s]。動圧の一部が水面を押す (音より速いと、衝撃波が遠くまで弱まらずに届く)
+static func press(L: float, W: float, T: float, H: float, go: float) -> Dictionary:
+	var r := 0.5 * sqrt(maxf(W * T, 0.01))
+	var fast := smoothstep(0.8, 1.2, go / 340.0)
+	var c := 0.5 * pow(r / (r + maxf(H, 0.0)), lerpf(2.0, 0.9, fast))
+	var p := 0.5 * RHO_A * go * go * c
+	var b := 0.5 * W + 0.3 * maxf(H, 0.0)
+	# 押されている時間は短いが、動き出した水はそのまま沈み続け、通り過ぎた後ろが谷になる
+	var h := minf(p / (RHO_W * G) * hold(L, b, go), b)
+	return {"b": b, "h": h, "p": minf(p, 3.0 * RHO_W * G * maxf(h, 0.4)), "u": go * sqrt(c)}
+
+
+## 長さ L の物が go [m/s] で通り過ぎる間に、幅 b の凹みがつり合いの深さのどれだけまで沈むか 0〜1
+static func hold(L: float, b: float, go: float) -> float:
+	return 1.0 - exp(-L / maxf(go, 0.01) * sqrt(G / maxf(b, 0.1)))
 
 
 static func _width(s: float, r: float) -> float:
@@ -112,16 +137,64 @@ func push(key: Variant, pos: Vector3, dir: Vector3, force: float, r: float, vel 
 	if wet.is_valid() and not wet.call(Vector3(at.x, 0.0, at.z)):
 		return
 	# 水が動き出すより早く通り過ぎると凹まない
-	var go := Vector2(vel.x, vel.z).length()
-	var stay := 2.0 * float(it.b) / maxf(go, 0.01) * sqrt(G / float(it.b))
-	it.h *= 1.0 - exp(-stay * stay * 0.5)
-	it.at = Vector2(at.x, at.z)
-	it.dir = Vector2(d.x, d.z)
+	var b: float = it.b
+	var v2 := Vector2(vel.x, vel.z)
+	it.h *= hold(2.0 * b * float(it.long), b, v2.length())
+	var flat := Vector2(d.x, d.z)
+	var jet := (flat.normalized() if flat.length() > 0.01 else Vector2.ZERO) * 2.0 * b * (float(it.long) - 1.0)
+	_put(key, it, Vector2(at.x, at.z) - 0.15 * jet, jet, v2 if swept else Vector2.ZERO, flat, v2.length())
+
+
+## 海面すれすれを飛ぶ物のまわりの気流を、毎コマ知らせる。pos: いちばん低い所の世界の座標 (x, z は真ん中)、
+## size: (進む向きに見た長さ, 幅, 高さ) [m]、vel: 空気に対する速さ、wet: push と同じ
+func skim(key: Variant, pos: Vector3, size: Vector3, vel: Vector3, wet := Callable()) -> void:
+	var v := Vector2(vel.x, vel.z)
+	var go := v.length()
+	var H := pos.y - ocean.height_at(pos.x, pos.z)
+	if go < 15.0 or H > REACH or H > 6.0 * maxf(size.y, size.z):
+		return
+	var it := press(size.x, size.y, size.z, H, go)
+	if it.u < 7.0 or (wet.is_valid() and not wet.call(Vector3(pos.x, 0.0, pos.z))):
+		return
+	var back := -v / go
+	# 頭の少し後ろから尾まで
+	_put(key, it, Vector2(pos.x, pos.z) - back * 0.35 * size.x, back * 0.8 * size.x, v, back, go)
+
+
+## from: 谷の始まり、line: 谷の向きと長さ、v: 通り過ぎる速さ (後ろへ、水が戻るまでの谷を継ぎ足す)
+func _put(key: Variant, it: Dictionary, from: Vector2, line: Vector2, v: Vector2, dir: Vector2, go: float) -> void:
+	var trail := (-v * 1.6 * sqrt(float(it.b) / G)).limit_length(TRAIL)
+	var all := line + trail
+	it.at = from + 0.5 * all
+	it.a = 0.5 * all.length()
+	it.ax = all.normalized() if it.a > 0.01 else Vector2.RIGHT
+	it.tail = trail.length() / maxf(trail.length() + line.length() + float(it.b), 0.01)
+	it.dir = dir
 	it.go = go
 	_pushed[key] = it
 
 
+## 谷の深さの、始まり (u = 0) から終わり (u = 1) までの変わり方。ocean.gdshader の dent_along と同じ式。
+## 吹き続けている谷は先ほど浅い。通り過ぎた跡の谷は、少し後ろがいちばん深く、終わりでは水が戻って盛り上がる
+static func along(u: float, tail: float) -> float:
+	return lerpf(lerpf(1.0, 0.3, smoothstep(0.1, 1.0, u)), smoothstep(-0.15, 0.3, u) * lerpf(1.0, -0.3, smoothstep(0.35, 0.95, u)), tail)
+
+
+## (x, z) が凹み d でどれだけ下がるか [m] (縁の盛り上がりとさざ波は入れない)
+static func depth_at(d: Dictionary, x: float, z: float) -> float:
+	var wide: float = d.get("wide", 1.0)
+	var p := Vector2(x - d.x, z - d.z)
+	var a: float = d.a
+	var t := clampf(p.dot(d.ax), -a, a)
+	var q := (p - (d.ax as Vector2) * t).length() / maxf(d.b * wide, 0.1)
+	if q > 3.0:
+		return 0.0
+	var k := along(t / a * 0.5 + 0.5, d.tail) if a > 0.01 else 1.0
+	return d.h / (wide * wide) * lerpf(1.0, k, clampf(a / d.b, 0.0, 1.0)) * exp(-q * q)
+
+
 func _ready() -> void:
+	process_priority = 50      # 乗り物が push() し終わってから (速い物の谷が 1 コマ遅れて離れないように)
 	_make_particles()
 
 
@@ -177,11 +250,16 @@ func step(dt: float) -> void:
 	for key: Variant in _pushed:
 		var it: Dictionary = _pushed[key]
 		if not dents.has(key):
-			dents[key] = {"x": it.at.x, "z": it.at.y, "b": it.b, "h": 0.0, "hv": 0.0, "u": 0.0, "ph": 0.0, "wob": randf() * TAU, "live": true}
+			dents[key] = {"x": it.at.x, "z": it.at.y, "b": it.b, "h": 0.0, "hv": 0.0, "u": 0.0, "ph": 0.0, "wob": randf() * TAU, "live": true, "a": it.a, "ax": it.ax, "tail": it.tail}
 		var d: Dictionary = dents[key]
 		d.x = it.at.x
 		d.z = it.at.y
 		d.b = lerpf(d.b, it.b, 1.0 - exp(-dt / 0.25))
+		var soft := 1.0 - exp(-dt / 0.25)
+		d.a = lerpf(d.a, it.a, soft)
+		d.tail = lerpf(d.tail, it.tail, soft)
+		var ax: Vector2 = (d.ax as Vector2).lerp(it.ax, soft)
+		d.ax = ax.normalized() if ax.length() > 0.05 else it.ax
 		d.want = it.h
 		d.p = it.p
 		d.dir = it.dir
@@ -223,7 +301,8 @@ func _overlap() -> void:
 	for d: Dictionary in l:
 		var sum := 0.0
 		for o: Dictionary in l:
-			var q := Vector2(o.x - d.x, o.z - d.z).length() / maxf(o.b, 0.1)
+			var p := Vector2(d.x - o.x, d.z - o.z)
+			var q := (p - (o.ax as Vector2) * clampf(p.dot(o.ax), -o.a, o.a)).length() / maxf(o.b, 0.1)
 			sum += maxf(o.h, 0.0) * exp(-q * q)
 		d["wide"] = maxf(pow(sum / maxf(d.b, 0.1), 1.0 / 3.0), 1.0)
 
@@ -247,9 +326,39 @@ func _emit(dt: float) -> void:
 	while _due_drop >= 1.0:
 		_due_drop -= 1.0
 		_drop(_pick(live, total), dt)
+	for d in live:
+		if _wall(d):
+			_curtain(d, dt)
 	while _due_mist >= 1.0:
 		_due_mist -= 1.0
-		_puff(_pick(live, total), dt)
+		var d := _pick(live, total)
+		if not _wall(d):
+			_puff(d, dt)
+
+
+## 谷を引きながら進んでいるか (霧は、谷の両側に立つ壁になる)
+static func _wall(d: Dictionary) -> bool:
+	return d.go > 25.0 and d.tail > 0.2 and d.a > d.b
+
+
+## 進む谷の両側に立ち上がる水煙の壁。進んだ道のりごとに帯を継ぎ足すので、速くても途切れない
+func _curtain(d: Dictionary, dt: float) -> void:
+	var b: float = d.b * d.wide
+	var way: Vector2 = d.ax
+	var run: float = d.get("run", 0.0) + d.go * dt
+	if run >= 1.2 * b:
+		var k := strength(d.u) * (0.35 + 0.65 * smoothstep(0.05, 1.0, d.h))
+		var up := clampf(1.5 * sqrt(2.0 * G * maxf(d.h, 0.5)), 2.0, 32.0)
+		var life := clampf(MIST[quality] * run / (2.6 * d.go), 0.4, 2.8)
+		var from: Vector2 = Vector2(d.x, d.z) - way * d.a * 0.8 + way * run * 0.5
+		for sx in [-1.0, 1.0]:
+			var side := Vector2(-way.y, way.x) * float(sx)
+			var p: Vector2 = from + side * b * randf_range(1.0, 1.4)
+			mist.puff(Vector3(p.x, ocean.height_at(p.x, p.y) + 0.3 * b, p.y), Vector3(side.x, 0.0, side.y) * up * randf_range(0.5, 0.9),
+				clampf(b * 0.7, 0.5, 16.0), clampf(b * 1.1 + 1.2 * up, 1.5, 60.0), life, Color(1.25, 1.3, 1.35, 0.2 + 0.6 * k), 1.0, up * randf_range(0.35, 0.6), dt * 0.5,
+				Vector3(way.x, 0.0, way.y) * run)
+		run = 0.0
+	d["run"] = run
 
 
 func _pick(l: Array[Dictionary], total: float) -> Dictionary:
@@ -266,9 +375,16 @@ func _rim(d: Dictionary, dt: float) -> Array:
 	var o := Vector2.from_angle(randf() * TAU)
 	var b: float = d.b * d.wide
 	var p: Vector2 = Vector2(d.x, d.z) + o * b * randf_range(0.9, 1.7)
-	var along: Vector2 = d.dir
-	p += along.normalized() * d.go * dt * randf() if along.length() > 0.1 else Vector2.ZERO
-	var out := (o + along * 1.2).normalized()
+	var way: Vector2 = d.dir
+	if d.a > 0.3 * b:
+		# 谷: 両側の縁から。吹き始めの側ほど激しい
+		var ax: Vector2 = d.ax
+		var side := Vector2(-ax.y, ax.x) * (1.0 if randf() < 0.5 else -1.0)
+		if randf() < d.a / (d.a + b):
+			o = (side + ax * randf_range(-0.3, 0.3)).normalized()
+		p = Vector2(d.x, d.z) + ax * d.a * (1.4 * pow(randf(), 2.0) - 1.0) + o * b * randf_range(0.8, 1.6)
+	p += way.normalized() * minf(d.go * dt, 200.0) * randf() if way.length() > 0.1 else Vector2.ZERO
+	var out := (o + way * 1.2 * (1.0 - 0.6 * minf(d.a / b, 1.0))).normalized()
 	return [Vector3(p.x, ocean.height_at(p.x, p.y) + 0.15 * maxf(d.h, 0.0), p.y), Vector3(out.x, 0.0, out.y)]
 
 
@@ -276,11 +392,11 @@ func _drop(d: Dictionary, _dt: float) -> void:
 	var it := _rim(d, _dt)
 	# 大半は縁から低くめくれ上がる水の幕、残りは高く飛ぶ細かい粒
 	var curtain := randf() < 0.65
-	var v: float = (1.3 * sqrt(2.0 * d.p / RHO_W) + 0.04 * d.u) * (randf_range(0.25, 0.55) if curtain else randf_range(0.5, 1.05))
+	var v: float = (1.3 * sqrt(2.0 * d.p / RHO_W) + 0.04 * minf(d.u, 300.0)) * (randf_range(0.25, 0.55) if curtain else randf_range(0.5, 1.05))
 	var a := randf_range(0.7, 1.25)
-	var size := clampf(0.3 * d.b * d.wide, 0.12, 2.2) * lerpf(0.25, 1.0, strength(d.u)) * (randf_range(0.8, 1.7) if curtain else randf_range(0.25, 0.6))
+	var size := clampf(0.3 * d.b * d.wide, 0.12, 5.0) * lerpf(0.25, 1.0, strength(d.u)) * (randf_range(0.8, 1.7) if curtain else randf_range(0.25, 0.6))
 	var up := v * sin(a)
-	drops.emit(it[0], it[1] * v * cos(a) * 1.3 + Vector3.UP * up, size, clampf(2.4 * up / G, 0.5, 3.5), it[0].y - 0.3)
+	drops.emit(it[0], it[1] * v * cos(a) * 1.3 + Vector3.UP * up, size, clampf(2.4 * up / G, 0.5, 6.0), it[0].y - 0.3)
 
 
 func _puff(d: Dictionary, dt: float) -> void:
@@ -288,7 +404,7 @@ func _puff(d: Dictionary, dt: float) -> void:
 	var k := strength(d.u)
 	var b: float = d.b * d.wide
 	mist.puff(it[0] + Vector3.UP * 0.25 * b, it[1] * minf(d.u * 0.35, 24.0) * randf_range(0.6, 1.2) + ocean.wind_velocity() * 0.5,
-		clampf(b * 0.6, 0.5, 5.0), clampf(b * 1.5 + 0.03 * d.u, 1.5, 14.0), randf_range(1.4, 2.8), Color(1.25, 1.3, 1.35, 0.07 + 0.3 * k), 1.3, 0.4 + 1.6 * k)
+		clampf(b * 0.6, 0.5, 12.0), clampf(b * 1.5 + 0.03 * minf(d.u, 300.0), 1.5, 34.0), randf_range(1.4, 2.8), Color(1.25, 1.3, 1.35, 0.07 + 0.3 * k), 1.3, 0.4 + 1.6 * k)
 
 
 ## 噴射が止まった穴に水が戻って、真ん中から立ち上がる水柱
@@ -324,12 +440,21 @@ func _mark(dt: float) -> void:
 	if sum < 0.02:
 		return
 	c /= sum
+	# 進みながら谷を引いているときは、谷がふさがった後ろの端から、谷の幅の泡を残す
+	var main := {}
+	for d: Dictionary in dents.values():
+		if d.live and _wall(d) and (main.is_empty() or d.h * d.b > main.h * main.b):
+			main = d
+	if not main.is_empty():
+		c = Vector2(main.x, main.z) + (main.ax as Vector2) * main.a
 	# 速く通り過ぎた所は、吹かれた時間が短いぶん薄く、細い
 	var brief := smoothstep(8.0, 40.0, go)
 	var amount := top * lerpf(0.75, 0.5, brief)
 	var r := 0.0
 	for d: Dictionary in dents.values():
-		if d.live:
+		if d.live and not main.is_empty():
+			r = main.b * main.wide
+		elif d.live:
 			r = maxf(r, Vector2(d.x, d.z).distance_to(c) + lerpf(1.6, 1.0, brief) * d.b * d.wide)
 	if go > 8.0:
 		_head = Vector4(c.x, c.y, r, amount * smoothstep(8.0, 16.0, go))
@@ -350,13 +475,14 @@ func _mark(dt: float) -> void:
 func _show() -> void:
 	var l := dents.values()
 	if l.size() > Ocean.DENTS:
-		l.sort_custom(func(p, q): return absf(p.h) * p.b + p.u * 0.02 > absf(q.h) * q.b + q.u * 0.02)
+		l.sort_custom(func(p, q): return absf(p.h) * (p.b + p.a) + p.u * 0.02 > absf(q.h) * (q.b + q.a) + q.u * 0.02)
 		l.resize(Ocean.DENTS)
 	var a: Array[Vector4] = []
 	var m: Array[Vector4] = []
 	var lo := Vector2(1e9, 1e9)
 	var hi := -lo
 	var near := Vector3.ZERO
+	var main := {}
 	var big := 0.0
 	for d: Dictionary in l:
 		var b: float = d.b * d.wide
@@ -364,15 +490,18 @@ func _show() -> void:
 		a.append(Vector4(d.x, d.z, b, h))
 		# 輪の波と放射状の泡は、その場に留まって吹くときだけ。進むと後ろの筋 (跡) になる
 		var still := exp(-pow(d.get("go", 0.0) / 14.0, 2.0))
-		a.append(Vector4(strength(d.u) * still, still * minf(0.1 * absf(h) + 0.004 * minf(d.u, 50.0), 0.26 / ripple_k(d)), ripple_k(d), d.ph))
-		var r := b * 7.0 + 3.0
+		# (谷の壁は、進みながらでも白い)
+		var valley := clampf(d.a / b, 0.0, 1.0) * (0.5 + 0.5 * smoothstep(0.1, 0.8, absf(h)))
+		a.append(Vector4(strength(d.u) * maxf(still, valley), still * minf(0.1 * absf(h) + 0.004 * minf(d.u, 50.0), 0.26 / ripple_k(d)), ripple_k(d), d.ph))
+		a.append(Vector4(d.ax.x, d.ax.y, d.a, d.tail))
+		var r: float = b * 7.0 + 3.0 + d.a
 		lo = lo.min(Vector2(d.x - r, d.z - r))
 		hi = hi.max(Vector2(d.x + r, d.z + r))
 		if absf(h) * b > big:
 			big = absf(h) * b
-			near = Vector3(d.x, 0.0, d.z)
+			main = d
 		if absf(h) > 0.08:
-			_near_r = maxf(_near_r, b * 4.0)
+			_near_r = maxf(_near_r, b * 4.0 + d.a)
 	if _head.w > 0.0:
 		m.append(_head)
 		lo = lo.min(Vector2(_head.x - 1.5 * _head.z, _head.y - 1.5 * _head.z))
@@ -387,7 +516,10 @@ func _show() -> void:
 	# 凹みのまわりだけ海面を細かくする (大きさは段階で変え、格子を作り直しすぎない)
 	var ext := 0.0
 	if big > 0.0 and _near_r > 0.0:
-		ext = 12.0 if _near_r < 12.0 else (24.0 if _near_r < 24.0 else 48.0)
-		for d: Dictionary in l:
-			near = near.lerp(Vector3(d.x, 0.0, d.z), 1.0 / (l.find(d) + 1.0))
+		ext = 12.0
+		while ext < minf(_near_r, 150.0):
+			ext *= 2.0
+		# 長い谷は、始まりの側を細かく
+		var c: Vector2 = Vector2(main.x, main.z) - (main.ax as Vector2) * maxf(main.a - 0.65 * ext, 0.0)
+		near = Vector3(c.x, 0.0, c.y)
 	ocean.set_dents(a, m, Vector4(lo.x, lo.y, hi.x, hi.y), Vector3(near.x, ext, near.z))

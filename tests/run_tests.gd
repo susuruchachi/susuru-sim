@@ -5416,6 +5416,13 @@ func test_water_blast() -> void:
 	var flat := WaterBlast.impact(2.0, 0.0, 5.0e3, 0.7)
 	check("水面と平行なプロペラの風は、後ろで水面に触れる", flat.s > 4.0 and flat.u > 6.0 and flat.h < 0.1, "%.0f m 後ろ 風 %.0f m/s" % [flat.s, flat.u])
 
+	var slant := WaterBlast.impact(10.0, sin(deg_to_rad(30.0)), 2.0e5, 0.5)
+	# 丸い噴流が 30 度で当たる跡は、幾何だけでも 1 / sin 30° = 2 倍に伸びる
+	check("斜めの噴流は細長い谷を掘る", slant.long >= 2.0 and slant.h > 0.3 and is_equal_approx(it.long, 1.0), "長さ/幅 %.1f 深さ %.2f m" % [slant.long, slant.h])
+	var sk := WaterBlast.press(200.0, 30.0, 30.0, 10.0, 300.0)
+	var sk2 := WaterBlast.press(200.0, 30.0, 30.0, 10.0, 3000.0)
+	check("海面すれすれの気流: 速いほど深い谷、高いと弱い", sk.h > 0.15 and sk2.h > 2.0 * sk.h and WaterBlast.press(200.0, 30.0, 30.0, 100.0, 300.0).h < 0.3 * sk.h, "%.2f m / %.2f m" % [sk.h, sk2.h])
+
 	var w := make_world(0)
 	var world: Node3D = w[0]
 	var o: Ocean = w[1]
@@ -5437,6 +5444,12 @@ func test_water_blast() -> void:
 		bl.push("b", Vector3(i * 3.0, 10, 0), Vector3.DOWN, 2.0e5, 0.5, Vector3(180, 0, 0))
 		bl.step(1.0 / 60.0)
 	check("速く通り過ぎると凹まず、泡の跡が残る", absf(bl.dents["b"].h) < 0.05 * it.h and bl._marks.size() > 2, "%.3f m, 跡 %d" % [bl.dents["b"].h, bl._marks.size()])
+	bl.dents.clear()
+	for i in 240:
+		bl.skim("s", Vector3(200.0 * i / 60.0, 5.0, 0), Vector3(150, 25, 25), Vector3(200, 0, 0))
+		bl.step(1.0 / 60.0)
+	var g: Dictionary = bl.dents["s"]
+	check("気流の谷は通った向きに長く、後ろへ伸びる", g.a > 60.0 and absf(g.ax.x) > 0.99 and g.x < 800.0 - 40.0 and WaterBlast.depth_at(g, g.x, 0.0) > 0.03 and WaterBlast.depth_at(g, g.x, 200.0) == 0.0, "半分の長さ %.0f m 深さ %.2f m" % [g.a, g.h])
 	bl.dents.clear()
 	bl.push("c", at, Vector3.DOWN, 2.0e5, 0.5, Vector3.ZERO, func(_p): return false)
 	bl.push("d", Vector3(0, 400, 0), Vector3.DOWN, 2.0e5, 0.5)
