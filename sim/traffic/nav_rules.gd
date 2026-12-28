@@ -75,7 +75,7 @@ static func of_traffic(s: TrafficShip) -> Vessel:
 	v.length = s.length
 	v.beam = s.beam
 	v.gt = gross_tonnage(s.mass / 1025.0)
-	v.cls = {"fishing": "fishing", "warship": "warship"}.get(s.type, "power")
+	v.cls = s.stand.ship_class if s.stand else {"fishing": "fishing", "warship": "warship"}.get(s.type, "power")
 	return v
 
 

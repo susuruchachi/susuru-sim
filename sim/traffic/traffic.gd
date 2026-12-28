@@ -29,6 +29,12 @@ var count := 6
 var ice: IceField
 var ships: Array[TrafficShip] = []
 
+## 保存した自分の船 (SavedFleet が渡す): 走らせる隻数と、次の 1 隻をもらう関数 (無ければ null を返す)
+var own_count := 0
+var take_own: Callable
+signal own_appeared(s: TrafficShip)
+var _own_cool := 0.0
+
 var _rng := RandomNumberGenerator.new()
 var _think_t := 0.0
 var _frame := 0
@@ -54,8 +60,30 @@ func set_count(n: int) -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("traffic", "count", n)
 	cf.save(CFG)
-	while ships.size() > count:
-		ships.pop_back().queue_free()
+	_trim(false, count)
+
+
+func set_own_count(n: int) -> void:
+	own_count = n
+	_trim(true, n)
+
+
+## 保存した船 (own) か AI の船の数
+func _number(own: bool) -> int:
+	var n := 0
+	for s in ships:
+		if (s.stand != null) == own:
+			n += 1
+	return n
+
+
+func _trim(own: bool, n: int) -> void:
+	var over := _number(own) - n
+	for i in range(ships.size() - 1, -1, -1):
+		if over > 0 and (ships[i].stand != null) == own:
+			ships[i].queue_free()
+			ships.remove_at(i)
+			over -= 1
 
 
 func _player() -> Ship:
@@ -94,11 +122,16 @@ func _process(delta: float) -> void:
 	var center := _center()
 	# 足りない分を出す (1 コマに 1 隻まで)。最初は見えるところにも散らばせる
 	_spawn_cool -= delta
-	if ships.size() < count:
+	if _number(false) < count:
 		if _spawn_cool <= 0.0 and not Flight.rush:
 			_spawn(center, _scatter)
 	else:
 		_scatter = false
+	_own_cool -= delta
+	if _own_cool <= 0.0 and own_count > 0 and not Flight.rush:
+		_own_cool = 1.0
+		if _number(true) < own_count:
+			_spawn_own(center)
 	_frame += 1
 	# 遠ざかった・着いた船は入れ替える
 	for s in ships.duplicate():
@@ -126,6 +159,25 @@ func _process(delta: float) -> void:
 			_hit_cool.erase(k)
 
 
+var _own_next: FleetStand
+
+
+## 保存した船を 1 隻出す。出せる場所が無ければ、同じ船で少し待ってからまた試す
+func _spawn_own(center: Vector2) -> void:
+	if _own_next == null and take_own.is_valid():
+		_own_next = take_own.call()
+	if _own_next == null:
+		return
+	var s := TrafficShip.new()
+	s.name = "Own_%s" % _own_next.id
+	s.setup_stand(_own_next, ocean)
+	if _place_new(s, center, true):
+		_own_next = null
+		own_appeared.emit(s)
+	else:
+		_own_cool = 5.0
+
+
 ## 船を 1 隻出す。scatter なら航路の途中 (自船から見える距離) に置く。
 ## 実在の航路が近くにあればその上に、無ければ海の上だけを通る直線の航路に出す
 func _spawn(center: Vector2, scatter: bool) -> void:
@@ -134,6 +186,11 @@ func _spawn(center: Vector2, scatter: bool) -> void:
 	var s := TrafficShip.new()
 	s.name = "Traffic_%s" % t
 	s.setup(t, _rng)
+	_place_new(s, center, scatter)
+
+
+## 作った船 s を航路に置く。置けなければ消して false
+func _place_new(s: TrafficShip, center: Vector2, scatter: bool) -> bool:
 	var ok := false
 	if not s.wander and _rng.randf() < 0.85:
 		ok = _spawn_on_lane(s, center, scatter)
@@ -160,7 +217,7 @@ func _spawn(center: Vector2, scatter: bool) -> void:
 		# 陸ばかりの所: 少し待ってからまた試す
 		s.free()
 		_spawn_cool = 1.0
-		return
+		return false
 	var to := s.route[0] - s.pos
 	s.psi = atan2(to.x, -to.y)
 	s.psi_cmd = s.psi
@@ -169,13 +226,15 @@ func _spawn(center: Vector2, scatter: bool) -> void:
 	add_child(s)
 	s.place(ocean, 1.0, true)
 	ships.append(s)
+	return true
 
 
 ## 出してよい場所か: 自船・他の船から離れていて、地形が読めていて海 (十分深い)
 func _spot_ok(s: TrafficShip, p: Vector2) -> bool:
 	if ice and ice.now.x > 0.3:
 		return false
-	if p.distance_to(_center()) < 700.0 or p.distance_to(_p2(_player())) < 700.0:
+	var near := maxf(700.0, 4.0 * s.length) if s.stand else 700.0
+	if p.distance_to(_center()) < near or p.distance_to(_p2(_player())) < near:
 		return false
 	for o in ships:
 		if p.distance_to(o.pos) < 3.0 * (s.length + o.length):

@@ -48,6 +48,9 @@ var freeboard := 5.0
 ## 衝突のあと、機関を止めている残り時間 [秒]
 var stopped := 0.0
 
+## 保存した自分の船の写し (AI の船なら null)
+var stand: FleetStand
+
 const MAX_RUDDER := 0.61   # 35°
 
 var _mesh: MeshInstance3D
@@ -74,6 +77,33 @@ func setup(t: String, rng: RandomNumberGenerator) -> void:
 	_mesh.scale = Vector3.ONE * s
 	add_child(_mesh)
 	_mesh.add_child(TrafficLights.make(d["L"], d["B"], d["F"], t))
+	add_to_group("radar_target")
+
+
+## 保存した自分の船を走らせる。大きさ・速さはその船のもの
+func setup_stand(f: FleetStand, ocean: Ocean) -> void:
+	stand = f
+	type = "warship" if f.ship_class == "warship" else ("ferry" if f.length > 100.0 else ("coaster" if f.length > 45.0 else "tug"))
+	type_name = "「%s」" % f.title
+	length = f.length
+	beam = f.beam
+	draft = f.draft
+	freeboard = f.freeboard
+	mass = f.mass
+	service_speed = f.speed
+	radar_radius = maxf(0.5 * length, 10.0)
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_mesh = f.visual(60.0, 2500.0, 14000.0)
+	add_child(_mesh)
+	_mesh.add_child(TrafficLights.make(length, beam, freeboard, type))
+	if not f.funnels.is_empty():
+		var sm := FunnelSmoke.new()
+		add_child(sm)
+		sm.setup(f.funnels, f.model_xf, 0)
+		if ocean:
+			sm.get_wind = ocean.wind_velocity
+		sm.get_velocity = func() -> Vector3: return Vector3(velocity().x, 0.0, velocity().y)
+		sm.get_power = func() -> float: return clampf(pow(u / maxf(service_speed, 0.1), 3.0) * 0.6, 0.05, 1.0)
 	add_to_group("radar_target")
 
 
