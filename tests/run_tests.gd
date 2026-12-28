@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
-	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -5628,6 +5628,72 @@ func test_sync_guard() -> void:
 	cf.load(SupabaseClient.SETTINGS)
 	check("同期: テストのログインを覚えない", cf.get_value("sync", "refresh_token", "") != "x")
 	c.queue_free()
+
+
+## 1 ファイルの大きさに上限がある Storage のまね
+class FakeStorage extends SupabaseClient:
+	var files := {}
+	var cap := 0
+	var posts := 0
+
+	func ensure_session() -> bool:
+		return true
+
+	func request(method: String, path: String, body := PackedByteArray(), _headers := {}, _auth := true) -> Dictionary:
+		if path.ends_with("/list/models"):
+			return {"code": 200, "body": PackedByteArray(), "json": files.keys().map(func(k): return {"name": String(k).get_file()})}
+		var k := path.get_slice("/models/", 1)
+		if method == "POST":
+			posts += 1
+			if body.size() > cap:
+				return {"code": 413, "body": PackedByteArray(), "json": null}
+			files[k] = body
+			return {"code": 200, "body": PackedByteArray(), "json": null}
+		if not files.has(k):
+			return {"code": 400, "body": PackedByteArray(), "json": null}
+		var b: PackedByteArray = files[k]
+		return {"code": 200, "body": b, "json": JSON.parse_string(b.get_string_from_utf8()) if k.ends_with(".parts") else null}
+
+
+## 縮めても 1 ファイルの上限を超えるモデルは、分けて送り、受け取ってつなぐと元に戻る
+func test_sync_big_model() -> void:
+	VehicleLibrary.dir_override = "user://test_sync_big"
+	var sync := VehicleSync.new()
+	root.add_child(sync)
+	var c := FakeStorage.new()
+	sync.add_child(c)
+	c.user_id = "test%d" % Time.get_ticks_usec()
+	c.cap = 100000
+	sync.client = c
+	sync._max_upload = c.cap
+	sync._part = 60000
+	var raw := Crypto.new().generate_random_bytes(250000)  # 縮まない中身
+	var m := VehicleLibrary.store_model("big.glb", "", raw)
+	var r := VehicleLibrary.new_record()
+	r["name"] = "大きい船"
+	r["model"] = m
+	VehicleLibrary.save_record(r)
+	await sync._upload_missing()  # 設定だけ同期済みで、モデルが送れていなかった船
+	check("同期: 上限を超えるモデルを分けて送る", c.files.size() == 6 and sync._failed == "", "%d 個 %s" % [c.files.size(), sync._failed])
+	var n := c.posts
+	sync._tried.clear()
+	await sync._upload_missing()
+	check("同期: 送ったモデルは送り直さない", c.posts == n)
+	DirAccess.remove_absolute(m["copy"])
+	var got := await sync.download_model(m)
+	check("同期: 分けたモデルを受け取ると元に戻る", got != "" and FileAccess.get_file_as_bytes(got) == raw)
+	DirAccess.remove_absolute(got)
+	c.files.erase(sync._model_object(m) + ".p2")
+	check("同期: 一部が欠けていたら壊れたモデルを置かない", await sync.download_model(m) == "" and not FileAccess.file_exists(m["copy"]))
+	VehicleLibrary.delete_record(r["id"])
+	DirAccess.remove_absolute(VehicleLibrary._dir().path_join(r["id"] + ".json"))
+	VehicleLibrary.dir_override = ""
+	var cf := ConfigFile.new()
+	cf.load(VehicleSync.UPLOADED)
+	if cf.has_section(c.user_id):
+		cf.erase_section(c.user_id)
+		cf.save(VehicleSync.UPLOADED)
+	sync.queue_free()
 
 
 ## 前のフライトシムの ZIP を読んで保存し、部品の設定から飛べる機体を作る

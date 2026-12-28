@@ -54,5 +54,5 @@ func _go() -> void:
 			DirAccess.copy_absolute(got, dst)
 			print("%s  %.1f MB  (%s)" % [dst, FileAccess.get_size(dst) / 1048576.0, m.get("name", "")])
 		else:
-			print("%s: モデルがありません (送れていない形式か 50 MB 超え)" % nm)
+			print("%s: モデルがありません (まだ送れていないか、送れない形式)" % nm)
 	quit()

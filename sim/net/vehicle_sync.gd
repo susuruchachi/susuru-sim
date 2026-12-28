@@ -2,6 +2,7 @@ class_name VehicleSync
 extends Node
 ## 保存した乗り物を Supabase と同期する。記録ごとに updated (と rev) が新しい方を残す。
 ## モデルの本体は Storage の models/<ユーザー>/<sha256>.<拡張子> に 1 つ (無料枠は 1 ファイル 50 MB まで)。
+## 縮めても 50 MB を超えるモデルは <sha256>.<拡張子>.zst.p0, .p1 … に分けて置き、最後に目次 .zst.parts を置く。
 ## テーブルと権限の作り方は supabase/setup.sql。
 
 signal status_changed(text: String)
@@ -9,10 +10,17 @@ signal library_changed
 
 const UPLOADED := "user://vehicles/uploaded.cfg"
 const MAX_UPLOAD := 50 * 1024 * 1024
+const PART := 24 * 1024 * 1024
 
 var client: SupabaseClient
 var busy := false
 var _again := false
+var _max_upload := MAX_UPLOAD
+var _part := PART
+## 起動してから送ろうとしたモデル (送れなかったものを同期のたびに縮め直さない)
+var _tried := {}
+## 今回の同期で送れなかったモデルの理由 (最後の「同期しました」で消えないように残す)
+var _failed := ""
 
 
 func _ready() -> void:
@@ -46,6 +54,7 @@ func sync() -> void:
 
 func _sync_once() -> void:
 	_say("同期中…")
+	_failed = ""
 	if not await client.ensure_session():
 		_say("ログインし直してください" if not client.logged_in() else "Supabase に繋がりません (%s)" % client.last_error)
 		return
@@ -95,7 +104,50 @@ func _sync_once() -> void:
 		if w["code"] >= 300:
 			_say("送れませんでした (%d) %s" % [w["code"], _err(w)])
 			return
-	_say("同期しました（送信 %d・受信 %d）" % [up.size(), want.size()])
+	await _upload_missing()
+	_say("同期しました（送信 %d・受信 %d）%s" % [up.size(), want.size(), "\n" + _failed if _failed != "" else ""])
+
+
+## 設定は同期できたのにモデルが Storage に無いもの (前の版で大きすぎた、途中で通信が切れた など) を送る
+func _upload_missing() -> void:
+	var cf := ConfigFile.new()
+	cf.load(UPLOADED)
+	var todo := {}
+	for rec in VehicleLibrary.list():
+		var m: Dictionary = rec.get("model", {})
+		var sha := String(m.get("sha256", ""))
+		var p := String(m.get("copy", ""))
+		if sha != "" and not _tried.has(sha) and not cf.get_value(client.user_id, sha + ".zst", false) and p != "" and FileAccess.file_exists(p):
+			todo[sha] = m
+	if todo.is_empty():
+		return
+	# ほかのデバイスが送ったものは送り直さない
+	var r := await client.request("POST", "/storage/v1/object/list/models",
+		JSON.stringify({"prefix": client.user_id, "limit": 1000}).to_utf8_buffer())
+	if r["code"] != 200 or not (r["json"] is Array):
+		return
+	var have := {}
+	for o in r["json"]:
+		have[String(o.get("name", ""))] = true
+	for sha in todo:
+		var nm := _model_object(todo[sha]).get_file()
+		if have.has(nm) or have.has(nm + ".parts"):
+			_mark_uploaded(sha)
+		else:
+			await _upload_model(todo[sha])
+
+
+func _mark_uploaded(sha: String) -> void:
+	var cf := ConfigFile.new()
+	cf.load(UPLOADED)
+	cf.set_value(client.user_id, sha + ".zst", true)
+	cf.save(UPLOADED)
+
+
+func _fail(t: String) -> bool:
+	_failed = t
+	_say(t)
+	return false
 
 
 ## zstd で縮める。先頭 8 バイトに元の大きさ (Godot の zstd は大きさが分からないと戻せない)
@@ -143,25 +195,63 @@ func _upload_model(m: Dictionary) -> bool:
 	if cf.get_value(client.user_id, sha + ".zst", false):
 		return true
 	var p := String(m.get("copy", ""))
-	if p == "" or not FileAccess.file_exists(p):
-		_say("モデル %s は画像が別ファイルの形式なので送れません (zip か glb にまとめると送れます)" % m.get("name", ""))
-		return false  # 画像を別に持つ OBJ など: このデバイスにしか無い
+	if p != "" and not FileAccess.file_exists(p):
+		return true  # ほかのデバイスから設定だけ届いた乗り物: 本体を持っているデバイスが送る
+	if p == "":
+		return _fail("モデル %s は画像が別ファイルの形式なので送れません (zip か glb にまとめると送れます)" % m.get("name", ""))  # 画像を別に持つ OBJ など: このデバイスにしか無い
+	_tried[sha] = true
 	var raw_mb := FileAccess.get_size(p) / 1048576.0
 	_say("モデル %s を縮めています (%.1f MB)…" % [m.get("name", ""), raw_mb])
 	# 読む・縮めるのは別スレッドで (画面が止まるとスマホは「応答なし」で落とす)。元の中身はすぐ捨てる
 	var bytes: PackedByteArray = await threaded(func(): return pack(FileAccess.get_file_as_bytes(p)))
-	if bytes.size() > MAX_UPLOAD:
-		_say("モデル %s は縮めても %.0f MB あり、無料枠の 50 MB を超えるので送れません" % [m.get("name", ""), bytes.size() / 1048576.0])
-		return false
-	_say("モデル %s を送っています (%.1f → %.1f MB)…" % [m.get("name", ""), raw_mb, bytes.size() / 1048576.0])
-	var r := await client.request("POST", "/storage/v1/object/models/" + _model_object(m), bytes,
-		{"Content-Type": "application/octet-stream", "x-upsert": "true"})
-	if r["code"] >= 300:
-		_say("モデルを送れませんでした (%d) %s" % [r["code"], _err(r)])
-		return false
-	cf.set_value(client.user_id, sha + ".zst", true)
-	cf.save(UPLOADED)
+	var total := bytes.size()
+	var obj := _model_object(m)
+	var parts := 1 if total <= _max_upload else ceili(float(total) / _part)
+	for i in parts:
+		_say("モデル %s を送っています (%.1f → %.1f MB)%s…" % [m.get("name", ""), raw_mb, total / 1048576.0,
+			" %d / %d" % [i + 1, parts] if parts > 1 else ""])
+		var r := await _put(obj, bytes) if parts == 1 else await _put("%s.p%d" % [obj, i], bytes.slice(i * _part, mini((i + 1) * _part, total)))
+		if r["code"] >= 300 or r["code"] == 0:
+			return _send_error(m, r)
+	if parts > 1:  # 目次は最後: これがあれば全部そろっている
+		var r := await _put(obj + ".parts", JSON.stringify({"parts": parts, "size": total}).to_utf8_buffer())
+		if r["code"] >= 300 or r["code"] == 0:
+			return _send_error(m, r)
+	_mark_uploaded(sha)
 	return true
+
+
+func _send_error(m: Dictionary, r: Dictionary) -> bool:
+	if r["code"] == 0:
+		_tried.erase(String(m.get("sha256", "")))  # 通信が切れただけ: 次の同期でまた送る
+	return _fail("モデル %s を送れませんでした (%d) %s" % [m.get("name", ""), r["code"], _err(r)])
+
+
+func _put(obj: String, bytes: PackedByteArray) -> Dictionary:
+	return await client.request("POST", "/storage/v1/object/models/" + obj, bytes,
+		{"Content-Type": "application/octet-stream", "x-upsert": "true"})
+
+
+func _get_object(obj: String) -> Dictionary:
+	return await client.request("GET", "/storage/v1/object/authenticated/models/" + obj)
+
+
+## 分けて置いたモデルを集めてつなぐ。code 200 なら body は縮めたままの全体
+func _get_parts(m: Dictionary) -> Dictionary:
+	var obj := _model_object(m)
+	var r := await _get_object(obj + ".parts")
+	if r["code"] != 200 or not (r["json"] is Dictionary):
+		return r
+	var n := int(r["json"].get("parts", 0))
+	var size := int(r["json"].get("size", 0))
+	var all := PackedByteArray()
+	for i in n:
+		_say("モデル %s を受け取っています… %d / %d" % [m.get("name", ""), i + 1, n])
+		var g := await _get_object("%s.p%d" % [obj, i])
+		if g["code"] != 200:
+			return g
+		all.append_array(g["body"])
+	return {"code": 200 if all.size() == size else 0, "body": all, "json": null}
 
 
 ## このデバイスに無いモデルを Storage から受け取る。置いた場所、失敗なら ""
@@ -169,14 +259,20 @@ func download_model(m: Dictionary) -> String:
 	if not client.configured() or not await client.ensure_session() or String(m.get("sha256", "")) == "":
 		return ""
 	_say("モデル %s を受け取っています…" % m.get("name", ""))
-	var r := await client.request("GET", "/storage/v1/object/authenticated/models/" + _model_object(m))
+	var r := await _get_object(_model_object(m))
+	if r["code"] != 200 and r["code"] != 0:
+		var g := await _get_parts(m)
+		if g["code"] == 200 or g["code"] == 0:
+			r = g
 	var body: PackedByteArray = r["body"]
 	r["body"] = PackedByteArray()
 	if r["code"] == 200:
 		_say("モデル %s を戻しています…" % m.get("name", ""))
 		body = await threaded(func(): return unpack(body))
+		if not body.is_empty():
+			_mark_uploaded(String(m["sha256"]))  # もう Storage にある: このデバイスから送り直さない
 	else:
-		r = await client.request("GET", "/storage/v1/object/authenticated/models/" + _model_object(m, false))
+		r = await _get_object(_model_object(m, false))
 		body = r["body"]
 	if r["code"] != 200 or body.is_empty():
 		_say("モデルを受け取れませんでした (%d) %s" % [r["code"], _err(r)])
