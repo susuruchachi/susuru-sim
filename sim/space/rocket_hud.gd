@@ -113,13 +113,9 @@ func fit(c: float, s: Vector2) -> void:
 	for k in _btns:
 		_btns[k].custom_minimum_size = Vector2(96, 40) * c
 		_btns[k].add_theme_font_size_override("font_size", int(13 * c))
-	var tall := s.x < 640.0 * c
+	var tall := FlightHud.is_tall(c, s)
 	var n := _btns.values().filter(func(b): return b.visible).size()
-	box.columns = maxi(int((s.x - 20.0 * c) / (102.0 * c)), 1) if tall else 3
-	var rows := ceili(float(n) / box.columns)
-	var bw := (102 * box.columns - 6) * c
-	box.position = Vector2((s.x - bw) * 0.5 if tall else s.x - 90 * c - bw, s.y - (16.0 + 46 * rows - 6 + (212 if tall else 0)) * c)
-	box.size = Vector2.ZERO
+	var bw := FlightHud.place_box(box, n, 102.0, 230.0, c, s)
 	var left := 290.0 * c
 	var right := s.x - 100.0 * c - bw
 	var w := minf(right - left, 440.0 * c)
