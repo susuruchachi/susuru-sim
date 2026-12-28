@@ -213,8 +213,8 @@ func mud_capacity() -> int:
 	return [12, 18, 24][quality]
 
 
-## 噴射や風で凹んだ所 (WaterBlast から)。a = 1 か所につき 2 つ: (x, z, 半径 [m], 深さ [m]),
-## (しぶきの強さ 0〜1, さざ波の高さ [m], 波数, 位相)。marks = 通った跡の泡 (x, z, 半径, 濃さ)。
+## 噴射や風で凹んだ所 (WaterBlast から)。a = 1 か所につき 3 つ: (x, z, 半径 [m], 深さ [m]),
+## (しぶきの強さ 0〜1, さざ波の高さ [m], 波数, 位相), (谷の向き x, z, 長さの半分 [m], 通り過ぎた跡の割合)。marks = 通った跡の泡 (x, z, 半径, 濃さ)。
 ## near = (x, 細かくする範囲 [m] (0 = 要らない), z)
 func set_dents(a: Array[Vector4], marks: Array[Vector4], box: Vector4, near: Vector3) -> void:
 	_dent_near = near
@@ -224,9 +224,11 @@ func set_dents(a: Array[Vector4], marks: Array[Vector4], box: Vector4, near: Vec
 		_param("u_dent", PackedVector4Array(a))
 	if not marks.is_empty():
 		_param("u_dent_mark", PackedVector4Array(marks))
-	_param("u_dent_n", a.size() / 2)
+	_param("u_dent_n", a.size() / 3)
 	_param("u_dent_mark_n", marks.size())
 	_param("u_dent_box", box)
+	if near.y > 0.0:
+		_place()      # 速い物の谷は 1 コマで 100 m 以上動くので、細かい海面も今の場所に置き直す
 
 
 ## 画質ごとの、泡の跡の点の数 (シェーダーの DENT_MARKS と同じ)
@@ -676,6 +678,15 @@ func _remove_trail_point(i: int) -> void:
 		_trail_end[i - 1] = 1
 
 func _process(_delta: float) -> void:
+	_place()
+	if _material:
+		_param("u_time", time)
+		_param("u_scale", wave_scale)
+		_push_trail()
+
+
+## 広い海面と細かい海面を、カメラと船 (凹んだ所) に合わせて置く
+func _place() -> void:
 	if _follow:
 		# 頂点が泳がないよう、格子の間隔でスナップする
 		var step := mesh_size / mesh_subdivisions
@@ -683,8 +694,11 @@ func _process(_delta: float) -> void:
 		# 大きな船を遠くから見ると、船がカメラから波を付ける範囲 (中心から 0.72 倍) より遠くなり、
 		# 船のまわりが平らな遠景になってしまう。カメラと船の両方が範囲に入るよう、中心を船の方へ寄せる
 		# (寄せるのは船が中心から 0.55 倍より遠いときだけ、最大でカメラと船の中点まで)
-		if _near_target != null and is_instance_valid(_near_target) and _near_target.is_inside_tree():
-			var to := _near_target.global_position - p
+		var ship := _near_target != null and is_instance_valid(_near_target) and _near_target.is_inside_tree()
+		if ship or _dent_near.y > 0.0:
+			var to := (_near_target.global_position if ship else Vector3.ZERO) - p
+			if _dent_focus(ship):
+				to = _dent_near - p
 			to.y = 0.0
 			var d := to.length()
 			var shift := _shift_to_target(d)
@@ -694,9 +708,6 @@ func _process(_delta: float) -> void:
 		_param("u_main_center", Vector2(_mesh_instance.global_position.x, _mesh_instance.global_position.z))
 	if _material:
 		_update_near()
-		_param("u_time", time)
-		_param("u_scale", wave_scale)
-		_push_trail()
 
 
 func _push_trail() -> void:
@@ -766,6 +777,18 @@ func _shift_to_target(d: float) -> float:
 	return minf(0.5 * d, maxf(0.0, d - 0.55 * mesh_size * 0.5)) * (1.0 - smoothstep(4.0 * mesh_size, 8.0 * mesh_size, d))
 
 
+## 噴射・気流で凹んだ所が船 (細かい海面の相手) から離れていて、船よりカメラに近ければ真。細かい海面はそちらに使う
+func _dent_focus(ship: bool) -> bool:
+	if _dent_near.y <= 0.0:
+		return false
+	if not ship:
+		return true
+	var dp := Vector3(_dent_near.x, 0.0, _dent_near.z)
+	var tp := _near_target.global_position
+	var eye := _follow.global_position if _follow else dp
+	return Vector2(tp.x - dp.x, tp.z - dp.z).length() > _near_extent and eye.distance_to(dp) < eye.distance_to(tp)
+
+
 ## 船のまわりの細かい海面を置く。広い海面の格子の線にそろえて置き、広い海面はその四角の中を描かない。
 ## 境目では細かい海面の形を広い海面の格子に合わせて変形するので、すき間ができない。
 func _update_near() -> void:
@@ -782,16 +805,13 @@ func _update_near() -> void:
 	var extent := _near_extent
 	var fine: int = [3, 5, 8][quality]
 	var most := 180
-	if _dent_near.y > 0.0:
-		# 噴射で凹んだ所が船から離れていて、船よりカメラに近ければ、細かい海面はそちらに使う
+	if _dent_focus(ok):
 		var dp := Vector3(_dent_near.x, 0.0, _dent_near.z)
-		var eye := _follow.global_position if _follow else dp
-		if not ok or (Vector2(tp.x - dp.x, tp.z - dp.z).length() > _near_extent and eye.distance_to(dp) < eye.distance_to(tp)):
-			ok = absf(dp.x - center.x) < mesh_size and absf(dp.z - center.z) < mesh_size
-			tp = dp
-			extent = _dent_near.y
-			fine = 12
-			most = [90, 130, 180][quality]
+		ok = absf(dp.x - center.x) < mesh_size and absf(dp.z - center.z) < mesh_size
+		tp = dp
+		extent = _dent_near.y
+		fine = 12
+		most = [90, 130, 180][quality]
 	if not ok:
 		_near_instance.visible = false
 		_param("u_near_rect", Vector4.ZERO)

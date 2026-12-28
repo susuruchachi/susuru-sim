@@ -202,10 +202,7 @@ static func level(o: Ocean, x: float, z: float) -> float:
 	var h := o.height_at(x, z)
 	if o.blast:
 		for d: Dictionary in o.blast.dents.values():
-			var wide: float = d.get("wide", 1.0)
-			var q := Vector2(x - d.x, z - d.z).length() / maxf(d.b * wide, 0.1)
-			if q < 3.0:
-				h -= d.h / (wide * wide) * exp(-q * q)
+			h -= WaterBlast.depth_at(d, x, z)
 	return h
 
 

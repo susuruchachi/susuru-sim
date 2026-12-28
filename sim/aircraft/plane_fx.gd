@@ -97,6 +97,7 @@ func _blow(a: Airplane, xf: Transform3D) -> void:
 	var low := 1.0 - a.agl / (0.5 * a.spec.span)
 	if low > 0.0 and not a.on_ground and not a.spec.heli and a.aero_y > 0.0:
 		a.ocean.blast.push("%d/w" % get_instance_id(), xf.origin, Vector3.DOWN, minf(a.aero_y, 2.0 * a.spec.mass * Airplane.G) * low * low, 0.4 * a.spec.span, v, wet, false)
+	_skim(a, xf, v, wet)
 	for i in _jets.size():
 		var j: Array = _jets[i]
 		if not a.group_on[clampi(j[0][0].group, 0, 4)]:
@@ -115,6 +116,30 @@ func _blow(a: Airplane, xf: Transform3D) -> void:
 			for e: AircraftSpec.Motor in j[0]:
 				t += a.spec.motor_thrust(e, a.airspeed, xf.origin.y, a.spool) * a.spool
 		a.ocean.blast.push("%d/%d" % [get_instance_id(), i], xf * (j[1] as Vector3), -(xf.basis * j[0][0].dir).normalized(), t, j[2], v, wet)
+
+
+## 海面すれすれを飛ぶ機体のまわりの気流が、水面を叩いて谷を引く
+func _skim(a: Airplane, xf: Transform3D, v: Vector3, wet: Callable) -> void:
+	if a.on_ground or a.on_water or a.in_water or a.spec.heli:
+		return
+	var f := Vector3(v.x, 0.0, v.z)
+	if f.length() < 15.0:
+		return
+	f = f.normalized()
+	var side := Vector3(-f.z, 0.0, f.x)
+	var box := Vector3(a.spec.body_width, a.spec.body_height, a.spec.length)
+	var craft := a as Rocket
+	if craft:
+		# 翼や安定板の分を引いた、おおよその胴体
+		var hull: Vector3 = craft.rs.hull.size
+		box = Vector3(hull.x * 0.62, hull.y * 0.62, a.spec.length)
+	var b := xf.basis
+	var size := Vector3.ZERO
+	for i in 3:
+		size += Vector3(absf(b[i].dot(f)), absf(b[i].dot(side)), absf(b[i].y)) * box[i]
+	# ロケットの agl は、横倒しのときの胴体の太さを見ていない
+	var low := maxf(a.agl - (0.5 * size.z if craft and not craft is GravityShip else 0.0), 0.0)
+	a.ocean.blast.skim("%d/b" % get_instance_id(), Vector3(xf.origin.x, a.ground_h + low, xf.origin.z), size, v, wet)
 
 
 func _bundle(e: AircraftSpec.Motor, r: float) -> void:
