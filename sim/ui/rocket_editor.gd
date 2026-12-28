@@ -2,7 +2,7 @@ class_name RocketEditor
 extends PlaneEditor
 ## 「乗り物」の画面で種類が宇宙船のときの中身。3D・元に戻す・保存は PlaneEditor と共通で、
 ## ページ (モデル・重さ・推力・噴射口・飛び方) と設定の形 (RocketBuilder.to_cfg、record.plane.rocket) が違う。
-## 座標は機体の座標: 先端が -Z、いちばん後ろが Z = 0、軸が X = Y = 0。
+## 保存する座標は機体の座標: 先端が -Z、いちばん後ろが Z = 0、軸が X = Y = 0。画面の数字は、モデルを囲む箱の真ん中から測る (_mid)。
 
 const GROUPS := {"engines": "主エンジン", "retros": "逆噴射", "rcs": "姿勢制御", "views": "視点", "vitals": "重要区画", "silos": "サイロ"}      # サイロだけは自分のページで選ぶ
 const HUES := {"engines": Color("ff9f40"), "retros": Color("ff5577"), "rcs": Color("35d0d8"), "views": Color("ffe98a"), "vitals": Color("7cff8a"), "silos": Color("ff8060")}
@@ -12,6 +12,7 @@ const FIELD := "field"        # 密度境界面を選んでいるときの sel
 const FIELD_TAB := "機関"
 ## 速さの単位: 名前、1 の速さ [m/s]、刻み、矢印で動く量
 const UNITS := {"km": ["km/s", 1000.0, 0.01, 1.0], "ikn": ["IKn", GravityShip.IKN, 0.0001, 0.1], "c": ["光速", 299792458.0, 0.000001, 0.001]}
+const PLACE := ["左右 m（真ん中から）", "上下 m（真ん中から）", "前後 m（真ん中から。マイナスが先端の側）"]
 const KEEP := ["dry", "prop", "endless", "thrust", "isp", "retro", "gimbal", "plume", "rcs_accel", "orbit_km", "max_g", "drive", "g_accel", "g_vmax", "g_turn", "g_boundary", "g_ikn", "g_comp", "g_twist", "units", "inertia", "gyro", "vcap", "acap", "wmax", "weapons", "dock"]
 
 var _group := "engines"
@@ -114,7 +115,9 @@ func _make_model_page() -> void:
 	g = _grid(card)
 	_field(g, "roll", "軸まわりに回す °", -360.0, 360.0, 0.5)
 	for i in 3:
-		_all["sh%d" % i] = _all_spin(g, ["左右 m", "上下 m", "前後 m"][i], -1000.0, 1000.0, 0.01, func(v): c.shift[i] = v)
+		_all["sh%d" % i] = _all_spin(g, ["左右 m", "上下 m", "前後 m"][i], -1000.0, 1000.0, 0.01, func(v):
+			c.shift[i] = v
+			_show_cog())
 	card = _card(vb, "モデルの明かり")
 	g = _grid(card)
 	_field(g, "lamp_k", "光る面の照明の強さ（1 = 自動の明るさ）", 0.05, 100.0, 0.05)
@@ -142,7 +145,7 @@ func _make_drive_page() -> void:
 	card = _card(vb, "密度境界面")
 	_field_cards.append(card.get_parent())
 	g = _grid(card)
-	_field(g, "g_boundary", "面の高さ m（艦の中心から）", -2000.0, 2000.0, 0.1)
+	_field(g, "g_boundary", "面の高さ m（モデルの真ん中から）", -2000.0, 2000.0, 0.1)
 	_note(card, "艦が浮かぶ「水面」の高さです。3D の水色の面がそれで、緑の矢印を引くと上下に動かせます。艦はこの高さを中心に回り、引き波もここに立ちます。海に浮かぶときは、ここまで水につかります")
 	card = _card(vb, "内空航行")
 	_field_cards.append(card.get_parent())
@@ -202,11 +205,11 @@ func _make_power_page() -> void:
 	card.add_child(_cog_on)
 	g = _grid(card)
 	for i in 3:
-		_all["cg%d" % i] = _all_spin(g, ["左右 m", "上下 m", "前後 m（0 がいちばん後ろ）"][i], -5000.0, 5000.0, 0.01, func(v):
+		_all["cg%d" % i] = _all_spin(g, PLACE[i], -5000.0, 5000.0, 0.01, func(v):
 			if not c.cog.is_empty():
-				c.cog[i] = v
+				c.cog[i] = v + _mid()[i]
 				_draw_marks())
-	_note(card, "3D の白い十字が重心です。主エンジンの間に重心がないと、噴射で機首が振れます")
+	_note(card, "数字は 3D モデルの真ん中（全体を囲む箱の中心）からの距離です。3D の白い十字が重心です。主エンジンの間に重心がないと、噴射で機首が振れます")
 	_field(_grid(card), "inertia", "慣性の係数（0 = 自動）", 0.0, 2.0, 0.001)
 	_note(card, "1 は、重さが船体に一様に詰まっているとき。小さいほど軽々と回ります")
 	card = _card(vb, "燃料")
@@ -460,6 +463,13 @@ func _length() -> float:
 	return 111.0
 
 
+## 3D モデルの真ん中 (全体を囲む箱の中心)。画面の位置の数字は、ここが 0
+func _mid() -> Vector3:
+	if c.is_empty() or flight._spec == null or flight._spec.rocket == null:
+		return Vector3(0, 0, -0.5 * _length())
+	return RocketBuilder.hull_of(flight._spec.rocket, c).get_center()
+
+
 func _size() -> float:
 	return _length()
 
@@ -590,7 +600,7 @@ func _draw_field() -> void:
 	_field_mesh.mesh = m
 	_field_text.position = _field_at()
 	_field_text.offset = Vector2(0, -28)
-	_field_text.text = "密度境界面\n中心から %+.1f m・船底から %.1f m" % [float(c.g_boundary), o.y - flight._spec.rocket.hull.position.y]
+	_field_text.text = "密度境界面\nモデルの真ん中から %+.1f m・船底から %.1f m" % [float(c.g_boundary), o.y - flight._spec.rocket.hull.position.y]
 
 
 static func _aim(d: Vector3) -> Basis:
@@ -817,6 +827,16 @@ func _after() -> void:
 	_place_model()
 
 
+## 重心の欄。モデルを動かすと真ん中が変わるので、数字も変わる (実際の場所はそのまま)
+func _show_cog() -> void:
+	var was := _busy
+	_busy = true
+	var p := RocketBuilder.vec(c.cog, Vector3(0, 0, -0.5 * _length())) - _mid()
+	for i in 3:
+		_all["cg%d" % i].value = p[i]
+	_busy = was
+
+
 func _refresh_all() -> void:
 	if c.is_empty():
 		return
@@ -829,7 +849,7 @@ func _refresh_all() -> void:
 			s.value = float(c.shift[int(k[2])])
 		elif k.begins_with("cg"):
 			s.editable = not c.cog.is_empty()
-			s.value = RocketBuilder.vec(c.cog, Vector3(0, 0, -0.5 * _length()))[int(k[2])]
+			s.value = (RocketBuilder.vec(c.cog, Vector3(0, 0, -0.5 * _length())) - _mid())[int(k[2])]
 		else:
 			s.value = float(c[k]) / float(s.get_meta("unit", 1.0))
 	_endless.button_pressed = bool(c.endless)
@@ -880,7 +900,7 @@ func _show_fields() -> void:
 	_title.text = "%s %d" % [GROUPS[_group], int(sel.get_slice(":", 1)) + 1]
 	var g := _grid(_fields)
 	for i in 3:
-		_num_field(g, ["左右 m", "上下 m", "前後 m（0 がいちばん後ろ、マイナスが先端の側）"][i], float(n.p[i]), -5000.0, 5000.0, 0.01, func(v): n["p"][i] = v)
+		_num_field(g, PLACE[i], float(n.p[i]) - _mid()[i], -5000.0, 5000.0, 0.01, func(v): n["p"][i] = v + _mid()[i])
 	if _group == "silos":
 		_silo_fields(g, n)
 		return

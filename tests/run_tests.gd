@@ -7795,6 +7795,21 @@ func test_craft_sea() -> void:
 		m[2] = maxf(m[2], absf(a.global_basis.z.y))
 		m[3] = maxf(m[3], absf(a.global_basis.x.y)))
 	check("荒れた海では波に揺られるが、ひっくり返らない", m[1] - m[0] > 0.5 and m[1] - m[0] < 20.0 and m[2] > 0.005 and m[2] < 0.4 and m[3] < 0.5, "上下 %.1f m 縦揺れ %.1f° 横揺れ %.1f°" % [m[1] - m[0], rad_to_deg(asin(m[2])), rad_to_deg(asin(m[3]))])
+	# 場を止めても、境界面がそのまま水面
+	for sea in [4, 0]:
+		o.set_sea_state(sea)
+		a.throttle = 0.0
+		run.call(a, 40.0)
+		a.cutoff()
+		var tip := [0.0, 0.0]
+		run.call(a, 60.0, func():
+			tip[0] = maxf(tip[0], absf(a.global_position.y + a.boundary()))
+			tip[1] = maxf(tip[1], rad_to_deg(a.global_basis.y.angle_to(Vector3.UP))))
+		check("海の上で場を止めても、同じ高さと姿勢で浮く (波 %d)" % sea, not a.lit and a.on_water and tip[0] < (4.0 if sea else 0.3) and tip[1] < (12.0 if sea else 0.5), "ずれ %.2f m 傾き %.1f°" % tip)
+		a.ignite()
+		run.call(a, 5.0)
+	o.set_sea_state(4)
+	a.throttle = a.lever_for(15.0)
 	a.climb = -1.0
 	run.call(a, 8.0)
 	check("下降で潜る", a.dive and not a.on_water and a.global_position.y < -25.0, "%.0f m" % a.global_position.y)
@@ -7922,6 +7937,14 @@ func test_gravity_ship() -> void:
 	run.call(12.0)
 	check("水平に戻る", absf(a.global_basis.z.y) < 0.01 and a.global_basis.y.y > 0.999, str(a.global_basis.z))
 	a.level = false
+	a.throttle = 1.0
+	_fly_rocket(a, 240.0, func():      # 地球の丸みで上がらないよう、水平のまま
+		a.level = true
+		return a.linear_velocity.length() > 29.5 * Rocket.sound(a.height_now))
+	a.level = false
+	check("海面のそばでもマッハ 30 くらいで飛べる", a.height_now < 12000.0 and a.linear_velocity.length() > 29.0 * Rocket.sound(a.height_now) and not a.wrecked, "%.0f m マッハ %.1f" % [a.height_now, a.linear_velocity.length() / Rocket.sound(a.height_now)])
+	a.throttle = a.lever_for(250.0)
+	_fly_rocket(a, 240.0, func(): return a.linear_velocity.length() < 300.0)
 	# 軌道へ
 	a.pad = {"lat": 34.0, "lon": 140.0, "r": 0.0}
 	a.autopilot = GravityPilot.fly(a, "orbit")
