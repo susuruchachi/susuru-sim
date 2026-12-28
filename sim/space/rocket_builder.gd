@@ -493,6 +493,12 @@ static func placed(rs: RocketSpec, c: Dictionary) -> Transform3D:
 	return Transform3D(Basis(Vector3.BACK, deg_to_rad(float(c.get("roll", 0.0)))) * Basis.from_scale(Vector3.ONE * k), vec(c.get("shift"))) * rs.model_base
 
 
+## 設定 c のときの、船体の箱
+static func hull_of(rs: RocketSpec, c: Dictionary) -> AABB:
+	var k := maxf(float(c.get("len", rs.model_len)), 0.5) / maxf(rs.model_len, 0.001)
+	return Transform3D(Basis(Vector3.BACK, deg_to_rad(float(c.get("roll", 0.0)))) * Basis.from_scale(Vector3.ONE * k), vec(c.get("shift"))) * rs.model_box
+
+
 ## 1 段のロケット from (モデルから作ったもの) を、設定 c に替えたもの
 static func with_cfg(from: RocketSpec, title: String, c: Dictionary) -> AircraftSpec:
 	var o := from.stages[0]
@@ -532,9 +538,8 @@ static func with_cfg(from: RocketSpec, title: String, c: Dictionary) -> Aircraft
 	var share := shares(c.get("engines", []))
 	for i in s.nozzles.size():
 		s.nozzles[i]["share"] = share[i]
-	var k: float = L / maxf(from.model_len, 0.001)
 	rs.model_box = from.model_box
-	rs.hull = Transform3D(Basis(Vector3.BACK, deg_to_rad(num.call("roll", 0.0))) * Basis.from_scale(Vector3.ONE * k), vec(c.get("shift"))) * from.model_box
+	rs.hull = hull_of(from, c)
 	rs.cog = c.get("cog", [])
 	rs.inertia = maxf(num.call("inertia", 0.0), 0.0)
 	rs.gyro = maxf(num.call("gyro", 0.0), 0.0)

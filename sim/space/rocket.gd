@@ -1119,16 +1119,7 @@ func _swim(dt: float) -> Array:
 	if hydro.share < (0.002 if on_water else 0.02):
 		_dry(dt)
 		return none
-	if not on_water and _dry_t > 1.5:
-		var v := linear_velocity
-		if (-v.y > SPLASH_SPEED or v.length() > 150.0) and not wrecked:
-			_wreck(global_position, v.length(), "海にぶつかって壊れました（毎秒 %d m）" % roundi(v.length()))
-		elif met > 5.0 or met < 0.0 and stage_t > 1.0:
-			message.emit("着水しました（毎秒 %.1f m）" % maxf(-v.y, 0.0))
-		chute = 0
-	_dry_t = 0.0
-	on_water = true
-	splashed = true
+	_splash()
 	if now().capsule:
 		# カプセルは重心が低く、浮き袋もあるので、底を下にして浮く
 		out[1] += (-global_basis.z).cross(Vector3.UP) * I.x * 1.5 - angular_velocity * I.x * 0.6
@@ -1141,6 +1132,20 @@ func _swim(dt: float) -> Array:
 		if absf(global_basis.z.y) < 0.9:
 			out[1] += _sea_trim(dt)
 	return out
+
+
+## 水に触れている。空から来たばかりなら、着水の知らせ (速すぎれば壊れる)
+func _splash() -> void:
+	if not on_water and _dry_t > 1.5:
+		var v := linear_velocity
+		if (-v.y > SPLASH_SPEED or v.length() > 150.0) and not wrecked:
+			_wreck(global_position, v.length(), "海にぶつかって壊れました（毎秒 %d m）" % roundi(v.length()))
+		elif met > 5.0 or met < 0.0 and stage_t > 1.0:
+			message.emit("着水しました（毎秒 %.1f m）" % maxf(-v.y, 0.0))
+		chute = 0
+	_dry_t = 0.0
+	on_water = true
+	splashed = true
 
 
 ## 横になって浮いているとき: タンクの燃料を前後に動かして、機首が潜らないように少し上げておく

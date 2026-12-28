@@ -20,7 +20,8 @@ const MAX_TILT := 0.0873         # 艦と境界面のずれの上限 (5°)
 const BUOY_OMEGA := 3.0
 const BUOY_DAMPING := 0.7
 const KEEL_TIME := 1.5
-const Q_MAX := 150000.0          # 大気の中で、これより風圧が上がらない速さに抑える [Pa]
+const Q_MAX := 150000.0          # 自動操縦は大気の中で、これより風圧が上がらない速さに抑える [Pa]
+const MACH_MAX := 30.0           # 手の操縦で、大気の中で出せる速さ (音速の何倍か)
 const IS_UP := 3.0               # 船速の上がり方・下がり方 [IKn/s]
 const IS_DOWN := 8.0
 const IS_FLOOR := 150000.0       # 内空へ入れる高さの下限
@@ -278,13 +279,18 @@ func top_speed() -> float:
 	return float(gd.vmax)
 
 
+## レバーの効き方。最高速がとても速い艦でも、レバーの下半分で大気の中の速さ (毎秒 10 km まで) を細かく決められる
+func _lever_pow() -> float:
+	return maxf(3.0, log(top_speed() / 1.0e4) / log(2.0))
+
+
 func lever_for(v: float) -> float:
-	return pow(clampf(v / top_speed(), 0.0, 1.0), 1.0 / 3.0)
+	return pow(clampf(v / top_speed(), 0.0, 1.0), 1.0 / _lever_pow())
 
 
-## レバーの位置での速さ。低い所ほど細かく決められるように 3 乗
+## レバーの位置での速さ。低い所ほど細かく決められるように 3 乗か、それ以上
 func lever_speed() -> float:
-	return pow(throttle, 3.0) * top_speed()
+	return pow(throttle, _lever_pow()) * top_speed()
 
 
 ## 空気が濃いほど遅く
@@ -296,6 +302,14 @@ func safe_speed() -> float:
 		# 天体の中では、場が押しのけて進む
 		return maxf(sqrt(2.0 * Q_MAX / maxf(rho, 1.0e-12)), 300.0 if rho < 100.0 else 1500.0)
 	return sqrt(2.0 * Q_MAX / maxf(density(height_now), 1.0e-12)) if height_now < 150000.0 else INF
+
+
+## 手の操縦で出せる速さ。場が空気を押しのけるので、海面のそばでもマッハ 30 まで
+func hand_speed() -> float:
+	var v := safe_speed()
+	if dive or density(height_now) > 100.0:
+		return v
+	return maxf(v, MACH_MAX * sound(height_now))
 
 
 # ---------------------------------------------------------------- 内空航行
@@ -452,7 +466,7 @@ func step(dt: float) -> void:
 		return
 	if not lit:
 		# 低い所まで落ちてきたら、面が受け止める
-		if not wrecked and not landed() and not splashed and agl < 3000.0 + maxf(-linear_velocity.y, 0.0) * 6.0 and (height_now < 30000.0 or Solar.away()):
+		if not wrecked and not landed() and not splashed and agl < 3000.0 + maxf(-linear_velocity.y, 0.0) * 6.0 and (height_now < 30000.0 or Solar.away()) and not _near_sea():
 			ignite()
 		else:
 			super(dt)
@@ -569,7 +583,7 @@ func _want_accel(u: Vector3, dt: float) -> Vector3:
 	var w := b * Vector3(angular_velocity.dot(b.x), angular_velocity.dot(b.y), 0.0)
 	var a := w.cross(u)                          # 旋回: 速さは変えず、速度の向きだけを艦と一緒に回す
 	var uf := u.dot(f)
-	var want := minf(lever_speed() * (0.4 + 0.6 * health), safe_speed())
+	var want := minf(lever_speed() * (0.4 + 0.6 * health), hand_speed())
 	var slip := Vector3.ZERO
 	if steer_on:
 		want = minf(maxf(guide_v, 0.0) * (0.4 + 0.6 * health), safe_speed())
@@ -706,6 +720,57 @@ func _float_step(dt: float) -> void:
 		_sea_m = global_basis.inverse() * (f[1] - yaw * _rest_m) / I
 	elif dive:
 		_sea_f = (f[0] - hydro.lift[0]) / m
+
+
+## 水面すれすれにいる。波の谷で船体が少し浮いても、場を起こさずに水へ下ろす
+func _near_sea() -> bool:
+	return over_water and not Solar.away() and linear_velocity.length() < 30.0 and global_position.y + boundary() < 12.0
+
+
+## 場を止めて海に浮いているとき。もともと境界面を水面にして浮く艦なので、バラストで浮力と重心を整えてあるものとし、
+## 境界面の高さで、止める前と同じ水平の姿勢で釣り合う。船体の下に並べた 12 個の浮きが、それぞれの所の波に押されるとみなして解く
+func _swim(dt: float) -> Array:
+	if wrecked:
+		return super(dt)
+	var none := [Vector3.ZERO, Vector3.ZERO]
+	if high or Solar.away() or not over_water or global_position.y + boundary() > (ocean.max_height() if ocean else 0.0) + 30.0:
+		_dry(dt)
+		return none
+	hydro.ask(self)
+	if not hydro.ready():
+		hydro.ask_now(self)
+	var b := global_basis
+	var size := rs.hull.size
+	var deep := clampf(0.12 * size.x, 1.5, 6.0)      # 浮きの深さ。これだけ沈むと、浮力が 2 倍になる
+	var w := angular_velocity
+	var I := _inertia()
+	var drag := hydro.force(ocean, global_transform, linear_velocity, w, _mass, I, dt)
+	var F: Vector3 = drag[0] - hydro.lift[0]
+	var M: Vector3 = drag[1] - hydro.lift[1]
+	var share := 0.0
+	for i in 6:
+		for j in 2:
+			var r := b * Vector3((j - 0.5) * 0.7 * size.x, boundary(), (i / 5.0 - 0.5) * 0.8 * size.z)
+			var p := global_position + r
+			var h := CraftHydro.level(ocean, p.x, p.z) - p.y
+			var k := clampf(1.0 + h / deep, 0.0, 3.0) / 12.0
+			if k <= 0.0:
+				continue
+			share += k
+			# 上下に動くと波を作って逃げるので、揺れはだんだん収まる
+			var f := Vector3(0.0, _mass * G * k * (1.0 - clampf((linear_velocity + w.cross(r)).y * 0.6 / sqrt(G * deep), -0.9, 0.9)), 0.0)
+			F += f
+			# 重心は境界面の真上にあるものとする (横に傾けるのは、浮きの浮力の差だけ)
+			M += (r - b.y * boundary()).cross(f)
+	hydro.share = share
+	if share < (0.002 if on_water else 0.02):
+		_dry(dt)
+		return none
+	_splash()
+	var wet := minf(share, 1.0)
+	F -= Vector3(linear_velocity.x, 0.0, linear_velocity.z) * _mass * 0.02 * wet
+	M -= b * (b.inverse() * w * I * Vector3(0.15, 0.2, 0.15)) * wet
+	return [F, M]
 
 
 ## 回りにくさ (1 kg あたり)
