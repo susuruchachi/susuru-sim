@@ -4767,6 +4767,13 @@ func test_field_wake() -> void:
 						break
 		return bad
 	var w := func(i: int) -> float: return g._wmat.get_shader_parameter("u_path")[i].w
+	var glow := func() -> float: return g._light._lamps.reduce(func(v, l): return v + (l[0].light_energy if l[0].visible else 0.0), 0.0)
+	a.out_k = 1.0
+	fly.call(0.0, 0.1)
+	var full: float = glow.call()
+	a.out_k = 0.0
+	fly.call(0.0, 0.1)
+	check("重力場機関の炎が船体を照らし、止めると消える", full > 1.0 and glow.call() == 0.0, "%.1f" % full)
 	fly.call(120.0, 20.0)
 	check("走ると航跡が端まで伸びる", w.call(1) > 0.9 and w.call(20) > 0.9, "%.2f %.2f" % [w.call(1), w.call(20)])
 	fly.call(0.0, 0.3)
@@ -7258,10 +7265,13 @@ func test_space_arms() -> void:
 	l.g.mode = 100
 	run.call(0.1)
 	var hp1: float = t.hp
+	check("レーザーが船体を照らす", a._light._beam.any(func(x): return x.visible and x.light_energy > 0.1 and x.light_color.g > x.light_color.r))
 	check("自動のレーザーがすぐ当たる", hp1 < hp0, "%.0f → %.0f" % [hp0, hp1])
 	l.g.mode = 0
 	t.hp = t.max
 	var n := a.fire()
+	run.call(0.02)
+	check("砲口の炎が船体を照らす", a._light._fire.any(func(x): return x.visible and x.light_energy > 0.1))
 	check("撃てと言うと実弾の 2 門が撃つ", n >= 2 and k.load[0] > 3.5, str(n))
 	hp1 = t.hp
 	t.p += Vector3.ZERO

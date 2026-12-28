@@ -63,17 +63,27 @@ static func merge(pts: Array, n: int) -> Array:
 
 ## power: 炎ごとの今の強さ (0〜1、ゆらぎ込み)
 func update(power: PackedFloat32Array) -> void:
-	var eye := 1.0
-	if is_inside_tree():
-		# 暗い所では目 (露出) が慣れて明るく写る。炎を見ている間はそこまで慣れないので、真昼 (0.5) から上がった分を少し戻す
-		var w := get_world_3d()
-		var env := w.environment if w.environment else w.fallback_environment
-		if env:
-			eye = pow(clampf(env.tonemap_exposure / 0.5, 1.0, 8.0), -0.5)
+	var k := eye(self)
 	for it: Array in _lamps:
 		var l: OmniLight3D = it[0]
 		var e := 0.0
 		for i: int in it[1]:
 			e += it[1][i] * power[i]
-		l.light_energy = e * eye
+		l.light_energy = e * k
 		l.visible = e > 0.001
+
+
+## 暗い所では目 (露出) が慣れて明るく写る。炎を見ている間はそこまで慣れないので、真昼 (0.5) から上がった分を少し戻す
+static func eye(n: Node3D) -> float:
+	if n.is_inside_tree():
+		var w := n.get_world_3d()
+		var env := w.environment if w.environment else w.fallback_environment
+		if env:
+			return pow(clampf(env.tonemap_exposure / 0.5, 1.0, 8.0), -0.5)
+	return 1.0
+
+
+## 炎の色が変わったとき、全部の光の色を合わせる
+func tint(c: Color) -> void:
+	for it: Array in _lamps:
+		(it[0] as OmniLight3D).light_color = c

@@ -51,6 +51,7 @@ var maneuver := "off"        # 自動操艦 (MANEUVERS)
 var _shots: Array[Dictionary] = []
 var _sparks: Array[Dictionary] = []
 var _beams: Array[Dictionary] = []
+var _light: ArmsLight
 var _tracers: MultiMeshInstance3D
 var _glow: MultiMeshInstance3D
 var _pool: Array[MeshInstance3D] = []
@@ -568,7 +569,7 @@ func _shoot(m: Dictionary, tip: Vector3, i: int) -> void:
 	else:
 		_shots.append({"p": p, "v": d * float(m.speed), "left": minf(m.reach / float(m.speed), 90.0), "dmg": damage(m.c.type, cal), "cal": cal, "col": TYPES[m.c.type][2], "foe": false})
 		m.recoil = minf(0.1 * m.len, cal * 0.0028)
-		_spark(p + d * cal * 0.012, d * cal * 0.1, cal * 0.02, cal * 0.05, 0.18, TYPES[m.c.type][2])
+		_spark(p + d * cal * 0.012, d * cal * 0.1, cal * 0.02, cal * 0.05, 0.18, TYPES[m.c.type][2], cal * 0.012)
 		if sea_fx and r.height_now < 20000.0:
 			sea_fx.muzzle(r.global_position + p, d, cal, r.linear_velocity)
 
@@ -853,7 +854,7 @@ func _foe_fire(t: Dictionary, reach: float) -> void:
 	var dmg := damage(t.type, t.cal) * float(SpaceFoes.LEVELS[level].dmg)
 	if laser:
 		var h := _own_hit(t.p, t.p + d * reach)
-		_beam(t.p, d, t.p.distance_to(h) if h != Vector3.INF else minf(reach, t.p.length() * 1.5), maxf(0.3, t.cal * 0.0015), t.col, 0.25, null)
+		_beam(t.p, d, t.p.distance_to(h) if h != Vector3.INF else minf(reach, t.p.length() * 1.5), maxf(0.3, t.cal * 0.0015), t.col, 0.25, null, h != Vector3.INF)
 		if h != Vector3.INF:
 			_hurt(h, dmg, d)
 	else:
@@ -1370,19 +1371,20 @@ func _fly(dt: float) -> void:
 
 # ---------------------------------------------------------------- 見た目
 
-func _spark(p: Vector3, v: Vector3, s0: float, s1: float, life: float, col: Color) -> void:
+## lit: 船体を照らす火の玉の大きさ [m] (0 = 照らさない)、glow: その光の色
+func _spark(p: Vector3, v: Vector3, s0: float, s1: float, life: float, col: Color, lit := 0.0, glow := col) -> void:
 	if _sparks.size() < MAX_SPARKS:
-		_sparks.append({"p": p, "v": v, "s0": s0, "s1": s1, "t": 0.0, "life": life, "col": col})
+		_sparks.append({"p": p, "v": v, "s0": s0, "s1": s1, "t": 0.0, "life": life, "col": col, "lit": lit, "glow": glow})
 
 
 func _burst(p: Vector3, size: float, col: Color, v := Vector3.ZERO) -> void:
-	_spark(p, v, size * 1.2, size * 2.2, 0.12, Color(1.0, 0.95, 0.85))
+	_spark(p, v, size * 1.2, size * 2.2, 0.12, Color(1.0, 0.95, 0.85), size, col)
 	for i in 5:
 		var d := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
 		_spark(p + d * size * 0.2, v + d * size * randf_range(0.5, 1.6), size * 0.5, size * randf_range(0.8, 1.5), randf_range(0.4, 1.1), col)
 
 
-func _beam(p: Vector3, d: Vector3, len: float, w: float, col: Color, life: float, tip: Variant) -> void:
+func _beam(p: Vector3, d: Vector3, len: float, w: float, col: Color, life: float, tip: Variant, hit := false) -> void:
 	var n: MeshInstance3D = null
 	for q in _pool:
 		if not q.visible:
@@ -1400,7 +1402,7 @@ func _beam(p: Vector3, d: Vector3, len: float, w: float, col: Color, life: float
 	n.visible = true
 	n.material_override.set_shader_parameter("beam", 1.0)
 	n.material_override.set_shader_parameter("tint", col)
-	_beams.append({"n": n, "p": p, "d": d, "len": len, "w": w, "t": 0.0, "life": life, "tip": tip})
+	_beams.append({"n": n, "p": p, "d": d, "len": len, "w": w, "t": 0.0, "life": life, "tip": tip, "hit": hit, "col": col})
 
 
 static var _bm: ArrayMesh
@@ -1454,6 +1456,8 @@ func _draw() -> void:
 		var q := QuadMesh.new()
 		q.size = Vector2.ONE * 2.0
 		_glow = _many(q, MAX_SPARKS, 0.0)
+		_light = ArmsLight.new(GraphicsQuality.value("lights"))
+		add_child(_light)
 	var n := mini(_shots.size(), MAX_TRACERS)
 	_tracers.multimesh.visible_instance_count = n
 	_tracers.visible = n > 0
@@ -1488,3 +1492,4 @@ func _draw() -> void:
 		b.n.transform = Transform3D(_along(b.d) * Basis.from_scale(Vector3(w, w, b.len)), b.p)
 		b.n.material_override.set_shader_parameter("power", 1.0 - pow(b.t / b.life, 2.0))
 		i += 1
+	_light.update(_beams, _sparks, _size(), FlameLight.eye(self))
