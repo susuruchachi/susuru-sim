@@ -1,9 +1,16 @@
 class_name GravityPilot
 extends RocketPilot
-## 重力場機関の宇宙船の自動操縦。速度を直に決め (GravityShip.steer_v)、機首は進む向きへ。
+## 重力場機関の宇宙船の自動操縦。機首を行きたい向きへ向け、前へ進む速さだけで操る (手の操縦の舵とレバーと同じ動き)。
+## まっすぐ上下する動き (▲▼ のボタン) は、地面・海を離れるときと、降りる最後だけ。
 ## 軌道へ: 上がりながら東へ加速し、軌道の速さになったら場を止める。帰還: 遠くからは内空航行で戻り、降りる所の真上から静かに降りる。
 
 const CRUISE_H := 130000.0
+const CLIMB := deg_to_rad(50.0)       # 昇るときの機首の角度
+const DIVE := deg_to_rad(35.0)        # 降りるときの機首の角度。もっと急に降りるときは、回りながら高さを下げる
+const LIFT_H := 150.0                 # この高さまでは、まっすぐ上がる [m]
+const LAND_H := 120.0                 # この高さからは、まっすぐ降りる [m]
+var _lifting := false
+var _turn_to := 1.0                      # 回りながら降りるときの向き
 var _dist := 0.0
 var _way := Vector3.FORWARD
 
@@ -80,6 +87,40 @@ func _finish(r: GravityShip, ok: bool, t: String) -> void:
 	_end(r, ok, t)
 
 
+## 機首を v の向きへ向けて、その速さで前へ進む。向き終わるまでは、向いている分だけ
+func _nose(r: GravityShip, v: Vector3) -> void:
+	r.steer_on = true
+	r.guided = true
+	r.guide_slip = Vector3.ZERO
+	if v.length() > 2.0:
+		r.steer_dir = v.normalized()
+	r.guide_v = maxf(v.dot(-r.global_basis.z), 0.0)
+
+
+## 向きを変えずに、まっすぐ動く (離れるとき・降りる最後)
+func _slide(r: GravityShip, v: Vector3) -> void:
+	r.steer_on = true
+	r.guided = false
+	r.steer_v = v
+	r.steer_dir = _flat(r)
+
+
+static func _flat(r: GravityShip) -> Vector3:
+	var f := -r.global_basis.z * Vector3(1, 0, 1)
+	return f.normalized() if f.length() > 0.05 else Vector3.RIGHT
+
+
+## 地面・海の近くなら、まず船体が離れる高さまで上がる。上がっている間 true
+func _lift(r: GravityShip) -> bool:
+	if r.agl < LIFT_H * 0.4 or r.landed():
+		_lifting = true
+	elif r.agl > LIFT_H or r.in_space and not Solar.away():
+		_lifting = false
+	if _lifting:
+		_slide(r, Vector3.UP * clampf((LIFT_H * 1.2 - r.agl) * 0.5, 5.0, 40.0))
+	return _lifting
+
+
 static func _run(d: float, a: float) -> float:
 	return signf(d) * minf(sqrt(2.0 * a * absf(d)), absf(d) * 0.4)
 
@@ -92,9 +133,13 @@ func _orbit(r: GravityShip) -> void:
 	var go := vc * smoothstep(minf(30000.0, target_alt * 0.2), 0.8 * target_alt, r.height_now) if phase == Phase.ASCENT else vc
 	var v := way * go - r._ref() * (go / vc)      # 地面と一緒に回る速さから、軌道の速さへ
 	v.y = clampf(_run(dh, a * 0.3), -3000.0, minf(3000.0, float(r.gd.vmax)))
-	r.steer_on = true
-	r.steer_v = v
-	r.steer_dir = (v + way * 30.0).normalized() if r.agl > 200.0 or v.y < 0.0 else -r.global_basis.z * Vector3(1, 0, 1)
+	if phase == Phase.ASCENT and _lift(r):
+		return
+	# 機首が立ちすぎないよう、上がる速さに合わせて前へも進む
+	var least := absf(v.y) / tan(CLIMB)
+	if v.dot(way) < least:
+		v += way * (least - v.dot(way))
+	_nose(r, v)
 	if r.high:
 		var now := r.orbit.inertial_velocity()
 		if absf(dh) < 300.0 and absf(now.y) < 1.5 and absf(Vector2(now.x, now.z).length() - vc) < 3.0:
@@ -110,10 +155,10 @@ func _travel(r: GravityShip) -> void:
 	var p := Solar.ship(r.orbit) if r.high else PackedFloat64Array()
 	if not r.high or r.height_now < GravityShip.inner_floor(Solar.main) * 1.3 and Solar.main != trip and not r.inner:
 		_say = "高く昇っています"
-		r.steer_on = true
+		if _lift(r):
+			return
 		var up := minf(maxf(200.0, (r.height_now + 3000.0) * 0.1), minf(float(r.gd.vmax), 6000.0))
-		r.steer_v = Vector3(0.0, up, 0.0)
-		r.steer_dir = -r.global_basis.z * Vector3(1, 0, 1) + Vector3(0, 0.3, 0)
+		_nose(r, ((_flat(r) / tan(CLIMB) + Vector3.UP) * up).limit_length(float(r.gd.vmax)))
 		return
 	Solar.refresh(trip)
 	var o := Solar.world_from_j2000(r.orbit)
@@ -121,8 +166,7 @@ func _travel(r: GravityShip) -> void:
 	var d := Solar.dist(trip, p)
 	var stop := trip.r + maxf(trip.orbit_h(), GravityShip.inner_floor(trip) * 1.3)
 	_say = "あと %s" % RocketHud.dist(d - trip.r)
-	r.steer_on = true
-	r.steer_v = Vector3.ZERO if not r.inner else r.steer_v
+	_nose(r, Vector3.ZERO)
 	if d < stop * 1.02 + 200.0:
 		var was := r.inner
 		r.leave_inner()
@@ -130,7 +174,6 @@ func _travel(r: GravityShip) -> void:
 		if was and trip.id == "earth" and not touchdown:      # 地球のそばで止まるときも、表面までに止まれる速さから
 			r._set_inertial(-r.global_basis.z * minf(minf(r.ship_v, r.top_speed()), sqrt(0.4 * float(r.gd.accel) * maxf(r.height_now, 1000.0))))
 		if Solar.main == trip or trip.r < 3.0e4:
-			r.steer_v = Vector3.ZERO
 			if touchdown and trip.id == "earth":
 				phase = Phase.ENTRY
 				if not goal.is_finite():
@@ -167,8 +210,7 @@ func _travel(r: GravityShip) -> void:
 
 
 func _back(r: GravityShip) -> void:
-	r.steer_on = true
-	r.steer_v = Vector3.ZERO
+	_nose(r, Vector3.ZERO)
 	r.steer_dir = Vector3(0.02, -1.0, 0.0)
 	if not r.inner and -r.global_basis.z.y < -0.995:
 		r.enter_inner()
@@ -195,20 +237,28 @@ func _home(r: GravityShip) -> void:
 	var a := float(r.gd.accel)
 	var cruise := minf(float(r.gd.vmax), 12000.0)
 	var v := flat * minf(absf(_run(_dist, a * 0.35)), cruise)
-	if _dist < 60.0:
+	if _dist < 80.0 and r.agl < LAND_H * 1.5:
 		phase = Phase.FINAL
 	if phase == Phase.FINAL:
 		v = flat * minf(_dist * 0.3, 20.0)
 		v.y = -clampf(r.agl * 0.25, 1.2, 150.0)
-	else:
-		var ht := clampf(_dist * 0.4, 400.0, maxf(CRUISE_H, minf(r.height_now, 300000.0)))
+		_slide(r, v)
+	elif not _lift(r):
+		# 下の地面から測った高さで、降りる所へ近づくほど低く
+		var land := maxf(r.height_now - r.agl, 0.0) if r.agl < 20000.0 else 0.0
+		var ht := clampf(_dist * 0.4, land + LAND_H, maxf(CRUISE_H, minf(r.height_now, 300000.0)))
 		v.y = clampf(_run(ht - r.height_now, a * 0.3), -3000.0, 3000.0)
-	r.steer_on = true
-	r.steer_v = v
-	if _dist > 400.0:
-		r.steer_dir = (flat + Vector3(0, clampf(v.y / maxf(v.length(), 1.0), -0.35, 0.35), 0)).normalized()
-	else:
-		r.steer_dir = (-r.global_basis.z * Vector3(1, 0, 1)).normalized()
+		# 近づく速さに比べて急に上下するときは、横へ回りながら。機首の角度を抑えたまま、高さだけを変えられる
+		var least := absf(v.y) / tan(DIVE if v.y < 0.0 else CLIMB)
+		var near := Vector2(v.x, v.z).length()
+		if near < least:
+			var f := _flat(r)
+			var to := flat if flat != Vector3.ZERO else f
+			var side := Vector3(-to.z, 0.0, to.x)
+			if absf(f.dot(side)) > 0.3:
+				_turn_to = signf(f.dot(side))
+			v += side * _turn_to * sqrt(least * least - near * near)
+		_nose(r, v)
 	if quick:
 		var w := 50.0 if _dist > 1.0e6 else 10.0 if _dist > 2.0e5 else 1.0
 		if r.can_warp() and w > 1.0 and r.warp < w or r.warp > maxf(w, 4.0):
