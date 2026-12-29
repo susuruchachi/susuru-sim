@@ -74,7 +74,13 @@ static func load_dae(bytes: PackedByteArray, model_name: String, read_file: Call
 	if L.fixed > 0:
 		last_info = ".skp の縮尺で %d 個の部品の大きさを直しました" % L.fixed
 
-	# 2) 海面・地面の大きな平らな板を見つけて外す
+	# 2) 船から遠く離れて散らばった部品を外す (これが混じると全長も海面の板の判定も狂う)
+	var strays := _drop_strays(L, insts)
+	if strays > 0:
+		last_info += ("\n" if last_info != "" else "") + \
+				"船から遠く離れた所に飛んでいた部品を %d 個取り除きました (古い SketchUp の書き出しで縮尺が失われたもの。元の .skp を「SketchUp の .skp で大きさを直す」で選ぶと正しい位置に戻せます)" % strays
+
+	# 海面・地面の大きな平らな板を見つけて外す
 	var removed := 0
 	if remove_sea_plane:
 		removed = _drop_sea_planes(L, insts)
@@ -250,6 +256,75 @@ static func _make_mirrored(prim: Dictionary) -> void:
 	prim.uv_m = uvm
 
 
+## 本体 (いちばん三角形の多いまとまり) から、本体の長さの半分より遠く離れた部品を外す。
+## 水平な板 (海面など) はまとまりを決めるのには使わない。離れた部品が多い (三角形の 5% 以上) ときは
+## 並べて作った別の物かもしれないので何もしない
+static func _drop_strays(L: _Lib, insts: Array) -> int:
+	var boxes: Array = []
+	var total := 0
+	for ii in insts.size():
+		var it: Dictionary = insts[ii]
+		var g: Dictionary = L.geometry(it.geom)
+		if int(g.tris) == 0:
+			continue
+		var bb: AABB = (it.xf as Transform3D) * (g.aabb as AABB)
+		total += int(g.tris)
+		if bb.size.y >= 0.002 * maxf(bb.size.x, bb.size.z):
+			boxes.append([bb, int(g.tris), ii])
+	var main: Array = boxes
+	for ax in [0, 2, 1, 0, 2]:
+		main.sort_custom(func(a, b): return a[0].position[ax] < b[0].position[ax])
+		# 重なりながら続く区間にまとめ、いちばん三角形の多い区間を芯にする
+		var runs: Array = []  # [始め, 終わり, 三角形, 部品]
+		for b: Array in main:
+			var p: float = b[0].position[ax]
+			var e: float = b[0].end[ax]
+			if runs.is_empty() or p > runs.back()[1]:
+				runs.append([p, e, 0, []])
+			var r: Array = runs.back()
+			r[1] = maxf(r[1], e)
+			r[2] += b[1]
+			r[3].append(b)
+		if runs.size() < 2:
+			continue
+		var k := 0
+		for i in runs.size():
+			if runs[i][2] > runs[k][2]:
+				k = i
+		var size := AABB(runs[k][3][0][0])
+		for b: Array in runs[k][3]:
+			size = size.merge(b[0])
+		var gap := 0.5 * size.get_longest_axis_size()
+		var i0 := k
+		while i0 > 0 and runs[i0][0] - runs[i0 - 1][1] <= gap:
+			i0 -= 1
+		var i1 := k
+		while i1 < runs.size() - 1 and runs[i1 + 1][0] - runs[i1][1] <= gap:
+			i1 += 1
+		main = []
+		for i in range(i0, i1 + 1):
+			main.append_array(runs[i][3])
+	if main.size() == boxes.size() or main.is_empty():
+		return 0
+	var core: AABB = main[0][0]
+	for b: Array in main:
+		core = core.merge(b[0])
+	core = core.grow(0.5 * core.get_longest_axis_size())
+	var far: Array = []
+	var far_tris := 0
+	for ii in insts.size():
+		var it: Dictionary = insts[ii]
+		var g: Dictionary = L.geometry(it.geom)
+		if int(g.tris) > 0 and not core.intersects((it.xf as Transform3D) * (g.aabb as AABB)):
+			far.append(ii)
+			far_tris += int(g.tris)
+	if far_tris > 0.05 * total:
+		return 0
+	for ii: int in far:
+		insts[ii].drop = true
+	return far.size()
+
+
 ## 海面・地面: 厚みがほとんど無い水平な板で、ほかの部品全部を合わせた範囲より横にずっと広いもの
 static func _drop_sea_planes(L: _Lib, insts: Array) -> int:
 	var cands: Array = []
@@ -257,6 +332,8 @@ static func _drop_sea_planes(L: _Lib, insts: Array) -> int:
 	var have := false
 	for ii in insts.size():
 		var it: Dictionary = insts[ii]
+		if it.get("drop", false):
+			continue
 		var g: Dictionary = L.geometry(it.geom)
 		var bb: AABB = (it.xf as Transform3D) * (g.aabb as AABB)
 		it.aabb = bb

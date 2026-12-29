@@ -1330,7 +1330,7 @@ func _watch_ships() -> void:
 
 func _fly(dt: float) -> void:
 	var i := 0
-	var sea := r.height_now < 30000.0
+	var low := r.height_now < 30000.0 and (not Solar.away() or r.over_ground(INF))
 	while i < _shots.size():
 		var s := _shots[i]
 		var a: Vector3 = s.p
@@ -1348,12 +1348,8 @@ func _fly(dt: float) -> void:
 			if not h.is_empty():
 				_strike(h.t, a.lerp(b, h.d / maxf(a.distance_to(b), 1.0e-6)), s.dmg, s.v.normalized(), s.cal)
 				done = true
-		if not done and sea and r.global_position.y + b.y < 0.0:
-			done = true
-			if sea_fx:
-				var k := (r.global_position.y + a.y) / maxf(a.y - b.y, 1.0e-3)
-				var q := r.global_position + a.lerp(b, clampf(k, 0.0, 1.0))
-				sea_fx.splash(Vector3(q.x, 0.0, q.z), s.cal)
+		if not done and low:
+			done = _hit_ground(s, a, b, dt)
 		if done:
 			_shots.remove_at(i)
 		else:
@@ -1367,6 +1363,41 @@ func _fly(dt: float) -> void:
 			_sparks.remove_at(i)
 		else:
 			i += 1
+
+
+## 弾の道筋 a→b が地面か水面に当たったら、爆発か水柱を出して true。
+## s.clear: 地面までの余裕から決めた、調べなくてよい残りの道のり [m] (高い所の弾は、ほとんど調べずに済む)
+func _hit_ground(s: Dictionary, a: Vector3, b: Vector3, dt: float) -> bool:
+	var o := r.global_position
+	var L := a.distance_to(b)
+	var x: float = s.get("clear", 0.0)
+	while x <= L:
+		var q := o + a.lerp(b, x / maxf(L, 1.0e-6))
+		var sf: Array = r._surface(q)
+		var gap: float = q.y - sf[0]
+		if gap <= 0.0:
+			_land_shot(Vector3(q.x, sf[0], q.z), sf[1] == 1, s.cal)
+			return true
+		x += maxf(gap * 0.4, 10.0)
+	# 次のコマまでに宇宙船 (座標の原点) も動く
+	s.clear = maxf(x - L - r.linear_velocity.length() * dt, 0.0)
+	return false
+
+
+func _land_shot(q: Vector3, sea: bool, cal: float) -> void:
+	if sea_fx == null:
+		return
+	var wet := false
+	if not Solar.away():
+		if sea:
+			wet = Terrain.wet(r.terrain, q)
+		elif r.terrain is Terrain:      # 湖や高い川
+			var lake: float = r.terrain.water_level_at(q)
+			wet = lake > 0.3 and absf(lake - q.y) < 3.0
+	if wet:
+		sea_fx.splash(q, cal)
+	else:
+		sea_fx.explosion(q, 2.5 * pow(cal / 100.0, 3.0), not Solar.away() or Rocket.density(r.height_now) > PlaneFx.NO_AIR)
 
 
 # ---------------------------------------------------------------- 見た目

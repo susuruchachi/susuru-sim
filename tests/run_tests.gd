@@ -8,15 +8,15 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada", "test_split_hull_import",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_steady_views", "test_chart_world", "test_chart_contacts", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
-	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
+	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -180,6 +180,43 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 荒れた海の両舷の砕け波: 荒れるほど大きく、凪・停船では出ない。塊は船首が通った時刻の順に残る
+func test_hull_wash() -> void:
+	var last := 0.0
+	var ok := true
+	for hs in [0.3, 0.9, 1.8, 3.0]:
+		var h := HullWash.throw_height(hs, 0.4 * hs, 0.3 * hs, 12.0, 240.0, 10.0)
+		ok = ok and h > last
+		last = h
+	check("荒れるほど砕け波が高い", ok and last > 1.0 and last < 5.0, "Hs 3 m で %.2f m" % last)
+	check("凪・停船・後進では砕け波なし", HullWash.throw_height(0.0, 1.0, 1.0, 12.0, 240.0, 10.0) == 0.0
+		and HullWash.throw_height(3.0, 1.0, 1.0, 0.0, 240.0, 10.0) == 0.0 and HullWash.throw_height(3.0, 1.0, 1.0, -5.0, 240.0, 10.0) == 0.0)
+	var w := HullWash.new()
+	w.setup(240.0, 10.0, 120.0, 32)
+	for i in 1200:
+		var t := i / 60.0
+		w.push(t, 2.0 if t > 5.0 and t < 8.0 else 0.0, 0.0)
+	check("左舷の塊が、押し出された時刻の所に残る", w.at(13.5).x > 1.8 and w.at(3.0).x < 0.1 and w.at(18.5).x < 0.2 and w.at(13.5).y == 0.0,
+		"%.2f %.2f %.2f" % [w.at(13.5).x, w.at(3.0).x, w.at(18.5).x])
+	# 荒れた海を走る船では砕け波が立ち、凪では立たない
+	for sea in [0, 4]:
+		var a := make_world(sea)
+		var ship: Ship = a[2]
+		var fx := HullWaterFx.new()
+		fx.ocean = a[1]
+		(a[0] as Node3D).add_child(fx)
+		fx.set_ship(ship)
+		var most := 0.0
+		for i in 240:
+			ship.linear_velocity = Vector3(0, ship.linear_velocity.y, -6.0)
+			await physics_frame
+			await process_frame
+			most = maxf(most, fx._wash_h[0])
+		check("海況 %d の砕け波" % sea, most == 0.0 if sea == 0 else most > 0.1, "%.2f m" % most)
+		(a[0] as Node3D).queue_free()
+	await process_frame
 
 
 ## 星空: 太陽・月・惑星の位置を、日付の分かっている天文現象と比べる
@@ -1827,6 +1864,46 @@ func test_gizmo() -> void:
 	check("ギズモ: Y の輪で Y のまわりに 0.5 rad 回る", pr == ir and absf(absf(ang) - 0.5) < 0.02 and g.global_position.length() < 1e-4,
 		"%d/%d %.3f" % [pr, ir, ang])
 	vp.free()
+
+
+## 外板が何枚もの部品に分かれた船 (クイーン・メリー)、遠くに飛んだ部品のある .dae (テュートニック)、船首の規則の版
+func test_split_hull_import() -> void:
+	var hull := HullBuilder.build(100.0, 16.0, 6.0, 6.0, 40, 12)
+	var parts := {}
+	for i in range(0, hull.size(), 3):
+		var c := (hull[i] + hull[i + 1] + hull[i + 2]) / 3.0
+		var top := minf(hull[i].y, minf(hull[i + 1].y, hull[i + 2].y)) > 5.9
+		# 水面より上の外板だけ、左右それぞれ 10 枚に分ける
+		var k := "body" if c.y < 0.0 or top or absf(c.x) < 1.0 else "%d_%d" % [int(signf(c.x)), int((c.z + 50.0) / 10.0)]
+		if not parts.has(k):
+			parts[k] = PackedVector3Array()
+		var q: PackedVector3Array = parts[k]
+		q.append_array(hull.slice(i, i + 3))
+		parts[k] = q
+	var n := Node3D.new()
+	for k: String in parts:
+		_mesh_part(n, parts[k])
+	_mesh_part(n, _box_tris(Vector3(-5, -3.1, -30), Vector3(5, -3.0, 40)))  # 船内の床 (外板の面積の割合を下げる)
+	_mesh_part(n, _box_tris(Vector3(-5, -2.1, -30), Vector3(5, -2.0, 40)))
+	var an := HullAnalyzer.from_model(n)
+	an.draft = 6.0
+	var sp := an.analyze(false)
+	check("船体: 何枚にも分かれた外板も船体に入る", sp != null and sp.depth > 11.0 and parts.size() > 12, "深さ %.1f m" % (sp.depth if sp else 0.0))
+	n.free()
+	# 船首: 新しい船は今の規則、保存済みの船は保存したときの規則
+	check("船首の規則の版", ModelPanel.want_from_record({})["rule"] == HullAnalyzer.RULE
+		and ModelPanel.want_from_record({"rev": 3, "ship": {"rotation": [], "flip_bow": true}})["rule"] == 1
+		and ModelPanel.want_from_record({"rev": 3, "ship": {"rotation": [], "rule": 2}})["rule"] == 2)
+	var L := ColladaLoader._Lib.new()
+	L.geom_cache = {"hull": {"prims": [], "aabb": AABB(Vector3(-50, -5, -8), Vector3(100, 15, 16)), "tris": 1000},
+		"bit": {"prims": [], "aabb": AABB(Vector3.ZERO, Vector3.ONE), "tris": 5},
+		"sea": {"prims": [], "aabb": AABB(Vector3(-200, 0, -150), Vector3(400, 0, 300)), "tris": 2}}
+	var at := func(g: String, o: Vector3) -> Dictionary: return {"geom": g, "xf": Transform3D(Basis.IDENTITY, o)}
+	var insts := [at.call("hull", Vector3.ZERO), at.call("bit", Vector3(900, 80, 40)), at.call("bit", Vector3(60, 0, 0)), at.call("sea", Vector3.ZERO)]
+	check("COLLADA: 遠くに飛んだ部品だけ外し、海面の板も外れる", ColladaLoader._drop_strays(L, insts) == 1 and insts[1].get("drop", false)
+		and ColladaLoader._drop_sea_planes(L, insts) == 1 and insts[3].get("drop", false) and not insts[2].get("drop", false))
+	var pair := [at.call("hull", Vector3.ZERO), at.call("hull", Vector3(400, 0, 0))]
+	check("COLLADA: 並べて置いた 2 隻は外さない", ColladaLoader._drop_strays(L, pair) == 0)
 
 
 ## SketchUp 風の .dae: inch・Z 上、反転したグループ (並びを書き出し側で逆にしてある) と
@@ -7556,6 +7633,72 @@ func test_space_sim_carry() -> void:
 
 
 ## 宇宙船の武装: 設定の引き継ぎ → 照準 → 実弾とレーザーの命中 → 演習の被弾と修理
+class SpyFx extends BlastFx:
+	var log: Array = []
+	func splash(p: Vector3, _cal: float, _scale := 1.0) -> void:
+		log.append(["水柱", p])
+	func explosion(p: Vector3, _he: float, _air := true) -> void:
+		log.append(["爆発", p])
+	func muzzle(_p: Vector3, _d: Vector3, _c: float, _v: Vector3) -> void:
+		pass
+
+
+## 陸の下にも海面が続いているが、陸の上では水柱も、レーダーの海面反射も出ない
+func test_land_no_sea() -> void:
+	var land := FakeGround.new()
+	land.f = func(p: Vector3) -> float: return 40.0 if p.x > 0.0 else -50.0
+	var fx := SpyFx.new()
+	root.add_child(fx)
+	# 宇宙船の砲
+	var r := Rocket.new(RocketBuilder.from_model(AircraftAnalyzer.from_model(_gun_ship_model())._tris, "艦", {}))
+	root.add_child(r)
+	r.set_physics_process(false)
+	r.terrain = land
+	r.global_position = Vector3(0, 1500, 0)
+	r.height_now = 1500.0
+	var a := SpaceArms.new()
+	root.add_child(a)
+	a.set_process(false)
+	a.r = r
+	a.sea_fx = fx
+	for v: Vector3 in [Vector3(3000, -3000, 0), Vector3(-3000, -3000, 0), Vector3(8000, -300, 0)]:
+		fx.log.clear()
+		a._shots.append({"p": Vector3(signf(v.x), 0, 0), "v": v, "left": 20.0, "dmg": 1.0, "cal": 200.0, "col": Color.WHITE, "foe": true})
+		for i in 1200:
+			if a._shots.is_empty():
+				break
+			a._fly(1.0 / 60.0)
+		var want := "爆発" if v.x > 0.0 else "水柱"
+		var y := 40.0 if v.x > 0.0 else 0.0
+		check("宇宙船の弾は%sに当たると%s" % ["陸" if v.x > 0.0 else "海", want], fx.log.size() == 1 and fx.log[0][0] == want and absf(fx.log[0][1].y - y) < 2.0, str(fx.log))
+	# 艦砲
+	var g := NavalGuns.new()
+	g.terrain = land
+	g.fx = fx
+	for x: float in [500.0, -500.0]:
+		fx.log.clear()
+		var s := {"p": Vector3(x, -1, 0), "v": Vector3(0, -300, 0), "cal": 200.0, "he": 5.0, "bomb": false, "land": 0, "t": 5.0}
+		g._hit(s, Vector3(x, 14, 0), [] as Array[Node3D])
+		check("艦砲の弾は%s" % ("陸で爆発" if x > 0.0 else "海で水柱"), fx.log.size() == 1 and fx.log[0][0] == ("爆発" if x > 0.0 else "水柱"), str(fx.log))
+	# レーダー
+	var nav := NavDisplay.new()
+	root.add_child(nav)
+	nav.set_process(false)
+	nav.ship = r
+	nav.terrain = land
+	nav.sea_level = 5
+	r.global_position.y = 20.0
+	nav._sweep_echoes(0.0, TAU)
+	var seen := Array(nav._clutter).filter(func(p): return p != Vector2.INF)
+	check("海面反射は海の側だけに映る", seen.size() > 100 and seen.all(func(p): return p.x <= 0.0), str(seen.size()))
+	r.global_position.y = 9000.0
+	nav._sweep_echoes(0.0, TAU)
+	check("高い空からは海面反射が映らない", Array(nav._clutter).all(func(p): return p == Vector2.INF))
+	g.free()
+	for n: Node in [nav, a, r, fx]:
+		n.queue_free()
+
+
 func test_space_arms() -> void:
 	var m := _gun_ship_model()
 	var d := {"hull": {"hasModel": true, "scale": 1.0, "dims": {"x": 16, "y": 33, "z": 160}}, "mass": 1.0e7,
