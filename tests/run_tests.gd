@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_steady_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
-	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
+	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -180,6 +180,43 @@ func _run() -> void:
 
 	print("---- %d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+## 荒れた海の両舷の砕け波: 荒れるほど大きく、凪・停船では出ない。塊は船首が通った時刻の順に残る
+func test_hull_wash() -> void:
+	var last := 0.0
+	var ok := true
+	for hs in [0.3, 0.9, 1.8, 3.0]:
+		var h := HullWash.throw_height(hs, 0.4 * hs, 0.3 * hs, 12.0, 240.0, 10.0)
+		ok = ok and h > last
+		last = h
+	check("荒れるほど砕け波が高い", ok and last > 1.0 and last < 5.0, "Hs 3 m で %.2f m" % last)
+	check("凪・停船・後進では砕け波なし", HullWash.throw_height(0.0, 1.0, 1.0, 12.0, 240.0, 10.0) == 0.0
+		and HullWash.throw_height(3.0, 1.0, 1.0, 0.0, 240.0, 10.0) == 0.0 and HullWash.throw_height(3.0, 1.0, 1.0, -5.0, 240.0, 10.0) == 0.0)
+	var w := HullWash.new()
+	w.setup(240.0, 10.0, 120.0, 32)
+	for i in 1200:
+		var t := i / 60.0
+		w.push(t, 2.0 if t > 5.0 and t < 8.0 else 0.0, 0.0)
+	check("左舷の塊が、押し出された時刻の所に残る", w.at(13.5).x > 1.8 and w.at(3.0).x < 0.1 and w.at(18.5).x < 0.2 and w.at(13.5).y == 0.0,
+		"%.2f %.2f %.2f" % [w.at(13.5).x, w.at(3.0).x, w.at(18.5).x])
+	# 荒れた海を走る船では砕け波が立ち、凪では立たない
+	for sea in [0, 4]:
+		var a := make_world(sea)
+		var ship: Ship = a[2]
+		var fx := HullWaterFx.new()
+		fx.ocean = a[1]
+		(a[0] as Node3D).add_child(fx)
+		fx.set_ship(ship)
+		var most := 0.0
+		for i in 240:
+			ship.linear_velocity = Vector3(0, ship.linear_velocity.y, -6.0)
+			await physics_frame
+			await process_frame
+			most = maxf(most, fx._wash_h[0])
+		check("海況 %d の砕け波" % sea, most == 0.0 if sea == 0 else most > 0.1, "%.2f m" % most)
+		(a[0] as Node3D).queue_free()
+	await process_frame
 
 
 ## 星空: 太陽・月・惑星の位置を、日付の分かっている天文現象と比べる
