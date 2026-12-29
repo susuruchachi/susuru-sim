@@ -2269,6 +2269,71 @@ func _traffic_pair(tr: Traffic, a_pos: Vector2, a_psi: float, b_pos: Vector2, b_
 
 
 ## 保存した乗り物の自動航行: 写し (FleetStand) を作る・船が走る・飛行機が離陸、着陸して、また離陸する
+## 自動で動く写しの、回る部品・脚・炎
+func _fleet_parts() -> void:
+	var m := Node3D.new()
+	for it in [["hull", Vector3(10, 8, 100), Vector3(0, 4, 0)], ["propeller", Vector3(4, 4, 0.5), Vector3(0, -2, 48)], ["rudder", Vector3(0.4, 5, 3), Vector3(0, -2, 51)]]:
+		var mi := MeshInstance3D.new()
+		mi.name = it[0]
+		var b := BoxMesh.new()
+		b.size = it[1]
+		mi.mesh = b
+		mi.position = it[2]
+		m.add_child(mi)
+	var f := FleetStand.new()
+	var at := Transform3D(Basis.IDENTITY, Vector3(0, 0, 5))
+	f.model_xf = at
+	var root0 := f._stage(m)
+	var ap := ShipAppendages.new()
+	ap.setup(root0, m, 100.0, 5.0)
+	for p: Dictionary in ap.parts:
+		f._part(p, p.dir)
+	f._unstage(root0, m)
+	f.mesh = FleetStand.pack(m, at, 1000, f.parts)
+	m.free()
+	var kinds := f.parts.map(func(p): return p.kind)
+	check("写し: スクリューと舵は船体と別の網", kinds.size() == 2 and "prop" in kinds and "rudder" in kinds and absf(f.mesh.get_aabb().size.z - 100.0) < 0.1, str(kinds))
+	f.jets = [{"pos": Vector3.ZERO, "dir": Vector3.FORWARD, "r": 0.5, "look": "burner", "twist": 1, "len": 1.0, "tint": Color(0, 0, 0, 0)},
+		{"pos": Vector3.ZERO, "dir": Vector3.FORWARD, "r": 0.5, "look": "gwave", "twist": 1, "len": 1.0, "tint": Color(0, 0, 0, 0)}]
+	f.parts.append({"kind": "gear", "pivot": Vector3(0, 0, 0), "axis": Vector3.RIGHT, "dir": 1.0, "radius": 1.0, "deg": 90.0, "hide": true, "mesh": f.parts[0].mesh})
+	var file := "user://_rig.res"
+	ResourceSaver.save(f, file, ResourceSaver.FLAG_COMPRESS)
+	f = ResourceLoader.load(file, "", ResourceLoader.CACHE_MODE_IGNORE)
+	DirAccess.remove_absolute(file)
+	var rig := FleetRig.new()
+	root.add_child(rig)
+	rig.setup(f, 5000.0)
+	var k := kinds.find("prop")
+	var mi: MeshInstance3D = rig._parts[k][1]
+	var c: Vector3 = mi.mesh.get_aabb().get_center()
+	rig.sail(0.1, 6.0, 0.3, 4.0)
+	check("スクリューは軸のまわりに回り、中心は動かない", mi.basis.get_euler().length() > 0.1 and (mi.transform * c).distance_to(c) < 0.05)
+	var rud: MeshInstance3D = rig._parts[1 - k][1]
+	check("舵は後ろの縁が右舷へ動く", (rud.transform * Vector3(0, -2, 57.5)).x > 0.3)
+	rig.update(0.1, 1.0, 1.0, 1.0, true)
+	var leg: MeshInstance3D = rig._parts[2][1]
+	var a: bool = leg.visible and leg.transform.is_equal_approx(Transform3D.IDENTITY) and rig._jets[0][1].visible and rig._jets[1][1].visible
+	rig.update(0.1, 0.5, 0.0, 0.0, false)
+	check("脚と炎は、使うときだけ出る", a and not leg.visible and not rig._jets[0][1].visible and not rig._jets[1][1].visible)
+	rig.free()
+	# 宇宙のふつうのロケット: 25 秒噴いて少し速くなり、そのあとは惰性で飛ぶ
+	var me := Node3D.new()
+	root.add_child(me)
+	var c1 := FleetFlyer.new()
+	root.add_child(c1)
+	f.kind = "spacecraft"
+	c1.setup(f)
+	c1.start_space(me, Vector3(1000, 0, 0), Vector3(0, 0, -60), Vector3.FORWARD)
+	for i in 100:
+		c1.step(0.1)
+	var on: bool = c1.flame > 0.9
+	for i in 300:
+		c1.step(0.1)
+	check("宇宙のロケットは、噴いたあと惰性で飛ぶ", on and c1.flame == 0.0 and c1.rel.z < -70.0 and c1.rel.z > -75.0, "%.1f m/s" % c1.rel.z)
+	c1.free()
+	me.free()
+
+
 func test_saved_fleet() -> void:
 	# 細かい格子の船形: 三角形を減らしても大きさは変わらない。色の違う 2 つの材質は 1 つの面にまとまる
 	var model := Node3D.new()
@@ -2292,6 +2357,7 @@ func test_saved_fleet() -> void:
 	var cols: PackedColorArray = mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
 	check("写し: 色は頂点に残る", Color.RED in cols and Color.BLUE in cols)
 	model.free()
+	_fleet_parts()
 
 	# 船: AI の船と別に数え、船の種類の決まりも引き継ぐ
 	var w := make_world(0)
@@ -2351,6 +2417,7 @@ func test_saved_fleet() -> void:
 		var sink := 0.0
 		var end := 0.0
 		var t := 0.0
+		var legs := [1.0, 1.0]   # 接地の直前・離陸の滑走中の脚
 		while t < 1500.0 and not (a.phase == FleetFlyer.Phase.CRUISE and a.pos.y > 1400.0):
 			a.step(0.1)
 			t += 0.1
@@ -2361,7 +2428,9 @@ func test_saved_fleet() -> void:
 					touch = s.x
 			if a.phase == FleetFlyer.Phase.APPROACH:
 				sink = a.vy
+				legs[0] = a.gear
 			if a.on_ground():
+				legs[1] = minf(legs[1], a.gear)
 				end = maxf(end, s.x)
 				off_axis = maxf(off_axis, absf(s.y))
 			low = minf(low, a.pos.y - 3.0 - (a.height.call(a.pos) if sea or absf(s.y) > 27.0 else lerpf(6.0, 8.0, clampf(s.x / 2500.0, 0.0, 1.0))))
@@ -2370,6 +2439,7 @@ func test_saved_fleet() -> void:
 		check("着陸して休み、また離陸する" + tag, seen == [P.APPROACH, P.ROLL, P.TAXI, P.WAIT, P.TAXI, P.TAKEOFF, P.CRUISE], "%s %.0f 秒" % [seen, t])
 		check("接地は滑走路の手前寄り、そっと" + tag, touch > 100.0 and touch < 800.0 and sink > -1.2, "%.0f m, %.2f m/s" % [touch, sink])
 		check("滑走路の中で止まり、地面にもぐらない" + tag, end < 2500.0 and low > -2.5 and off_axis < (30.0 if sea else 80.0), "%.0f m 低さ %.2f 横 %.0f" % [end, low, off_axis])
+		check("脚は接地までに出て、離陸のあとしまう" + tag, legs == [1.0, 1.0] and a.gear == 0.0, "%s → %.2f" % [legs, a.gear])
 		a.free()
 	# 山を越える
 	var c := FleetFlyer.new()
