@@ -225,7 +225,8 @@ func _process(delta: float) -> void:
 		_manage(me)
 	for f in flyers:
 		if (f.phase == FleetFlyer.Phase.SPACE) == _space:
-			f.step(delta)
+			for k in ceili(minf(TimeWarp.now, 10.0)):
+				f.step(delta)
 	_tell_t -= delta
 	if _tell_t <= 0.0 and not _tell_q.is_empty():
 		_tell_now(me)

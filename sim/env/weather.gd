@@ -165,6 +165,8 @@ func _save() -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	var real := delta
+	delta *= minf(TimeWarp.now, 60.0)
 	# 天気の移り変わり: 目標へ時定数 60 秒で近づく (視程は対数で)
 	var p: Array = PRESETS[preset]
 	var k := 1.0 - exp(-delta / 60.0)
@@ -195,12 +197,12 @@ func _process(delta: float) -> void:
 		_veer = lerpf(_veer, 0.0, 1.0 - exp(-delta / 20.0))
 	ocean.wind_veer_deg = _veer
 	ocean.gust_scale = gust
-	_sky_timer -= delta
+	_sky_timer -= real
 	if _sky_timer <= 0.0:
 		_sky_timer = 0.5
 		_apply_sky()
 	_update_rain()
-	_update_sound(delta)
+	_update_sound(real)
 
 
 ## 船の真上の雨雲から、雨と視程を決める

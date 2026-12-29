@@ -517,7 +517,7 @@ func _find_x0(x: float, z: float, iterations := 2) -> Vector2:
 
 
 func _physics_process(delta: float) -> void:
-	time += delta
+	time += delta * minf(TimeWarp.now, 4.0)      # 早送りが速いとき、波まで同じ速さにするとちらつくだけになる
 	if _wake_ship and is_instance_valid(_wake_ship):
 		_update_trail(delta)
 

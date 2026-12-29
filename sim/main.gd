@@ -1257,6 +1257,7 @@ func _fit_sun_shadow() -> void:
 
 ## F キー: 押している間、汽笛を鳴らす
 var _moor_btn: Button
+var warp: TimeWarp
 ## 出発地点へ移したあと、陸の上でないかを調べる残り時間 [s]
 var _start_check := 0.0
 var _place := 0
@@ -1325,8 +1326,30 @@ func _physics_process(_delta: float) -> void:
 		return   # 宇宙では、原点は宇宙船が動かす
 	var v := vehicle()
 	var p: Vector3 = v.global_position
-	if p.is_finite() and Vector2(p.x, p.z).length() > Geo.rebase_dist(v.linear_velocity.length() if flight.active else 0.0):
+	if p.is_finite() and Vector2(p.x, p.z).length() > Geo.rebase_dist(v.linear_velocity.length() * TimeWarp.now if flight.active or TimeWarp.now > 1.0 else 0.0):
 		rebase_world(p)
+
+
+## 時間の早送り: ふだんのボタンは「時間 ×1」だけ。押すたびに速くなり、早送り中は遅くするボタンも出る
+func _make_warp() -> void:
+	warp = TimeWarp.new()
+	warp.name = "TimeWarp"
+	warp.main = self
+	add_child(warp)
+	var col := Color(0.7, 1.0, 0.95)
+	# ◀ は右に出す (左に出すと、続けて押したときに「時間」のボタンの場所へずれてきて、押し間違える)
+	var b := hud.add_top_button("時間 ×1", col)
+	b.pressed.connect(func(): warp.next(1))
+	var slow := hud.add_top_button("◀", col)
+	slow.visible = false
+	slow.pressed.connect(func(): warp.next(-1))
+	warp.changed.connect(func():
+		# 宇宙船は自分の「時間」のボタンを持つ
+		var space_craft := flight.active and flight.plane is Rocket
+		b.visible = not space_craft
+		slow.visible = warp.want > 1.0 and not space_craft
+		if b.text != warp.label():
+			b.text = warp.label())
 
 
 ## 今乗っているもの (飛んでいれば飛行機、ふだんは船)
@@ -1430,6 +1453,7 @@ func _make_flight() -> void:
 	model_panel.plane_updated.connect(func(r):
 		if flight.type == "" and flight.record.get("id") == r.id:
 			flight.choose_record(r))
+	_make_warp()
 
 
 ## 「乗り物」の画面を、飛行機・宇宙船 (kind) の設定で開く
@@ -1524,6 +1548,13 @@ func _check_start(delta: float) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and warp and not (flight.active and flight.plane is Rocket):
+		# 日本語キーボードでは「-」の右が「^」
+		var d := -1 if event.keycode in [KEY_MINUS, KEY_KP_SUBTRACT] else 1 if event.keycode in [KEY_EQUAL, KEY_ASCIICIRCUM, KEY_PLUS, KEY_KP_ADD] else 0
+		if d != 0:
+			warp.next(d)
+			get_viewport().set_input_as_handled()
+			return
 	if flight and flight.active:
 		return   # 飛行機のキーは Hud から Flight へ
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_K:
