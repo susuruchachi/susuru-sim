@@ -123,12 +123,12 @@ func _process(delta: float) -> void:
 	# 足りない分を出す (1 コマに 1 隻まで)。最初は見えるところにも散らばせる
 	_spawn_cool -= delta
 	if _number(false) < count:
-		if _spawn_cool <= 0.0 and not Flight.rush:
+		if _spawn_cool <= 0.0 and not Flight.rush and TimeWarp.now < 8.0:
 			_spawn(center, _scatter)
 	else:
 		_scatter = false
 	_own_cool -= delta
-	if _own_cool <= 0.0 and own_count > 0 and not Flight.rush:
+	if _own_cool <= 0.0 and own_count > 0 and not Flight.rush and TimeWarp.now < 8.0:
 		_own_cool = 1.0
 		if _number(true) < own_count:
 			_spawn_own(center)
@@ -138,7 +138,8 @@ func _process(delta: float) -> void:
 		if s.arrived or s.pos.distance_to(center) > SPAWN_R * 1.25:
 			ships.erase(s)
 			s.queue_free()
-	_think_t -= delta
+	var dt := delta * TimeWarp.now
+	_think_t -= dt
 	if _think_t <= 0.0:
 		_think_t = 1.0
 		for s in ships:
@@ -147,7 +148,9 @@ func _process(delta: float) -> void:
 		TrafficLights.set_on(1.0 - smoothstep(-4.0, 2.0, sky.sun_elevation_deg()))
 	var i := 0
 	for s in ships:
-		s.step(delta)
+		var n := clampi(ceili(dt / 0.5), 1, 20)
+		for k in n:
+			s.step(dt / n)
 		# 海面の高さは 1 隻あたり 4 コマに 1 回 (遠い船は 12 コマに 1 回) だけ測る
 		var every := 4 if s.pos.distance_squared_to(center) < 2000.0 * 2000.0 else 12
 		s.place(ocean, delta, (_frame + i) % every == 0)

@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
-	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -8609,3 +8609,90 @@ func test_solar() -> void:
 	g.free()
 	t.free()
 	Solar.use(e)
+
+
+## 時間の早送り中の船 (ShipCruise) が、ふだんの物理と同じ速さ・同じ回り方をする
+func test_warp_ship() -> void:
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	ship.throttle_cmd = 0.8
+	await steps(120 * 40)
+	var v0 := ship.linear_velocity.length()
+	ship.rudder_cmd = 0.5
+	await steps(120 * 20)
+	var r0 := -ship.angular_velocity.y
+	var v1 := ship.linear_velocity.length()
+	ship.rudder_cmd = 0.0
+	var c := ShipCruise.new()
+	c.begin(ship)
+	var y0 := ship.global_position.y
+	for i in 100:
+		c.advance(0.4)
+		c.place(1.0 / 60.0, 0.0)
+	var va := ship.linear_velocity.length()
+	ship.rudder_cmd = 0.5
+	var t0 := Time.get_ticks_usec()
+	for i in 50:
+		c.advance(0.4)
+		c.place(1.0 / 60.0, 0.0)
+	var us := (Time.get_ticks_usec() - t0) / 20.0
+	var ra := -ship.angular_velocity.y
+	var vb := ship.linear_velocity.length()
+	check("早送り: 直進の速さが同じ", absf(va / v0 - 1.0) < 0.05, "%.2f → %.2f m/s" % [v0, va])
+	check("早送り: 旋回の速さが同じ", absf(ra / r0 - 1.0) < 0.12 and absf(vb / v1 - 1.0) < 0.1, "%.4f → %.4f rad/s, %.2f → %.2f m/s、1 秒分 %.0f µs" % [r0, ra, v1, vb, us])
+	var y1 := ship.global_position.y
+	c.end()
+	await steps(240)
+	check("早送り: 戻しても跳ねない", not ship.freeze and absf(ship.global_position.y - y1) < 0.15 and absf(ship.linear_velocity.length() / vb - 1.0) < 0.1,
+		"高さ %.2f → %.2f → %.2f、%.2f m/s" % [y0, y1, ship.global_position.y, ship.linear_velocity.length()])
+	w[0].queue_free()
+	await process_frame
+
+
+## 時間の早送り中の飛行機 (PlaneCruise): 自動操縦で飛び、同じころに同じ所へ降りる
+func test_warp_plane() -> void:
+	for t: String in ["light", "airliner"]:
+		var took := []
+		var info := ""
+		for fast in [false, true]:
+			var r := AircraftBuilder.build(t)
+			r[0].free()
+			var a := WindyPlane.new(r[1])
+			a.terrain = FlatLand.new()
+			root.add_child(a)
+			a.set_physics_process(false)
+			a.place_in_air(Vector3(0, 1500, 0), Vector3.FORWARD, a.spec.vmax * 0.7)
+			var p := PlanePilot.new()
+			p.runways = [_runway_at(-6000, -70000, 2.6, 2500)]
+			var ll := Geo.to_latlon(Vector3(-6000, 0, -70000))
+			p.lat = ll.x
+			p.lon = ll.y
+			var done: Array = []
+			p.finished.connect(func(ok): done.append(ok))
+			p.begin(a)
+			var c := PlaneCruise.new()
+			var time := 0.0
+			var by := 0.0
+			var us := 0
+			while done.is_empty() and time < 3000.0:
+				var go: bool = fast and a.agl > 250.0 and p.phase in [PlanePilot.Phase.CLIMB, PlanePilot.Phase.CRUISE, PlanePilot.Phase.DESCENT]
+				var h := 0.5 if go else 1.0 / 60.0
+				if go and c.plane == null:
+					c.begin(a)
+				elif not go and c.plane:
+					c.end()
+				p.step(a, h)
+				if go:
+					var t0 := Time.get_ticks_usec()
+					c.advance(h, true)
+					us += Time.get_ticks_usec() - t0
+					by += h
+				else:
+					a.step(h)
+				time += h
+			took.append(time if done == [true] else INF)
+			if fast:
+				info = "うち早送り %.0f 秒 (1 秒分 %.0f µs)、やり直し %d 回" % [by, us / maxf(by, 1.0), p.tries]
+			a.queue_free()
+		check("早送り: %s が自動操縦で同じころに着く" % t, took[0] < INF and took[1] < INF and absf(took[1] / took[0] - 1.0) < 0.08, "%s 秒、%s" % [took, info])
+	await process_frame

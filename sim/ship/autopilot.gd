@@ -429,6 +429,22 @@ static func bearing(from: Vector3, to: Vector3) -> float:
 
 
 func _physics_process(delta: float) -> void:
+	if not TimeWarp.ship_held:
+		tick(delta)
+
+
+## 道順を探している途中か
+func searching() -> bool:
+	return _planning
+
+
+## 陸をよける道を探している、引っかかっている
+func in_trouble() -> bool:
+	return _detour != null or _stuck or _slow or _back_t > 0.0
+
+
+## delta 秒進める (時間の早送り中は TimeWarp が何度も呼ぶ)
+func tick(delta: float) -> void:
 	var s := ship()
 	if s == null or mode == Mode.OFF:
 		return
@@ -469,7 +485,7 @@ func _avoid_ships(s: Ship, hdg: float, path: PackedVector2Array, order: int, del
 	_off_track = maxf(_off_track - delta, 0.0)
 	if absf(avoider.turn) > 0.0:
 		_off_track = 120.0
-	_avoid_t -= delta
+	_avoid_t -= delta / maxf(TimeWarp.now / 30.0, 1.0)      # 早送り中は、調べる回数が増えすぎないように
 	if _avoid_t > 0.0:
 		return
 	_avoid_t = 1.0
@@ -532,7 +548,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	if seamarks:
 		seamarks.trip = target
 	# 航路・ブイが後から読み込まれたら、道順を決め直す (Overpass は 1 タイルずつなので、行き先の港のブイは出港の後に届く)
-	_replan_t -= delta
+	_replan_t -= delta / TimeWarp.now      # 航路の読み込みを待つ実際の時間
 	if _replan_t <= 0.0:
 		_replan_t = 20.0
 		# 決め直しは重いので、航路か標識が増えたときだけ、多くて REPLANS 回
@@ -541,7 +557,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 			_plan(s)
 	if _planning:
 		# 道が無くて待っている間は 1 フレームに多めに計算する (iPad では 4 ms ずつだと何十秒もかかった)
-		_plan_t += delta
+		_plan_t += delta / TimeWarp.now
 		_pr.slice_us = 12000 if route.is_empty() else 4000
 		if _plan_t > PLAN_GIVE_UP:
 			# 見つからない: 探すのをやめて目的地へまっすぐ (陸は先の海を調べてよける)
@@ -574,8 +590,8 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 			telegraph.set_order(0)
 		return hdg
 	# 次の点までが陸にかかっていたら (地形が後から読み込まれた所など)、よける道を差し込む (3 秒に 1 回)
-	_land_t -= delta
-	_detour_wait -= delta
+	_land_t -= delta / maxf(TimeWarp.now / 10.0, 1.0)
+	_detour_wait -= delta / TimeWarp.now
 	if _detour == null and _land_t <= 0.0 and _detour_wait <= 0.0 and _wp < route.size():
 		_land_t = 3.0
 		var here := Vector2(flat.x, flat.z)
@@ -634,7 +650,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 		telegraph.set_order(o)
 	# 先の海を調べる (1 秒に 1 回): 次の点の方向に近い順に、陸・浅瀬にかからない針路を探す
 	var leg := flat.distance_to(aim)
-	_scan_t -= delta
+	_scan_t -= delta / maxf(TimeWarp.now / 30.0, 1.0)
 	if _scan_t <= 0.0:
 		_scan_t = 1.0
 		_scan(s, flat, brg, minf(leg, maxf(6.0 * L, 600.0)), hdg, R)
