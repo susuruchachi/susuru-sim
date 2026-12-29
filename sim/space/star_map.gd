@@ -3,6 +3,7 @@ extends Control
 ## 3D の星図。海図で表せる所 (地球の人工衛星の軌道あたり) より遠くでは、海図の代わりにこれを開く。
 ## - 太陽系の天体・軌道・宇宙船・宇宙船の進む道・近くの恒星を、全部本当の位置と大きさの比で置く。床の輪は黄道面
 ## - なぞると回り、ホイールかピンチで、小惑星の大きさから数千光年まで拡大・縮小する。天体を押すと、説明と「ここへ自動で向かう」
+## - そばにいるほかの宇宙船・母港も出す。押すと名前・距離・速さなど。遠くから見ると自分の船と重なるので、「まわりの船」で近くまで寄る
 ## - mini = true: 計器の小さい星図。見る範囲を自動で決め、押すと大きい星図を開く。演習中などは 3D レーダーにもなる
 ##
 ## 位置は太陽を原点にした J2000 [m] を 64 bit で持ち、注目点からの差だけを Vector3 にして、1 単位 = (見る距離 ÷ EYE) に縮めて描く。
@@ -70,6 +71,8 @@ var _card: PanelContainer
 var _about: Label
 var _go: Button
 var _chart_btn: Button
+var _near_btn: Button
+var _others := {}                       # 番号 ("@…") → others() の 1 つ
 static var _near := {}
 ## J2000 の赤道座標 → 星図の座標 (x = 春分点、y = 黄道の北)
 static var ECL := _ecl()
@@ -418,6 +421,9 @@ func place(id: String) -> PackedFloat64Array:
 	if id.begins_with("*"):
 		var p: Vector3 = ECL.transposed() * near_stars().pos[int(id.substr(1))]
 		return PackedFloat64Array([p.x * LY, p.y * LY, p.z * LY])
+	if _others.has(id):
+		var o: Vector3 = _to_j2000(rocket()) * _others[id].p
+		return PackedFloat64Array([_ship[0] + o.x, _ship[1] + o.y, _ship[2] + o.z])
 	return _ship if id == "ship" or not Solar.by.has(id) else _body_at(Solar.by[id])
 
 
@@ -493,6 +499,41 @@ func _auto(r: Rocket) -> float:
 
 func _update_ship(r: Rocket) -> void:
 	_ship = Solar.ship(r.orbit) if r.high else _body_at(Solar.main)
+	_others.clear()
+	if r.high and not mini:
+		for o in others(r):
+			_others[o.id] = o
+	if focus.begins_with("@") and not _others.has(focus):
+		look("ship")
+	if pick.begins_with("@") and not _others.has(pick):
+		_choose("")
+
+
+## 世界の向き → J2000 の向き
+static func _to_j2000(r: Rocket) -> Basis:
+	return Solar.world_from_j2000(r.orbit).transposed()
+
+
+## そばにいるほかの宇宙船 (保存した船・演習の相手) と母港:
+## {id, name, kind, p: 船から見た位置 (世界の向き) [m], v: 船から見た速度, len, col, fwd, (hp: 0〜1)}
+func others(r: Rocket) -> Array[Dictionary]:
+	var l: Array[Dictionary] = []
+	var fleet: SavedFleet = flight.main.fleet if flight.main else null
+	if is_instance_valid(fleet):
+		for f in fleet.flyers:
+			if is_instance_valid(f) and f.phase == FleetFlyer.Phase.SPACE and not f.gone:
+				l.append({"id": "@f%d" % f.get_instance_id(), "name": "「%s」" % f.stand.title, "kind": "保存した宇宙船", "p": f.global_position - r.global_position, "v": f.rel,
+					"len": f.stand.length, "col": Color(0.55, 0.85, 1.0), "fwd": -f.global_basis.z})
+	if is_instance_valid(flight.arms):
+		for t in flight.arms.targets():
+			if t.cls != "ms" and t.cls != "sea":
+				l.append({"id": "@a%d" % t.id, "name": t.label, "kind": "演習の相手", "p": t.p, "v": t.v, "len": SpaceFoes.CLASSES[t.cls].size[0], "hp": t.hp / t.max,
+					"col": Color(1.0, 0.42, 0.36), "fwd": -t.node.global_basis.z})
+	var dock := flight.dock
+	if is_instance_valid(dock) and dock.on and is_instance_valid(dock._view) and dock.distance() < 1.0e6:
+		l.append({"id": "@dock", "name": dock.port.get("name", "母港"), "kind": "宇宙港", "p": dock._view.global_position - r.global_position, "v": dock.to_world() * -dock.vel,
+			"len": 0.0, "col": GREEN, "fwd": Vector3.ZERO})
+	return l
 
 
 # ---------------------------------------------------------------- 毎コマ
@@ -640,6 +681,14 @@ func _ship_marks(r: Rocket) -> void:
 	_mark.transform = Transform3D((ECL * body).orthonormalized().scaled_local(Vector3.ONE * ((11.0 if not mini else 8.0) / _px(s.z))), at)
 	if s.z > 0.0:
 		items.append(["ship", "この船", Vector2(s.x, s.y), 9.0, GREEN, s.z, at])
+	# ---- ほかの船 (自分の船と重なるほど遠くからは出さない) ----
+	var turn := ECL * _to_j2000(r) if not _others.is_empty() else Basis.IDENTITY
+	for id: String in _others:
+		var o: Dictionary = _others[id]
+		var q := at + turn * (o.p as Vector3) / _u
+		var z := screen(q)
+		if z.z > 0.0 and (Vector2(z.x - s.x, z.y - s.y).length() > 16.0 or id == pick or id == focus):
+			items.append([id, o.name, Vector2(z.x, z.y), 7.0, o.col, z.z, q])
 	# ---- 進む道 ----
 	var gs := r as GravityShip
 	_path_t -= get_process_delta_time() if not mini else 1.0 / 15.0
@@ -738,12 +787,14 @@ func _paint() -> void:
 			return 0.0
 		if id == focus:
 			return 0.5
+		if id.begins_with("@"):
+			return 0.7
 		if id.begins_with("*"):
 			return 3.0 + near_stars().mag[int(id.substr(1))] * 0.02 + q[5] * 0.01
 		var b: Solar.Body = Solar.by[id]
 		return 1.0 if b.up == null else 1.5 + b.std[0] * 0.001 if not b.std.is_empty() and id != "pluto" else 2.0 if b.up.id != "sun" else 2.5
 	items.sort_custom(func(a, b): return rank.call(a) < rank.call(b))
-	var balls := items.filter(func(q): return q[3] > 6.0 and q[0] != "ship")
+	var balls := items.filter(func(q): return q[3] > 6.0 and q[0] != "ship" and not _others.has(q[0]))
 	for q in items:
 		var p: Vector2 = q[2]
 		if q[5] > 80.0 and rank.call(q) == 2.5:         # 天体に寄っているときは、遠くの小惑星や彗星を出さない
@@ -760,15 +811,18 @@ func _paint() -> void:
 		var col: Color = q[4]
 		var id: String = q[0]
 		var star := id.begins_with("*")
+		var boat := _others.has(id)
 		# 床 (黄道面) からの足
 		var foot := screen(Vector3(q[6].x, 0.0, q[6].z))
-		if (star or not mini) and foot.z > 0.0 and absf(q[6].y) < 60.0 and Vector2(q[6].x, q[6].z).length() < 24.0 and (star or id == "ship" or Solar.by[id].up == null or Solar.by[id].up.id == "sun"):
+		if (star or not mini) and foot.z > 0.0 and absf(q[6].y) < 60.0 and Vector2(q[6].x, q[6].z).length() < 24.0 and (star or boat or id == "ship" or Solar.by[id].up == null or Solar.by[id].up.id == "sun"):
 			var g := Vector2(foot.x, foot.y)
 			if g.distance_to(p) > 5.0:
 				c.draw_line(p, g, Color(CYAN, 0.28), 1.0, true)
 				c.draw_arc(g, 2.5, 0.0, TAU, 10, Color(CYAN, 0.45), 1.0, true)
 		var rr: float = q[3]
-		if id != "ship" and not star and rr < 3.0:
+		if boat:
+			_boat_mark(c, q, _others[id])
+		elif id != "ship" and not star and rr < 3.0:
 			var d := 3.0 if Solar.by[id].up == null or not Solar.by[id].std.is_empty() else 2.0
 			if mini:
 				d *= 0.7
@@ -819,6 +873,21 @@ func _paint() -> void:
 			c.draw_string(f, Vector2(s.x + 3, s.y + 12), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(CYAN, 0.6))
 
 
+## ほかの船の印: 船首の向きの三角。向きの無い物 (母港) と、こちらを向いているときは菱形
+func _boat_mark(c: Control, q: Array, o: Dictionary) -> void:
+	var p: Vector2 = q[2]
+	var col: Color = q[4]
+	c.draw_circle(p, 11.0, Color(col, 0.16), true, -1.0, true)
+	var f := (ECL * _to_j2000(rocket()) * (o.fwd as Vector3)) * _cam.basis
+	var d := Vector2(f.x, -f.y)
+	if d.length() > 0.25:
+		d = d.normalized()
+		var n := Vector2(-d.y, d.x)
+		c.draw_colored_polygon(PackedVector2Array([p + d * 9.0, p + n * 4.5 - d * 6.0, p - n * 4.5 - d * 6.0]), col)
+	else:
+		c.draw_colored_polygon(PackedVector2Array([p + Vector2(0, -6), p + Vector2(6, 0), p + Vector2(0, 6), p + Vector2(-6, 0)]), col)
+
+
 static func _target(c: Control, p: Vector2, w: float) -> void:
 	for x: float in [-1.0, 1.0]:
 		for y: float in [-1.0, 1.0]:
@@ -859,6 +928,9 @@ func _mini_text(r: Rocket, f: Font, fs: int) -> void:
 ## レーダーに映る物 [船から見た位置 (世界の向き) m, 色, 大きさ]
 func contacts(r: Rocket) -> Array:
 	var l := []
+	for o in others(r):
+		if o.id.begins_with("@f"):
+			l.append([o.p, o.col, 3.2])
 	if is_instance_valid(flight.arms):
 		for t in flight.arms.targets():
 			l.append([t.p, AMBER if t.cls == "ms" else Color(0.5, 0.85, 1.0) if t.cls == "sea" else Color(1.0, 0.42, 0.36), 2.0 if t.cls == "ms" else 3.2])
@@ -928,6 +1000,7 @@ func _ui() -> void:
 		var r := rocket()
 		if r:
 			look("ship", _auto(r)))
+	_near_btn = _button(_bar, "まわりの船", look_near)
 	_button(_bar, "今いる天体", func(): look(Solar.main.id, Solar.main.r * 9.0))
 	_button(_bar, "内側の惑星", func(): look("sun", 4.6 * Solar.AU))
 	_button(_bar, "太陽系の全体", func(): look("sun", 85.0 * Solar.AU))
@@ -998,6 +1071,7 @@ func _choose(id: String) -> void:
 
 func _text(r: Rocket) -> void:
 	_chart_btn.visible = not out
+	_near_btn.visible = not _others.is_empty()
 	_info.position = Vector2(14, _bar.position.y + _bar.size.y + 8.0)
 	var b := Solar.main
 	var l := ["%s（日本の日付）" % Trip.date(Solar.t)]
@@ -1017,7 +1091,17 @@ func _text(r: Rocket) -> void:
 	_card.position = Vector2(size.x - _card.size.x - 14.0, size.y - _card.size.y - 14.0)
 
 
+## この船を真ん中に、まわりの船が全部入るまで寄る
+func look_near() -> void:
+	var far := 1000.0
+	for id in _others:
+		far = maxf(far, (_others[id].p as Vector3).length())
+	look("ship", far * 2.8)
+
+
 func about(id: String, r: Rocket) -> String:
+	if _others.has(id):
+		return "\n".join(ContactInfo.space(_others[id], r.global_basis.orthonormalized()))
 	var p := place(id)
 	var d := Vector3(p[0] - _ship[0], p[1] - _ship[1], p[2] - _ship[2]).length()
 	if id == "ship":
