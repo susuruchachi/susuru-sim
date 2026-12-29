@@ -118,6 +118,8 @@ var _last_vs := 0.0
 var _acc := 0.0
 var _water_t := 0.0
 var _crash_speed := 0.0
+var _loop := false         # 昇降舵を、姿勢や高さを保つ計算が動かしている
+var _trim_base := NAN      # 速い機体: 手を離してまっすぐ飛ぶトリムの位置 (NAN = spec.trim0)
 var _soft := 1.0           # 舵の効きが弱い (重い・遅い) ときは、上昇角をゆっくり合わせる
 var _tail := 0.0           # 尾が地面に着く機首の角度 [rad]。0 = 見ない
 
@@ -262,6 +264,7 @@ func place_in_air(p: Vector3, dir: Vector3, v: float) -> void:
 		else:
 			hi = a
 	trim = elevator
+	_trim_base = trim
 	_int = elevator
 	_hold_on = true
 	_hold_pitch = a
@@ -312,6 +315,8 @@ func _reset() -> void:
 	_air_t = 0.0
 	_water_t = 0.0
 	trim = spec.trim0
+	_trim_base = NAN
+	_loop = false
 	if lift:
 		lift.reset()
 	compress.fill(0.0)
@@ -486,7 +491,8 @@ func _actuators(dt: float) -> void:
 	if spec.span > 18.0:
 		if on_ground:
 			stab = move_toward(stab, 0.0, dt * 0.01)
-		elif assist or absf(stick.y) < 0.03:
+		elif _loop:
+			# 保つ計算が昇降舵を戻してくれるときだけ。トリムが固定のときに動かすと、機首が上がり続ける
 			stab = clampf(stab + elevator * dt * 0.06, -STAB_MAX, STAB_MAX)
 
 
@@ -559,6 +565,14 @@ func _assist(dt: float) -> Vector3:
 	if alt_hold and absf(stick.y) <= 0.03:
 		qw = _path_q(_level_path(alt_target), v, bank)
 		_hold_pitch = pitch
+	# 音速を超える機体は、舵の角度を固定しておくと、速くなっただけで何十 G も引き起こす (動圧が何百倍にもなる)。
+	# 姿勢を保たない設定でも、手を離したら曲がらずにまっすぐ飛ぶように合わせる。トリムを動かした分だけ上下に曲がる
+	var free := direct and not hold_attitude and not alt_hold and absf(stick.y) <= 0.03
+	var neutral := free and spec.vmax >= 340.0
+	if neutral:
+		var now := asin(clampf(linear_velocity.y / maxf(linear_velocity.length(), 1.0), -1.0, 1.0))
+		var level := cos(now) * cos(bank)
+		qw = _load_q(level + (trim - (spec.trim0 if is_nan(_trim_base) else _trim_base)) * 3.0, v, level)
 	# 失速の手前で止める
 	qw = minf(qw, (_alpha_max() - alpha) * 2.5)
 	# 遅いときは、引き続けても機首を上げすぎない (上がっては落ちるのを繰り返さないように)
@@ -569,11 +583,15 @@ func _assist(dt: float) -> Vector3:
 	var e := 0.0
 	if direct and absf(stick.y) > 0.03:
 		e = stick.y + _int      # 離したときのつり合いの舵は覚えておく
-	elif direct and not hold_attitude and not alt_hold:
+	elif free and not neutral:
+		if _loop:
+			# 保つのをやめた所のつり合いを、トリムとして引き継ぐ
+			_loop = false
+			trim = clampf(_int, -1.0, 1.0)
 		e = trim
 		_int = trim
 	else:
-		e = _pitch_loop(qw - w.x, ae, dt, 2.5 if alt_hold else 2.5 * clampf(ias / 200.0 - 1.0, 0.0, 1.0))
+		e = _pitch_loop(qw - w.x, ae, dt, 2.5 if alt_hold or neutral else 2.5 * clampf(ias / 200.0 - 1.0, 0.0, 1.0))
 	# 傾き
 	var pmax := 1.3 * agile
 	var pw := 0.0
@@ -634,6 +652,7 @@ func release_cmd() -> void:
 	_hold_on = false
 	_hold_bank = atan2(-global_transform.basis.x.y, global_transform.basis.y.y)
 	trim = clampf(elevator, -1.0, 1.0)
+	_trim_base = trim
 
 
 func set_control(m: Ctl) -> void:
@@ -644,6 +663,7 @@ func set_control(m: Ctl) -> void:
 
 ## quick: つり合いの舵を探す速さの下限 (経路を追うときと、とても速いときは早く合わせる)
 func _pitch_loop(err: float, ae: float, dt: float, quick: float) -> float:
+	_loop = true
 	_int = clampf(_int + err * dt * clampf(4.0 / ae, quick, 6.0), -1.2, 1.2)
 	return err * minf(5.0 / ae, 12.0) + _int
 
@@ -746,6 +766,7 @@ func nudge_trim(d: float) -> void:
 ## 今の速さと姿勢で、手を離してもつり合うようにトリムを合わせる
 func auto_trim() -> void:
 	trim = clampf(elevator, -1.0, 1.0)
+	_trim_base = trim
 	_int = trim
 	_hold_pitch = asin(clampf(-global_transform.basis.z.y, -1.0, 1.0))
 	_hold_bank = 0.0

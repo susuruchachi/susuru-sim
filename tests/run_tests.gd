@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
-	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -6436,6 +6436,50 @@ func test_plane_config() -> void:
 	check("no flame light when idle", sum.call() == 0.0)
 	a.free()
 	built[0].free()
+
+
+## 推力がとても大きい機体 (サンダーバード 1 号): 輪に並ぶノズルの推力が自動でそろい、推力線が重心を通り、手を離しても速さで勝手に引き起こさない
+func test_plane_thrust_line() -> void:
+	var c := PlaneConfig.from_spec(AircraftBuilder.build("airliner")[1], "test")
+	c.parts = c.parts.filter(func(p): return p.type != "engine")
+	c["modelMaxSpeedValue"] = 10.0
+	c["modelMaxSpeedUnit"] = "mach"
+	var kg := PlaneConfig.num(c.modelWeightKg)
+	var mi := PlaneConfig.model_basis(c).inverse()
+	for q in [[0, 0, 1], [0, -2, 2], [0, 2, 2], [-2, 0, 2], [2, 0, 2]]:
+		var p := PlaneConfig.new_part(c, "engine")
+		p["position"] = PlaneConfig.d3(PlaneConfig.v3(c.cg) + mi * Vector3(q[0], q[1] + 0.4, 14.0))
+		p["props"] = {"thrustKgf": kg, "spinAxis": "z", "engineKind": "rocket", "engineGroup": q[2]}
+	# 本人の設定と同じ形: 1 発だけにグループの最高速があり、その 1 発だけ推力がけた違い
+	var ring: Array = c.parts.slice(-4)
+	ring[0].props.merge({"groupMaxSpeedValue": 5.0, "thrustKgf": kg * 4.0}, true)
+	var gs := PlaneConfig.thrust_groups(c)
+	check("group speed belongs to the whole group", gs.size() == 2 and gs[2].list.size() == 4 and is_equal_approx(gs[2].v, 1700.0) and is_equal_approx(gs[1].v, 3400.0))
+	PlaneConfig.share_thrust(c, gs[2].list, 4000.0)
+	check("ring of nozzles gets equal thrust", ring.all(func(p): return p.props.thrustKgf == 1000.0), str(ring.map(func(p): return p.props.thrustKgf)))
+	for p in ring:
+		p.props.thrustKgf = kg
+	var s := PlaneConfig.to_spec(c, null)
+	var m := Vector3.ZERO
+	for e in s.engines:
+		m += e.pos.cross(e.dir * e.thrust)
+	check("strong engines push through the centre of gravity", absf(m.x / s.inertia.x) < 0.01, "%.3f rad/s2" % (m.x / s.inertia.x))
+	for hold in [true, false]:
+		var a := Airplane.new(s)
+		root.add_child(a)
+		a.set_physics_process(false)
+		a.control = Airplane.Ctl.DIRECT
+		a.assist = false
+		a.hold_attitude = hold
+		a.place_in_air(Vector3(0, 9000, 0), Vector3.FORWARD, 350.0)
+		var v0 := a.airspeed
+		var most := 0.0
+		a.throttle = 1.0
+		for i in 60 * 10:
+			a.step(1.0 / 60.0)
+			most = maxf(most, absf(a.load_factor - 1.0))
+		check("no pull-up by itself while speeding up (hold %s)" % hold, a.airspeed > v0 * 1.8 and most < 1.0, "%.0f -> %.0f m/s, %.2f G off" % [v0, a.airspeed, most])
+		a.free()
 
 
 ## 前輪式の機体の尾の下に補助の脚があっても (コンコルド)、尾輪式と間違えて尻もちをつかない。いっぱいに引いて離陸しても尾で壊れない

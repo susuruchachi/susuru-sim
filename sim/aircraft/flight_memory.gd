@@ -12,7 +12,7 @@ const STABLE := 60.0
 ## Airplane の、そのまま写す値
 const PLANE := ["throttle", "spool", "flaps", "flap_pos", "gear_down", "gear_pos", "spoiler", "spoiler_pos", "trim", "elevator",
 	"aileron", "rudder", "stab", "landing_light", "alt_hold", "alt_target", "group_on", "angular_velocity",
-	"_hold_pitch", "_hold_bank", "_hold_on", "_hold_path", "_hold_alt", "_int", "_clw", "_air_t"]
+	"_hold_pitch", "_hold_bank", "_hold_on", "_hold_path", "_hold_alt", "_int", "_loop", "_trim_base", "_clw", "_air_t"]
 const LIFT := ["lever", "spool", "hover", "yaw", "_int", "_trim"]
 
 

@@ -1005,45 +1005,44 @@ func _refresh_fleet() -> void:
 				_show_fields())
 
 
+## グループの最高速は、同じグループの前向きのエンジン全部に入れる
+func _set_group(pr: Dictionary, key: String, v: Variant) -> void:
+	pr[key] = v
+	if pr.get("spinAxis", "z") != "z":
+		return
+	for p: Dictionary in PlaneConfig.thrust_groups(c).get(clampi(roundi(PlaneConfig.num(pr.get("engineGroup"), 1.0)), 1, 4), {"list": []}).list:
+		for k in ["groupMaxSpeedValue", "groupMaxSpeedUnit"]:
+			p.props[k] = pr.get(k, 0 if k == "groupMaxSpeedValue" else "mach")
+
+
 func _engines(axis: String) -> Array:
 	return (c.get("parts", []) as Array).filter(func(p): return p.get("type") == "engine" and (axis == "" or PlaneConfig.props(p).get("spinAxis", "z") == axis))
 
 
-## 形と重さから自動で決めたときの推力に、グループごとの割合を保ったまま合わせる
+## 形と重さから自動で決めたときの推力に、グループごとに合わせる。対になるエンジンは同じ推力になる
 func _fit_thrust() -> void:
 	if flight.busy or flight._ana == null or flight._spec == null:
 		return
-	var list := _engines("z")
-	var by := {}
-	for p: Dictionary in list:
-		var v := PlaneConfig.to_mps(PlaneConfig.num(p.props.get("groupMaxSpeedValue")), String(p.props.get("groupMaxSpeedUnit", "mach")))
-		var g := [int(PlaneConfig.num(p.props.get("engineGroup"), 1.0)), v if v > 0.0 else PlaneConfig.speed(c)]
-		if not by.has(g):
-			by[g] = []
-		by[g].append(p)
+	var by := PlaneConfig.thrust_groups(c)
 	var bare: Dictionary = c.duplicate(true)
 	bare["parts"] = bare.parts.filter(func(p): return p.type != "engine")
 	var ana := flight._ana
-	var kind := flight._spec.power_kind
 	var out := {}
 	flight.busy = true
 	_show_perf()
 	var id := WorkerThreadPool.add_task(func():
-		for g: Array in by:
+		for g: int in by:
 			var b := bare.duplicate(true)
-			b["modelMaxSpeedValue"] = g[1] / 0.514444
+			b["modelMaxSpeedValue"] = by[g].v / 0.514444
 			b["modelMaxSpeedUnit"] = "kt"
-			out[g] = PlaneConfig.auto_thrust(b, ana, kind))
+			out[g] = PlaneConfig.auto_thrust(b, ana, by[g].kind))
 	while not WorkerThreadPool.is_task_completed(id):
 		await get_tree().process_frame
 	WorkerThreadPool.wait_for_task_completion(id)
 	flight.busy = false
-	for g in out:
-		var now := 0.0
-		for p in by[g]:
-			now += PlaneConfig.num(p.props.get("thrustKgf"))
-		for p in by[g]:
-			p.props["thrustKgf"] = roundf(out[g] * (PlaneConfig.num(p.props.get("thrustKgf")) / now if now > 0.0 else 1.0 / by[g].size()))
+	for g: int in out:
+		if out[g] > 0.0:
+			PlaneConfig.share_thrust(c, by[g].list, out[g])
 	_changed()
 	_refresh_all()
 	_show_fields()
@@ -1343,8 +1342,8 @@ func _show_fields() -> void:
 			_num_field(g, "推力 kgf", PlaneConfig.num(pr.get("thrustKgf"), 2000.0), 0.0, 50000000.0, 1.0, func(x): pr["thrustKgf"] = x)
 			_pick(g, "推す向き", {"z": "前へ", "y": "上へ", "x": "横へ"}, String(pr.get("spinAxis", "z")), func(k): pr["spinAxis"] = k)
 			_pick(g, "グループ", {"1": "1", "2": "2", "3": "3", "4": "4"}, str(int(PlaneConfig.num(pr.get("engineGroup"), 1.0))), func(k): pr["engineGroup"] = k.to_int())
-			_num_field(g, "グループの最高速", PlaneConfig.num(pr.get("groupMaxSpeedValue")), 0.0, 100000.0, 0.01, func(x): pr["groupMaxSpeedValue"] = x)
-			_pick(g, "その単位", {"mach": "マッハ", "kt": "ノット"}, String(pr.get("groupMaxSpeedUnit", "mach")), func(k): pr["groupMaxSpeedUnit"] = k)
+			_num_field(g, "グループの最高速", PlaneConfig.num(pr.get("groupMaxSpeedValue")), 0.0, 100000.0, 0.01, func(x): _set_group(pr, "groupMaxSpeedValue", x))
+			_pick(g, "その単位", {"mach": "マッハ", "kt": "ノット"}, String(pr.get("groupMaxSpeedUnit", "mach")), func(k): _set_group(pr, "groupMaxSpeedUnit", k))
 			_check("逆噴射できる", pr.get("noReverse", false) != true, func(on): pr["noReverse"] = not on)
 			if pr.get("spinAxis", "z") == "y":
 				_note(_fields, "上向きのエンジンは、推力の合計が重さより大きければ垂直に離着陸できます（X/Z で出力、J でホバリング）")
