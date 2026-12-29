@@ -54,6 +54,7 @@ var stand: FleetStand
 const MAX_RUDDER := 0.61   # 35°
 
 var _mesh: MeshInstance3D
+var _rig: FleetRig
 var _heave := 0.0
 var _pitch := 0.0
 var _roll := 0.0
@@ -95,6 +96,10 @@ func setup_stand(f: FleetStand, ocean: Ocean) -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_mesh = f.visual(60.0, 2500.0, 14000.0)
 	add_child(_mesh)
+	if not f.parts.is_empty():
+		_rig = FleetRig.new()
+		_mesh.add_child(_rig)
+		_rig.setup(f, _mesh.visibility_range_end)
 	_mesh.add_child(TrafficLights.make(length, beam, freeboard, type))
 	if not f.funnels.is_empty():
 		var sm := FunnelSmoke.new()
@@ -200,6 +205,8 @@ func place(ocean: Ocean, dt: float, sample: bool) -> void:
 		position.y -= damage.sinkage
 		rotation.x += damage.trim
 		rotation.z += damage.heel
+	if _rig:
+		_rig.sail(dt, u, rudder, 0.65 * draft)
 
 
 var _pitch_target := 0.0
