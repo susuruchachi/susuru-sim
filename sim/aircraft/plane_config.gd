@@ -20,6 +20,7 @@ const SHAPES := {"aileron": [0.65, 0.95, 0.25], "elevator": [0.0, 1.0, 0.3], "ru
 ## 範囲を持っていない古い設定: 覆う割合と翼弦の割合
 const LEGACY := {"aileron": [0.2, 0.25], "elevator": [1.0, 0.25], "rudder": [1.0, 0.25], "flap": [0.636, 0.25], "spoiler": [0.2, 0.15]}
 const KGF := 9.80665
+const GIMBAL := 0.12      # ノズルが向きを変えられる角度 [rad]
 
 
 static func v3(d, def := Vector3.ZERO) -> Vector3:
@@ -512,6 +513,11 @@ static func _engines(c: Dictionary, s: AircraftSpec, fix: Basis, mb: Basis, cg: 
 					e.prop_r = f.prop_r
 		best[e.kind] = best.get(e.kind, 0.0) + e.thrust
 		list.append(e)
+	# グループの最高速は、1 発にだけ入れてあっても、そのグループ全部のもの
+	for e in list:
+		for o in list:
+			if o.group == e.group:
+				e.group_v = maxf(e.group_v, o.group_v)
 	# 取付角で推力のずれがかえって増える (壊れた角度) なら、まっすぐ前へ
 	var with := 0.0
 	var without := 0.0
@@ -529,11 +535,38 @@ static func _engines(c: Dictionary, s: AircraftSpec, fix: Basis, mb: Basis, cg: 
 			e.fixed = false
 		return
 	s.engines = list
+	if not list.any(func(e): return e.dir.distance_to(Vector3.FORWARD) > 1.0e-4):
+		_gimbal(s)
 	var top := 0.0
 	for k: int in best:
 		if best[k] > top:
 			top = best[k]
 			s.power_kind = k as AircraftSpec.Power
+
+
+## 推力が重さより大きい機体 (サンダーバード 1 号など) は、推力線が重心から少しずれただけで、舵で押さえきれないほど機首を振る。
+## 本物のロケットのように、ノズルをわずかに上下へ向けて、グループごとに推力が重心を通るようにする。取付角を自分で決めてある機体はそのまま
+static func _gimbal(s: AircraftSpec) -> void:
+	var total := 0.0
+	for e in s.engines:
+		total += e.thrust * (1.0 + e.ab)
+		if e.kind == AircraftSpec.Power.PROP:
+			return
+	if total < s.mass * AircraftSpec.G:
+		return
+	for g in s.groups():
+		var y := 0.0
+		var z := 0.0
+		for e in s.engines:
+			if e.group == g:
+				y += e.pos.y * e.thrust * (1.0 + e.ab)
+				z += e.pos.z * e.thrust * (1.0 + e.ab)
+		if absf(z) < 1.0:
+			continue
+		var t := clampf(atan(-y / z), -GIMBAL, GIMBAL)
+		for e in s.engines:
+			if e.group == g:
+				e.dir = Vector3(0.0, sin(t), -cos(t))
 
 
 static func _wheels(parts: Array, s: AircraftSpec, mb: Basis, cg: Vector3) -> void:
@@ -776,6 +809,56 @@ static func auto_thrust(c: Dictionary, ana: AircraftAnalyzer, kind: AircraftSpec
 	for e in s.engines:
 		t += e.thrust
 	return t / KGF
+
+
+## 前向きのエンジンをグループに分ける: {番号: {"list": 部品, "v": グループの最高速 [m/s] (決めていなければ機体の最高速), "kind": 種類}}。
+## 最高速が 1 発にだけ入れてあっても、グループ全体のもの (別々に数えると、その 1 発だけ推力がけた違いになる)
+static func thrust_groups(c: Dictionary) -> Dictionary:
+	var by := {}
+	for p: Dictionary in c.get("parts", []):
+		if p.get("type") != "engine" or props(p).get("spinAxis", "z") != "z":
+			continue
+		var pr := props(p)
+		var g := clampi(roundi(num(pr.get("engineGroup"), 1.0)), 1, 4)
+		if not by.has(g):
+			var k := String(pr.get("engineKind", "prop"))
+			by[g] = {"list": [], "v": 0.0, "kind": AircraftSpec.Power.JET if k.begins_with("jet") else (AircraftSpec.Power.ROCKET if k == "rocket" else AircraftSpec.Power.PROP)}
+		by[g].list.append(p)
+		by[g].v = maxf(by[g].v, to_mps(num(pr.get("groupMaxSpeedValue")), String(pr.get("groupMaxSpeedUnit", "mach"))))
+	for g: int in by:
+		if by[g].v <= 0.0:
+			by[g].v = speed(c)
+	return by
+
+
+## 推力の合計 total [kgf] を list のエンジンに分ける。中心から同じ距離に並ぶ同じ種類のエンジン (左右の組、輪に並ぶノズル) は同じ推力にする。
+## 中央と外側のような、組どうしの割合は今のまま
+static func share_thrust(c: Dictionary, list: Array, total: float) -> void:
+	var mb := nose_fix(c) * model_basis(c)
+	var mid := 0.0
+	var now := 0.0
+	for p: Dictionary in list:
+		mid += (mb * v3(p.get("position"))).y / list.size()
+		now += maxf(num(props(p).get("thrustKgf")), 0.0)
+	var x0 := (mb * v3(c.get("cg"))).x
+	var far := 0.0
+	var rs := []
+	for p: Dictionary in list:
+		var q := mb * v3(p.get("position"))
+		rs.append(Vector2(q.x - x0, q.y - mid).length())
+		far = maxf(far, rs[-1])
+	var near := maxf(0.05 * far, 0.02)
+	var out := []
+	for i in list.size():
+		var sum := 0.0
+		var n := 0
+		for j in list.size():
+			if absf(rs[i] - rs[j]) <= near and props(list[i]).get("engineKind", "prop") == props(list[j]).get("engineKind", "prop"):
+				sum += maxf(num(props(list[j]).get("thrustKgf")), 0.0)
+				n += 1
+		out.append(total * (sum / n / now if now > 0.0 else 1.0 / list.size()))
+	for i in list.size():
+		props(list[i])["thrustKgf"] = maxf(roundf(out[i]), 1.0)
 
 
 ## 飛べる翼が見つからないモデルの、何も部品の無い設定
