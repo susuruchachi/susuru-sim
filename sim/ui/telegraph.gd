@@ -112,6 +112,10 @@ func _ring(ans: bool, _steps := 1) -> void:
 
 
 func _process(delta: float) -> void:
+	advance(delta)
+
+
+func advance(delta: float) -> void:
 	_time += delta
 	if _answer_at >= 0.0 and _time >= _answer_at:
 		_answer_at = -1.0

@@ -1344,12 +1344,12 @@ func _physics_process(delta: float) -> void:
 		if _steady > FlightMemory.STABLE:
 			_tries = 0
 	plane.rough = 0.1 + 0.1 * main.weather.cloud + 0.12 * main.weather.rain_here if main.weather else 0.0
-	rush = plane.linear_velocity.length() > (RUSH_V if not rush else RUSH_V * 0.9)
+	rush = plane.linear_velocity.length() * TimeWarp.now > (RUSH_V if not rush else RUSH_V * 0.9)
 	_control(delta)
 	if pilot:
 		if plane.stick.length() > 0.35 or plane.pedal != 0.0 and not plane.on_ground and absf(plane.pedal) > 0.5:
 			stop_auto("手での操縦に戻しました")
-		else:
+		elif not TimeWarp.plane_held:
 			pilot.step(plane, delta)
 	_rw_t -= delta
 	if _rw_t <= 0.0:

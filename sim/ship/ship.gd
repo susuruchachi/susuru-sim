@@ -106,6 +106,8 @@ static var hydro_every := 1
 ## 遠くにいる (飛行中): 水の力を 3 ステップに分けて計算する
 var lite := false
 var _hydro_phase := 0
+## 時間の早送り中で、ShipCruise が動かしている (剛体は止めてある)
+var cruising := false
 ## 水平面の操縦運動 (MMG)。_ready で船体の寸法から係数を推定する。
 var maneuver: ShipManeuvering
 var hull_tris: PackedVector3Array
@@ -426,6 +428,8 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if cruising:
+		return
 	_follow_commands(delta)
 	if ocean == null:
 		return

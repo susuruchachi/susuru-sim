@@ -321,7 +321,8 @@ func _reset() -> void:
 # ---------------------------------------------------------------- 進める
 
 func _physics_process(delta: float) -> void:
-	step(delta)
+	if not TimeWarp.plane_held or self is Rocket:
+		step(delta)
 
 
 ## dt 秒進める (テストは直接呼ぶ)
