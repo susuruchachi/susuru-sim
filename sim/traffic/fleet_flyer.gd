@@ -45,6 +45,12 @@ var _wait := 0.0
 var _t := 0.0
 var _floor := 0.0
 var _ground := NAN
+## 見た目: プロペラ・脚・炎。脚は 1 = 下りている
+var rig: FleetRig
+var gear := 0.0
+var spool := 0.6
+var flame := 0.0
+var _burn := 0.0
 
 
 func setup(f: FleetStand) -> void:
@@ -53,6 +59,9 @@ func setup(f: FleetStand) -> void:
 	radar_radius = maxf(0.5 * f.length, 8.0)
 	var mi := f.visual(250.0, 5000.0, 30000.0)
 	add_child(mi)
+	rig = FleetRig.new()
+	add_child(rig)
+	rig.setup(f, mi.visibility_range_end)
 	# 航空灯: 右の翼端 緑、左 赤、尾 白
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -142,6 +151,7 @@ func start_takeoff() -> void:
 	v = 0.0
 	pitch = stand.stand_pitch
 	pos.y = _ground_y() + _stand_h()
+	gear = 1.0
 	_place()
 
 
@@ -169,6 +179,34 @@ func start_space(l: Node3D, o: Vector3, r: Vector3, facing: Vector3) -> void:
 # ---------------------------------------------------------------- 1 コマ
 
 func step(dt: float) -> void:
+	_move(dt)
+	_animate(dt)
+
+
+## プロペラの回転、脚の上げ下げ、噴射の強さを、飛び方に合わせる
+func _animate(dt: float) -> void:
+	# 脚: 地面から 60 m 上がったら 5 秒ほどでしまい、進入中は接地の 40 秒くらい前に出す
+	var down := on_ground()
+	if phase == Phase.APPROACH:
+		down = -_along(pos).x < v * 40.0
+	elif phase == Phase.CRUISE and gear > 0.0 and rw_id >= 0:
+		down = pos.y - rw_b.y - stand.stand_h < 60.0
+	gear = move_toward(gear, 1.0 if down else 0.0, dt / 5.0)
+	var climbing := phase == Phase.CRUISE and vy > 3.0
+	var want: float = {Phase.TAKEOFF: 1.0, Phase.APPROACH: 0.35, Phase.ROLL: 0.15, Phase.TAXI: 0.15, Phase.WAIT: 0.05, Phase.SPACE: 0.6}.get(phase, 0.85 if climbing else 0.65)
+	spool = move_toward(spool, want, 0.25 * dt)
+	flame = spool
+	if phase == Phase.SPACE and not stand.gravity:
+		# 宇宙ではふつうのロケットは惰性で飛ぶ。ときどき噴いて少しずつ速くなる
+		_burn = fmod(_burn + dt, 60.0)
+		flame = 1.0 if _burn < 25.0 else 0.0
+		rel -= basis.z * 0.5 * flame * dt
+	# 再燃焼装置は離陸から、高さ 300 m くらいまで
+	var ab := phase == Phase.TAKEOFF or climbing and rw_id >= 0 and pos.y - rw_b.y < 300.0
+	rig.update(dt, spool, gear, flame, ab)
+
+
+func _move(dt: float) -> void:
 	match phase:
 		Phase.SPACE:
 			if not is_instance_valid(lead):

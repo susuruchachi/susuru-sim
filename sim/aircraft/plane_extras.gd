@@ -32,17 +32,7 @@ func setup(s: AircraftSpec) -> void:
 		if look.is_empty():
 			continue
 		var r := nozzle(e.plume_w, e.thrust, size) * (e.plume_scale if e.plume_w <= 0.0 else 1.0)
-		var mi := MeshInstance3D.new()
-		mi.mesh = tube_mesh()
-		var m := ShaderMaterial.new()
-		m.shader = preload("res://sim/aircraft/flame.gdshader")
-		m.set_shader_parameter("core", look.core if e.tint.a <= 0.0 else look.core.lerp(Color(e.tint, 1.0), 0.45))
-		m.set_shader_parameter("halo", look.halo if e.tint.a <= 0.0 else Color(e.tint, 1.0))
-		m.set_shader_parameter("beads", look.beads)
-		mi.material_override = m
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var back := -e.dir.normalized()
-		mi.transform = Transform3D(Basis.looking_at(back, Vector3.UP if absf(back.y) < 0.95 else Vector3.RIGHT), e.pos)
+		var mi := flame(look, e.pos, e.dir, e.tint)
 		mi.set_meta("r", r)
 		mi.visible = false
 		add_child(mi)
@@ -83,14 +73,35 @@ func update(dt: float, a: Airplane) -> void:
 		mi.visible = k > 0.01
 		if mi.visible:
 			var r: float = mi.get_meta("r")
-			var slim := maxf(float(f[2].len) * e.plume_len * k * flick * sqrt(wide), 0.05)
-			mi.basis = mi.basis.orthonormalized() * Basis.from_scale(Vector3(r * wide, r * wide, r * slim))
-			mi.material_override.set_shader_parameter("power", k * float(f[2].a) * (e.tint.a if e.tint.a > 0.0 else 1.0) / sqrt(wide))
-			mi.material_override.set_shader_parameter("slim", slim)
+			burn(mi, f[2], r, e.plume_len, k, e.tint, flick, wide)
 	if _light:
 		_light.update(power)
 	for l in _legs:
 		l.visible = a.gear_pos > 0.5
+
+
+## 炎 1 本の節。dir = 推力の向き (炎は逆へ伸びる)。burn で燃やす
+static func flame(look: Dictionary, pos: Vector3, dir: Vector3, tint: Color) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = tube_mesh()
+	var m := ShaderMaterial.new()
+	m.shader = preload("res://sim/aircraft/flame.gdshader")
+	m.set_shader_parameter("core", look.core if tint.a <= 0.0 else look.core.lerp(Color(tint, 1.0), 0.45))
+	m.set_shader_parameter("halo", look.halo if tint.a <= 0.0 else Color(tint, 1.0))
+	m.set_shader_parameter("beads", look.beads)
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var back := -dir.normalized()
+	mi.transform = Transform3D(Basis.looking_at(back, Vector3.UP if absf(back.y) < 0.95 else Vector3.RIGHT), pos)
+	return mi
+
+
+## r: ノズルの半径、length: 長さの倍率、k: 出力 0〜1、flick: ゆらぎ、wide: 空気が薄いときの広がり
+static func burn(mi: MeshInstance3D, look: Dictionary, r: float, length: float, k: float, tint: Color, flick: float, wide := 1.0) -> void:
+	var slim := maxf(float(look.len) * length * k * flick * sqrt(wide), 0.05)
+	mi.basis = mi.basis.orthonormalized() * Basis.from_scale(Vector3(r * wide, r * wide, r * slim))
+	mi.material_override.set_shader_parameter("power", k * float(look.a) * (tint.a if tint.a > 0.0 else 1.0) / sqrt(wide))
+	mi.material_override.set_shader_parameter("slim", slim)
 
 
 ## 炎を包む筒: 半径 1.3 (flame.gdshader と同じ)、根元 z = 0 から -Z へ長さ 1、両端をふさぐ

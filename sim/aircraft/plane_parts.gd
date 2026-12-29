@@ -28,8 +28,8 @@ static var _prop_re: RegEx
 static var _leg_re: RegEx
 
 var parts: Array = []     # {kind, node か (sk, bone), base, m, minv, pivot, axis, side, w}
-var _discs: Array = []
-var _plane: Airplane
+var discs: Array = []
+var _plane: Node3D
 var _last := []
 var _morphs: Array = []    # 脚の格納・展開のシェイプキー [MeshInstance3D, 番号, 1 = 格納 / 0 = 展開]
 
@@ -110,7 +110,7 @@ static func _bone_moves(n: Node, kind: String) -> bool:
 	return false
 
 
-func setup(plane: Airplane, visual: Node3D, spec: AircraftSpec) -> void:
+func setup(plane: Node3D, visual: Node3D, spec: AircraftSpec) -> void:
 	_plane = plane
 	parts.clear()
 	for it: Array in find_nodes(visual):
@@ -539,26 +539,31 @@ static func _hinge(pts: PackedVector3Array, bb: AABB, up: bool) -> Array:
 
 ## 回るプロペラの薄い円
 func _disc(p: Vector3, axis: Vector3, r: float) -> void:
+	var mi := disc(2.0 * r)
+	mi.transform = Transform3D(Basis.looking_at(axis, Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT), p)
+	_plane.add_child(mi)
+	discs.append(mi)
+
+
+static func disc(size: float) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var m := QuadMesh.new()
-	m.size = Vector2.ONE * 2.0 * r
+	m.size = Vector2.ONE * size
 	mi.mesh = m
 	var mat := ShaderMaterial.new()
 	mat.shader = preload("res://sim/aircraft/prop_disc.gdshader")
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.transform = Transform3D(Basis.looking_at(axis, Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT), p)
-	_plane.add_child(mi)
-	_discs.append(mi)
+	return mi
 
 
 func update() -> void:
-	var a := _plane
+	var a := _plane as Airplane
 	var key := [snappedf(a.aileron, 0.01), snappedf(a.elevator, 0.01), snappedf(a.rudder, 0.01), snappedf(a.flap_pos, 0.01),
 		snappedf(a.spoiler_pos, 0.02), snappedf(a.gear_pos, 0.01)]
 	var same := key == _last
 	_last = key
-	for d in _discs:
+	for d in discs:
 		d.material_override.set_shader_parameter("amount", clampf(a.spool * 3.0, 0.0, 1.0) if not a.wrecked else 0.0)
 	if not same:
 		for m: Array in _morphs:
