@@ -37,7 +37,11 @@ func make(plain: Callable) -> void:
 	_lines = _canvas(_paint_lines)
 	map = StarMap.new(flight, true)
 	map.visible = false
-	map.opened.connect(func(): flight.main.star_map.open())
+	map.opened.connect(func():
+		var full: StarMap = flight.main.star_map
+		full.open()
+		if map.mode == StarMap.Mode.RADAR and full.visible and not full._others.is_empty():   # レーダーを押したら、映っている船の所まで寄る
+			full.look_near())
 	add_child(map)
 	box = GridContainer.new()
 	box.add_theme_constant_override("h_separation", 6)

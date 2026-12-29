@@ -11,12 +11,12 @@ const GROUPS := [
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
-		"test_views", "test_steady_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
+		"test_views", "test_steady_views", "test_chart_world", "test_chart_contacts", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -7107,6 +7107,55 @@ func test_chart_world() -> void:
 	Geo.origin_lon = lon0
 
 
+## 海図でほかの船を押すと説明が出て、船が消えたら説明も消える
+func test_chart_contacts() -> void:
+	var w := make_world(0)
+	var me: Ship = w[2]
+	me.linear_velocity = Vector3(0, 0, -5)
+	var tr := Traffic.new()
+	tr.ocean = w[1]
+	tr.get_ship = func(): return me
+	w[0].add_child(tr)
+	tr.set_process(false)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1
+	var s := TrafficShip.new()
+	s.setup("container", rng)
+	tr.add_child(s)
+	s.pos = Vector2(0, -2000)
+	s.position = Vector3(0, 0, -2000)
+	s.psi = PI
+	s.u = 5.0
+	var c := ChartPanel.new()
+	root.add_child(c)
+	c.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	c.size = Vector2(1152, 648)
+	c.get_ship = func(): return me
+	c.zoom = 14.0
+	c.center = Vector3.ZERO
+	var tap := func(p: Vector2) -> void:
+		for down in [true, false]:
+			var e := InputEventMouseButton.new()
+			e.button_index = MOUSE_BUTTON_LEFT
+			e.position = p
+			e.pressed = down
+			c._gui_input(e)
+	var q := c._to_screen(s.global_position)
+	tap.call(q + Vector2(12, 8))
+	check("海図: 船を押すと選べる (地点は選ばない)", c._boat == s and c._pick == null)
+	var t := "\n".join(ContactInfo.sea(s, me))
+	check("海図: 船の説明", t.contains("コンテナ船") and t.contains("針路 180°") and t.contains("9.7 ノット") and t.contains("北（000°）") and t.contains("ぶつかるおそれ"), t.replace("\n", " / "))
+	var near := Traffic.cpa(Vector2.ZERO, Vector2(0, -5), Vector2(0, -2000), s.velocity())
+	check("海図: 正面から来る船は約 3 分後", absf(near.y - 200.0) < 5.0 and t.contains("3 分後"))
+	tap.call(q + Vector2(150, 0))
+	check("海図: 船の無い所を押すと地点を選ぶ", c._boat == null and c._pick != null)
+	tap.call(q)
+	s.free()
+	check("海図: 消えた船は選んだままにしない", not is_instance_valid(c._boat) and c._others().is_empty())
+	c.queue_free()
+	w[0].queue_free()
+
+
 ## 海の氷の問い合わせ: 実際の海の季節の移り変わりと合うか
 func test_sea_ice() -> void:
 	var a := SeaIce.at(44.3, 144.6, 46)
@@ -7886,6 +7935,13 @@ func test_star_map() -> void:
 	check("星図: シリウスは 8.6 光年", absf((n.pos[s] as Vector3).length() - 8.6) < 0.1 and absf(n.mag[s] - 1.45) < 0.15, str(n.pos[s]))
 	# 計器の球: 機首の向きは真ん中 (手前)
 	check("計器の球の真ん中は機首", SpaceConsole.spot(Vector3.FORWARD) == Vector3(0, 0, 1) and SpaceConsole.spot(Vector3.RIGHT) == Vector3.RIGHT)
+
+
+## 星図のほかの船: 船から見た向きと、最接近の説明
+func test_star_map_contacts() -> void:
+	check("星図: 船から見た向き", ContactInfo.side(Vector3(0, 0, -1)) == "正面" and ContactInfo.side(Vector3(1, 1, 0)) == "右の上" and ContactInfo.side(Vector3(-1, -0.5, 1)) == "左後ろの下" and ContactInfo.side(Vector3(0, -1, 0.1)) == "真下")
+	var t := "\n".join(ContactInfo.space({"id": "@a1", "name": "駆逐艦", "kind": "演習の相手", "p": Vector3(1000, 0, -8000), "v": Vector3(0, 0, 100), "len": 118.0, "hp": 0.5}, Basis.IDENTITY))
+	check("星図: ほかの船の説明", t.contains("駆逐艦（演習の相手）") and t.contains("50 %") and t.contains("正面") and t.contains("100 m/s・近づいています") and t.contains("80 秒後・1000 m"), t.replace("\n", " / "))
 
 
 ## 定期航路: 見積もりどおりに着き、採点して、引き継いだ成績に足す
