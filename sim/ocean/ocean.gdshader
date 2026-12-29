@@ -72,6 +72,19 @@ uniform vec4 u_ship_pose = vec4(0.0, 0.0, 0.0, -1.0); // 今の船の x, z と�
 uniform vec2 u_ship_vd = vec2(0.0, -1.0);  // 今の船の進む向き
 uniform float u_wake_life = 75.0;   // 航跡の泡が消えきるまでの時間 [s]
 
+// 荒れた海で船首が両舷へ押し出す砕け波 (hull_wash.gd)。塊の高さ [m] を新しい順に (x = 左舷, y = 右舷)
+#if QUALITY == 0
+const int WASH_MAX = 24;
+#elif QUALITY == 1
+const int WASH_MAX = 32;
+#else
+const int WASH_MAX = 48;
+#endif
+uniform vec2 u_wash[WASH_MAX];
+uniform vec4 u_wash_k = vec4(1.0);     // (2 番目の値の古さ [s], 間隔 [s], 広がりの時定数 [s], 喫水 [m])
+uniform float u_wash_bow = 6.0;        // 船の中心から船首まで [m]
+uniform bool u_wash_on = false;
+
 // 船のまわりの細かい海面 (u_is_near = true) と、広い海面が描かない四角
 uniform bool u_is_near = false;
 uniform vec4 u_near_rect = vec4(0.0);
@@ -396,6 +409,86 @@ vec4 hullfx(vec2 p, out vec2 disp) {
 	return vec4(h * nrm, g * nrm, min(f * nrm, 1.0));
 }
 
+// t 秒前に船首が押し出した塊の高さ [m]
+vec2 wash_at(float t) {
+	if (t <= 0.0) return vec2(0.0);
+	float f = t < u_wash_k.x ? t / u_wash_k.x : 1.0 + (t - u_wash_k.x) / u_wash_k.y;
+	int i = int(f);
+	if (i >= WASH_MAX - 1) return vec2(0.0);
+	return mix(u_wash[i], u_wash[i + 1], f - float(i)) * (1.0 - smoothstep(0.7, 1.0, f / float(WASH_MAX - 1)));
+}
+
+// 塊の境目は進む向きに直角なまっすぐな帯にせず、外ほど後ろへ流し、でこぼこに崩す (ずらす時間 [s])
+float wash_skew(float y, float spd, float pn) {
+	return (pn - 0.3) * 0.7 * u_wash_k.z - 0.45 * max(y - 0.5 * u_ship_size.x, 0.0) / max(spd, 1.0);
+}
+
+// 砕け波の形。t = 船首が通ってからの時間 [s], s = 船首からの距離 [m], y = 航跡の中心からの距離 [m],
+// pn = 先端のでこぼこ (0〜1), cell = 描ける細かさ [m]。戻り値 x = 高さ [m], y = 泡が覆う割合
+vec2 wash_shape(float t, float s, float y, float h, float pn, float cell) {
+	if (h < 0.01) return vec2(0.0);
+	float tau = u_wash_k.z;
+	float hb = 1.0 - min(s / (0.3 * u_ship_size.y), 1.0);
+	hb = 0.5 * u_ship_size.x * (1.0 - hb * hb);
+	float reach = 0.9 * sqrt(GRAVITY * h) * tau * (1.0 - exp(-t / tau));
+	float d = y - hb - reach * (0.62 + 1.1 * pn);
+	// 先端は外側が急で、内側は長い坂。先端のすぐ内側は少しへこむ
+	float wo = max(0.8 * h, 1.2 * cell);
+	float wi = max(2.6 * h, 2.0 * cell);
+	float w = d > 0.0 ? wo : wi;
+	float up = exp(-d * d / (w * w));
+	float hollow = exp(-pow((d + 2.6 * wi) / (1.6 * wi), 2.0));
+	float grow = smoothstep(0.0, 0.25 * tau, t);
+	float ht = h * grow * exp(-t / (1.3 * tau)) * (1.0 * up - 0.2 * hollow);
+	// 泡は大きな塊ほど濃く、長く残る。先端がいちばん白く、内側は網目にほどけていく
+	float amount = smoothstep(0.02, 0.15, h / u_wash_k.w) * exp(-t / (1.4 * tau + 4.0 * h));
+	float inside = 1.0 - smoothstep(-0.8 * wo, 0.9 * wo, d);
+	float front = exp(-max(-d, 0.0) / (3.0 * wi)) * exp(-t / (1.5 * tau));
+	return vec2(ht, amount * inside * mix(0.8, 1.0, front) * smoothstep(0.0, 0.1 * tau, t));
+}
+
+// 先端のでこぼこ: 大きなうねりと細かいちぎれ。水に張りついた模様なので船と一緒には動かない
+float wash_ragged(vec2 p) {
+	float sz = max(u_ship_size.x, 3.0);
+	vec2 q = p + u_tex_off;
+	return textureLod(foam_tex, q / (sz * 9.0) + 0.17, 3.0).r * 0.6 + textureLod(foam_tex, q / (sz * 3.1) + 0.4, 2.0).r * 0.4;
+}
+
+// 頂点用: いちばん近い航跡の区間から砕け波の高さを出す (船のまわりの細かい海面だけなので、新しい点だけ見る)
+float wash_height(vec2 p) {
+	if (!u_wash_on || !u_trail_live || u_trail_n < 2 || !in_box(p, u_wake_box)) return 0.0;
+	float best = 1e9;
+	float t = 0.0;
+	float s = 0.0;
+	float lat = 0.0;
+	float bw = 0.0;
+	float sp = 1.0;
+	for (int i = 0; i < 12; i++) {
+		if (i >= u_trail_n - 1 || u_trail_band[i].w > 0.5) break;
+		vec4 a = u_trail[i];
+		vec4 b = u_trail[i + 1];
+		vec2 ab = b.xy - a.xy;
+		float l2 = max(dot(ab, ab), 1e-4);
+		vec2 dir = l2 > 1e-2 ? ab / sqrt(l2) : -u_ship_vd;
+		float k = clamp(dot(p - a.xy, ab) / l2, 0.0, 1.0);
+		float fwd = i == 0 ? max(-dot(p - a.xy, dir), 0.0) : 0.0;
+		float d = fwd > 0.0 ? abs(dot(p - a.xy, vec2(dir.y, -dir.x))) : distance(p, a.xy + ab * k);
+		if (d < best) {
+			best = d;
+			float spd = max(mix(a.w, b.w, k), 0.5);
+			sp = spd;
+			s = mix(u_trail_band[i].z, u_trail_band[i + 1].z, k) + u_wash_bow - fwd;
+			t = u_time - mix(a.z, b.z, k) + (u_wash_bow - fwd) / spd;
+			lat = dot(p - a.xy, vec2(dir.y, -dir.x));
+			bw = mix(u_trail_band[i].x, u_trail_band[i + 1].x, k) - 0.5 * u_ship_size.x;
+		}
+	}
+	if (t <= 0.0) return 0.0;
+	float pn = wash_ragged(p);
+	vec2 hh = wash_at(max(t + wash_skew(best - bw, sp, pn), 0.01));
+	return wash_shape(t, s, best - bw, lat > 0.0 ? hh.y : hh.x, pn, u_near_cell).x;
+}
+
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec2 x0 = wp.xz;
@@ -438,7 +531,7 @@ void vertex() {
 			p = mix(cs, p, b);
 		}
 		vec2 hd;
-		p.y += hullfx(p.xz, hd).x * b;
+		p.y += (hullfx(p.xz, hd).x + wash_height(p.xz)) * b;
 		p.xz += hd * b;
 		v_nb = b;
 	}
@@ -501,11 +594,39 @@ float wake_pass(vec2 p, float best, float age, float spd, float ahead, float lat
 	return max(turb, 0.85 * arm);
 }
 
+// 航跡の帯 1 本ぶんの砕け波。ws = (泡の割合, 高さ, 傾き x, z)。泡の濃いほうを残す
+void wash_pass(vec2 p, float best, float age, float spd, float ahead, float lat, vec3 band, float over, vec2 dir, float fp, inout vec4 ws) {
+	if (!u_wash_on || spd < 0.5) return;
+	float lead = (u_wash_bow - ahead) / spd;
+	float t = age + lead;
+	if (t <= 0.0) return;
+	float s = band.z + u_wash_bow - ahead;
+	float y = best - (band.x - 0.5 * u_ship_size.x);
+	float pn = wash_ragged(p);
+	float th = max(t + wash_skew(y, spd, pn), 0.01);
+	pn += 0.22 * (texture(foam_tex, (p + u_tex_off) / (0.55 * max(u_ship_size.x, 3.0))).r - 0.3);
+	vec2 hh = wash_at(th);
+	float h = lat > 0.0 ? hh.y : hh.x;
+	if (h < 0.01) return;
+	float cell = max(0.5, fp);
+	vec2 c = wash_shape(t, s, y, h, pn, cell);
+	c.y *= exp(-pow(over / (0.25 * u_ship_size.y), 2.0));
+	if (c.y <= ws.x) return;
+	// 傾き: 横は形の差分、前後は時間の差分 (帯が斜めなので効く)
+	float e = max(0.5, 0.25 * h);
+	float gy = (wash_shape(t, s, y + e, h, pn, cell).x - c.x) / e;
+	vec2 h2 = wash_at(th + e / spd);
+	float gs = (wash_shape(t + e / spd, s + e, y, lat > 0.0 ? h2.y : h2.x, pn, cell).x - c.x) / e;
+	vec2 g = vec2(dir.y, -dir.x) * sign(lat) * gy + dir * gs;
+	ws = vec4(c.y, c.x, g);
+}
+
 // 航跡の泡と、泡の筋で細かいさざ波が消える「なめらかな帯」
 // 旋回で自分の航跡を横切ると、p の近くを航跡が 2 回以上通る。いちばん近い区間ひとつだけで決めると、
 // 新しい帯と古い帯の真ん中で年齢・幅・向きがいきなり入れ替わり、帯がまっすぐ切れて見えた。
 // 点の列に沿って距離が極小になる区間 (= 航跡が p のそばを通るたび) ごとに強さを出し、いちばん強いものを使う
-float wake(vec2 p, out float slick, out vec2 wdir) {
+float wake(vec2 p, float fp, out float slick, out vec2 wdir, out vec4 ws) {
+	ws = vec4(0.0);
 	slick = 0.0;
 	wdir = vec2(1.0, 0.0);
 	if (u_trail_n < 2 || p.x < u_wake_box.x || p.y < u_wake_box.y || p.x > u_wake_box.z || p.y > u_wake_box.w) {
@@ -530,6 +651,7 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 			if (pend) {
 				float sl;
 				float w = wake_pass(p, best, age, spd, ahead, lat, band, live, over, sl);
+				wash_pass(p, best, age, spd, ahead, lat, band, over, cdir, fp, ws);
 				if (w > res) { res = w; wdir = cdir; }
 				slick = max(slick, sl);
 			}
@@ -555,6 +677,7 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 		if (pend && d > prev_d + 1e-3) {
 			float sl;
 			float w = wake_pass(p, best, age, spd, ahead, lat, band, live, over, sl);
+			wash_pass(p, best, age, spd, ahead, lat, band, over, cdir, fp, ws);
 			if (w > res) { res = w; wdir = cdir; }
 			slick = max(slick, sl);
 			pend = false;
@@ -579,6 +702,7 @@ float wake(vec2 p, out float slick, out vec2 wdir) {
 	if (pend) {
 		float sl;
 		float w = wake_pass(p, best, age, spd, ahead, lat, band, live, over, sl);
+		wash_pass(p, best, age, spd, ahead, lat, band, over, cdir, fp, ws);
 		if (w > res) { res = w; wdir = cdir; }
 		slick = max(slick, sl);
 	}
@@ -704,8 +828,22 @@ void fragment() {
 
 	float slick;
 	vec2 wdir;
-	float wk_trail = wake(x0, slick, wdir);
+	vec4 ws;
+	float wk_trail = wake(v_pxz, fp, slick, wdir, ws);
 	float wk = max(wk_trail, hull_foam);
+
+	// 荒れた海の砕け波の傾き。泡の中は湧き立つ水でさらにでこぼこ
+	if (ws.x > 0.002) {
+		vec2 g = ws.zw * (u_is_near ? 1.0 : 0.6);
+#if QUALITY >= 1
+		vec2 tq = (v_pxz + u_tex_off) / 9.0;
+		float t0 = texture(foam_tex, tq).r;
+		g += vec2(texture(foam_tex, tq + vec2(0.03, 0.0)).r - t0, texture(foam_tex, tq + vec2(0.0, 0.03)).r - t0)
+			* 5.0 * ws.x * (1.0 - smoothstep(0.5, 3.0, fp));
+#endif
+		n = normalize(n + vec3(-g.x, 0.0, -g.y) * n.y);
+		h += ws.y;
+	}
 
 	// 模様 (画像) の位置。原点が移っても模様が飛ばないよう、移った分を足す
 	vec2 xt = x0 + u_tex_off;
@@ -777,6 +915,33 @@ void fragment() {
 		bubble = clamp(max(wk_trail, hull_foam) * (0.5 + 1.0 * big), 0.0, 1.0);
 		foam = max(foam, wake_foam + wk * 0.04);
 	}
+	// 荒れた海の両舷の砕け波: 濃い所は一面の白、薄れるにつれて白い網目がほどけ、間に気泡で濁った青緑が透ける。
+	// foam_tex はマスの縁ほど暗い (0) ので、暗い所を泡にすると網目になる
+	float aer = 0.0;
+	float dull = 0.0;   // 泡の厚みのむら (薄い所は青みがかって暗い)
+	if (ws.x > 0.002) {
+		float sz = clamp(u_ship_size.x / 28.0, 0.35, 1.3);
+		// 水のかき混ぜで歪み、航跡に沿って引き伸ばされた網目 (丸い穴の並びに見えないように)
+		vec2 bend = vec2(texture(foam_tex, xt / (31.0 * sz)).r, texture(foam_tex, xt / (27.0 * sz) + 0.5).r) - 0.3;
+		vec2 xs = xt - wdir * dot(xt, wdir) * 0.45;
+		float n1 = texture(foam_tex, xs / (15.0 * sz) + bend * 0.2).r;
+		float n2 = texture(foam_tex, xs / (5.5 * sz) + bend * 0.3 + 0.31).r;
+		float n3 = texture(foam_tex, xt / (48.0 * sz) + bend * 0.45 + 0.63).r;
+		// 大きなむら: 塊と塊の間は薄い
+		// 縁は細かくちぎれて、しぶきの粒のように散る
+		float rim = smoothstep(0.0, 0.35, ws.x);
+		float c = clamp(ws.x * mix(1.0 - 1.6 * n2, 1.0, rim) * (1.2 - 0.9 * smoothstep(0.2, 0.6, n3) * (1.0 - ws.x)), 0.0, 1.0);
+		float th = c * 0.72;
+		float soft = 0.05 + 0.12 * c;
+		float net = max(1.0 - smoothstep(th - soft, th + soft, n1), 0.8 * (1.0 - smoothstep(th * 0.8 - soft, th * 0.8 + soft, n2)));
+		net = mix(net, c, smoothstep(1.0, 6.0, fp / sz));
+		float wf = net * smoothstep(0.0, 0.2, c) * (0.45 + 0.5 * c);
+		wf = max(wf, smoothstep(0.62, 0.95, c) * 0.94);
+		foam = max(foam, wf);
+		float n4 = texture(foam_tex, xt / (1.9 * sz) + bend * 0.4).r;
+		dull = clamp(0.3 + 0.35 * n1 + 0.9 * mix(n4, 0.3, smoothstep(0.3, 1.5, fp)) + 0.6 * n3 - 0.6 * c, 0.0, 0.85) * smoothstep(0.0, 0.3, ws.x) * (1.0 - 0.5 * smoothstep(0.6, 1.0, c));
+		aer = smoothstep(0.0, 0.7, c);
+	}
 	// スクリューの噴流: 泡の筋と、その下の白濁
 	if (u_jet_n > 0 && in_box(v_pxz, u_jet_box)) {
 		float jt = prop_jets(v_pxz);
@@ -812,8 +977,9 @@ void fragment() {
 	float rough = sqrt(sqrt(rough_var));
 
 	vec3 water = scatter_color + vec3(0.02, 0.10, 0.09) * bubble;
+	water = mix(water, mix(vec3(0.07, 0.26, 0.29), vec3(0.24, 0.50, 0.50), aer), 0.8 * aer);
 	water = mix(water, vec3(0.22, 0.18, 0.10), 0.36 * mud);
-	ALBEDO = mix(water, vec3(0.82, 0.86, 0.88), foam);
+	ALBEDO = mix(water, mix(vec3(0.82, 0.86, 0.88), vec3(0.40, 0.58, 0.61), dull), foam);
 	EMISSION = sss * (1.0 - foam) * (1.0 - mud);
 	ROUGHNESS = mix(clamp(rough, 0.05, 0.75), 0.85, foam);
 	// 水の垂直反射率は 2% (F0 = 0.08 × SPECULAR)
