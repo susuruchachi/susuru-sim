@@ -682,6 +682,23 @@ func water_level_at(p: Vector3) -> float:
 	return NAN
 
 
+## 点 p が水面 (海・川・湖) か。海面 (y = 0) は陸の下にも続いているので、水しぶきや海面反射を出す前にこれで確かめる。
+## 地形がまだ分からない所は水とみなす。t: Terrain か、height_at を持つもの (null = どこも海)
+static func wet(t: Object, p: Vector3) -> bool:
+	if t == null:
+		return true
+	if not t is Terrain or PanamaCanal.near:
+		var e: float = t.height_at(p)
+		return is_nan(e) or e <= 0.0
+	if not is_nan(t.water_level_at(p)):
+		return true
+	var h: float = t.height_at(p)
+	if is_nan(h):
+		return true
+	# 高さ 0 以下でも、海抜 0 m より低い陸 (干拓地など) は水ではない
+	return h <= 0.0 and t.coast_at(p).x < 0.5
+
+
 ## 点 p の「陸らしさ」s (0..1, 0.5 が海岸線) とその傾き (世界の x, z 方向、1/m): Vector3(s, ∂s/∂x, ∂s/∂z)。
 ## 描画 (terrain.gdshader の land_s) と同じく、画素ごとの陸/水を 3 次の B スプラインでならす。高さの補間で海岸線を
 ## 決めると画素の階段で波打ち、船が岸に引っかかるので、当たり判定 (ShipGrounding) はこちらで岸の壁を作る。

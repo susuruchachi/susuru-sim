@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_tail_bumper", "test_screws", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -7507,6 +7507,72 @@ func test_space_sim_carry() -> void:
 
 
 ## 宇宙船の武装: 設定の引き継ぎ → 照準 → 実弾とレーザーの命中 → 演習の被弾と修理
+class SpyFx extends BlastFx:
+	var log: Array = []
+	func splash(p: Vector3, _cal: float, _scale := 1.0) -> void:
+		log.append(["水柱", p])
+	func explosion(p: Vector3, _he: float, _air := true) -> void:
+		log.append(["爆発", p])
+	func muzzle(_p: Vector3, _d: Vector3, _c: float, _v: Vector3) -> void:
+		pass
+
+
+## 陸の下にも海面が続いているが、陸の上では水柱も、レーダーの海面反射も出ない
+func test_land_no_sea() -> void:
+	var land := FakeGround.new()
+	land.f = func(p: Vector3) -> float: return 40.0 if p.x > 0.0 else -50.0
+	var fx := SpyFx.new()
+	root.add_child(fx)
+	# 宇宙船の砲
+	var r := Rocket.new(RocketBuilder.from_model(AircraftAnalyzer.from_model(_gun_ship_model())._tris, "艦", {}))
+	root.add_child(r)
+	r.set_physics_process(false)
+	r.terrain = land
+	r.global_position = Vector3(0, 1500, 0)
+	r.height_now = 1500.0
+	var a := SpaceArms.new()
+	root.add_child(a)
+	a.set_process(false)
+	a.r = r
+	a.sea_fx = fx
+	for v: Vector3 in [Vector3(3000, -3000, 0), Vector3(-3000, -3000, 0), Vector3(8000, -300, 0)]:
+		fx.log.clear()
+		a._shots.append({"p": Vector3(signf(v.x), 0, 0), "v": v, "left": 20.0, "dmg": 1.0, "cal": 200.0, "col": Color.WHITE, "foe": true})
+		for i in 1200:
+			if a._shots.is_empty():
+				break
+			a._fly(1.0 / 60.0)
+		var want := "爆発" if v.x > 0.0 else "水柱"
+		var y := 40.0 if v.x > 0.0 else 0.0
+		check("宇宙船の弾は%sに当たると%s" % ["陸" if v.x > 0.0 else "海", want], fx.log.size() == 1 and fx.log[0][0] == want and absf(fx.log[0][1].y - y) < 2.0, str(fx.log))
+	# 艦砲
+	var g := NavalGuns.new()
+	g.terrain = land
+	g.fx = fx
+	for x: float in [500.0, -500.0]:
+		fx.log.clear()
+		var s := {"p": Vector3(x, -1, 0), "v": Vector3(0, -300, 0), "cal": 200.0, "he": 5.0, "bomb": false, "land": 0, "t": 5.0}
+		g._hit(s, Vector3(x, 14, 0), [] as Array[Node3D])
+		check("艦砲の弾は%s" % ("陸で爆発" if x > 0.0 else "海で水柱"), fx.log.size() == 1 and fx.log[0][0] == ("爆発" if x > 0.0 else "水柱"), str(fx.log))
+	# レーダー
+	var nav := NavDisplay.new()
+	root.add_child(nav)
+	nav.set_process(false)
+	nav.ship = r
+	nav.terrain = land
+	nav.sea_level = 5
+	r.global_position.y = 20.0
+	nav._sweep_echoes(0.0, TAU)
+	var seen := Array(nav._clutter).filter(func(p): return p != Vector2.INF)
+	check("海面反射は海の側だけに映る", seen.size() > 100 and seen.all(func(p): return p.x <= 0.0), str(seen.size()))
+	r.global_position.y = 9000.0
+	nav._sweep_echoes(0.0, TAU)
+	check("高い空からは海面反射が映らない", Array(nav._clutter).all(func(p): return p == Vector2.INF))
+	g.free()
+	for n: Node in [nav, a, r, fx]:
+		n.queue_free()
+
+
 func test_space_arms() -> void:
 	var m := _gun_ship_model()
 	var d := {"hull": {"hasModel": true, "scale": 1.0, "dims": {"x": 16, "y": 33, "z": 160}}, "mass": 1.0e7,
