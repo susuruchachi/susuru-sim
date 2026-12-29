@@ -176,6 +176,7 @@ func _haze_cone(e: AircraftSpec.Motor, r: float) -> MeshInstance3D:
 	mi.mesh = shell()
 	var m := ShaderMaterial.new()
 	m.shader = preload("res://sim/aircraft/heat_haze.gdshader")
+	m.render_priority = -2       # 画面の写しには炎も煙も写らない。先に描かないと、写しが炎の真ん中を消して二股に見える
 	mi.material_override = m
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.transform = Transform3D(Basis.from_scale(Vector3(r * 1.6, r * 1.6, r * 22.0)), e.pos)
