@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada",
+		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada", "test_split_hull_import",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_steady_views", "test_chart_world", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -1827,6 +1827,46 @@ func test_gizmo() -> void:
 	check("ギズモ: Y の輪で Y のまわりに 0.5 rad 回る", pr == ir and absf(absf(ang) - 0.5) < 0.02 and g.global_position.length() < 1e-4,
 		"%d/%d %.3f" % [pr, ir, ang])
 	vp.free()
+
+
+## 外板が何枚もの部品に分かれた船 (クイーン・メリー)、遠くに飛んだ部品のある .dae (テュートニック)、船首の規則の版
+func test_split_hull_import() -> void:
+	var hull := HullBuilder.build(100.0, 16.0, 6.0, 6.0, 40, 12)
+	var parts := {}
+	for i in range(0, hull.size(), 3):
+		var c := (hull[i] + hull[i + 1] + hull[i + 2]) / 3.0
+		var top := minf(hull[i].y, minf(hull[i + 1].y, hull[i + 2].y)) > 5.9
+		# 水面より上の外板だけ、左右それぞれ 10 枚に分ける
+		var k := "body" if c.y < 0.0 or top or absf(c.x) < 1.0 else "%d_%d" % [int(signf(c.x)), int((c.z + 50.0) / 10.0)]
+		if not parts.has(k):
+			parts[k] = PackedVector3Array()
+		var q: PackedVector3Array = parts[k]
+		q.append_array(hull.slice(i, i + 3))
+		parts[k] = q
+	var n := Node3D.new()
+	for k: String in parts:
+		_mesh_part(n, parts[k])
+	_mesh_part(n, _box_tris(Vector3(-5, -3.1, -30), Vector3(5, -3.0, 40)))  # 船内の床 (外板の面積の割合を下げる)
+	_mesh_part(n, _box_tris(Vector3(-5, -2.1, -30), Vector3(5, -2.0, 40)))
+	var an := HullAnalyzer.from_model(n)
+	an.draft = 6.0
+	var sp := an.analyze(false)
+	check("船体: 何枚にも分かれた外板も船体に入る", sp != null and sp.depth > 11.0 and parts.size() > 12, "深さ %.1f m" % (sp.depth if sp else 0.0))
+	n.free()
+	# 船首: 新しい船は今の規則、保存済みの船は保存したときの規則
+	check("船首の規則の版", ModelPanel.want_from_record({})["rule"] == HullAnalyzer.RULE
+		and ModelPanel.want_from_record({"rev": 3, "ship": {"rotation": [], "flip_bow": true}})["rule"] == 1
+		and ModelPanel.want_from_record({"rev": 3, "ship": {"rotation": [], "rule": 2}})["rule"] == 2)
+	var L := ColladaLoader._Lib.new()
+	L.geom_cache = {"hull": {"prims": [], "aabb": AABB(Vector3(-50, -5, -8), Vector3(100, 15, 16)), "tris": 1000},
+		"bit": {"prims": [], "aabb": AABB(Vector3.ZERO, Vector3.ONE), "tris": 5},
+		"sea": {"prims": [], "aabb": AABB(Vector3(-200, 0, -150), Vector3(400, 0, 300)), "tris": 2}}
+	var at := func(g: String, o: Vector3) -> Dictionary: return {"geom": g, "xf": Transform3D(Basis.IDENTITY, o)}
+	var insts := [at.call("hull", Vector3.ZERO), at.call("bit", Vector3(900, 80, 40)), at.call("bit", Vector3(60, 0, 0)), at.call("sea", Vector3.ZERO)]
+	check("COLLADA: 遠くに飛んだ部品だけ外し、海面の板も外れる", ColladaLoader._drop_strays(L, insts) == 1 and insts[1].get("drop", false)
+		and ColladaLoader._drop_sea_planes(L, insts) == 1 and insts[3].get("drop", false) and not insts[2].get("drop", false))
+	var pair := [at.call("hull", Vector3.ZERO), at.call("hull", Vector3(400, 0, 0))]
+	check("COLLADA: 並べて置いた 2 隻は外さない", ColladaLoader._drop_strays(L, pair) == 0)
 
 
 ## SketchUp 風の .dae: inch・Z 上、反転したグループ (並びを書き出し側で逆にしてある) と
