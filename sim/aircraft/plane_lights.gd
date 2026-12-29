@@ -68,7 +68,8 @@ func update(dt: float, a: Airplane) -> void:
 			on = 1.0 if a.landing_light and a.gear_pos > 0.5 else 0.0
 		if a.wrecked:
 			on = 0.0
-		it[0].visible = on > 0.01
+		# 消えている間も visible は切らない: 物理補間つきの機体では、隠した物を出した最初の 1 フレームが
+		# 補間前の位置に描かれ、速い機体ほど光が前などへ飛んで見える (1000 m/s で約 10 m)。透明にして消す
 		it[0].material_override.albedo_color = Color(l.color, on)
 		if it[2]:
 			it[2].visible = on > 0.5
