@@ -203,7 +203,7 @@ static func apply(cfg: Dictionary, rec: Dictionary, a: HullAnalyzer, longest: fl
 		s = a.analyze()
 	if s == null:
 		return null
-	ship.merge({"rotation": ModelPanel._basis_to_array(w["rot"]), "flip_bow": w["flip"], "length_m": w["length"], "draft_m": w["draft"],
+	ship.merge({"rotation": ModelPanel._basis_to_array(w["rot"]), "flip_bow": w["flip"], "rule": w["rule"], "length_m": w["length"], "draft_m": w["draft"],
 		"mass_t": w["mass_t"], "kg_m": w["kg"], "max_speed_kn": w["speed_kn"]}, true)
 	rec["ship"] = ship
 	rec["frame"] = SisterShips.make_frame(s.model_transform, s.length_overall, s.draft)

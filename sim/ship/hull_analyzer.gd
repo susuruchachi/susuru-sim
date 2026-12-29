@@ -28,6 +28,7 @@ extends RefCounted
 ##    最高速力を指定したら、静かな海でその速さで抵抗と推力が釣り合う大きさにする。
 ## 8) 風: モデル全体を横と正面から見た水面より上の影の面積と中心 (WindLoad)。
 
+const RULE := 2
 const RHO := 1025.0
 const G := 9.81
 ## 形を調べる細かい断面の数と、横の升目の数
@@ -58,6 +59,10 @@ var length_overall := 0.0
 var extra_rotation := Basis.IDENTITY
 ## 画面の「前後反転」: 自動で決めた船首の向きを逆にする (向きを回しても船首は形から決め直すので、回転では反転できない)
 var flip_bow := false
+## 自動で決める規則の版。1 = 前の規則 (船首は端の水面下の細さ、喫水は型深さの 55% だけ)。
+## 2 = 船首は端から 2 割入った所の幅、大きな船の喫水は幅からも決める。
+## 保存した船の「前後反転」は保存したときの規則が基準なので、記録の版 (ship.rule) のまま計算する
+var rule := RULE
 ## 前の計算と同じ縮尺のまま計算する (少し傾けただけのとき。length_overall は使わない)
 var keep_scale := false
 ## 潜水艦: 丸い船体の上の細い甲板まで全部を船体とみなし、喫水は予備浮力 12 % ほどになる深さにする
@@ -475,7 +480,22 @@ func analyze(threaded := true) -> HullSpec:
 		for lv in range(0, maxi(lower, 1)):
 			fore += half[jf * NL + lv]
 			aft += half[ja * NL + lv]
-	_flip = (fore > aft * 1.05) != flip_bow
+	var margin_bow := 1.05
+	if rule >= 2:
+		# 水面下の端の細さは船尾も細い船 (タイタニックなど) で逆になる。端から長さの 2 割ほど入った所では、
+		# 船首側はまだ細くなる途中で、船尾側は上の方まで幅がある (集めた客船・軍艦のほとんどで当たる)
+		fore = 0.0
+		aft = 0.0
+		margin_bow = 1.0
+		var la := clampi(int((y_keel + 0.4 * D - (y0 - center.y)) / dy), 0, NL - 1)
+		var lb := clampi(int((y_keel + 0.75 * D - (y0 - center.y)) / dy), la, NL - 1)
+		for f in [0.18, 0.2, 0.22]:
+			var jf := clampi(zrel.bsearch(zrel[i_first] + f * span), i_first, i_last)
+			var ja := clampi(zrel.bsearch(zrel[i_last] - f * span), i_first, i_last)
+			for lv in range(la, lb + 1):
+				fore += half[jf * NL + lv]
+				aft += half[ja * NL + lv]
+	_flip = (fore > aft * margin_bow) != flip_bow
 	if _flip:
 		# 前後を入れ替える (上から見て 180° 回す)
 		var h2 := half.duplicate()
@@ -540,6 +560,17 @@ func analyze(threaded := true) -> HullSpec:
 
 	# 喫水線の高さ (竜骨から)
 	var wl_y := 0.0
+	# 大きな客船は船体が高いので、型深さの 55% では深すぎる (タイタニックで 13.8 m、実際は 10.5 m)。
+	# 長さ 100 m を超える船では、実際の船に多い 幅の 0.375 倍までにする
+	var d_auto := 0.55 * D
+	var beam_cap := false
+	if rule >= 2 and Loa > 100.0:
+		var hb := 0.0
+		for i in range(i_first, i_last + 1):
+			hb = maxf(hb, h_at.call(i, y_keel + 0.4 * D))
+		if hb > 0.0 and 0.75 * hb < d_auto:
+			d_auto = 0.75 * hb
+			beam_cap = true
 	var auto_note := ""
 	if mass_t > 0.0:
 		var target := mass_t * 1000.0 / RHO
@@ -579,8 +610,8 @@ func analyze(threaded := true) -> HullSpec:
 		wl_y = origin_y
 		auto_note = "喫水: モデルの原点の高さを喫水線とみなしました"
 	else:
-		wl_y = y_keel + 0.55 * D
-		auto_note = "喫水: 型深さの 55% (小型船の目安) としました"
+		wl_y = y_keel + d_auto
+		auto_note = "喫水: 幅の 0.375 倍 (大型船の目安) としました" if beam_cap else "喫水: 型深さの 55% (小型船の目安) としました"
 	if auto_note != "":
 		spec.notes.append(auto_note)
 
@@ -741,6 +772,8 @@ static func size_engine(spec: HullSpec, need_resist: float) -> void:
 ## 「船の長さの 15% より短く、かつ (中心線をまたがない、または幅が船の 8% より薄い)」部品。
 ## 球状船首が別の部品でも、中心線をまたいで幅があるので残る。外す部品の面積が全体の 25% を超えるときは
 ## (船体を細かい部品に分けて作ったモデル) 何も外さない。
+## 左右の外側にあって前後に長く背の高い板 (長さの 4%・幅の 25% より大きい) は、何枚かに分けて作った
+## 外板なので残す (クイーン・メリー: 外すと喫水のあたりから下しか船体にならなかった)。
 static func _appendage_parts(tris: PackedVector3Array, starts: PackedInt32Array, center: Vector3, loa: float, width: float) -> PackedByteArray:
 	var out := PackedByteArray()
 	if starts.size() < 2:
@@ -768,7 +801,9 @@ static func _appendage_parts(tris: PackedVector3Array, starts: PackedInt32Array,
 		var tol := 0.02 * width
 		var straddle := lo.x < -tol and hi.x > tol
 		var thin := hi.x - lo.x < 0.08 * width
-		if hi.z - lo.z < 0.15 * loa and (not straddle or thin):
+		var plate := not straddle and hi.z - lo.z > 0.04 * loa and hi.y - lo.y > 0.25 * width \
+				and maxf(-lo.x, hi.x) > 0.15 * width
+		if hi.z - lo.z < 0.15 * loa and (not straddle or thin) and not plate:
 			removed += area
 			for t in range(t0, t1):
 				out[t] = 1
