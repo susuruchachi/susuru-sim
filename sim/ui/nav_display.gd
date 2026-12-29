@@ -67,7 +67,11 @@ var _sweeps := 0
 const MORSE := {"A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.", "G": "--.", "H": "....", "I": "..",
 	"J": ".---", "K": "-.-", "L": ".-..", "M": "--", "N": "-.", "O": "---", "P": ".--.", "Q": "--.-", "R": ".-.", "S": "...",
 	"T": "-", "U": "..-", "V": "...-", "W": ".--", "X": "-..-", "Y": "-.--", "Z": "--..", "-": "-"}
-var _clutter: PackedVector2Array = []   # (方位 rad, 距離 m) の組。一回りごとに作り直す
+## 海面反射・雨の影 (世界の x, z)。方位の順に並べ、掃引線が通った所から置き直す。INF = 映らない (陸の上など)
+var _clutter: PackedVector2Array = []
+var _rain: PackedVector2Array = []
+## 陸か海かを調べる地形 (height_at を持つもの)
+var terrain: Object
 var _track: PackedVector2Array = []     # 航跡 (世界の x, z)
 var _track_t := 0.0
 var _since_draw := 0.0
@@ -76,7 +80,6 @@ var _rng := RandomNumberGenerator.new()
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	_make_clutter()
 	# 丸い画面の外にはみ出す地図タイルを切る
 	var sh := Shader.new()
 	sh.code = MASK_SHADER
@@ -112,23 +115,37 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 
 
-func _make_clutter() -> void:
-	_clutter.clear()
+## 掃引線が画面の方位 a0〜a1 を通ったときに、そこの海面反射と雨の影を置き直す
+func _sweep_echoes(a0: float, a1: float) -> void:
+	if mode != Mode.RADAR and mode != Mode.OVERLAY:
+		return
+	var o := ship.global_position
+	var hdg := _heading()
 	# 波が高いほど多く、遠くまで (船の近くほど濃い)
 	var n := sea_level * sea_level * 25
+	_fit(_clutter, n)
 	var reach := 300.0 + 450.0 * sea_level
-	for i in n:
-		var d := reach * pow(_rng.randf(), 1.8)
-		_clutter.append(Vector2(_rng.randf() * TAU, maxf(d, 15.0)))
+	for i in range(ceili(a0 / TAU * n), mini(ceili(a1 / TAU * n), n)):
+		var a := (i + _rng.randf()) / n * TAU + hdg
+		var d := maxf(reach * pow(_rng.randf(), 1.8), 15.0)
+		var p := Vector2(o.x + sin(a) * d, o.z - cos(a) * d)
+		# 空からは、高さより近い海面は無い (高く飛べば海面反射は映らない)。陸の上も映らない
+		_clutter[i] = p if d > o.y and Terrain.wet(terrain, Vector3(p.x, 0.0, p.y)) else Vector2.INF
 	# 船舶レーダーにも、雨雲がざらざらの影として映る (強い雨ほど濃い)
-	if weather and ship and (mode == Mode.RADAR or mode == Mode.OVERLAY):
-		var range_m := RANGES_NM[range_idx] * NM
-		for i in 200:
-			var a := _rng.randf() * TAU
-			var d := range_m * sqrt(_rng.randf())
-			var p := Vector2(ship.global_position.x + sin(a) * d, ship.global_position.z - cos(a) * d)
-			if _rng.randf() < clampf((RainField.dbz(weather.field.rate_at(p)) - 25.0) / 25.0, 0.0, 0.9):
-				_clutter.append(Vector2(a - _heading(), d))
+	n = 200 if weather else 0
+	_fit(_rain, n)
+	var range_m := RANGES_NM[range_idx] * NM
+	for i in range(ceili(a0 / TAU * n), mini(ceili(a1 / TAU * n), n)):
+		var a := (i + _rng.randf()) / n * TAU + hdg
+		var d := range_m * sqrt(_rng.randf())
+		var p := Vector2(o.x + sin(a) * d, o.z - cos(a) * d)
+		_rain[i] = p if _rng.randf() < clampf((RainField.dbz(weather.field.rate_at(p)) - 25.0) / 25.0, 0.0, 0.9) else Vector2.INF
+
+
+static func _fit(l: PackedVector2Array, n: int) -> void:
+	if l.size() != n:
+		l.resize(n)
+		l.fill(Vector2.INF)
 
 
 func _process(delta: float) -> void:
@@ -137,8 +154,11 @@ func _process(delta: float) -> void:
 	var prev := _sweep
 	_sweep = fposmod(_sweep + TAU * delta / SWEEP_SEC, TAU)
 	if _sweep < prev:
-		_make_clutter()
+		_sweep_echoes(prev, TAU)
 		_sweeps += 1
+		_sweep_echoes(0.0, _sweep)
+	else:
+		_sweep_echoes(prev, _sweep)
 	if mode == Mode.WEATHER and weather:
 		wx.advance(delta, ship.global_position, _heading())
 		_rain_msg_t -= delta
@@ -282,12 +302,12 @@ func _draw_radar(c: Vector2, r: float, range_m: float, rot: float, _hdg: float, 
 	var k := r / range_m
 	var px := maxf(1.2, r * 0.012)
 	var ec := ECHO if over else GREEN
-	# 海面反射 (船からの距離・方位なので船首上でそのまま)
-	for e in _clutter:
-		if e.y > range_m:
-			continue
-		var p := c + Vector2(sin(e.x), -cos(e.x)) * e.y * k
-		_blip(c, r, p, px * 0.8, ec)
+	# 海面反射と雨
+	var here := Vector2(ship.global_position.x, ship.global_position.z)
+	for l: PackedVector2Array in [_clutter, _rain]:
+		for e in l:
+			if e.distance_squared_to(here) < range_m * range_m:
+				_blip(c, r, _to_screen(e, c, r, range_m, rot), px * 0.8, ec)
 	# ブイ・灯台 (鉄の塔はよく映る)
 	if seamarks:
 		var sp := Vector2(ship.global_position.x, ship.global_position.z)
@@ -581,6 +601,8 @@ func clear_track() -> void:
 ## 原点が移った
 func geo_rebase(sh: Geo.Shift) -> void:
 	_track = sh.arr(_track)
+	_clutter = sh.arr(_clutter)
+	_rain = sh.arr(_rain)
 
 
 ## レーコン: 標識の向こう側へ、モールス符号の線 (長点・短点) を放射状に描く (一回りおきに応答)

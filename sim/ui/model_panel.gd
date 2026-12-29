@@ -1007,6 +1007,7 @@ func turn_model(d: Basis, up: float) -> void:
 			# 大きく回すと長さ・喫水の意味が変わるので自動に戻す
 			w = _auto_want(w["rot"])
 			w["flip"] = _want.get("flip", false)
+			w["rule"] = _want.get("rule", 1)
 			_weight_mode = ""
 			_kg.set_meta("user", false)
 	if absf(up) > 0.001:
@@ -1263,7 +1264,7 @@ func _login(sign_up: bool) -> void:
 
 
 static func _auto_want(rot := Basis.IDENTITY) -> Dictionary:
-	return {"rot": rot, "flip": false, "length": 0.0, "draft": 0.0, "mass_t": 0.0, "kg": 0.0, "speed_kn": 0.0}
+	return {"rot": rot, "flip": false, "rule": HullAnalyzer.RULE, "length": 0.0, "draft": 0.0, "mass_t": 0.0, "kg": 0.0, "speed_kn": 0.0}
 
 
 # ======================================================================
@@ -1301,13 +1302,14 @@ func _set_ice_class(c: String) -> void:
 
 func _ship_settings() -> Dictionary:
 	var w := _want if not _want.is_empty() else _auto_want()
-	return {"rotation": _basis_to_array(w["rot"]), "flip_bow": w.get("flip", false), "length_m": w["length"], "draft_m": w["draft"],
+	return {"rotation": _basis_to_array(w["rot"]), "flip_bow": w.get("flip", false), "rule": w.get("rule", 1), "length_m": w["length"], "draft_m": w["draft"],
 		"mass_t": w["mass_t"], "kg_m": w["kg"], "max_speed_kn": w["speed_kn"], "weight_mode": _weight_mode}
 
 
 static func want_from_record(r: Dictionary) -> Dictionary:
 	var s: Dictionary = r.get("ship", {})
-	return {"rot": _array_to_basis(s.get("rotation")), "flip": bool(s.get("flip_bow", false)), "length": float(s.get("length_m", 0.0)),
+	return {"rot": _array_to_basis(s.get("rotation")), "flip": bool(s.get("flip_bow", false)),
+		"rule": int(s.get("rule", 1 if s.has("rotation") or int(r.get("rev", 0)) > 0 else HullAnalyzer.RULE)), "length": float(s.get("length_m", 0.0)),
 		"draft": float(s.get("draft_m", 0.0)), "mass_t": float(s.get("mass_t", 0.0)),
 		"kg": float(s.get("kg_m", 0.0)), "speed_kn": float(s.get("max_speed_kn", 0.0))}
 
@@ -1499,7 +1501,7 @@ static func _same_settings(a: Dictionary, b: Dictionary) -> bool:
 	var wb := want_from_record({"ship": b})
 	if String(a.get("weight_mode", "")) != String(b.get("weight_mode", "")):
 		return false
-	if not (wa["rot"] as Basis).is_equal_approx(wb["rot"]) or wa["flip"] != wb["flip"]:
+	if not (wa["rot"] as Basis).is_equal_approx(wb["rot"]) or wa["flip"] != wb["flip"] or wa["rule"] != wb["rule"]:
 		return false
 	for k in ["length", "draft", "mass_t", "kg", "speed_kn"]:
 		if absf(wa[k] - wb[k]) > 1.0e-4 * maxf(1.0, absf(wa[k])):
@@ -1619,6 +1621,7 @@ func frame_of(r: Dictionary) -> Dictionary:
 static func _set_analyzer(a: HullAnalyzer, w: Dictionary) -> void:
 	a.extra_rotation = w["rot"]
 	a.flip_bow = w.get("flip", false)
+	a.rule = w.get("rule", 1)
 	a.keep_scale = w.get("keep", false)
 	a.length_overall = w["length"]
 	a.draft = w["draft"]
@@ -2300,6 +2303,7 @@ func _apply_settings() -> void:
 func _ui_want() -> Dictionary:
 	var w := _auto_want(_want.get("rot", Basis.IDENTITY))
 	w["flip"] = _want.get("flip", false)
+	w["rule"] = _want.get("rule", HullAnalyzer.RULE)
 	w["length"] = _len.value
 	if _weight_mode == "draft":
 		w["draft"] = _draft.value

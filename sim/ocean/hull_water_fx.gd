@@ -18,6 +18,8 @@ var spray: Spray
 var sheet: BowSheet                     # 船首で薄く跳ね上がり、フレアで外へ開く水の膜
 var _sheet_h := PackedFloat32Array([0.0, 0.0])   # 膜の上がる高さ (左舷、右舷) [m]
 var _sheet_acc := 0.0
+var _wash_h := PackedFloat32Array([0.0, 0.0])    # 荒れた海で外へ押し出す砕け波の高さ (左舷、右舷) [m]
+var _wash_acc := 0.0
 
 var _bins := 0
 var _eta := PackedFloat32Array()      # なめらかにした盛り上がり [m]
@@ -61,6 +63,7 @@ func set_ship(s: Ship) -> void:
 	_spin = 0.0
 	_bins = 0
 	_sheet_h.fill(0.0)
+	_wash_h.fill(0.0)
 	if sheet and is_instance_valid(sheet):
 		sheet.queue_free()
 	sheet = null
@@ -102,6 +105,7 @@ func _setup() -> void:
 	if _zb >= _za:
 		_zb = -0.5 * ship.hull_length
 		_za = 0.5 * ship.hull_length
+	ocean.wash.setup(ship.hull_length, _draft, -_zb, _bins * 3 / 2)
 	if sheet and is_instance_valid(sheet):
 		sheet.queue_free()
 	sheet = BowSheet.new()
@@ -431,10 +435,52 @@ func _process(delta: float) -> void:
 	ship.constant_force = Vector3(0.0, 0.3 * f_sum, 0.0)
 	ship.constant_torque = ax * (0.3 * t_sum.dot(ax))
 
+	_update_wash(xf, com, v, w, k_s, dt)
 	_update_sheet(xf, inv, v, lo_p, acc_l, sheet_t, plunge, k_s, dt)
 
 	# 3) 甲板に乗り上げる水
 	_update_deck(xf, com, v, w, dt)
+
+
+## 荒れた海で船首が左右へ押し出す砕け波の強さを決め、砕けている先端からしぶきを飛ばす
+func _update_wash(xf: Transform3D, com: Vector3, v: Vector3, w: Vector3, k_s: float, dt: float) -> void:
+	var wash := ocean.wash
+	var fwd := -xf.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	var speed := v.dot(fwd)
+	var hs := 0.0 if ship.sub.under() else ocean.local_hs(xf.origin.x, xf.origin.z)
+	for i in 2:
+		var h := 0.0
+		if hs > 0.05 and speed > 0.5:
+			# 船首の少し後ろの舷側で、水面が静水の喫水線からどれだけ上がり、どれだけの速さで突っ込んでいるか
+			var z := _zb + 0.06 * (_za - _zb)
+			var x := maxf(sheet.half_breadth(z, ship.design_waterline), 0.02 * ship.hull_beam)
+			var p := xf * Vector3(-x if i == 0 else x, ship.design_waterline, z)
+			var plunge := maxf(ocean.water_velocity_at(p).y - (v + w.cross(p - com)).y, 0.0)
+			h = HullWash.throw_height(hs, ocean.height_at(p.x, p.z) - p.y, plunge, speed, ship.hull_length, _draft)
+		_wash_h[i] += (h - _wash_h[i]) * minf(1.0, k_s * 0.5)
+	wash.push(ocean.time, _wash_h[0], _wash_h[1])
+	if speed < 1.0:
+		return
+	# 先端が巻いて砕ける所のしぶき (船首が通ってから数秒の間)
+	var side := Vector3(-fwd.z, 0.0, fwd.x)
+	_wash_acc += dt * float([12.0, 45.0, 100.0][fx_quality]) * smoothstep(0.08, 0.3, maxf(_wash_h[0], _wash_h[1]) / _draft)
+	while _wash_acc >= 1.0:
+		_wash_acc -= 1.0
+		var t := randf_range(0.05, 0.7) * wash.tau
+		var hh := wash.at(t)
+		var sx := -1.0 if randf() * (hh.x + hh.y) < hh.x else 1.0
+		var h := (hh.x if sx < 0.0 else hh.y) * exp(-t / wash.tau)
+		if h < 0.04 * _draft:
+			continue
+		var s := t * speed
+		var hb := 0.5 * ship.hull_beam * (1.0 - pow(1.0 - minf(s / (0.3 * ship.hull_length), 1.0), 2.0))
+		var p := xf.origin + fwd * (wash.bow - s) + side * sx * (hb + wash.reach(h, t) * randf_range(0.7, 1.05))
+		p.y = ocean.height_at(p.x, p.z) + 0.4 * h
+		var up := sqrt(2.0 * GRAVITY * h)
+		var vel := side * sx * up * randf_range(0.3, 0.9) + Vector3.UP * up * randf_range(0.3, 0.8) + ocean.wind_velocity() * 0.15
+		spray.emit(p, vel, randf_range(0.3, 0.9) * clampf(h, 0.3, 2.5), randf_range(0.7, 1.4) * sqrt(clampf(h, 0.3, 3.0)), p.y - 0.6 * h)
 
 
 ## 船首の水の膜: 高さは船首波の勢い (水頭) から。速さによる分は喫水の半分で頭打ちにする
@@ -442,7 +488,7 @@ func _process(delta: float) -> void:
 func _update_sheet(xf: Transform3D, inv: Transform3D, v: Vector3, lo_p: PackedVector3Array, acc_l: PackedFloat32Array, target: PackedFloat32Array, plunge: PackedFloat32Array, k_s: float, dt: float) -> void:
 	var cap := 0.5 * _draft
 	for i in 2:
-		var slam := minf(1.5 * plunge[i] * plunge[i] / (2.0 * GRAVITY), 1.3 * _draft)
+		var slam := minf(1.5 * plunge[i] * plunge[i] / (2.0 * GRAVITY) + 0.8 * _wash_h[i], 1.3 * _draft)
 		_sheet_h[i] += (cap * tanh(0.9 * target[i] / cap) + slam - _sheet_h[i]) * k_s
 	# 船首材と水面の交わる点 = 左右の喫水線のうち一番前の点
 	var stem := Vector3(0.0, 0.0, 1.0e9)

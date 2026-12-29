@@ -279,9 +279,12 @@ func _step(p: AirPlane, xf: Transform3D, sp: float, wind: Vector3, dt: float) ->
 	_pose(p)
 	var sea := ocean.height_at(p.position.x, p.position.z) if ocean and p.position.y < 10.0 else -1.0
 	if p.position.y < sea:
-		if fx:
+		var wet := guns == null or Terrain.wet(guns.terrain, p.position)
+		if fx and wet:
 			fx.splash(Vector3(p.position.x, sea, p.position.z), 150.0)
-		message.emit("%sが海に落ちました%s" % [d.name, "（船を風上へ向けて速く走ると、短く飛び立てます）" if p.t < 15.0 and p.leg == 0 else ""])
+		elif fx:
+			fx.explosion(p.position, 30.0)
+		message.emit("%sが%sに落ちました%s" % [d.name, "海" if wet else "地面", "（船を風上へ向けて速く走ると、短く飛び立てます）" if p.t < 15.0 and p.leg == 0 else ""])
 		total = maxi(total - 1, 0)
 		p.st = St.CRASH
 

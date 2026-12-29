@@ -101,6 +101,8 @@ var _wake_point_dir := Vector2.ZERO # 一つ前の点を残したときの進む
 var _ship_pose := Vector4(0, 0, 0, -1)
 var _ship_vd := Vector2(0, -1)
 var _vd_smooth := Vector2(0, -1)
+## 荒れた海で両舷へ広がる砕け波 (HullWaterFx が値を入れる)
+var wash := HullWash.new()
 
 
 func _init() -> void:
@@ -343,6 +345,7 @@ func track_wake(ship: Node3D, beam: float, length: float) -> void:
 	_wake_vel = Vector2.ZERO
 	_wake_vel_slow = Vector2.ZERO
 	_wake_dir = 1.0
+	wash.clear()
 
 
 ## 太陽の向きと、海面に届く太陽光の色 (強さ込み)
@@ -718,6 +721,21 @@ func _push_trail() -> void:
 	arr_b.resize(arr.size())
 	var lo := Vector2(1e9, 1e9)
 	var hi := Vector2(-1e9, -1e9)
+	# 砕け波は船の中心より前 (船首) から始まり、横へも広く出る
+	var wash_max := 0.0
+	for w in wash.samples:
+		wash_max = maxf(wash_max, maxf(w.x, w.y))
+	var wash_pad := 0.0
+	if wash_max > 0.05:
+		wash_pad = 0.2 * _wake_size.y + 1.5 * wash.reach(wash_max, 1.0e3) + 4.0
+		if time - wash.last > 0.5:
+			wash.push(time, 0.0, 0.0)   # 船が動いていない・潜った: 新しい塊は出さず、残りだけ流す
+		var ws := wash.samples.duplicate()
+		ws.resize([24, 32, 48][quality])
+		_param("u_wash", ws)
+		_param("u_wash_k", Vector4(maxf(time - wash._t1, 0.01), wash.dt, wash.tau, wash.draft))
+		_param("u_wash_bow", wash.bow)
+	_param("u_wash_on", wash_max > 0.05)
 	var path := 0.0   # 帯の新しい端 (船) から帯に沿って測った距離
 	for i in mini(n, arr.size()):
 		var t := _trail[i]
@@ -728,7 +746,7 @@ func _push_trail() -> void:
 		arr_b[i] = Vector4(bd.x, bd.y, path, float(_trail_end[i]))
 		# 泡が見えなくなるまでの広がり (船首波の泡の線は 19.47° で広がる) を見込んだ範囲
 		var age := time - t.z
-		var r := bd.x + 0.5 * _wake_size.x + (t.w * minf(age, 40.0) + _wake_size.y) * 0.4 + 4.0
+		var r := bd.x + 0.5 * _wake_size.x + (t.w * minf(age, 40.0) + _wake_size.y) * 0.4 + 4.0 + wash_pad
 		lo = Vector2(minf(lo.x, t.x - r), minf(lo.y, t.y - r))
 		hi = Vector2(maxf(hi.x, t.x + r), maxf(hi.y, t.y + r))
 	_param("u_trail", arr)
@@ -842,6 +860,12 @@ func set_shelter(sh: Shelter, tex: Texture2D, rect: Vector4) -> void:
 	_param("u_shelter", tex)
 	_param("u_shelter_rect", rect)
 	_h_cache.clear()
+
+
+## 点 (x, z) の有義波高 [m] (風浪とうねり。港・運河・氷での弱まりを含む)
+func local_hs(x: float, z: float) -> float:
+	var m := shelter_at(x, z) * _calm * _ice_calm
+	return Vector2(SEA_HS[clampi(sea_level, 0, SEA_HS.size() - 1)] * m.x, swell_hs * m.y).length()
 
 
 ## 運河の閘室・湖での弱まり (風浪, うねり)

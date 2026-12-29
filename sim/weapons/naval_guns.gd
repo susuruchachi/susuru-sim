@@ -605,7 +605,11 @@ func _hit(s: Dictionary, a: Vector3, list: Array[Node3D]) -> bool:
 	if terrain and b.y < 4000.0 and s.t > 0.3 and (b.y < 60.0 or s.land % 4 == 0):
 		var gh: float = terrain.height_at(b)
 		if not is_nan(gh) and gh > 0.0 and b.y < gh:
-			fx.explosion(Vector3(b.x, gh, b.z), s.he)
+			var q := Vector3(b.x, gh, b.z)
+			if terrain is Terrain and Terrain.wet(terrain, b):   # 湖や高い川
+				fx.splash(q, s.cal, 1.7 if s.bomb else 1.0)
+			else:
+				fx.explosion(q, s.he)
 			return true
 	var w := 0.0
 	if b.y < 8.0 and ocean:
@@ -615,6 +619,9 @@ func _hit(s: Dictionary, a: Vector3, list: Array[Node3D]) -> bool:
 	var u := clampf((a.y - w) / maxf(a.y - b.y, 1.0e-4), 0.0, 1.0)
 	var p := a.lerp(b, u)
 	p.y = w
+	if not Terrain.wet(terrain, p):   # 海面より低い陸
+		fx.explosion(p, s.he)
+		return true
 	fx.splash(p, s.cal, 1.7 if s.bomb else 1.0)
 	if s.bomb:
 		# 至近弾: 水中の爆発の圧力

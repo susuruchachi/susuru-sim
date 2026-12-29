@@ -352,6 +352,7 @@ func _ready() -> void:
 	hud.nav.chart = chart
 	hud.nav.seamarks = seamarks
 	hud.nav.weather = weather
+	hud.nav.terrain = terrain
 	chart.rain = weather.field
 	weather.field_changed.connect(func(): chart.rain = weather.field)
 	_make_history()
