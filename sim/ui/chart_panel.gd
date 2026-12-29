@@ -3,6 +3,7 @@ extends Control
 ## 海図の画面 (全画面)。地理院の淡色地図に OpenSeaMap の航路標識 (ブイ・灯台・航路) を重ね、
 ## 自船の位置・向き・航跡と、ほかの船 (グループ "radar_target") を描く。北が上。
 ## PC: ドラッグで移動、ホイールで拡大縮小。スマホ: 1 本指で移動、2 本指のピンチで拡大縮小。M キーで開閉。
+## ほかの船・飛行機・氷山をタップすると、名前・大きさ・針路・速さ・距離などを出す (ContactInfo)。
 ## 地図を軽くタップ (クリック) するとその地点を選び、「ここから出発」で船をそこへ移せる。
 ## 「水深」: 海底の深さ (Bathymetry の格子) を段彩 + 等深線で重ね、選んだ地点・マウスの下の水深を出す。
 
@@ -38,6 +39,9 @@ var bathy: Bathymetry
 var seamarks: Seamarks
 ## タップで選んだ標識 (null = なし)
 var _sel = null
+## タップで選んだほかの船など (null = なし。船が消えると無効になるので型を付けない)
+var _boat = null
+const BOAT_TAP := 26.0
 ## これより拡大すると全部の標識の名前を出す
 const NAME_ZOOM := 15.0
 var show_depth := true
@@ -351,9 +355,10 @@ func _gui_input(event: InputEvent) -> void:
 			_press_move = 0.0
 		elif _press_move >= 0.0 and _press_move < 8.0:
 			_hover = null
-			# 記号 (ブイ・灯台・港など) の上なら名前を出す。それ以外は地点を選ぶ
-			_sel = _mark_at(event.position)
-			if _sel != null:
+			# ほかの船・記号 (ブイ・灯台・港など) の上なら説明を出す。それ以外は地点を選ぶ
+			_boat = _boat_at(event.position)
+			_sel = _mark_at(event.position) if _boat == null else null
+			if _sel != null or _boat != null:
 				_set_pick(null)
 			elif _on_map(event.position):
 				_set_pick(_to_world(event.position))
@@ -453,6 +458,7 @@ func _draw() -> void:
 	_draw_route()
 	_draw_others()
 	_draw_ship()
+	_draw_boat_info()
 	if _pick != null:
 		var pp := _to_screen(_pick)
 		var pc := Color(0.95, 0.2, 0.6)
@@ -632,18 +638,25 @@ func _draw_mark_names() -> void:
 		lines.append_array(Seamarks.describe(_sel).split("\n"))
 		if lines.size() > 1 and lines[1] == lines[0]:
 			lines.remove_at(1)
-		var w := 0.0
-		for l in lines:
-			w = maxf(w, font.get_string_size(l, HORIZONTAL_ALIGNMENT_LEFT, -1, fs + 3).x)
-		var h := lines.size() * (fs + 7) + 8
-		var box := Rect2(q + Vector2(14, -h - 6), Vector2(w + 16, h))
-		box.position.x = clampf(box.position.x, 4, size.x - box.size.x - 4)
-		box.position.y = clampf(box.position.y, 4, size.y - box.size.y - 4)
-		draw_arc(q, 13.0, 0.0, TAU, 24, Color(0.9, 0.1, 0.6), 2.5, true)
-		draw_rect(box, Color(1, 1, 1, 0.93))
-		draw_rect(box, Color(0.3, 0.2, 0.5), false, 1.5)
-		for i in lines.size():
-			draw_string(font, box.position + Vector2(8, 4 + (i + 1) * (fs + 7) - 4), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs + 3 if i == 0 else fs + 1, Color(0.1, 0.1, 0.2))
+		_info_box(q, lines, Color(0.9, 0.1, 0.6))
+
+
+## 画面の点 q の物を丸で囲み、そばに説明の箱を出す
+func _info_box(q: Vector2, lines: Array, ring: Color) -> void:
+	var font := get_theme_default_font()
+	var fs := 13
+	var w := 0.0
+	for i in lines.size():
+		w = maxf(w, font.get_string_size(lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs + 3 if i == 0 else fs + 1).x)
+	var h := lines.size() * (fs + 7) + 8
+	var box := Rect2(q + Vector2(14, -h - 6), Vector2(w + 16, h))
+	box.position.x = clampf(box.position.x, 4, maxf(size.x - box.size.x - 4, 4))
+	box.position.y = clampf(box.position.y, 4, maxf(size.y - box.size.y - 4, 4))
+	draw_arc(q, 13.0, 0.0, TAU, 24, ring, 2.5, true)
+	draw_rect(box, Color(1, 1, 1, 0.93))
+	draw_rect(box, Color(0.3, 0.2, 0.5), false, 1.5)
+	for i in lines.size():
+		draw_string(font, box.position + Vector2(8, 4 + (i + 1) * (fs + 7) - 4), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs + 3 if i == 0 else fs + 1, Color(0.1, 0.1, 0.2))
 
 
 # ---------------------------------------------------------------- 水深
@@ -913,11 +926,39 @@ func _draw_route() -> void:
 		draw_circle(pts[i], 5.0 if i < pts.size() - 1 else 8.0, Color(0.0, 0.6, 0.55))
 
 
-func _draw_others() -> void:
+## 自分以外の、海図に出す物
+func _others() -> Array:
 	var s: Node3D = get_ship.call() if get_ship.is_valid() else null
-	for n in get_tree().get_nodes_in_group("radar_target"):
-		if not n is Node3D or n == s:
-			continue
+	return get_tree().get_nodes_in_group("radar_target").filter(func(n): return n is Node3D and n != s and not n.is_queued_for_deletion())
+
+
+## 画面の点にいちばん近いほかの船など (指で押せるよう BOAT_TAP px 以内)
+func _boat_at(sp: Vector2):
+	var best = null
+	var bd := BOAT_TAP
+	for n in _others():
+		var d := _to_screen(n.global_position).distance_to(sp)
+		if d < bd:
+			bd = d
+			best = n
+	return best
+
+
+## 選んだ船の説明と、6 分後までに進む線
+func _draw_boat_info() -> void:
+	if not is_instance_valid(_boat) or not _boat in _others():
+		_boat = null
+		return
+	var q := _to_screen(_boat.global_position)
+	if not Rect2(Vector2.ZERO, size).grow(20).has_point(q):
+		return
+	var v := ContactInfo.velocity(_boat)
+	draw_line(q, q + Vector2(v.x, v.z) * 360.0 / _m_per_px(), Color(0.1, 0.45, 0.35), 2.0, true)
+	_info_box(q, ContactInfo.sea(_boat, get_ship.call() if get_ship.is_valid() else null), Color(0.1, 0.6, 0.45))
+
+
+func _draw_others() -> void:
+	for n in _others():
 		var p := _to_screen(n.global_position)
 		if Rect2(Vector2.ZERO, size).grow(20).has_point(p):
 			if n is Iceberg:
