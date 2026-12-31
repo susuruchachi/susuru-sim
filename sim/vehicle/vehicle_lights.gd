@@ -200,17 +200,21 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 			var n_emit := 0
 			for i in mi.mesh.get_surface_count():
 				var mm := mi.get_active_material(i) as BaseMaterial3D
-				if mm and mm.emission_enabled:
+				if WindowGlow.glows_now(mm):
 					n_emit += 1
 			# 電球そのもの (光る面だけの部品) は影を落とさない (光が電球の中にあるので、真っ暗になってしまう)
 			if n_emit > 0 and n_emit == mi.mesh.get_surface_count():
+				if not mi.has_meta("bulb_shadow"):
+					mi.set_meta("bulb_shadow", mi.cast_shadow)
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			elif mi.visible:
+				if n_emit == 0 and mi.has_meta("bulb_shadow"):
+					mi.cast_shadow = mi.get_meta("bulb_shadow")
 				# 光る面の影の焼き付けで、さえぎりにしない面: 光る面 (電球) と透ける面 (窓ガラス)
 				var skip: Array[bool] = []
 				for i in mi.mesh.get_surface_count():
 					var mm := mi.get_active_material(i) as BaseMaterial3D
-					skip.append(mm != null and (mm.emission_enabled or mm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+					skip.append(mm != null and (WindowGlow.glows_now(mm) or mm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
 						or mm.albedo_color.a < 0.99))
 				if skip.has(false):
 					_casters.append([mi.mesh, xf, skip])
@@ -220,9 +224,10 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 				var np := m.next_pass as ShaderMaterial if m else null
 				if np and np.shader == EMIT_SHADER:
 					m.next_pass = null
-				if m and not _mats.has(m) and m.next_pass == null:
+				# 光らせた窓そのものは、照らされる側に入れない (透けるガラスに足し描きすると真っ白になる)
+				if m and not _mats.has(m) and m.next_pass == null and not (m.has_meta(WindowGlow.META) and WindowGlow.glows_now(m)):
 					_mats.append(m)
-				if m and m.emission_enabled:
+				if WindowGlow.glows_now(m):
 					_has_glow = true
 					_collect_emit(mi.mesh, i, xf, m)
 	elif n is Light3D:
@@ -239,34 +244,94 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 
 
 func _collect_emit(mesh: Mesh, surf: int, xf: Transform3D, m: BaseMaterial3D) -> void:
-	var c := m.emission * GlowMaterials.energy_of(m)
-	if m.emission_texture:
-		c *= 0.5  # テクスチャの平均の明るさは分からないので半分とみなす
-	var lum := 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
-	if lum <= 1e-4:
-		return
+	var c := m.emission * WindowGlow.light_of(m)
 	var arr := mesh.surface_get_arrays(surf)
 	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
 	var n := idx.size() / 3 if idx.size() > 0 else v.size() / 3
+	var img: Image
+	if m.emission_texture and arr[Mesh.ARRAY_TEX_UV] != null:
+		img = _small_image(m.emission_texture)
+	if img:
+		_collect_picture(arr, idx, n, xf, m, img)
+		return
+	var lum := 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+	if lum <= 1e-4:
+		return
 	var col := c / maxf(c.r, maxf(c.g, c.b))
 	var nr = arr[Mesh.ARRAY_NORMAL]
 	var has_n: bool = nr != null and (nr as PackedVector3Array).size() == v.size()
 	for t in n:
-		var a := xf * v[idx[3 * t] if idx.size() > 0 else 3 * t]
-		var b := xf * v[idx[3 * t + 1] if idx.size() > 0 else 3 * t + 1]
-		var d := xf * v[idx[3 * t + 2] if idx.size() > 0 else 3 * t + 2]
+		var i0 := idx[3 * t] if idx.size() > 0 else 3 * t
+		var i1 := idx[3 * t + 1] if idx.size() > 0 else 3 * t + 1
+		var i2 := idx[3 * t + 2] if idx.size() > 0 else 3 * t + 2
+		var a := xf * v[i0]
+		var b := xf * v[i1]
+		var d := xf * v[i2]
 		var area := 0.5 * (b - a).cross(d - a).length()
 		if area > 0.0:
 			_ep.append((a + b + d) / 3.0)
 			_ew.append(area * lum)
 			_ec.append(col)
-			var nn := Vector3.ZERO
-			if has_n:
-				for q in 3:
-					nn += nr[idx[3 * t + q] if idx.size() > 0 else 3 * t + q]
-				nn = (xf.basis * nn).normalized()
-			_en.append(nn)
+			_en.append((xf.basis * (nr[i0] + nr[i1] + nr[i2])).normalized() if has_n else Vector3.ZERO)
+
+
+## 光る所を画像で決めている面 (窓だけが光る壁など): 面の上に点を散らして、その点の画像の色で光らせる
+func _collect_picture(arr: Array, idx: PackedInt32Array, n: int, xf: Transform3D, m: BaseMaterial3D, img: Image) -> void:
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var uv: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
+	var e := WindowGlow.light_of(m)
+	var add := m.emission_operator == BaseMaterial3D.EMISSION_OP_ADD
+	var su := Vector2(m.uv1_scale.x, m.uv1_scale.y)
+	var ou := Vector2(m.uv1_offset.x, m.uv1_offset.y)
+	var w := img.get_width()
+	var h := img.get_height()
+	for t in n:
+		var i0 := idx[3 * t] if idx.size() > 0 else 3 * t
+		var i1 := idx[3 * t + 1] if idx.size() > 0 else 3 * t + 1
+		var i2 := idx[3 * t + 2] if idx.size() > 0 else 3 * t + 2
+		var a := xf * v[i0]
+		var b := xf * v[i1]
+		var d := xf * v[i2]
+		var cr := (b - a).cross(d - a)
+		var area := 0.5 * cr.length()
+		if area <= 0.0:
+			continue
+		var k := clampi(ceili(area / 0.5), 1, 4096)
+		for q in k:
+			# 三角形の上にむらなく散らす (乱数ではないので、いつも同じ所)
+			var r := sqrt((q + 0.5) / k)
+			var s := fposmod((q + 0.5) * 0.618034, 1.0)
+			if k == 1:
+				r = 2.0 / 3.0
+				s = 0.5
+			var w0 := 1.0 - r
+			var w1 := r * (1.0 - s)
+			var w2 := r * s
+			var p := (uv[i0] * w0 + uv[i1] * w1 + uv[i2] * w2) * su + ou
+			var x := img.get_pixel(mini(int(fposmod(p.x, 1.0) * w), w - 1), mini(int(fposmod(p.y, 1.0) * h), h - 1))
+			var c := (m.emission + x if add else m.emission * x) * e
+			var lum := 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+			if lum <= 0.02 * e:
+				continue
+			_ep.append(a * w0 + b * w1 + d * w2)
+			_ew.append(area / k * lum)
+			_ec.append(c / maxf(c.r, maxf(c.g, c.b)))
+			_en.append(-cr.normalized())   # Godot の表は時計回り
+
+
+static func _small_image(t: Texture2D) -> Image:
+	var img := t.get_image()
+	if img == null:
+		return null
+	img = img.duplicate()
+	if img.is_compressed():
+		img.decompress()
+	img.clear_mipmaps()
+	var side := maxi(img.get_width(), img.get_height())
+	if side > 1024:
+		img.resize(maxi(img.get_width() * 1024 / side, 1), maxi(img.get_height() * 1024 / side, 1), Image.INTERPOLATE_BILINEAR)
+	return img
 
 
 ## 三角形がとても多いとき (窓の並びなど) は、小さな箱ごとにまとめて点を減らす

@@ -69,16 +69,41 @@ static func light_energy_of(l: Light3D) -> float:
 	return l.get_meta(LIGHT_META)
 
 
+## 窓とみなした材質 (WindowGlow) を、強さ e で光らせて登録する。昼は地の色 (暗いガラス) のまま見せる
+static func put(m: BaseMaterial3D, e: float) -> void:
+	m.set_meta(META, [e, m.albedo_color, false])
+	_items.append(weakref(m))
+	_apply(m)
+
+
+## 登録をやめて、もとの強さ・地の色に戻す
+static func drop(m: BaseMaterial3D) -> void:
+	if not m.has_meta(META):
+		return
+	_items = _items.filter(func(w: WeakRef): return w.get_ref() != null and w.get_ref() != m)
+	var k := _level
+	_level = 1.0
+	_apply(m)
+	_level = k
+	m.remove_meta(META)
+
+
+## 光る材質 m を登録する
+static func take(m: BaseMaterial3D) -> void:
+	if WindowGlow.glows_now(m) and not m.has_meta(META):
+		var c := m.albedo_color
+		var black := maxf(c.r, maxf(c.g, c.b)) < 0.05 and m.albedo_texture == null
+		m.set_meta(META, [m.emission_energy_multiplier, c, black])
+		_items.append(weakref(m))
+		_apply(m)
+
+
 static func _register(n: Node, lights: bool) -> void:
 	if n is MeshInstance3D and n.mesh:
 		for i in n.mesh.get_surface_count():
 			var m := n.get_active_material(i) as BaseMaterial3D
-			if m and m.emission_enabled and not m.has_meta(META):
-				var c := m.albedo_color
-				var black := maxf(c.r, maxf(c.g, c.b)) < 0.05 and m.albedo_texture == null
-				m.set_meta(META, [m.emission_energy_multiplier, c, black])
-				_items.append(weakref(m))
-				_apply(m)
+			if m:
+				take(m)
 	elif n is Light3D and lights:
 		light_energy_of(n)
 		_items.append(weakref(n))

@@ -62,6 +62,7 @@ var _last := ""
 var _wait := -1.0
 var _press := Vector2.INF
 var _dirty := false
+var _windows: WindowCard
 var _edited := false       # 開いてから直したか
 var _key := []             # 出している機体
 var _loading := false
@@ -117,6 +118,7 @@ func _make_pages() -> void:
 	_make_speed_page()
 	_make_parts_page()
 	_make_bones_page()
+	_make_window_page()
 
 
 ## 直した設定で計算し直す
@@ -210,6 +212,24 @@ func _make_open_card(vb: VBoxContainer, title: String, types: Dictionary, note: 
 			flight.choose(t))
 	_msg = panel._note(vb, "")
 	_msg.add_theme_color_override("font_color", EditorSkin.ACCENT)
+
+
+## 窓の明かり (船の「明かり」と同じ欄)
+func _make_window_page() -> void:
+	var vb := panel._page("窓明かり", "light", [kind])
+	_windows = WindowCard.new(panel, false)
+	_card(vb, "窓の明かり").add_child(_windows)
+	_windows.changed.connect(func():
+		var l: Dictionary = flight.record.get("lights", {}) if flight.record.get("lights") is Dictionary else {}
+		l.merge(_windows.cfg.duplicate(true), true)
+		flight.record["lights"] = l
+		_dirty = true)
+
+
+func _show_windows() -> void:
+	var own := flight.type == "" and is_instance_valid(flight._model)
+	_windows.set_model(flight._model if own else null, kind == "plane")
+	_windows.set_cfg(flight.record.get("lights", {}) if own and flight.record.get("lights") is Dictionary else {})
 
 
 func _make_model_page() -> void:
@@ -542,6 +562,7 @@ func _flight_changed() -> void:
 			flight.choose_record(flight.record)
 		return
 	_key = key
+	_show_windows()
 	_loading = true
 	_msg.text = ""
 	for n in _own:

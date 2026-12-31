@@ -58,6 +58,7 @@ func _make_pages() -> void:
 	_make_nozzle_page()
 	_make_flight_page()
 	_make_arms_page()
+	_make_window_page()
 
 
 func _apply() -> void:
@@ -392,6 +393,7 @@ func _flight_changed() -> void:
 			flight.choose_record(flight.record)
 		return
 	_key = key
+	_show_windows()
 	_msg.text = ""
 	c = _read() if own else {}
 	own = not c.is_empty()

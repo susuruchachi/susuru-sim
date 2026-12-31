@@ -448,7 +448,6 @@ func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}, 
 	if is_instance_valid(_model):
 		_model.free()
 	_model = m
-	GlowMaterials.register(m)
 	_ana = AircraftAnalyzer.from_model(m)
 	_file = {"name": fname, "path": path, "bytes": bytes}
 	if rec.is_empty():
@@ -456,6 +455,8 @@ func open_model(path: String, bytes: PackedByteArray, fname: String, rec := {}, 
 		rec["name"] = fname.get_basename()
 		rec["plane"] = {"craft": "rocket"} if kind == "spacecraft" else {}
 	record = rec
+	WindowGlow.apply(m, WindowCard.from_lights(rec.get("lights", {}) if rec.get("lights") is Dictionary else {}), not is_rocket(rec))
+	GlowMaterials.register(m)
 	type = ""
 	Glyphs.can_show(String(record["name"]))
 	await _analyze()

@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_follow_ship", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
-	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_window_glow", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -7274,6 +7274,137 @@ func test_aircraft_analyzer() -> void:
 			a.queue_free()
 		m.free()
 	await process_frame
+
+
+## 光る材質になっていない窓 (暗い板・透けるガラス・画像に描いた窓) も、夜に光らせる
+func test_window_glow() -> void:
+	var b := VehicleLights.brightness()
+	VehicleLights._brightness = 1.0
+	GlowMaterials.set_sun_elevation(-10.0)
+	var hk: Node3D = (load("res://assets/museum_ships/hikawa.glb") as PackedScene).instantiate()
+	var by := func(n: Node, plane := false) -> Dictionary:
+		var d := {}
+		for it in WindowGlow.list(n, plane):
+			d[it.key] = it
+		return d
+	var items: Dictionary = by.call(hk)
+	check("窓: 氷川丸は Window の材質だけを窓とみなす", items.keys().filter(func(k): return items[k].auto != "") == ["Window"])
+	WindowGlow.apply(hk, {})
+	var w: BaseMaterial3D = items["Window"].mats[0]
+	var dark := w.albedo_color
+	check("窓: 夜は光る", w.emission_enabled and w.emission_energy_multiplier > 0.3 and w.emission.r > w.emission.b)
+	GlowMaterials.set_sun_elevation(40.0)
+	check("窓: 昼は消えて、もとの暗いガラスの色", w.emission_energy_multiplier == 0.0 and w.albedo_color == dark)
+	GlowMaterials.set_sun_elevation(-10.0)
+	WindowGlow.apply(hk, {"windows": {"Window": "off", "White": "window"}, "win_k": 2.0})
+	var wh: BaseMaterial3D = items["White"].mats[0]
+	check("窓: 自分で選んだ材質が光り、選んで消せる", not WindowGlow.glows_now(w) and wh.emission_enabled and is_equal_approx(wh.emission_energy_multiplier, 2.0 * WindowGlow.ENERGY))
+	WindowGlow.restore(hk)
+	check("窓: もとに戻せる", not WindowGlow.glows_now(w) and not WindowGlow.glows_now(wh) and not w.has_meta(GlowMaterials.META))
+	hk.free()
+	# 名前の無いガラス・網・枠、もとから明かりのあるモデル
+	var model := Node3D.new()
+	var add := func(nm: String, c: Color, clear := false) -> StandardMaterial3D:
+		var mi := MeshInstance3D.new()
+		mi.mesh = QuadMesh.new()
+		mi.position.x = 3.0 * model.get_child_count()
+		var m := StandardMaterial3D.new()
+		m.resource_name = nm
+		m.albedo_color = c
+		if clear:
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.mesh.surface_set_material(0, m)
+		model.add_child(mi)
+		return m
+	add.call("マテリアル.001", Color(0.0, 0.0, 0.0, 0.1), true)
+	add.call("Window_Frame", Color.WHITE)
+	add.call("JM028_Deck_Winch", Color.WHITE)
+	add.call("Translucent_Glass_Gray", Color(0.2, 0.2, 0.2))
+	add.call("bridge_window", Color(0.1, 0.1, 0.1))
+	var red: StandardMaterial3D = add.call("舷灯", Color.RED)
+	red.emission_enabled = true
+	red.emission = Color.RED
+	items = by.call(model)
+	check("窓: 名前の無いガラスと Glass は光らせ、枠・ウインチ・船橋は光らせない", items.keys().filter(func(k): return items[k].auto != "") == ["マテリアル.001", "Translucent_Glass_Gray"], str(items.keys()))
+	items = by.call(model, true)
+	check("窓: 飛行機の風防は光らせない", items.values().all(func(it): return it.auto == ""))
+	WindowGlow.apply(model, {})
+	check("窓: 透けるガラスは強めに光らせる", (model.get_child(0).mesh.surface_get_material(0) as BaseMaterial3D).emission_energy_multiplier > 1.5 * WindowGlow.ENERGY)
+	WindowGlow.restore(model)
+	var lamp: StandardMaterial3D = add.call("電球", Color.WHITE)
+	lamp.emission_enabled = true
+	lamp.emission = Color(1.0, 0.24, 0.0)
+	items = by.call(model)
+	check("窓: もとから明かりのあるモデルのガラスはそのまま", items.values().all(func(it): return it.auto == ""))
+	# 白い壁に描いた窓と、黒い船体
+	var img := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+	img.fill(Color(0.9, 0.9, 0.9))
+	img.fill_rect(Rect2i(0, 128, 256, 128), Color(0.05, 0.05, 0.05))
+	img.fill_rect(Rect2i(40, 60, 6, 6), Color(0.05, 0.05, 0.08))
+	var wall: StandardMaterial3D = add.call("壁", Color.WHITE)
+	wall.albedo_texture = ImageTexture.create_from_image(img)
+	WindowGlow.apply(model, {"windows": {"壁": "dark"}})
+	var mask := wall.emission_texture.get_image()
+	check("窓: 画像の中の窓だけが光る", mask.get_pixel(43, 63).r > 0.9 and mask.get_pixel(100, 63).r == 0.0 and mask.get_pixel(100, 200).r == 0.0 and mask.get_pixel(100, 128).r == 0.0)
+	var at := WindowGlow.pick(model, Transform3D.IDENTITY, Vector3(21.0, 0.0, 5.0), Vector3.FORWARD)
+	check("窓: 押した所の材質が分かる", at == "壁", at)
+	# 光る所を画像で決めた面も、まわりを照らす
+	var vis := Node3D.new()
+	root.add_child(vis)
+	vis.add_child(model)
+	lamp.emission_enabled = false
+	red.emission_enabled = false
+	WindowGlow.apply(model, {"windows": {"壁": "dark", "マテリアル.001": "off", "Translucent_Glass_Gray": "off"}})
+	wall.uv1_scale = Vector3(1, 1, 1)
+	(model.get_child(7) as Node3D).scale = Vector3.ONE * 40.0
+	var vl := VehicleLights.attach(model, vis, 0)
+	var ok := vl != null and vl.has_emit()
+	if ok:
+		var p: Vector3 = vl._ep[0]
+		ok = p.distance_to(Vector3(21.0 + (43.0 / 256.0 - 0.5) * 40.0, (0.5 - 63.0 / 256.0) * 40.0, 0.0)) < 1.5
+	check("窓: 画像の窓の所からまわりを照らす", ok, str(vl._ep) if vl else "なし")
+	# 名前で分からない窓: 灰色の材質のうち、窓の大きさの板が並ぶ物だけを分ける。黒い外板に付いた少しの板はそのまま
+	var ship := Node3D.new()
+	var sm := ArrayMesh.new()
+	for q in 2:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for i in (40 if q == 0 else 10):
+			var o := Vector3(5.0, 4.0 + 3.0 * q, 3.0 * i)
+			for c: Vector3 in [Vector3.ZERO, Vector3(0, 1, 0), Vector3(0, 1, 0.8), Vector3.ZERO, Vector3(0, 1, 0.8), Vector3(0, 0, 0.8)]:
+				st.add_vertex(o + c)
+		for c: Vector3 in [Vector3.ZERO, Vector3(0, 9, 0), Vector3(0, 9, 90)]:
+			st.add_vertex(Vector3(4.0, 0.5, 0.0) + c)
+		var gm := StandardMaterial3D.new()
+		gm.resource_name = ["灰色", "黒"][q]
+		gm.albedo_color = Color.DIM_GRAY if q == 0 else Color.BLACK
+		st.set_material(gm)
+		st.generate_normals()
+		st.commit(sm)
+	var hull := MeshInstance3D.new()
+	hull.mesh = sm
+	ship.add_child(hull)
+	check("窓: 灰色の板の並びを窓と見分ける", WindowFinder.split(ship, Transform3D.IDENTITY) == 40 and WindowFinder.split(ship, Transform3D.IDENTITY) == 0)
+	items = by.call(ship)
+	check("窓: 見分けた窓は別の材質になって光る", items.keys() == ["灰色", "黒", "灰色（窓）"] and items["灰色（窓）"].auto == "window" and items["灰色"].auto == "", str(items.keys()))
+	check("窓: 三角形は増えも減りもしない", hull.mesh.get_faces().size() + (hull.get_child(0) as MeshInstance3D).mesh.get_faces().size() == sm.get_faces().size())
+	ship.free()
+	# 設定の欄: 選ぶと記録の形で残る
+	var panel := ModelPanel.new()
+	root.add_child(panel)
+	panel.model = model
+	panel._set_light_inputs({"lights": {"windows": {"壁": "dark"}, "win_k": 1.5, "win_tint": 1}})
+	var got: Array = []
+	panel.windows_changed.connect(func(): got.append(panel.light_settings()))
+	for i in panel.window_card._items.size():
+		if panel.window_card._items[i].key == "壁":
+			panel.window_card._mat.select(i)
+	panel.window_card._set_mode("off")
+	check("窓: 乗り物の画面で選んだことが設定に残る", got.size() == 1 and got[0].windows == {"壁": "off"} and got[0].win_k == 1.5 and got[0].win_tint == 1 and not wall.emission_enabled, str(got))
+	panel.model = null
+	panel.queue_free()
+	vis.queue_free()
+	VehicleLights._brightness = b
 
 
 ## 窓や電球の光る材質: 昼は消え、夜に点く。消えている間に船を作り直しても、もとの強さを失わない

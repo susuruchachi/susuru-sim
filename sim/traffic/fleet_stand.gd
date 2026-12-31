@@ -61,8 +61,15 @@ static func tri_budget() -> int:
 ## 写しの名前: モデルの中身と、形・大きさに関わる設定が同じなら同じ
 static func key_of(rec: Dictionary) -> String:
 	var k := [VERSION, tri_budget(), rec.get("model", {}).get("sha256", ""), rec.get("kind", ""), rec.get("ship", {}), rec.get("plane", {}),
-		rec.get("sub", {}).get("on", null), rec.get("dae_scale_fix", []), rec.get("axes", {})]
+		rec.get("sub", {}).get("on", null), rec.get("dae_scale_fix", []), rec.get("axes", {}),
+		"win1", _windows(rec)]
 	return JSON.stringify(k).sha256_text().left(32)
+
+
+## 窓の光らせ方に関わる設定
+static func _windows(rec: Dictionary) -> Dictionary:
+	var l: Dictionary = rec.get("lights", {}) if rec.get("lights") is Dictionary else {}
+	return {"windows": l.get("windows", {}), "win_k": l.get("win_k", 1.0), "win_tint": l.get("win_tint", 0)}
 
 
 ## 写しを返す。無ければモデルを読んで作る (別スレッドで呼ぶ)。できなければ null
@@ -98,6 +105,9 @@ static func bake(rec: Dictionary) -> FleetStand:
 	s.kind = knd
 	var ok := s._fit_ship(m, rec) if knd == "ship" else s._fit_craft(m, rec)
 	if ok:
+		if knd == "ship":
+			WindowFinder.split(m, s.model_xf)
+		WindowGlow.apply(m, _windows(rec), knd == "plane", false)
 		s.mesh = pack(m, s.model_xf, tri_budget(), s.parts)
 	m.free()
 	s.parts = s.parts.filter(func(p: Dictionary) -> bool: return p.get("mesh") != null)
