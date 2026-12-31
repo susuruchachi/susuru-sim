@@ -33,6 +33,7 @@ static var _re := {}
 ## model の窓を光らせる (前の決め方は消して、やり直す)。plane = 飛行機: 風防を光らせないよう、名前が窓の物だけ。
 ## live = false: 別のスレッドで作る写し。昼夜の切り替えには登録しない
 static func apply(model: Node, cfg: Dictionary, plane := false, live := true) -> void:
+	ThinWires.calm(model)
 	var items := list(model, plane)
 	var modes: Dictionary = cfg.get("windows", {}) if cfg.get("windows") is Dictionary else {}
 	var k := clampf(float(cfg.get("win_k", 1.0)), 0.05, 20.0)
@@ -52,6 +53,7 @@ static func restore(model: Node) -> void:
 	for it: Dictionary in list(model):
 		for m: BaseMaterial3D in it.mats:
 			_restore(m)
+			ThinWires.restore(m)
 
 
 ## モデルの材質の一覧。[{key: 名前, mats: 材質 (同じ物の両面用も), auto: 自動のときの光らせ方, glow: もとから光る}]

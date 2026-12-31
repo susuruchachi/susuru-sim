@@ -7811,6 +7811,22 @@ func test_day_lights() -> void:
 	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, BoxMesh.new().get_mesh_arrays(), [], {}, flat)
 	ModelLoader._light_unlit(im)
 	check("モデル: 陰影なしの材質も光を受ける", flat.shading_mode == BaseMaterial3D.SHADING_MODE_PER_PIXEL)
+	var soya: Node3D = (load("res://assets/museum_ships/soya.glb") as PackedScene).instantiate()
+	WindowGlow.apply(soya, {})
+	var wires := {}
+	for sm: MeshInstance3D in soya.find_children("*", "MeshInstance3D", true, false):
+		for i in sm.mesh.get_surface_count():
+			if ThinWires.is_wire(sm.get_active_material(i)):
+				wires[sm.get_active_material(i)] = true
+	check("ワイヤー: 宗谷の張り線だけ照り返しを外す", wires.size() == 1 and wires.keys()[0].resource_name == "Wire" and wires.keys()[0].specular_mode == BaseMaterial3D.SPECULAR_DISABLED, str(wires.keys().map(func(w): return w.resource_name)))
+	var host := Node3D.new()
+	root.add_child(host)
+	host.add_child(soya)
+	var wl := VehicleLights.attach(soya, host, 0)
+	check("ワイヤー: 窓明かりの足し描きを受けない", not wl._mats.is_empty() and not wl._mats.any(func(w): return ThinWires.is_wire(w)))
+	WindowGlow.restore(soya)
+	check("ワイヤー: 書き出しではもとの材質に戻る", wires.keys().all(func(w): return not ThinWires.is_wire(w) and w.specular_mode == BaseMaterial3D.SPECULAR_SCHLICK_GGX))
+	host.free()
 	var lc := RocketBuilder.to_cfg(RocketBuilder.build("cruiser")[1].rocket)
 	check("明かり: 宇宙船の強さの設定", lc.lamp_k == 1.0 and lc.lamp_w == 0.0)
 	await process_frame

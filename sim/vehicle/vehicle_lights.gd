@@ -225,7 +225,7 @@ func _scan(n: Node, xf: Transform3D, out: Array, is_root: bool) -> void:
 				if np and np.shader == EMIT_SHADER:
 					m.next_pass = null
 				# 光らせた窓そのものは、照らされる側に入れない (透けるガラスに足し描きすると真っ白になる)
-				if m and not _mats.has(m) and m.next_pass == null and not (m.has_meta(WindowGlow.META) and WindowGlow.glows_now(m)):
+				if m and not _mats.has(m) and m.next_pass == null and not ThinWires.is_wire(m) and not (m.has_meta(WindowGlow.META) and WindowGlow.glows_now(m)):
 					_mats.append(m)
 				if WindowGlow.glows_now(m):
 					_has_glow = true
