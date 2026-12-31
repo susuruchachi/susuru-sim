@@ -9,3 +9,5 @@ native/ios_file_picker/bin/
 addons/ios_file_picker/
 native/clip_encoder/build/
 addons/clip_encoder/
+# glb の中の画像を Godot が取り込み時に書き出したもの
+assets/museum_ships/*.png

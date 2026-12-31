@@ -665,6 +665,10 @@ func _decoded(key: String, res: Dictionary, id: int) -> void:
 		var c := centers[b]
 		if c.y == INF:
 			continue
+		# 保存船は MuseumShips が置くので、地図の 3D の船は出さない
+		if MuseumShips.covers(Vector2(anchor.x + 0.5 * (foot[b].x + foot[b].z), anchor.z + 0.5 * (foot[b].y + foot[b].w))):
+			dy[b] = NAN
+			continue
 		var g := NAN
 		if terrain:
 			g = terrain.elev_at(anchor + Vector3(c.x, 0, c.z))
@@ -1074,9 +1078,15 @@ static func _acc_f(gj: Dictionary, bin: PackedByteArray, ai: int) -> PackedFloat
 
 
 ## 地面に合わせて網の配列を作る (別スレッド)。dy = 建物ごとの上下のずれ
+## dy = 建物ごとに上げる高さ [m] (NAN = 出さない)
 static func build_meshes(res: Dictionary, dy: PackedFloat32Array) -> Array:
 	var out: Array = []
 	var centers: PackedVector3Array = res.centers
+	var gone := {}
+	for b in dy.size():
+		if is_nan(dy[b]):
+			gone[b] = true
+			dy[b] = 0.0
 	for pr in res.prims:
 		var verts: PackedVector3Array = pr.verts
 		var bid: PackedInt32Array = pr.batch
@@ -1094,6 +1104,15 @@ static func build_meshes(res: Dictionary, dy: PackedFloat32Array) -> Array:
 			idx[t * 3] = src[t * 3]
 			idx[t * 3 + 1] = src[t * 3 + 2]
 			idx[t * 3 + 2] = src[t * 3 + 1]
+		if not gone.is_empty():
+			var kept := PackedInt32Array()
+			for t in idx.size() / 3:
+				var v := idx[t * 3]
+				if not gone.has(bid[v] if v < bid.size() else 0):
+					kept.append_array(idx.slice(t * 3, t * 3 + 3))
+			if kept.is_empty():
+				continue
+			idx = kept
 		var arr := []
 		arr.resize(Mesh.ARRAY_MAX)
 		arr[Mesh.ARRAY_VERTEX] = verts
