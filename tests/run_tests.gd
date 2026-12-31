@@ -3226,8 +3226,8 @@ func test_museum_ships() -> void:
 		var m := MuseumShips.bundled_model(d, load(d.model))
 		var g: Node3D = m.get_child(0)
 		var bb := MuseumShips.model_box(g)
-		# 空母は飛行甲板が船体より長く広い
-		var over := 20.0 if d.get("carrier", false) else 35.0 if d.has("bowsprit") else 3.0
+		# 空母は飛行甲板が船体より長く広い。model_mid の船は旗竿などが船体の外に出る
+		var over := 20.0 if d.get("carrier", false) else 35.0 if d.has("bowsprit") else 6.0 if d.has("model_mid") else 3.0
 		check("%s: 全長と真ん中" % d.name, absf(bb.size.z - d.L) < over and (d.has("model_mid") or absf(bb.get_center().z) < 0.1), str(bb))
 		check("%s: 喫水" % d.name, absf(-bb.position.y - d.T) < 1.0, "%.2f" % -bb.position.y)
 		var aft: Node3D = m.find_child("Rudder*", true, false)
