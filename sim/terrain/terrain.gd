@@ -318,6 +318,8 @@ static func _tile_of(rk: String) -> Vector3i:
 ## img: 滑走路のまわりを平らにしたもの
 func _set_height(rk: String, img: Image, src: int) -> void:
 	var r: Dictionary = _res[rk]
+	if src == 0:
+		MuseumShips.float_free(img, _tile_of(rk))
 	r.img = img
 	r.tex = ImageTexture.create_from_image(img)
 	r.state = 2
@@ -344,6 +346,8 @@ func _run_edit(rk: String, r: Dictionary, f: Callable) -> void:
 		if not is_same(_res.get(rk), r):
 			return
 		if changed:
+			if r.get("gsi", false):
+				MuseumShips.float_free(img, _tile_of(rk))
 			r.img = img
 			r.tex.update(img)
 			_hit.clear()

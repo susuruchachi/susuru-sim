@@ -11,9 +11,11 @@ signal approached(text: String)
 ## land = 陸や乾ドックに据え付け (喫水線を地面の高さに合わせる。ofs で上下)
 ## houses: [z前, z後, 高さ, 幅の割合, 窓の段数, 色]
 ## funnels: [z, 横幅, 前後, 高さ, 色, 帯の色 (null = なし)]、 x を ±に振った 2 本は "twin"
+## model = 作り込んだモデル (水線 y 0、実寸)。model_yaw = 船首を -Z へ向ける回転 [度]。遠くではコードの形を出す
 ## masts: [z, 高さ, 帆桁の数]、 turrets: [z, 大きさ, 砲の数, 高さ]
 const SHIPS: Array[Dictionary] = [
-	{id = "hikawa", name = "氷川丸", info = "1930年 日本郵船の貨客船", lat = 35.44659, lon = 139.651189, hdg = 35.0,
+	{id = "hikawa", name = "氷川丸", info = "1930年 日本郵船の貨客船", lat = 35.44669, lon = 139.65123, hdg = 34.0,
+		model = "res://assets/museum_ships/hikawa.glb", model_yaw = 90.0,
 		L = 163.3, B = 20.1, T = 8.0, F = 7.5, hull = Color(0.07, 0.07, 0.08), band = Color(0.9, 0.9, 0.88), stern = "cruiser",
 		houses = [[0.32, 0.64, 8.0, 0.86, 3, null], [0.36, 0.56, 5.0, 0.7, 2, null]],
 		funnels = [[0.48, 4.2, 6.5, 11.0, Color(0.08, 0.08, 0.08), Color(0.9, 0.9, 0.88), Color(0.75, 0.1, 0.1)]],
@@ -83,8 +85,10 @@ const SHIPS: Array[Dictionary] = [
 		masts = [[0.24, 38.0, 5], [0.48, 40.0, 5], [0.72, 34.0, 0]], bowsprit = 11.0},
 ]
 
-## 建物の地図に入っている船の外形 (箱の建物) を消す範囲 [m] (船の中心から)
-const DROP_R := 18.0
+## 地図の建物 (OSM の箱・PLATEAU や各市の 3D・遠くの街並み) に入っている船を消す範囲の余裕 [m] (船の外形から)
+const DROP_MARGIN := 4.0
+## 標高から船を消す範囲の余裕 [m] (標高の 1 目盛りは 8 m ほど)
+const FREE_MARGIN := 8.0
 const NEAR_DIST := 700.0
 
 var terrain: Object
@@ -95,14 +99,54 @@ var _ground_t := 0.0
 var _ground_n := 0
 
 
-## 原点から range_m 以内にある保存船の中心 (世界の x, z)。建物から外すのに使う
-static func centers(range_m := 60000.0) -> Array[Vector2]:
-	var out: Array[Vector2] = []
+## 長方形 r (世界の x, z) にかかる保存船の外形。r の左上からの点を掛けると、外形の中なら x, y とも ±1 に入る
+static func boxes_in(r: Rect2) -> Array[Transform2D]:
+	var out: Array[Transform2D] = []
 	for d in SHIPS:
 		var p := Geo.to_world(d.lat, d.lon)
-		if Vector2(p.x, p.z).length() < range_m:
-			out.append(Vector2(p.x, p.z))
+		var c := Vector2(p.x, p.z)
+		if r.grow(0.5 * d.L + DROP_MARGIN).has_point(c):
+			var a := deg_to_rad(d.hdg)
+			var f := Vector2(sin(a), -cos(a))
+			out.append(Transform2D(f.orthogonal() * (0.5 * d.B + DROP_MARGIN), f * (0.5 * d.L + DROP_MARGIN), c - r.position).affine_inverse())
 	return out
+
+
+## 建物の中心 p が保存船の外形の中か (boxes は boxes_in の答え)
+static func in_boxes(p: Vector2, boxes: Array[Transform2D]) -> bool:
+	for b in boxes:
+		var q := b * p
+		if absf(q.x) < 1.0 and absf(q.y) < 1.0:
+			return true
+	return false
+
+
+## 世界の点 (x, z) が保存船の外形の中か。別スレッドからも呼べる
+static func covers(p: Vector2) -> bool:
+	return in_boxes(Vector2.ZERO, boxes_in(Rect2(p, Vector2.ZERO)))
+
+
+## 地理院の標高は、岸につながれた船も陸として測っている (船のまわりに土の山が見える)。
+## 水に浮かぶ保存船の所を海 (値なし) に直す。at = タイル (x, y, z)
+static func float_free(img: Image, at: Vector3i) -> void:
+	if at.z < 12:
+		return
+	var n := float(1 << at.z)
+	for d in SHIPS:
+		if d.get("land", false):
+			continue
+		var c := (Vector2((d.lon + 180.0) / 360.0, (1.0 - asinh(tan(deg_to_rad(d.lat))) / PI) * 0.5) * n - Vector2(at.x, at.y)) * 256.0
+		var mpp := Geo.WORLD / n / 256.0 * cos(deg_to_rad(d.lat))
+		var half := Vector2(0.5 * d.B + FREE_MARGIN, 0.5 * d.L + FREE_MARGIN) / mpp
+		var box := Rect2(c, Vector2.ZERO).grow(half.length() + 1.0).intersection(Rect2(0, 0, 256, 256))
+		if not box.has_area():
+			continue
+		var f := Vector2.UP.rotated(deg_to_rad(d.hdg))
+		for y in range(int(box.position.y), ceili(box.end.y)):
+			for x in range(int(box.position.x), ceili(box.end.x)):
+				var q := Vector2(x + 0.5, y + 0.5) - c
+				if absf(q.dot(f)) < half.y and absf(q.dot(f.orthogonal())) < half.x:
+					img.set_pixel(x, y, Color8(128, 0, 0))
 
 
 func _ready() -> void:
@@ -276,6 +320,8 @@ func _set_dry() -> void:
 const USER_DIR := "user://museum_ships"
 const USER_LOAD_DIST := 4000.0
 const USER_NEAR := 1200.0
+## アプリに入っているモデルは軽いので、もう少し遠くまで
+const MODEL_NEAR := 3000.0
 var _user_tried := {}
 
 
@@ -290,7 +336,55 @@ static func user_model_path(id: String) -> String:
 	return ""
 
 
+## 読み込み中の、アプリに入っているモデル (SHIPS の model)
+var _bundled: Array[Dictionary] = []
+
+
+func _show_bundled() -> void:
+	for e: Dictionary in _bundled.duplicate():
+		var st := ResourceLoader.load_threaded_get_status(e.d.model)
+		if st == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			continue
+		_bundled.erase(e)
+		if st != ResourceLoader.THREAD_LOAD_LOADED or not is_instance_valid(e.node):
+			continue
+		var holder := bundled_model(e.d, ResourceLoader.load_threaded_get(e.d.model))
+		holder.name = e.d.id + "_model"
+		holder.position = e.node.position
+		holder.rotation = e.node.rotation
+		add_child(holder)
+		_set_range(holder, 0.0, MODEL_NEAR)
+		(e.node as MeshInstance3D).visibility_range_begin = MODEL_NEAR
+		e.user = [holder]
+
+
+## アプリに入っているモデルを、船首 -Z・全長の真ん中が原点になるように向ける
+static func bundled_model(d: Dictionary, scene: PackedScene) -> Node3D:
+	var holder := Node3D.new()
+	var m: Node3D = scene.instantiate()
+	m.rotation.y = deg_to_rad(d.get("model_yaw", 0.0))
+	holder.add_child(m)
+	var bb := model_box(m)
+	m.position.z -= bb.get_center().z
+	return holder
+
+
+## 親から見た、モデル全体の箱
+static func model_box(m: Node3D) -> AABB:
+	var bb := AABB()
+	for mi: MeshInstance3D in m.find_children("*", "MeshInstance3D", true, false):
+		var xf := mi.transform
+		var n := mi.get_parent()
+		while n != m.get_parent():
+			xf = (n as Node3D).transform * xf
+			n = n.get_parent()
+		var b := xf * mi.get_aabb()
+		bb = b if bb.size == Vector3.ZERO else bb.merge(b)
+	return bb
+
+
 func _load_user_models(pp: Vector2) -> void:
+	_show_bundled()
 	for e in placed:
 		var id: String = e.d.id
 		if _user_tried.has(id) or pp.distance_to(e.pos2) > USER_LOAD_DIST:
@@ -298,6 +392,9 @@ func _load_user_models(pp: Vector2) -> void:
 		_user_tried[id] = true
 		var path := user_model_path(id)
 		if path == "":
+			if e.d.has("model"):
+				_bundled.append(e)
+				ResourceLoader.load_threaded_request(e.d.model)
 			continue
 		var model := ModelLoader.load_model(path)
 		if model == null:

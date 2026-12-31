@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_collada", "test_split_hull_import",
+		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_museum_ships", "test_collada", "test_split_hull_import",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_steady_views", "test_chart_world", "test_chart_contacts", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -2834,6 +2834,39 @@ func test_landmarks() -> void:
 	check("名所: 足元の建物を除く", Landmarks.covers(Vector2(p.x + 20.0, p.z)) and not Landmarks.covers(Vector2(p.x + 200.0, p.z)))
 	var c := Landmarks.clears_in(Rect2(p.x - 1000.0, p.z - 1000.0, 990.0, 2000.0))
 	check("名所: タイルの境をまたぐ時も除く", Landmarks.cleared(Vector2(985.0, 1000.0), c), str(c))
+
+
+## 保存船: 氷川丸のモデルの向き・大きさ・水線と、地図の 3D の船 (外形の中の建物) を出さないこと
+func test_museum_ships() -> void:
+	var d: Dictionary = MuseumShips.SHIPS[0]
+	var m := MuseumShips.bundled_model(d, load(d.model))
+	var bb := MuseumShips.model_box(m.get_child(0))
+	check("氷川丸: 全長と真ん中", absf(bb.size.z - d.L) < 1.5 and absf(bb.get_center().z) < 0.1 and absf(bb.size.x - d.B) < 1.0, str(bb))
+	check("氷川丸: 喫水", absf(-bb.position.y - d.T) < 1.0, "%.2f" % -bb.position.y)
+	var prop: Node3D = m.find_child("Propeller_Port", true, false)
+	check("氷川丸: 船尾が +Z", (m.get_child(0) as Node3D).transform * prop.position != Vector3.ZERO and ((m.get_child(0) as Node3D).transform * prop.position).z > 60.0)
+	m.free()
+	var p := Geo.to_world(d.lat, d.lon)
+	var c := Vector2(p.x, p.z)
+	var f := Vector2.UP.rotated(deg_to_rad(d.hdg))
+	check("保存船: 外形の中の建物だけ除く", MuseumShips.covers(c + f * 75.0) and MuseumShips.covers(c - f.orthogonal() * 12.0) \
+			and not MuseumShips.covers(c + f * 95.0) and not MuseumShips.covers(c + f.orthogonal() * 25.0))
+	# 標高のタイル: 船の所だけ海 (値なし) になり、離れた陸はそのまま
+	var tf := Geo.tile_at(14, p)
+	var img := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+	img.fill(Color8(0, 1, 44))
+	MuseumShips.float_free(img, Vector3i(int(tf.x), int(tf.y), 14))
+	var px := func(w: Vector2) -> int:
+		var t := (Geo.tile_at(14, Vector3(w.x, 0, w.y)) - tf.floor()) * 256.0
+		return img.get_pixel(clampi(int(t.x), 0, 255), clampi(int(t.y), 0, 255)).r8
+	check("保存船: 標高から船の山を消す", px.call(c) == 128 and px.call(c + f * 70.0) == 128 and px.call(c - f * 120.0) == 0 and px.call(c + f.orthogonal() * 40.0) == 0)
+	# 2 棟のうち 1 棟だけ出さない (dy = NAN)
+	var v := PackedVector3Array([Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(9, 0, 0), Vector3(8, 0, 0), Vector3(9, 1, 0)])
+	var res := {centers = PackedVector3Array([Vector3.ZERO, Vector3(9, 0, 0)]), prims = [{verts = v, norms = PackedVector3Array(), uv = PackedFloat32Array(),
+		batch = PackedInt32Array([0, 0, 0, 1, 1, 1]), idx = PackedInt32Array([0, 1, 2, 3, 4, 5]), img = -1}]}
+	var arrs := Plateau.build_meshes(res, PackedFloat32Array([NAN, 2.0]))
+	check("PLATEAU: 除く建物の三角形がない", arrs.size() == 1 and arrs[0].arr[Mesh.ARRAY_INDEX] == PackedInt32Array([3, 5, 4]))
+	check("PLATEAU: 全部除くと網なし", Plateau.build_meshes(res, PackedFloat32Array([NAN, NAN])).is_empty())
 
 
 func _zeros(n: int) -> PackedByteArray:
