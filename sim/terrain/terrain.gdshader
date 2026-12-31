@@ -25,6 +25,7 @@ uniform float fight_k = 0.0;
 #include "res://sim/canal/canal_water.gdshaderinc"
 
 varying float v_h;
+uniform bool polar = false;   // 南極: 写真の無い所と、写真では海になっている棚氷を、氷の色にする
 varying vec2 v_wxz;
 // これより浅い海底は描かない (海面の上に置いて画素を捨てる)
 const float SHELF = 5.0;
@@ -172,6 +173,8 @@ bool in_dry(vec2 p) {
 	return in_dry_box(p, dry_a0, dry_b0) || in_dry_box(p, dry_a1, dry_b1);
 }
 
+const vec3 ICE = vec3(0.8, 0.86, 0.94);
+
 void fragment() {
 	if (in_dry(v_wxz) || canal_chamber(v_wxz)) {
 		discard;   // 乾ドックの穴 (ドックの網が見える)
@@ -204,7 +207,13 @@ void fragment() {
 		}
 		// 空中写真は上空の霞と撮影時の明るさを含む。地面の反射率 (0.05〜0.25) に近づけ、霞で失われた彩りを少し戻す
 		float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+		vec3 raw = col;
 		col = max(mix(vec3(l), col, 1.25), vec3(0.0)) * 0.55;
+		if (polar) {
+			col = mix(col, ICE, smoothstep(0.02, 0.1, raw.b - raw.r) * (1.0 - smoothstep(0.35, 0.6, l)));
+		}
+	} else if (polar) {
+		col = ICE;
 	} else {
 		// 写真が無いところ: 高さと傾きで塗る (海底・砂浜・草地・岩・雪)
 		float slope = 1.0 - nw.y;

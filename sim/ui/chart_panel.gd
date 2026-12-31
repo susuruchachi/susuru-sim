@@ -478,6 +478,7 @@ func _draw() -> void:
 						clampf(west - tx, 0.0, 1.0), clampf(east - tx, 0.0, 1.0))
 		if layer == "b" and show_depth and bathy != null and zoom >= DEPTH_MIN_ZOOM:
 			_draw_depth(c, ppt, z)
+	_draw_shelves()
 	if show_rain:
 		_draw_rain()
 	_draw_routes()
@@ -695,6 +696,9 @@ func _info_box(q: Vector2, lines: Array, ring: Color) -> void:
 func _depth_str(p: Vector3) -> String:
 	if bathy == null:
 		return ""
+	var ll := Geo.to_latlon(p)
+	if IceShelf.inside(ll.x, ll.y):
+		return "棚氷 (船は入れません)"
 	var e := bathy.elevation_at(p)
 	if is_nan(e):
 		return "水深 取得中"
@@ -715,6 +719,50 @@ static func _band_color(b: int) -> Color:
 	# 浅い = 明るい水色, 深い = 濃い紺 (海図の段彩のように)
 	var t := float(b) / float(DEPTH_STEPS.size())
 	return Color(0.78, 0.93, 1.0).lerp(Color(0.05, 0.16, 0.45), pow(t, 0.8))
+
+
+## 南極の棚氷: 地図では海の色だが、船は入れない。白い氷の色で塗り、縁に線を引く
+func _draw_shelves() -> void:
+	var z := _tz()
+	var n := float(1 << z)
+	var ppt := _px_per_tile()
+	var c := Geo.tile_at(z, center)
+	if c.y + size.y * 0.5 / ppt < 0.7096 * n:
+		return
+	var font := get_theme_default_font()
+	var names := {}
+	for e in IceShelf.list():
+		IceShelf.shape(e)
+		var d: Vector2 = e.at * n - c
+		d.x = wrapf(d.x, -0.5 * n, 0.5 * n)
+		var p := size * 0.5 + d * ppt
+		var half: Vector2 = e.half * n * ppt
+		if not Rect2(Vector2.ZERO, size).intersects(Rect2(p - half, half * 2.0)):
+			continue
+		draw_set_transform(p, 0.0, Vector2.ONE * n * ppt)
+		draw_mesh(e.mesh, null, Transform2D.IDENTITY, Color(0.86, 0.88, 0.93))
+		draw_mesh(e.line, null, Transform2D.IDENTITY, Color(0.35, 0.42, 0.6))
+		draw_set_transform(Vector2.ZERO)
+		if half.x > 70.0 and half.y > 14.0 and not names.has(e.name):
+			names[e.name] = [p, half, e]
+	for k: String in names:
+		var t := k + " (船は入れない)"
+		var w := font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+		# 画面からはみ出す大きな棚氷では、見えている部分の真ん中に近い棚氷の上に
+		var vis := Rect2(names[k][0] - names[k][1], names[k][1] * 2.0).intersection(Rect2(Vector2.ZERO, size))
+		var best := Vector2.INF
+		var far := INF
+		for i in 49:
+			var q := vis.position + vis.size * Vector2(i % 7 + 1, floori(i / 7.0) + 1) / 8.0
+			var far_q := q.distance_squared_to(vis.get_center())
+			if far_q < far and [-0.5, 0.0, 0.5].all(func(f: float) -> bool:
+					var o: Vector2 = names[k][2].at + (q + Vector2(f * w, 0.0) - names[k][0]) / (n * ppt)
+					return IceShelf.inside(rad_to_deg(atan(sinh(PI * (1.0 - 2.0 * o.y)))), o.x * 360.0 - 180.0)):
+				best = q
+				far = far_q
+		if best == Vector2.INF:
+			continue
+		draw_string(font, best + Vector2(-0.5 * w, 5.0), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.25, 0.32, 0.5))
 
 
 func _draw_depth(c: Vector2, ppt: float, z: int) -> void:

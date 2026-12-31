@@ -1346,6 +1346,10 @@ func start_at(p: Vector3) -> void:
 		flight.start_air(p, 1000.0, Vector3(fw.x, 0.0, fw.z).normalized() if Vector2(fw.x, fw.z).length() > 0.1 else Vector3.FORWARD)
 		return
 	var h := terrain.height_at(p)
+	var at := Geo.to_latlon(p)
+	if IceShelf.inside(at.x, at.y):
+		hud.toast("そこは棚氷 (船が入れない氷) です。海の上を選んでください")
+		return
 	if not is_nan(h) and h > 0.0:
 		hud.toast("そこは陸です。海の上を選んでください")
 		return
@@ -1584,6 +1588,13 @@ func _check_start(delta: float) -> void:
 		return
 	_start_check -= delta
 	var o := ship.global_position
+	# 棚氷の奥 (前は海として走れた): 真北の、棚氷の外の海へ
+	var ll := Geo.to_latlon(o)
+	if IceShelf.inside(ll.x, ll.y):
+		start_at(Geo.to_world(IceShelf.way_out(ll.x, ll.y), ll.y))
+		_start_check = 60.0
+		hud.toast("棚氷 (船が入れない氷) の上だったので、外の海へ移しました")
+		return
 	# 粗いタイル (海外の Terrarium は海岸線が粗い) では決めない
 	if not terrain.has_fine_height(o, Terrain.MASK_MIN_Z):
 		return
