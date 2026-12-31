@@ -6,13 +6,13 @@ class_name WindowGlow
 ##   4. 暗い色の小さな板で、材質はほかの所と共通 (SketchUp など) → WindowFinder が形で見分けて、別の材質に分ける
 ##   5. 窓の奥に部屋を作ってある (Interior・Ceiling_Light) → 部屋と天井の明かりを光らせ、ガラスは透かす
 ##   6. 壁の画像に窓が描いてある → 自動では見分けられないので、乗り物の画面で材質を選んでもらう
-## 決め方は記録の "lights" に入れる: windows = {材質の名前: "off" / "window" / "dark"} (無ければ自動)、win_k = 明るさの倍率、
+## 決め方は記録の "lights" に入れる: windows = {材質の名前: "off" / "window" / "dark" / "nav" (航行灯。NavLamps)} (無ければ自動)、win_k = 明るさの倍率、
 ## win_tint = 光の色 (TINTS の番号)。もとの材質は meta に覚えておき、いつでも戻せる。
 
 const META := "window_glow"   # もとの [emission_enabled, emission, energy, emission_texture, emission_operator]
 const MASK_META := "window_mask"
 ## 選べる光らせ方: "" = 自動
-const MODES := ["", "off", "window", "dark"]
+const MODES := ["", "off", "window", "dark", "nav"]
 const TINTS: Array[Color] = [Color(1.0, 0.72, 0.4), Color(1.0, 0.93, 0.82), Color(0.8, 0.9, 1.0)]
 const ENERGY := 0.6
 const NAMED := "(?i)window|porthole|port_?hole|skylight|舷窓|丸窓|角窓|窓|bullauge|fenster|hublot"
@@ -72,13 +72,15 @@ static func list(model: Node, plane := false) -> Array[Dictionary]:
 					n += 1
 					key = "%s #%d" % [nm, n]
 				if not by.has(key):
-					by[key] = {"key": key, "mats": [], "auto": "", "glow": glows(m), "hint": true}
+					by[key] = {"key": key, "mats": [], "auto": "", "glow": glows(m), "hint": true, "nav": true}
 					out.append(by[key])
 				by[key].mats.append(m)
 				seen[m] = by[key]
 			# 部品の名前が窓で、その材質がほかの部品に使われていなければ、窓とみなす
 			if not (_has(NAMED, mi.name) and not _has(NOT, mi.name)):
-				seen[m].hint = false)
+				seen[m].hint = false
+			if not NavLamps.is_part(mi.name):
+				seen[m].nav = false)
 	# もとから光る明かりがあるか (赤と緑の舷灯は数えない)、もとから光る窓があるか
 	var lit := false
 	var lit_named := false
@@ -91,7 +93,9 @@ static func list(model: Node, plane := false) -> Array[Dictionary]:
 	var rooms := out.any(func(it): return _has(ANY_ROOM, it.key))
 	for it in out:
 		it["lit"] = lit
-		if not it.glow and not lit_named and _is_window(it, plane, lit or rooms):
+		if not it.glow and NavLamps.is_lens(it.key, it.mats[0].albedo_color, it.nav):
+			it.auto = "nav"
+		elif not it.glow and not lit_named and _is_window(it, plane, lit or rooms):
 			it.auto = "window"
 	return out
 
@@ -179,12 +183,14 @@ static func _light(m: BaseMaterial3D, mode: String, k: float, tint: Color, live:
 			GlowMaterials.drop(m)
 			m.emission_enabled = false
 		return
-	if was_on and mode == "window":
+	if mode == "nav":
+		m.set_meta(NavLamps.META, true)
+	if was_on and mode in ["window", "nav"]:
 		return   # もとから光る: 作り手の色と強さのまま
 	_keep(m)
 	GlowMaterials.drop(m)
 	var tex := m.albedo_texture
-	var mask: Texture2D = _mask(tex, mode == "dark", tint) if tex else null
+	var mask: Texture2D = _mask(tex, mode == "dark", tint) if tex and mode != "nav" else null
 	m.emission_enabled = true
 	if mask:
 		m.emission_operator = BaseMaterial3D.EMISSION_OP_ADD
@@ -199,6 +205,9 @@ static func _light(m: BaseMaterial3D, mode: String, k: float, tint: Color, live:
 			m.emission = Color(c.r, c.g, c.b) / maxf(c.r, c.g)
 	# 透けるガラスは、光も透ける分だけ弱く描かれる
 	var e := ENERGY * k * _boost(m) * (CEILING_K if _has(CEILING, m.resource_name) else 1.0)
+	if mode == "nav":
+		m.emission = NavLamps.hue(m.albedo_color)
+		e = NavLamps.ENERGY * _boost(m)
 	if live:
 		GlowMaterials.put(m, e)
 	else:
@@ -243,6 +252,7 @@ static func _keep(m: BaseMaterial3D) -> void:
 
 
 static func _restore(m: BaseMaterial3D) -> void:
+	m.remove_meta(NavLamps.META)
 	if not m.has_meta(META):
 		return
 	var w: Array = m.get_meta(META)

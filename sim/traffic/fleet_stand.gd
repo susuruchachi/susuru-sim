@@ -46,6 +46,8 @@ const WIDE := 0.0006
 @export var discs: Array = []
 ## 炎の出る口: {pos, dir (推力の向き), r, look (rocket / burner / gravity3 / gwave), twist, len, tint}
 @export var jets: Array = []
+## モデルに作ってある航行灯 (NavLamps.find)
+@export var nav: Array = []
 
 ## 記録から (写しには入れない。名前などを変えても作り直さなくてよい)
 var id := ""
@@ -62,7 +64,7 @@ static func tri_budget() -> int:
 static func key_of(rec: Dictionary) -> String:
 	var k := [VERSION, tri_budget(), rec.get("model", {}).get("sha256", ""), rec.get("kind", ""), rec.get("ship", {}), rec.get("plane", {}),
 		rec.get("sub", {}).get("on", null), rec.get("dae_scale_fix", []), rec.get("axes", {}),
-		"win1", _windows(rec)]
+		"win2", _windows(rec)]
 	return JSON.stringify(k).sha256_text().left(32)
 
 
@@ -108,6 +110,8 @@ static func bake(rec: Dictionary) -> FleetStand:
 		if knd == "ship":
 			WindowFinder.split(m, s.model_xf)
 		WindowGlow.apply(m, _windows(rec), knd == "plane", false)
+		if knd == "ship":
+			s.nav = NavLamps.find(m, s.model_xf)
 		s.mesh = pack(m, s.model_xf, tri_budget(), s.parts)
 	m.free()
 	s.parts = s.parts.filter(func(p: Dictionary) -> bool: return p.get("mesh") != null)
