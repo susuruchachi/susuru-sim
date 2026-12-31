@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Supabase Storage のモデルを Backblaze B2 に写し、読み戻して同じか確かめる。元のファイルは消さない。
-環境変数 SUSURU_EMAIL / SUSURU_PASSWORD でログインする。何度動かしてもよい (B2 にあるものは確かめるだけ)。
-  python3 tools/migrate_models.py [--limit=N] [--list]   (--list は両方の一覧を比べるだけ)
+環境変数 SUSURU_EMAIL / SUSURU_PASSWORD でログインする。何度動かしてもよい (B2 にあるものは飛ばす。--verify なら読み比べる)。
+  python3 tools/migrate_models.py [--limit=N] [--part=0/4] [--verify] [--list]   (--list は両方の一覧を比べるだけ)
+Supabase の Cached Egress (月 5 GB) を使わないよう、CDN のキャッシュに当たらない読み方をし、当たったら止まる。
 """
 import hashlib, json, os, pathlib, re, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -9,9 +10,11 @@ SRC = (pathlib.Path(__file__).parent.parent / "sim/net/supabase_client.gd").read
 URL = re.search(r'BUILTIN_URL := "(.*?)"', SRC)[1]
 KEY = re.search(r'BUILTIN_KEY := "(.*?)"', SRC)[1]
 token = KEY
+cache = ""
 
 
 def http(method, url, body=None, auth=True):
+    global cache
     h = {"Content-Type": "application/octet-stream" if isinstance(body, bytes) else "application/json"}
     if auth:
         h |= {"apikey": KEY, "Authorization": "Bearer " + token}
@@ -19,6 +22,7 @@ def http(method, url, body=None, auth=True):
     for i in range(4):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, data, h, method=method), timeout=600) as r:
+                cache = r.headers.get("cf-cache-status", "")
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code < 500 or i == 3:
@@ -50,17 +54,26 @@ def main():
     if "--list" in sys.argv:
         return
     ok = 0
+    names = old if "--verify" in sys.argv else todo
+    # --part=i/n: 同時に n 本動かすときの i 番目の受け持ち
+    i, n = next((map(int, a[7:].split("/")) for a in sys.argv if a.startswith("--part=")), (0, 1))
+    names = [k for k in names if int(k[:8], 16) % n == i]
     # 目次 (.parts) は中身がそろってから
-    for n in sorted(old, key=lambda n: (n.endswith(".parts"), n))[:limit]:
-        a = http("GET", f"{URL}/storage/v1/object/authenticated/models/{uid}/{n}")
+    for n in sorted(names, key=lambda n: (n.endswith(".parts"), n))[:limit]:
+        # 毎回ちがう署名つき URL はキャッシュに当たらない (ふつうの読み方は 2 回目から HIT になる)
+        sig = json.loads(http("POST", f"{URL}/storage/v1/object/sign/models/{uid}/{n}", {"expiresIn": 600 + time.time_ns() % 1000}))
+        a = http("GET", URL + "/storage/v1" + sig["signedURL"], auth=False)
+        hit = cache
         if n in todo:
             http("PUT", store("POST", "put", n)["url"], a, auth=False)
         b = http("GET", store("GET", "get", n)["url"], auth=False)
         if hashlib.sha256(a).digest() != hashlib.sha256(b).digest():
             sys.exit(f"{n}: B2 の中身が違います")
         ok += 1
-        print(f"{ok} {n[:12]}… {len(a) / 1e6:.1f} MB 一致", flush=True)
-    print(f"{ok} / {len(old)} 個を確かめました")
+        print(f"{ok} {n[:12]}… {len(a) / 1e6:.1f} MB 一致 (CDN: {hit or "-"})", flush=True)
+        if hit == "HIT":
+            sys.exit("CDN のキャッシュから届いた (Cached Egress に数えられる) ので止めます")
+    print(f"{ok} / {len(names)} 個を確かめました")
 
 
 main()
