@@ -11,7 +11,8 @@ signal approached(text: String)
 ## land = 陸や乾ドックに据え付け (喫水線を地面の高さに合わせる。ofs で上下)
 ## houses: [z前, z後, 高さ, 幅の割合, 窓の段数, 色]
 ## funnels: [z, 横幅, 前後, 高さ, 色, 帯の色 (null = なし)]、 x を ±に振った 2 本は "twin"
-## model = 作り込んだモデル (水線 y 0、実寸)。model_yaw = 船首を -Z へ向ける回転 [度]。遠くではコードの形を出す
+## model = 作り込んだモデル (水線 y 0、実寸)。model_yaw = 船首を -Z へ向ける回転 [度]。遠くではコードの形を出す。
+## model_mid = 船体の真ん中の、モデルの前後の座標 [m] (無ければモデル全体の真ん中。船首の斜めの帆柱が長い船に)
 ## masts: [z, 高さ, 帆桁の数]、 turrets: [z, 大きさ, 砲の数, 高さ]
 const SHIPS: Array[Dictionary] = [
 	{id = "hikawa", name = "氷川丸", info = "1930年 日本郵船の貨客船", lat = 35.44669, lon = 139.65123, hdg = 34.0,
@@ -40,8 +41,9 @@ const SHIPS: Array[Dictionary] = [
 		houses = [[0.14, 0.86, 12.0, 0.94, 4, null], [0.18, 0.62, 6.0, 0.8, 2, null], [0.16, 0.22, 10.0, 0.7, 1, null]],
 		funnels = [[0.72, 2.6, 4.0, 15.0, Color(0.85, 0.82, 0.72), Color(0.08, 0.08, 0.08), null, 3.2]],
 		masts = [[0.2, 22.0, 0]]},
-	{id = "belfast", name = "HMS ベルファスト", info = "1938年 イギリス海軍の軽巡洋艦", lat = 51.506512, lon = -0.080964, hdg = 287.0,
-		L = 187.0, B = 19.3, T = 6.3, F = 7.5, hull = Color(0.62, 0.64, 0.66), stern = "cruiser", dazzle = true,
+	{id = "belfast", name = "HMS ベルファスト", info = "1938年 イギリス海軍の軽巡洋艦", lat = 51.506559, lon = -0.081307, hdg = 287.0,
+		model = "res://assets/museum_ships/belfast.glb", model_yaw = 90.0,
+		L = 187.7, B = 19.3, T = 6.0, F = 7.5, hull = Color(0.62, 0.64, 0.66), stern = "cruiser", dazzle = true,
 		houses = [[0.27, 0.4, 10.0, 0.55, 3, null], [0.4, 0.68, 3.5, 0.6, 1, null]],
 		funnels = [[0.44, 4.0, 6.0, 10.0, Color(0.55, 0.57, 0.6), Color(0.1, 0.1, 0.1)], [0.6, 4.0, 6.0, 10.0, Color(0.55, 0.57, 0.6), Color(0.1, 0.1, 0.1)]],
 		masts = [[0.39, 30.0, 1], [0.64, 24.0, 1]],
@@ -62,15 +64,25 @@ const SHIPS: Array[Dictionary] = [
 	{id = "cuttysark", name = "カティーサーク", info = "1869年 紅茶運搬の快速帆船 (ティー・クリッパー)", lat = 51.482836, lon = -0.009559, hdg = 344.0,
 		L = 64.7, B = 11.0, T = 6.1, F = 3.0, hull = Color(0.05, 0.05, 0.05), band = Color(0.8, 0.65, 0.25), land = true, ofs = 0.0, sail = true,
 		masts = [[0.24, 44.0, 5], [0.48, 46.0, 6], [0.72, 38.0, 4]], bowsprit = 14.0},
-	{id = "victory", name = "HMS ヴィクトリー", info = "1765年 トラファルガー海戦のネルソン提督の旗艦", lat = 50.801775, lon = -1.109589, hdg = 336.0,
-		L = 69.3, B = 15.8, T = 8.8, F = 9.0, hull = Color(0.07, 0.06, 0.05), band = Color(0.8, 0.6, 0.25), stripes = 3, land = true, ofs = 0.0, sail = true,
+	{id = "victory", name = "HMS ヴィクトリー", info = "1765年 トラファルガー海戦のネルソン提督の旗艦", lat = 50.801738, lon = -1.109569, hdg = 157.0,
+		model = "res://assets/museum_ships/victory.glb", model_yaw = 90.0, model_mid = 1.3,
+		dock = {lat = 50.801693, lon = -1.109539, hdg = 157.0, L = 78.0, W = 27.0, depth = 8.7, blocks = 1.2},
+		L = 69.3, B = 15.8, T = 7.5, F = 9.0, hull = Color(0.07, 0.06, 0.05), band = Color(0.8, 0.6, 0.25), stripes = 3, land = true, ofs = 0.0, sail = true,
 		masts = [[0.22, 55.0, 4], [0.47, 62.0, 4], [0.74, 46.0, 3]], bowsprit = 20.0},
+	# 帆柱 6 本。ブリストルの造られたドックに戻り、水線の高さに張ったガラスの「海」に浮かんで見える
+	{id = "greatbritain", name = "SS グレート・ブリテン", info = "1843年 ブルネルの、鉄の船体とスクリューを持つ初の大洋航路客船", lat = 51.449158, lon = -2.608394, hdg = 296.0,
+		model = "res://assets/museum_ships/greatbritain.glb", model_yaw = 90.0, model_mid = 0.0,
+		dock = {lat = 51.44914, lon = -2.608426, hdg = 117.0, L = 100.7, W = 26.9, depth = 7.0, blocks = 1.2, glass = 0.8},
+		L = 98.0, B = 15.5, T = 5.0, F = 6.5, hull = Color(0.05, 0.05, 0.05), band = Color(0.9, 0.9, 0.88), land = true, ofs = 0.0, sail = true,
+		funnels = [[0.45, 2.4, 2.4, 9.0, Color(0.05, 0.05, 0.05), Color(0.05, 0.05, 0.05)]],
+		masts = [[0.17, 32.0, 0], [0.34, 36.0, 2], [0.55, 32.0, 0], [0.66, 32.0, 0], [0.78, 30.0, 0], [0.9, 28.0, 0]], bowsprit = 11.0},
 	{id = "nipponmaru", name = "帆船 日本丸", info = "1930年 「太平洋の白鳥」と呼ばれた練習帆船", lat = 35.45374, lon = 139.632317, hdg = 29.0,
 		L = 97.0, B = 13.0, T = 6.0, F = 3.5, hull = Color(0.93, 0.93, 0.92), stern = "cruiser", sail = true,
 		houses = [[0.62, 0.8, 2.6, 0.7, 1, null]],
 		masts = [[0.2, 46.0, 5], [0.38, 46.0, 5], [0.56, 46.0, 5], [0.76, 40.0, 0]], bowsprit = 12.0},
-	{id = "soya", name = "宗谷", info = "1938年 初代南極観測船", lat = 35.619115, lon = 139.773763, hdg = 232.0,
-		L = 83.6, B = 12.8, T = 5.8, F = 4.0, hull = Color(0.85, 0.4, 0.13), band = Color(0.92, 0.92, 0.9), stern = "cruiser",
+	{id = "soya", name = "宗谷", info = "1938年 初代南極観測船", lat = 35.619079, lon = 139.773699, hdg = 55.0,
+		model = "res://assets/museum_ships/soya.glb", model_yaw = 90.0,
+		L = 84.3, B = 12.8, T = 5.0, F = 4.0, hull = Color(0.85, 0.4, 0.13), band = Color(0.92, 0.92, 0.9), stern = "cruiser",
 		houses = [[0.3, 0.6, 3.0, 0.85, 1, Color(0.92, 0.92, 0.9)], [0.32, 0.45, 3.0, 0.6, 1, Color(0.92, 0.92, 0.9)]],
 		funnels = [[0.52, 3.0, 4.0, 7.0, Color(0.85, 0.4, 0.13), Color(0.1, 0.1, 0.1)]],
 		masts = [[0.16, 18.0, 1], [0.72, 16.0, 1]]},
@@ -97,6 +109,8 @@ const NEAR_DIST := 700.0
 
 var terrain: Object
 var get_ship: Callable
+## 乗っている物 (飛行機に乗っている間は飛行機)
+var get_viewer: Callable
 var placed: Array[Dictionary] = []   # {d, node, pos2, fwd2}
 var _near := {}
 var _ground_t := 0.0
@@ -217,11 +231,18 @@ func _physics_process(delta: float) -> void:
 					e.node.position.y = y + float(e.d.get("ofs", 0.0))
 				for m in e.get("user", []):
 					(m as Node3D).position.y = e.node.position.y
+	_show_bundled()
+	# 乗っている物とカメラの、近い方で決める (飛行機で来たときや、カメラだけ寄ったときにも出す)
+	var eyes: Array[Vector2] = []
+	var cam := get_viewport().get_camera_3d()
+	for n: Node3D in [get_viewer.call() if get_viewer.is_valid() else null, cam]:
+		if n:
+			eyes.append(Vector2(n.global_position.x, n.global_position.z))
+	_load_user_models(eyes)
 	var pl: Ship = get_ship.call() if get_ship.is_valid() else null
 	if pl == null:
 		return
 	var pp := Vector2(pl.global_position.x, pl.global_position.z)
-	_load_user_models(pp)
 	var pf3 := -pl.global_transform.basis.z
 	var pf := Vector2(pf3.x, pf3.z).normalized()
 	var pl_len: float = pl.spec.length_overall if pl.spec else pl.hull_length
@@ -288,6 +309,20 @@ static func _make_dock(dk: Dictionary) -> MeshInstance3D:
 		TrafficBuilder._box(st, Vector3(0, -D + 0.6, -0.35 * L + i * 0.06 * L), Vector3(2.0, 1.2, 1.2), Color(0.3, 0.22, 0.15))
 	st.generate_normals()
 	var mi := MeshInstance3D.new()
+	if dk.has("glass"):
+		# 水線の高さに張った、水の色のガラス
+		var g := MeshInstance3D.new()
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(W - 0.4, L - 4.4)
+		var gm := StandardMaterial3D.new()
+		gm.albedo_color = Color(0.1, 0.32, 0.36, 0.55)
+		gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		gm.roughness = 0.08
+		pm.material = gm
+		g.mesh = pm
+		g.position = Vector3(0.0, -float(dk.glass), -2.0)
+		g.visibility_range_end = 3000.0
+		mi.add_child(g)
 	mi.mesh = st.commit()
 	mi.material_override = TrafficBuilder.material()
 	mi.position = Geo.to_world(dk.lat, dk.lon)
@@ -326,6 +361,13 @@ const USER_LOAD_DIST := 4000.0
 const USER_NEAR := 1200.0
 ## アプリに入っているモデルは軽いので、もう少し遠くまで
 const MODEL_NEAR := 3000.0
+
+
+## モデルを出す距離: 大きい船ほど遠くから (全長 311 m のクイーン・メリーで 7.8 km)
+static func near_of(d: Dictionary) -> float:
+	return maxf(MODEL_NEAR, 25.0 * d.L)
+
+
 var _user_tried := {}
 
 
@@ -357,8 +399,8 @@ func _show_bundled() -> void:
 		holder.position = e.node.position
 		holder.rotation = e.node.rotation
 		add_child(holder)
-		_set_range(holder, 0.0, MODEL_NEAR)
-		(e.node as MeshInstance3D).visibility_range_begin = MODEL_NEAR
+		_set_range(holder, 0.0, near_of(e.d))
+		(e.node as MeshInstance3D).visibility_range_begin = near_of(e.d)
 		e.user = [holder]
 
 
@@ -371,7 +413,7 @@ static func bundled_model(d: Dictionary, scene: PackedScene) -> Node3D:
 	WindowGlow.apply(m, {})
 	GlowMaterials.register(m)
 	var bb := model_box(m)
-	m.position.z -= bb.get_center().z
+	m.position.z -= -float(d.model_mid) if d.has("model_mid") else bb.get_center().z
 	return holder
 
 
@@ -389,11 +431,15 @@ static func model_box(m: Node3D) -> AABB:
 	return bb
 
 
-func _load_user_models(pp: Vector2) -> void:
-	_show_bundled()
+func _load_user_models(eyes: Array[Vector2]) -> void:
 	for e in placed:
 		var id: String = e.d.id
-		if _user_tried.has(id) or pp.distance_to(e.pos2) > USER_LOAD_DIST:
+		if _user_tried.has(id):
+			continue
+		var dist := INF
+		for p in eyes:
+			dist = minf(dist, p.distance_to(e.pos2))
+		if dist > (near_of(e.d) + 1500.0 if e.d.has("model") else USER_LOAD_DIST):
 			continue
 		_user_tried[id] = true
 		var path := user_model_path(id)

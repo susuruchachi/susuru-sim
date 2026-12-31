@@ -3131,17 +3131,35 @@ func test_museum_ships() -> void:
 		var g: Node3D = m.get_child(0)
 		var bb := MuseumShips.model_box(g)
 		# 空母は飛行甲板が船体より長く広い
-		var over := 20.0 if d.get("carrier", false) else 3.0
-		check("%s: 全長と真ん中" % d.name, absf(bb.size.z - d.L) < over and absf(bb.get_center().z) < 0.1, str(bb))
+		var over := 20.0 if d.get("carrier", false) else 35.0 if d.has("bowsprit") else 3.0
+		check("%s: 全長と真ん中" % d.name, absf(bb.size.z - d.L) < over and (d.has("model_mid") or absf(bb.get_center().z) < 0.1), str(bb))
 		check("%s: 喫水" % d.name, absf(-bb.position.y - d.T) < 1.0, "%.2f" % -bb.position.y)
-		var prop: Node3D = m.find_child("Propeller_*", true, false)
-		check("%s: 船尾が +Z" % d.name, (g.transform * prop.position).z > 0.35 * d.L)
+		var aft: Node3D = m.find_child("Rudder*", true, false)
+		check("%s: 船尾が +Z" % d.name, (g.transform * aft.position).z > 0.35 * d.L)
 		var auto := {}
 		for it in WindowGlow.list(g):
 			auto[it.key] = it.auto
-		var bad: Array = auto.keys().filter(func(k: String): return (auto[k] != "") != (k in ["Interior", "Ceiling_Light", "Window", "Window_Port"]))
+		var bad: Array = auto.keys().filter(func(k: String): return (auto[k] != "") != (k in ["Interior", "Ceiling_Light", "Window", "Window_Port", "Skylight"]))
 		check("%s: 夜に光るのは窓・部屋・天井の明かりだけ" % d.name, bad.is_empty(), str(auto.keys().filter(func(k): return auto[k] != "")) + str(bad))
 		m.free()
+	# 船は遠くに置いたまま飛行機で近づいても、モデルを読む
+	var ms := MuseumShips.new()
+	var eye := Node3D.new()
+	root.add_child(eye)
+	root.add_child(ms)
+	ms.set_physics_process(false)
+	var far: Dictionary = ms.placed[0]
+	eye.position = Vector3(far.pos2.x + 2000.0, 500.0, far.pos2.y)
+	ms.get_viewer = func(): return eye
+	ms._physics_process(0.1)
+	check("保存船: 飛行機で近づいてもモデルを読む", ms._user_tried.has(far.d.id))
+	var until := Time.get_ticks_msec() + 30000
+	while not far.has("user") and Time.get_ticks_msec() < until:
+		await process_frame
+		ms._physics_process(0.0)
+	check("保存船: 読んだモデルに替わる", far.has("user") and far.node.visibility_range_begin >= 3000.0, "状態 %d 待ち %d" % [ResourceLoader.load_threaded_get_status(far.d.model), ms._bundled.size()])
+	ms.free()
+	eye.free()
 	var d: Dictionary = MuseumShips.SHIPS[0]
 	var p := Geo.to_world(d.lat, d.lon)
 	var c := Vector2(p.x, p.z)
@@ -7794,6 +7812,7 @@ func test_chart_contacts() -> void:
 
 ## 海の氷の問い合わせ: 実際の海の季節の移り変わりと合うか
 func test_sea_ice() -> void:
+	check("流氷: イギリスの川や港には出ない", SeaIce.cover(51.507, -0.08, 45.0) == 0.0 and SeaIce.cover(53.4, -3.0, 45.0) == 0.0 and SeaIce.cover(60.1, 25.0, 45.0) > 0.0)
 	var a := SeaIce.at(44.3, 144.6, 46)
 	check("海氷: 2 月の網走沖に薄い流氷、8 月は無い", a.x > 0.3 and a.x < 0.8 and a.y < 0.5 and SeaIce.at(44.3, 144.6, 220).x == 0.0, str(a))
 	var w := SeaIce.at(77.6, 104.0, 74)

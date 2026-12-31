@@ -11,3 +11,4 @@ native/clip_encoder/build/
 addons/clip_encoder/
 # glb の中の画像を Godot が取り込み時に書き出したもの
 assets/museum_ships/*.png
+assets/museum_ships/*.jpg

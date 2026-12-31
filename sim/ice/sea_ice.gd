@@ -78,6 +78,9 @@ static func cover(lat: float, lon: float, day: float) -> float:
 static func _cover(lat: float, lon: float, m: float) -> float:
 	if lat > -48.0 and lat < 40.0:
 		return 0.0
+	# イギリス・アイルランド・オランダのまわりは凍らない (衛星の値は陸のにじみで、テムズ川などに流氷が出ていた)
+	if lat > 48.0 and lat < 59.5 and absf(wrapf(lon, -180.0, 180.0) + 3.0) < 8.0:
+		return 0.0
 	_load()
 	var b: Array = _bands[0 if lat > 0.0 else 1]
 	var i := int(m)
