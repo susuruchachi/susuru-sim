@@ -247,6 +247,9 @@ func _limit_ship(s: Ship) -> void:
 		_at_most(10.0, "他船をよけている")
 	var pp := Vector2(s.global_position.x, s.global_position.z)
 	for o: TrafficShip in main.traffic.ships:
+		if o.escorting() or o == main.traffic.chased:
+			_at_most(10.0, "ほかの船と並んで走っている")
+			continue
 		var gap := o.pos.distance_to(pp) - 0.5 * (o.length + s.hull_length)
 		_at_most(maxf(gap / ((v + absf(o.u)) * 3.0), 2.0), "他船が近い")
 	_at_most((FAST_COAST if _near_land(s.global_position) else FASTEST) / v, "陸が近い")

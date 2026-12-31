@@ -309,6 +309,11 @@ func _ready() -> void:
 	chart.name = "Chart"
 	chart.get_ship = vehicle
 	chart.bathy = terrain.bathy
+	chart.traffic = traffic
+	chart.fleet = fleet
+	chart.autopilot = autopilot
+	chart.can_order = func(): return not flight.active and not ship.flooding.sunk
+	fleet.placed.connect(chart.say)
 	chart_layer.add_child(chart)
 	var chart_btn := hud.add_top_button("海図", Color(0.95, 0.9, 0.6))
 	chart_btn.pressed.connect(chart.toggle)
@@ -510,6 +515,8 @@ func _make_bridge_panel() -> void:
 	bridge_panel.set_thruster = func(k, on): model_panel.set_thruster(k, on)
 	bridge_panel.set_split = func(on): model_panel.set_split(on)
 	hud.screw_pad.touched.connect(func():
+		if autopilot.mode == Autopilot.Mode.FOLLOW:
+			autopilot.set_mode(Autopilot.Mode.OFF, "スクリューを動かしたので、追いかけるのをやめました")
 		if autopilot.mode == Autopilot.Mode.NAV:
 			autopilot.set_mode(Autopilot.Mode.OFF, "スクリューを動かしたので自動航行を切りました。「自動航行を再開」で目的地へ向かい直せます"))
 	hud.add_panel(bridge_panel)
