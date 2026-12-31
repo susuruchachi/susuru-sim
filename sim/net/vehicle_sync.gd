@@ -3,7 +3,9 @@ extends Node
 ## 保存した乗り物を Supabase と同期する。記録ごとに updated (と rev) が新しい方を残す。
 ## モデルの本体は Storage の models/<ユーザー>/<sha256>.<拡張子> に 1 つ (無料枠は 1 ファイル 50 MB まで)。
 ## 縮めても 50 MB を超えるモデルは <sha256>.<拡張子>.zst.p0, .p1 … に分けて置き、最後に目次 .zst.parts を置く。
-## テーブルと権限の作り方は supabase/setup.sql。
+## 置き場所は、Edge Function model-store が使えるアカウントなら Backblaze B2 (10 GB まで無料)、
+## 使えなければ今までどおり Supabase の Storage (1 GB)。読むときは B2 に無ければ Storage も見る。
+## テーブルと権限の作り方は supabase/setup.sql、B2 の設定は supabase/README.md。
 
 signal status_changed(text: String)
 signal library_changed
@@ -21,6 +23,8 @@ var _part := PART
 var _tried := {}
 ## 今回の同期で送れなかったモデルの理由 (最後の「同期しました」で消えないように残す)
 var _failed := ""
+## B2 を使えるか (-1 = まだ分からない)。使えないと分かったら起動し直すまで聞かない
+var _b2 := -1
 
 
 func _ready() -> void:
@@ -121,7 +125,10 @@ func _upload_missing() -> void:
 			todo[sha] = m
 	if todo.is_empty():
 		return
-	# ほかのデバイスが送ったものは送り直さない
+	# ほかのデバイスが送ったものは送り直さない (B2 と Storage のどちらにあってもよい)
+	var s := await _store("GET", "list")
+	if s["code"] != 200 and _b2 != 0:
+		return
 	var r := await client.request("POST", "/storage/v1/object/list/models",
 		JSON.stringify({"prefix": client.user_id, "limit": 1000}).to_utf8_buffer())
 	if r["code"] != 200 or not (r["json"] is Array):
@@ -129,6 +136,9 @@ func _upload_missing() -> void:
 	var have := {}
 	for o in r["json"]:
 		have[String(o.get("name", ""))] = true
+	if s["code"] == 200:
+		for o in s["json"].get("files", []):
+			have[String(o.get("name", ""))] = true
 	for sha in todo:
 		var nm := _model_object(todo[sha]).get_file()
 		if have.has(nm) or have.has(nm + ".parts"):
@@ -227,13 +237,45 @@ func _send_error(m: Dictionary, r: Dictionary) -> bool:
 	return _fail("モデル %s を送れませんでした (%d) %s" % [m.get("name", ""), r["code"], _err(r)])
 
 
+## B2 の受付 (Edge Function) に聞く。4xx = 用意されていない・このアカウントでは使えない → Storage を使う
+func _store(method: String, op: String, obj := "") -> Dictionary:
+	if _b2 == 0:
+		return {"code": 404, "body": PackedByteArray(), "json": null}
+	var r := await client.request(method, "/functions/v1/model-store?op=" + op + ("&name=" + obj.get_file() if obj != "" else ""))
+	if r["code"] == 200 and not (r["json"] is Dictionary):
+		r["code"] = 502
+	if r["code"] == 200:
+		_b2 = 1
+	elif r["code"] >= 400 and r["code"] < 500 and _b2 < 0:
+		_b2 = 0
+	return r
+
+
 func _put(obj: String, bytes: PackedByteArray) -> Dictionary:
-	return await client.request("POST", "/storage/v1/object/models/" + obj, bytes,
-		{"Content-Type": "application/octet-stream", "x-upsert": "true"})
+	var r := {}
+	for i in 3:  # B2 は混んでいると 5xx を返すことがある: URL を取り直して送り直す
+		r = await _store("POST", "put", obj)
+		if _b2 == 0:
+			return await client.request("POST", "/storage/v1/object/models/" + obj, bytes,
+				{"Content-Type": "application/octet-stream", "x-upsert": "true"})
+		if r["code"] == 200:
+			r = await client.request_url("PUT", String(r["json"].get("url", "")), bytes)
+			if r["code"] == 403:
+				r["json"] = {"message": "Backblaze B2 の無料枠 (容量か 1 日の量) に達したかもしれません"}
+		if r["code"] < 500:
+			break
+	return r
 
 
 func _get_object(obj: String) -> Dictionary:
-	return await client.request("GET", "/storage/v1/object/authenticated/models/" + obj)
+	var r := await _store("GET", "get", obj)
+	if r["code"] == 200:
+		r = await client.request_url("GET", String(r["json"].get("url", "")))
+		if r["code"] == 200:
+			return r
+	var g := await client.request("GET", "/storage/v1/object/authenticated/models/" + obj)
+	# どちらからも取れないとき、B2 に繋がらなかっただけなら「無い」とは言わない
+	return r if g["code"] != 200 and _b2 != 0 and (r["code"] == 0 or r["code"] >= 500) else g
 
 
 ## 分けて置いたモデルを集めてつなぐ。code 200 なら body は縮めたままの全体

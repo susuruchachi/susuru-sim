@@ -78,7 +78,18 @@ func request(method: String, path: String, body := PackedByteArray(), headers :=
 	var lines := PackedStringArray()
 	for k in h:
 		lines.append("%s: %s" % [k, h[k]])
-	var full := url + path
+	return await _send(method, url + path, lines, body)
+
+
+## Supabase の外の、期限つきの URL (モデルを置く Backblaze B2) と送り受けする。ログインの鍵は付けない
+func request_url(method: String, full: String, body := PackedByteArray()) -> Dictionary:
+	if method != "GET" and read_only():
+		last_error = "テスト中は同期先に書き込みません"
+		return {"code": 0, "body": PackedByteArray(), "json": null, "why": last_error}
+	return await _send(method, full, PackedStringArray(["Content-Type: application/octet-stream"] if method != "GET" else []), body)
+
+
+func _send(method: String, full: String, lines: PackedStringArray, body: PackedByteArray) -> Dictionary:
 	var r := await _godot_request(method, full, lines, body)
 	if r["code"] == 0:  # 一度だけ待って送り直す (通信の切り替わりなど)
 		await get_tree().create_timer(1.0, true).timeout
