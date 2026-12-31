@@ -44,6 +44,7 @@ signal turn_changed(diameter: float)
 signal thrusters_changed(cfg: Dictionary)
 signal screws_changed(cfg: Dictionary)
 signal bulkheads_changed(cfg: Dictionary)
+signal sails_changed(cfg: Dictionary)
 signal sub_changed(cfg: Dictionary)
 
 const ACCENT := EditorSkin.ACCENT
@@ -107,6 +108,8 @@ var thruster_cfg := {}
 var bulkhead_cfg := {}
 ## 潜水艦の設定 (空 = 自動。Ship.sub_cfg)
 var sub_cfg := {}
+## 帆の設定 (空 = 自動。Ship.sail_cfg)
+var sail_cfg := {}
 var _sub_on: CheckBox
 var _sub_num := {}
 var _sub_note: Label
@@ -260,6 +263,7 @@ func _ready() -> void:
 		screw_cfg = {}
 		bulkhead_cfg = {}
 		sub_cfg = {}
+		sail_cfg = {}
 		place_tab.set_items([])
 		ship_requested.emit(null, null))
 	row.add_child(back)
@@ -815,6 +819,15 @@ func set_bulkheads(c: Dictionary) -> void:
 	_hist_push("bulkheads")
 	if not _settling and int(_record.get("rev", 0)) > 0 and spec and _record.get("bulkheads", {}) != c:
 		_record["bulkheads"] = c.duplicate(true)
+		await _store_record()
+		_save_status.text = "「%s」に保存しました。" % _record["name"]
+
+
+func set_sails(c: Dictionary) -> void:
+	sail_cfg = c
+	sails_changed.emit(c)
+	if not _settling and int(_record.get("rev", 0)) > 0 and spec and _record.get("sails", {}) != c:
+		_record["sails"] = c.duplicate()
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 
@@ -1376,7 +1389,7 @@ func _export() -> void:
 		_status.text = "書き出せませんでした (glb を作れません)"
 		return
 	var rec := {"format": VehicleLibrary.FORMAT, "name": nm, "kind": "ship",
-		"ship_class": NavRules.own_class, "ice_class": SeaIce.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "screws": screw_cfg, "sub": sub_cfg, "bulkheads": bulkhead_cfg, "fittings": place_tab.items, "parts": _record.get("parts", []), "lights": light_settings(),
+		"ship_class": NavRules.own_class, "ice_class": SeaIce.own_class, "ship": _ship_settings(), "turn_diameter": _turn.value, "thrusters": thruster_cfg, "screws": screw_cfg, "sub": sub_cfg, "sails": sail_cfg, "bulkheads": bulkhead_cfg, "fittings": place_tab.items, "parts": _record.get("parts", []), "lights": light_settings(),
 		"axes": ShipAppendages.overrides_to_dict(model),
 		"funnels": funnel_tab.funnels, "weapons": weapon_tab.cfg, "bridge": _bridge_record(), "views": views, "gear": BridgeConfig.to_dict()}
 	var fname := nm.validate_filename() + ".zip"
@@ -1617,6 +1630,7 @@ func _fill_record() -> void:
 	_record["bulkheads"] = bulkhead_cfg.duplicate(true)
 	_record["fittings"] = place_tab.items.duplicate(true)
 	_record["sub"] = sub_cfg.duplicate()
+	_record["sails"] = sail_cfg.duplicate()
 	_record["axes"] = ShipAppendages.overrides_to_dict(model)
 	_record["funnels"] = funnel_tab.funnels.duplicate(true)
 	_record["weapons"] = weapon_tab.cfg.duplicate(true)
@@ -2471,6 +2485,7 @@ func _model_loaded(m: Node3D) -> void:
 		_record["bulkheads"] = v.get("bulkheads", {})
 		_record["fittings"] = v.get("fittings", [])
 		_record["sub"] = v.get("sub", {})
+		_record["sails"] = v.get("sails", {})
 		_name.text = _record["name"]
 		Glyphs.can_show(_name.text)
 		_cfg_pending = _record
@@ -2486,6 +2501,7 @@ func _model_loaded(m: Node3D) -> void:
 		screw_cfg = (_cfg_pending.get("screws", {}) as Dictionary).duplicate(true)
 		bulkhead_cfg = (_cfg_pending.get("bulkheads", {}) as Dictionary).duplicate(true)
 		sub_cfg = (_cfg_pending.get("sub", {}) as Dictionary).duplicate()
+		sail_cfg = (_cfg_pending.get("sails", {}) as Dictionary).duplicate()
 		ShipAppendages.overrides_from_dict(m, _cfg_pending.get("axes", {}))
 		funnel_tab.set_funnels(_cfg_pending.get("funnels", []), funnel_tab.mt)
 		place_tab.set_items(_cfg_pending.get("fittings", []))
@@ -2512,6 +2528,7 @@ func _model_loaded(m: Node3D) -> void:
 		screw_cfg = {}
 		bulkhead_cfg = {}
 		sub_cfg = {}
+		sail_cfg = {}
 		funnel_tab.set_funnels([], funnel_tab.mt)
 		place_tab.set_items([])
 		weapon_tab.set_cfg({})

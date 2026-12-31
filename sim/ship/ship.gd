@@ -98,6 +98,14 @@ var sub_cfg := {}:
 		sub_cfg = v
 		if is_node_ready():
 			_setup_sub()
+## 帆 (モデルの帆で風を受けて走る) と、その設定 {engine: 補助の機関を使うか (無ければスクリューの有無), level: 帆の量}
+var sails := SailRig.new()
+var sail_cfg := {}:
+	set(v):
+		sail_cfg = v
+		if sails.on:
+			sails.engine = bool(v.get("engine", spec != null and spec.prop_from_model))
+			sails.level = clampi(int(v.get("level", -1)), -1, 4)
 var hydro := HullHydrodynamics.new()
 ## 三角形ごとの水の力 (一番重い計算) で、各三角形を何ステップに 1 回計算し直すか。
 ## 三角形を組に分けて 1 ステップに 1 組ずつ計算するので、重さは毎ステップ均等になる。
@@ -203,6 +211,8 @@ func _ready() -> void:
 			_rudder_pos = place.rudder
 	appendages.setup(self, _visual, hull_length, hull_depth)
 	thrusters.setup(self, _visual, thruster_cfg)
+	if spec:
+		sails.setup(self, _visual, hull_length, design_waterline, spec.prop_from_model, sail_cfg)
 	_setup_screws()
 	sub_parts.detect(self, _visual)
 	_base_com_y = center_of_mass.y
@@ -424,6 +434,7 @@ func _process(delta: float) -> void:
 	appendages.update(delta, max_rps, deg_to_rad(max_rudder_deg) * rudder, tip, outs)
 	if sub.on:
 		sub_parts.move_planes(sub.bow_plane, sub.stern_plane)
+	sails.draw(delta)
 	mooring.draw(self)
 
 
@@ -528,7 +539,7 @@ func _guard_state() -> void:
 func _follow_commands(delta: float) -> void:
 	throttle_cmd = clampf(throttle_cmd, -0.5, 1.0)
 	rudder_cmd = clampf(rudder_cmd, -1.0, 1.0)
-	throttle = move_toward(throttle, 0.0 if flooding.engine_dead else throttle_cmd, engine_rate * delta)
+	throttle = move_toward(throttle, 0.0 if flooding.engine_dead or sails.sail_only() else throttle_cmd, engine_rate * delta)
 	# 舵取機: 舵輪の指示へ一定の速さで追いつく (ポッドは旋回の速さで)
 	var rate := pod_slew_deg_s / 180.0 if azipod else steering_gear_deg_s / max_rudder_deg
 	rudder = move_toward(rudder, rudder_cmd, rate * delta)
@@ -630,9 +641,10 @@ func _apply_water_forces(dt: float) -> void:
 	var env := _environment_forces(xf, mid, u, v, m)
 	var wnd: Vector3 = env[0]
 	var bank: Vector2 = env[1]
-	var X := hull.x + rud.x + x_p + fp.dot(fwd) + wnd.x
-	var Y := hull.y + rud.y + side.x + fp.dot(right) + wnd.y + bank.x
-	var N := hull.z + rud.z + n_screw + side.y - m.x_G * (hull.y + rud.y + side.x + wnd.y + bank.x) - tp.dot(up) + wnd.z + bank.y
+	var sail := _sail_forces(dt, fwd, right, u, v, r, w.dot(fwd))
+	var X := hull.x + rud.x + x_p + fp.dot(fwd) + wnd.x + sail.x
+	var Y := hull.y + rud.y + side.x + fp.dot(right) + wnd.y + bank.x + sail.y
+	var N := hull.z + rud.z + n_screw + side.y - m.x_G * (hull.y + rud.y + side.x + wnd.y + bank.x + sail.y) - tp.dot(up) + wnd.z + bank.y + sail.z
 
 	# 3) 付加質量を含めた水平面の運動方程式を剛体の力へ
 	var M := mass
@@ -663,9 +675,25 @@ func _apply_water_forces(dt: float) -> void:
 	lever += body_up.cross(right) * (side.z - center_of_mass.y * side.x)
 	# 風は水面より上の影の中心のあたりを押す (風下へ傾く)
 	lever += (body_up * (design_waterline + wind.heel_lever() - center_of_mass.y)).cross(right * wnd.y + fwd * wnd.x)
+	if sails.on:
+		var arm := design_waterline - center_of_mass.y
+		lever += up.cross(right * (sails.last_h.y + arm * sail.y) + fwd * (sails.last_h.x + arm * sail.x))
 	torque += lever - up * lever.dot(up)
 	apply_central_force(force)
 	apply_torque(torque)
+
+
+## 帆の力 [X, Y, N] (MMG の座標、船体中央まわり)。p = 横揺れの速さ (右へ傾く向きが正)
+func _sail_forces(dt: float, fwd: Vector3, right: Vector3, u: float, v: float, r: float, p: float) -> Vector3:
+	if not sails.on:
+		return Vector3.ZERO
+	if flooding.sunk or (sub.on and sub.under()):
+		sails.last = Vector3.ZERO
+		sails.last_h = Vector2.ZERO
+		return Vector3.ZERO
+	sails.helm = rudder
+	sails.moored = mooring.moored
+	return sails.step(dt, ocean.wind_velocity(), fwd, right, u, v, r, p, -asin(clampf(global_basis.x.y, -1.0, 1.0)))
 
 
 ## 風 [X, Y, N] と岸壁の力 [Y, N] (MMG の座標、船体中央まわり)。浅水の係数もここで切り替える。

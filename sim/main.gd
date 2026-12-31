@@ -299,6 +299,7 @@ func _ready() -> void:
 	_make_bridge_panel()
 	_make_weapons()
 	_make_damage_panel()
+	_make_sail_panel()
 	_make_settings_panel()
 	_make_flight()
 	_make_crash_note()
@@ -535,6 +536,26 @@ func _make_bridge_panel() -> void:
 	bridge_panel.tugs_requested.connect(_open_tug_pad)
 	hud.add_menu_button("船", "タグボート", Color(1.0, 0.8, 0.45)).pressed.connect(_open_tug_pad)
 	_make_horn_signals()
+
+
+## 帆の画面。モデルに帆があるときだけボタンを出す
+func _make_sail_panel() -> void:
+	sail_panel = SailPanel.new()
+	sail_panel.get_ship = func(): return ship
+	sail_panel.cfg_changed = model_panel.set_sails
+	hud.add_panel(sail_panel)
+	_sail_btn = hud.add_menu_button("船", "帆", SailPanel.COL)
+	_sail_btn.pressed.connect(func(): hud.toggle_panel(sail_panel))
+	model_panel.sails_changed.connect(func(c): ship.sail_cfg = c)
+	_fit_sails()
+
+
+func _fit_sails(tell := false) -> void:
+	_sail_btn.visible = ship.sails.on
+	if not ship.sails.on:
+		sail_panel.visible = false
+	elif tell and ship.sails.sail_only():
+		hud.toast("帆だけで走る船です。帆の操作と、機関を使うかどうかは「メニュー」→「帆」", 8.0)
 
 
 ## 損傷・浸水の画面と、破孔・煙・音
@@ -838,6 +859,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	s.screw_cfg = model_panel.screw_cfg
 	s.bulkhead_cfg = model_panel.bulkhead_cfg
 	s.sub_cfg = model_panel.sub_cfg
+	s.sail_cfg = model_panel.sail_cfg
 	var fit := model_panel.place_tab.items
 	if spec:
 		s.place = Fittings.places(fit, spec.model_transform)
@@ -890,6 +912,7 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 	model_panel.show_thrusters(s)
 	model_panel.show_screws(s)
 	_fit_submarine()
+	_fit_sails(true)
 	shelter.target = s
 	# 航跡の幅・長さを新しい船体に合わせる (_ready で寸法が決まったあと)
 	ocean.track_wake(s, s.hull_beam, s.hull_length)
@@ -1079,6 +1102,8 @@ var sonar: Sonar
 var torpedoes: Torpedoes
 var periscope: Periscope
 var sub_panel: SubPanel
+var sail_panel: SailPanel
+var _sail_btn: Button
 var _sub_btn: Button
 
 

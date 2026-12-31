@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_steady_views", "test_chart_world", "test_chart_contacts", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
-	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
+	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_sails", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_follow_ship", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_window_glow", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -1044,6 +1044,102 @@ func test_wind() -> void:
 	var us := float(Time.get_ticks_usec() - t0) / 2000.0
 	check("風・浅水・岸壁の計算が軽い (1 ステップ 100 μs 未満)", us < 100.0, "%.1f μs" % us)
 	w[0].queue_free()
+	await steps(2)
+
+
+## 帆走: 横帆 1 枚・三角帆・スパンカーの小さな帆船。帆だけで走り、風上には向けず、傾き、間切って風上へ進む
+func test_sails() -> void:
+	check("帆の名前: 船員・帆船・帆柱は帆ではない", SailRig.is_sail_name("Sail_Main") and SailRig.is_sail_name("Outer_Jib") and SailRig.is_sail_name("大きな帆")
+		and not SailRig.is_sail_name("Sailor") and not SailRig.is_sail_name("帆船") and not SailRig.is_sail_name("Sail_Cover"))
+	var model := Node3D.new()
+	model.set_meta("source_format", "gltf")
+	var add := func(n: String, tris: PackedVector3Array):
+		var mi := MeshInstance3D.new()
+		mi.name = n
+		mi.mesh = HullBuilder.to_mesh(tris, Color.WHITE)
+		model.add_child(mi)
+	add.call("Hull", HullBuilder.build(24.0, 6.0, 3.0, 1.8))
+	add.call("Sail_Main", Ship._box_tris(Vector3(11.0, 9.0, 0.05), Vector3(0.0, 10.0, -1.5)))
+	add.call("Yard_Main", Ship._box_tris(Vector3(12.0, 0.3, 0.3), Vector3(0.0, 14.6, -1.3)))
+	add.call("Spanker", Ship._box_tris(Vector3(0.05, 6.0, 5.0), Vector3(0.0, 7.0, 6.5)))
+	add.call("Sail_Jib", PackedVector3Array([Vector3(0, 3.5, -13), Vector3(0, 13, -4), Vector3(0, 4, -4)]))
+	var an := HullAnalyzer.from_model(model)
+	an.draft = 1.8
+	var spec := an.analyze(false)
+	check("帆を除いた船体の影だけを風の抵抗に使う", spec.wind.area_lateral < 90.0, "%.0f m²" % spec.wind.area_lateral)
+	var world := Node3D.new()
+	root.add_child(world)
+	var ocean := Ocean.new()
+	ocean.set_sea_state(0)
+	ocean.wind_override = 0.0
+	world.add_child(ocean)
+	var ship := Ship.new()
+	ship.ocean = ocean
+	ship.spec = spec
+	model.transform = spec.model_transform
+	ship.set_visual(model)
+	world.add_child(ship)
+	var hz := Engine.physics_ticks_per_second
+	await steps(hz)
+	var rig := ship.sails
+	var by := {}
+	for s: Dictionary in rig.sails:
+		by[s.name] = s
+	check("帆を 3 枚見つけ、面積・種類・ヤードが合う", by.size() == 3 and by["Sail_Main"].square and not by["Spanker"].square and by["Spanker"].quad and not by["Sail_Jib"].quad
+		and absf(by["Sail_Main"].area - 99.0) < 4.0 and absf(by["Sail_Jib"].area - 40.5) < 3.0 and by["Sail_Main"].nodes.size() == 2,
+		str(rig.sails.map(func(s): return [s.name, s.square, snappedf(s.area, 0.1), s.nodes.size()])))
+	check("スクリューの無い帆船は帆だけで走る", rig.sail_only())
+	# 南風 (北へ吹く)。船首は東 = 右舷から真横の風
+	ocean.wind_dir_deg = 270.0
+	ocean.wind_override = 9.0
+	ship.throttle_cmd = 1.0
+	var place := func(hdg: float, v: float):
+		ship.global_transform = Transform3D(Basis(Vector3.UP, -deg_to_rad(hdg)), Vector3(0, 0.0, 0))
+		ship.linear_velocity = -ship.global_basis.z * v
+		ship.angular_velocity = Vector3.ZERO
+	var steer := func(want: float, n: int):
+		for i in n:
+			var h: float = ship.info().heading_deg
+			ship.rudder_cmd = clampf((wrapf(want - h, -180.0, 180.0) + rad_to_deg(ship.angular_velocity.y) * 5.0) / 25.0, -1.0, 1.0)
+			await physics_frame
+	place.call(90.0, 1.0)
+	await steer.call(90.0, hz * 40)
+	var kn := ship.speed_knots()
+	check("真横の風で帆だけで走る (機関は回らない)", kn > 4.0 and kn < 12.0 and ship.throttle == 0.0, "%.1f kn, 風 %.1f kn" % [kn, 9.0 * 1.944])
+	check("真の風の向き", absf(wrapf(rig.wind_from - 180.0, -180.0, 180.0)) < 8.0, "%.0f°" % rig.wind_from)
+	check("風下 (左) へ傾く", ship.info().roll_deg > 0.5 and ship.info().roll_deg < 25.0, "%.1f°" % ship.info().roll_deg)
+	rig.draw(1.0)
+	var yard := (model.get_node("Yard_Main") as Node3D)
+	check("ヤードが風に合わせて回る", absf(by["Sail_Main"].ang) > 20.0 and not yard.transform.is_equal_approx(yard.get_meta(SailRig.BASE_META)), "%.0f°" % by["Sail_Main"].ang)
+	# 裏帆で止まる
+	rig.trim = SailRig.Trim.HEAVE_TO
+	await steer.call(90.0, hz * 40)
+	check("裏帆にすると行き足が落ちる", ship.speed_knots() < 0.6 * kn, "%.1f kn" % ship.speed_knots())
+	rig.trim = SailRig.Trim.AUTO
+	# 風上へ間切る (早送りの計算で 20 分)
+	place.call(120.0, 3.0)
+	var cr := ShipCruise.new()
+	cr.begin(ship)
+	var z0 := ship.global_position.z
+	var sides := {}
+	for i in 1200:
+		var h := -rad_to_deg(cr.yaw)
+		var want := rig.course_for(180.0, h, cr.vel.length(), 1.0)
+		sides[rig._tack] = true
+		ship.rudder_cmd = clampf((wrapf(want - h, -180.0, 180.0) - rad_to_deg(cr.rate) * 5.0) / 25.0, -1.0, 1.0)
+		cr.advance(1.0)
+	cr.end()
+	check("真っ向かいの風でも、間切って風上へ進む", ship.global_position.z - z0 > 200.0 and sides.size() == 2, "%.0f m, %s" % [ship.global_position.z - z0, sides.keys()])
+	# 強い風では帆を減らす・全部たたむ
+	ocean.wind_override = 16.0
+	await steps(hz * 25)
+	check("おまかせは強い風で帆を減らす", rig.auto_level < 4 and rig.area_set() < 0.95 * rig.area_total, "段 %d, %.0f m²" % [rig.auto_level, rig.area_set()])
+	ship.sail_cfg = {"engine": true, "level": 0}
+	await steps(hz * 12)
+	check("全部たたむと帆の力が無くなり、機関は使える", rig.last.length() < 1.0 and ship.throttle > 0.5)
+	SailRig.restore(model)
+	check("測り直す前に帆とヤードが元の向きへ戻る", yard.transform.is_equal_approx(Transform3D.IDENTITY))
+	world.queue_free()
 	await steps(2)
 
 

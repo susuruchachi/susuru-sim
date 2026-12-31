@@ -31,7 +31,7 @@ static func type_for(ship: Ship, funnels: Array) -> String:
 
 func _process(delta: float) -> void:
 	var ship: Ship = get_ship.call() if get_ship.is_valid() else null
-	if ship == null or ShipSounds.muted:
+	if ship == null or ShipSounds.muted or ship.sails.sail_only():
 		voice.stop()
 		return
 	# 機関終了のあとは補機だけを残してゆっくり止まり、次の指令で起きる
