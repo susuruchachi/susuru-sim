@@ -3050,7 +3050,7 @@ func test_museum_ships() -> void:
 		check("%s: 全長と真ん中" % d.name, absf(bb.size.z - d.L) < over and absf(bb.get_center().z) < 0.1, str(bb))
 		check("%s: 喫水" % d.name, absf(-bb.position.y - d.T) < 1.0, "%.2f" % -bb.position.y)
 		var prop: Node3D = m.find_child("Propeller_*", true, false)
-		check("%s: 船尾が +Z" % d.name, (g.transform * prop.position).z > 60.0)
+		check("%s: 船尾が +Z" % d.name, (g.transform * prop.position).z > 0.35 * d.L)
 		var auto := {}
 		for it in WindowGlow.list(g):
 			auto[it.key] = it.auto
