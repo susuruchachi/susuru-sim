@@ -78,8 +78,9 @@ static func parse(data: PackedByteArray, mbs: Array) -> Dictionary:
 		var n := maxi(b - a, 1)
 		centers[f] = Vector3(sum.x / n, lo.y, sum.z / n)
 		foot[f] = Vector4(lo.x, lo.z, hi.x, hi.z)
-		# 作り込んだ名所の足元の建物は出さない
-		if Landmarks.covers(Vector2(o.x + centers[f].x, o.z + centers[f].z)):
+		# 作り込んだ名所の足元の建物と、保存船は出さない
+		var at := Vector2(o.x + centers[f].x, o.z + centers[f].z)
+		if Landmarks.covers(at) or MuseumShips.covers(at):
 			idx.resize(i0)
 	if idx.is_empty():
 		return {}

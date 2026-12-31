@@ -206,10 +206,7 @@ func _start_build(key: String, x: int, y: int, lod: int, ground: PackedFloat32Ar
 	for r in plateau.covers_in(Rect2(o.x, o.z, s, s)):
 		skip.append(Rect2((r as Rect2).position - Vector2(o.x, o.z), (r as Rect2).size))
 	# 保存船の外形 (地図では建物) は消す (船はコードで組み立てて置く)
-	var drop: Array = []
-	for c in MuseumShips.centers():
-		if Rect2(o.x, o.z, s, s).grow(MuseumShips.DROP_R).has_point(c):
-			drop.append(Rect2(c - Vector2(o.x, o.z), Vector2.ZERO).grow(MuseumShips.DROP_R))
+	var drop := MuseumShips.boxes_in(Rect2(o.x, o.z, s, s))
 	# 作り込んだ名所の足元の建物も消す
 	var clears := Landmarks.clears_in(Rect2(o.x, o.z, s, s))
 	var data: PackedByteArray = t.data
@@ -258,7 +255,7 @@ func _done(key: String, x: int, y: int, lod: int, arr: Array, br: Array, lt: Arr
 ## ベクトルタイルの建物 → 網の配列 (別スレッドで呼ぶ)。ground = タイルの地面の高さ G x G
 ## style = 地域ごとの見た目 (CityStyle)。
 ## skip = PLATEAU の建物がある範囲 (タイルの中の座標 [m])。中心がそこにある建物は印を付け、近くではシェーダーが消す
-static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = [], drop: Array = [], style: Dictionary = CityStyle.DEFAULT, clears: Array[Vector3] = []) -> Array:
+static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat32Array, min_h: float, skip: Array = [], drop: Array[Transform2D] = [], style: Dictionary = CityStyle.DEFAULT, clears: Array[Vector3] = []) -> Array:
 	var layer := Mvt.read_polygons(data, "building")
 	var ext := float(layer.extent)
 	var k := size / ext
@@ -290,10 +287,7 @@ static func build_arrays(data: PackedByteArray, size: float, ground: PackedFloat
 			c /= outer.size()
 			if c.x < 0 or c.y < 0 or c.x >= ext or c.y >= ext:
 				continue
-			var dropped := Landmarks.cleared(c * k, clears)
-			for r in drop:
-				if (r as Rect2).has_point(c * k):
-					dropped = true
+			var dropped := Landmarks.cleared(c * k, clears) or MuseumShips.in_boxes(c * k, drop)
 			if dropped:
 				continue
 			var covered := 0.0
