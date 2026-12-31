@@ -535,9 +535,12 @@ func _item_moved(xf: Transform3D, save: bool) -> void:
 var _press := Vector2.INF
 
 
-## 「配置」でモデルの旗を選んでいるとき: 3D を押した (動かさずに離した) 所を渡す
+## 「配置」でモデルの旗を、「明かり」で窓を選んでいるとき: 3D を押した (動かさずに離した) 所を渡す
 func _input(e: InputEvent) -> void:
-	if not visible or not panel.place_tab.picking or _item_tab() != panel.place_tab:
+	if not visible:
+		return
+	var windows: bool = panel.window_card.picking and panel.tabs.get_current_tab_control() == panel.light_page and _spec != null and _model != null
+	if not windows and (not panel.place_tab.picking or _item_tab() != panel.place_tab):
 		return
 	if not (e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT and e.device != InputEvent.DEVICE_ID_EMULATION) \
 			and not (e is InputEventScreenTouch and e.index == 0):
@@ -551,6 +554,9 @@ func _input(e: InputEvent) -> void:
 	if moved > 9.0 or not r.has_point(e.position):
 		return
 	var q: Vector2 = (e.position - r.position) * Vector2(_vp.size) / r.size
+	if windows:
+		panel.window_card.tap(_spec.model_transform, _cam.project_ray_origin(q), _cam.project_ray_normal(q))
+		return
 	panel.place_tab.tap(_cam.project_ray_origin(q), _cam.project_ray_normal(q))
 
 

@@ -364,6 +364,8 @@ static func bundled_model(d: Dictionary, scene: PackedScene) -> Node3D:
 	var m: Node3D = scene.instantiate()
 	m.rotation.y = deg_to_rad(d.get("model_yaw", 0.0))
 	holder.add_child(m)
+	WindowGlow.apply(m, {})
+	GlowMaterials.register(m)
 	var bb := model_box(m)
 	m.position.z -= bb.get_center().z
 	return holder
@@ -413,6 +415,9 @@ func _load_user_models(pp: Vector2) -> void:
 		holder.rotation = e.node.rotation
 		holder.scale = Vector3.ONE * k
 		model.transform = spec.model_transform
+		WindowFinder.split(model, spec.model_transform)
+		WindowGlow.apply(model, {})
+		GlowMaterials.register(model)
 		holder.add_child(model)
 		add_child(holder)
 		_set_range(model, 0.0, USER_NEAR)

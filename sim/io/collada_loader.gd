@@ -856,8 +856,10 @@ class _Lib:
 		m.roughness = 0.75
 		m.albedo_color = Color(0.8, 0.8, 0.8)
 		mat_cache[id] = m
+		m.resource_name = id
 		if not mats.has(id):
 			return m
+		m.resource_name = String(mats[id].a.get("name", id))
 		var ie := ColladaLoader._child(mats[id], "instance_effect")
 		var eff_id := ColladaLoader._ref(ie.a.get("url", "")) if not ie.is_empty() else ""
 		if not effects.has(eff_id):

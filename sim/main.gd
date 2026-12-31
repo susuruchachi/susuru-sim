@@ -412,6 +412,10 @@ func _make_model_panel() -> void:
 	model_panel.lights_changed.connect(func(w, e):
 		if is_instance_valid(vehicle_lights):
 			vehicle_lights.set_strength(w, e))
+	model_panel.windows_changed.connect(func():
+		var md: Node3D = model_panel.model
+		if is_instance_valid(ship) and ship.spec and is_instance_valid(md) and md.is_inside_tree() and md.get_parent() is Node3D:
+			_make_vehicle_lights(md, md.get_parent(), ship.spec, model_panel.place_tab.items))
 	model_panel.funnels_changed.connect(func():
 		if is_instance_valid(funnel_smoke):
 			funnel_smoke.setup(model_panel.funnel_tab.funnels, model_panel.funnel_tab.mt, GraphicsQuality.value("particles")))
@@ -840,12 +844,13 @@ func replace_ship(spec: HullSpec, model: Node3D) -> void:
 		model.transform = spec.model_transform
 		var vis := Node3D.new()
 		vis.add_child(model)
+		if not model.has_meta(WindowFinder.META):
+			ModelFlags.restore(model)
+			WindowFinder.split(model, spec.model_transform)
+			model_panel.window_card.refresh()
 		_make_flags(s, vis, fit, model)
-		vehicle_lights = VehicleLights.attach(model, vis, GraphicsQuality.value("lights"), Fittings.lights(fit, spec.model_transform))
-		if vehicle_lights:
-			var ls: Dictionary = model_panel.light_settings()
-			vehicle_lights.set_strength(ls["area_w"], ls["emit_scale"])
-			vehicle_lights.set_sun_elevation(sky.lamp_elevation_deg())
+		WindowGlow.apply(model, model_panel.light_settings())
+		_make_vehicle_lights(model, vis, spec, fit)
 		var fv := Fittings.new()
 		vis.add_child(fv)
 		fv.build(fit, spec.model_transform)
@@ -940,6 +945,17 @@ func _make_submarine() -> void:
 	hud.add_scope_button("目標を捉える", Color(1.0, 0.85, 0.6)).pressed.connect(_scope_lock)
 	hud.add_scope_button("魚雷 発射", Color(1.0, 0.5, 0.4)).pressed.connect(func(): torpedoes.fire(-1, _scope_bearing()))
 	hud.add_scope_button("下ろす", SubPanel.COL).pressed.connect(toggle_periscope)
+
+
+## 船のモデルの明かりを作る (窓の光らせ方を変えたときは作り直す)
+func _make_vehicle_lights(model: Node3D, vis: Node3D, spec: HullSpec, fit: Array) -> void:
+	if is_instance_valid(vehicle_lights):
+		vehicle_lights.queue_free()
+	vehicle_lights = VehicleLights.attach(model, vis, GraphicsQuality.value("lights"), Fittings.lights(fit, spec.model_transform))
+	if vehicle_lights:
+		var ls: Dictionary = model_panel.light_settings()
+		vehicle_lights.set_strength(ls["area_w"], ls["emit_scale"])
+		vehicle_lights.set_sun_elevation(sky.lamp_elevation_deg())
 
 
 ## 船が替わった・潜水艦の設定が変わった

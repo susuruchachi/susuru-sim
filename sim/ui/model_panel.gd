@@ -27,6 +27,8 @@ signal ship_requested(spec: HullSpec, model: Node3D)
 signal debug_toggled(on: bool)
 ## 明かりの強さを変えた (area_w [W] 0 = 自動, emit_scale)
 signal lights_changed(area_w: float, emit_scale: float)
+## 窓の光らせ方を変えた (材質はもう変えてある。まわりを照らす計算をやり直す)
+signal windows_changed
 ## 煙突の設定が変わった (funnel_tab.funnels, funnel_tab.mt)
 signal funnels_changed
 ## 砲・艦載機の設定が変わった
@@ -120,6 +122,9 @@ var _scr_note: Label
 var _light_w: SpinBox
 var _light_emit: SpinBox
 var light_note: Label
+## 窓の明かり (材質ごと)
+var light_page: Control
+var window_card: WindowCard
 var funnel_tab: FunnelTab
 var room_tab: RoomTab
 var place_tab: PlaceTab
@@ -355,6 +360,12 @@ func _ready() -> void:
 	room_tab.changed.connect(set_bulkheads)
 
 	vb = _page("明かり", "light")
+	light_page = vb.get_parent()
+	window_card = WindowCard.new(self, true)
+	_card(vb, "窓の明かり").add_child(window_card)
+	window_card.changed.connect(func():
+		windows_changed.emit()
+		_lights_edited())
 	card = _card(vb, "モデルの明かり")
 	var lg := _grid(card)
 	_light_w = _spin(lg, "エリアライト 1 つの強さ [W]\n(0 = 自動)", 0.0, 100000.0, 1.0)
@@ -693,7 +704,9 @@ func _bridge_edited(save: bool) -> void:
 
 
 func light_settings() -> Dictionary:
-	return {"area_w": _light_w.value, "emit_scale": _light_emit.value}
+	var d := {"area_w": _light_w.value, "emit_scale": _light_emit.value}
+	d.merge(WindowCard.from_lights(window_card.cfg))
+	return d
 
 
 func _set_light_inputs(r: Dictionary) -> void:
@@ -702,6 +715,10 @@ func _set_light_inputs(r: Dictionary) -> void:
 	_light_w.value = float(l.get("area_w", 0.0))
 	_light_emit.value = float(l.get("emit_scale", 1.0))
 	_light_loading = false
+	window_card.set_model(model)
+	window_card.set_cfg(l)
+	if model:
+		WindowGlow.apply(model, window_card.cfg)
 
 
 ## 設定画面のギズモで舵・スクリューの回す軸を直した: 保存済みなら保存し、シミュレーターの船にも使う
@@ -1337,9 +1354,11 @@ func _export() -> void:
 	# 昼に書き出しても、窓や電球の光る強さが消えないように
 	GlowMaterials.restore_lights(dup)
 	var made: Array[PackedByteArray] = []
+	WindowGlow.restore(model)   # 窓の光らせ方は設定 (lights) の方に入る
 	GlowMaterials.with_original(func():
 		if doc.append_from_scene(dup, st) == OK:
 			made.append(doc.generate_buffer(st)))
+	WindowGlow.apply(model, window_card.cfg)
 	if not made.is_empty():
 		glb = made[0]
 	dup.free()
@@ -2445,6 +2464,7 @@ func _hist_go(d: int) -> void:
 	_hist_busy = true
 	if var_to_str(cur["lights"]) != var_to_str(s["lights"]):
 		_set_light_inputs(s)
+		windows_changed.emit()
 		_lights_edited()
 	if cur["turn"] != s["turn"]:
 		_turn.value = s["turn"]

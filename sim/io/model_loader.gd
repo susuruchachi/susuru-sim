@@ -444,7 +444,7 @@ static func parse_obj(text: String, base_dir := "") -> ArrayMesh:
 	var mesh := ArrayMesh.new()
 	for name in groups:
 		var col: Color = colors.get(name, Color(0.8, 0.8, 0.8))
-		_add_surface(mesh, groups[name], col)
+		_add_surface(mesh, groups[name], col, name)
 	return mesh
 
 
@@ -582,7 +582,7 @@ static func _ply_read(b: PackedByteArray, pos: int, type: String) -> Array:
 
 
 ## 反時計回り (OBJ/STL/PLY の表) の三角形を Godot の表 (時計回り) にして面を足す
-static func _add_surface(mesh: ArrayMesh, tris: PackedVector3Array, col: Color) -> void:
+static func _add_surface(mesh: ArrayMesh, tris: PackedVector3Array, col: Color, mat_name := "") -> void:
 	if tris.size() < 3:
 		return
 	var st := SurfaceTool.new()
@@ -593,6 +593,7 @@ static func _add_surface(mesh: ArrayMesh, tris: PackedVector3Array, col: Color) 
 		st.add_vertex(tris[i + 1])
 	st.generate_normals()
 	var mat := StandardMaterial3D.new()
+	mat.resource_name = mat_name
 	mat.albedo_color = col
 	mat.roughness = 0.6
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED  # 片面だけのモデルも見えるように
