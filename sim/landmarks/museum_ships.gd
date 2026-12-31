@@ -36,8 +36,9 @@ const SHIPS: Array[Dictionary] = [
 			[0.48, 7.0, 11.0, 21.0, Color(0.85, 0.32, 0.1), Color(0.05, 0.05, 0.05)],
 			[0.61, 7.0, 11.0, 19.0, Color(0.85, 0.32, 0.1), Color(0.05, 0.05, 0.05)]],
 		masts = [[0.11, 42.0, 0], [0.86, 38.0, 0]]},
-	{id = "rotterdam", name = "SS ロッテルダム", info = "1959年 ホーランド・アメリカ・ラインの客船", lat = 51.89787, lon = 4.47303, hdg = 291.0,
-		L = 228.0, B = 28.7, T = 9.0, F = 12.0, hull = Color(0.16, 0.18, 0.21), band = Color(0.92, 0.92, 0.9), stern = "cruiser",
+	{id = "rotterdam", name = "SS ロッテルダム", info = "1959年 ホーランド・アメリカ・ラインの客船", lat = 51.897768, lon = 4.473407, hdg = 111.8,
+		model = "res://assets/museum_ships/rotterdam.glb", model_yaw = 90.0, model_mid = 0.0,
+		L = 228.5, B = 28.7, T = 8.8, F = 12.0, hull = Color(0.16, 0.18, 0.21), band = Color(0.92, 0.92, 0.9), stern = "cruiser",
 		houses = [[0.14, 0.86, 12.0, 0.94, 4, null], [0.18, 0.62, 6.0, 0.8, 2, null], [0.16, 0.22, 10.0, 0.7, 1, null]],
 		funnels = [[0.72, 2.6, 4.0, 15.0, Color(0.85, 0.82, 0.72), Color(0.08, 0.08, 0.08), null, 3.2]],
 		masts = [[0.2, 22.0, 0]]},
@@ -98,8 +99,9 @@ const SHIPS: Array[Dictionary] = [
 	{id = "midway", name = "空母ミッドウェイ", info = "1945年 アメリカ海軍の航空母艦", lat = 32.713798, lon = -117.175238, hdg = 269.2,
 		model = "res://assets/museum_ships/midway.glb", model_yaw = 90.0,
 		L = 296.0, B = 41.0, T = 10.5, F = 14.0, hull = Color(0.45, 0.48, 0.52), stern = "cruiser", carrier = true},
-	{id = "starofindia", name = "スター・オブ・インディア", info = "1863年 現役最古級の帆船", lat = 32.720277, lon = -117.173555, hdg = 182.0,
-		L = 62.5, B = 10.7, T = 6.6, F = 2.8, hull = Color(0.05, 0.05, 0.05), band = Color(0.9, 0.9, 0.88), sail = true,
+	{id = "starofindia", name = "スター・オブ・インディア", info = "1863年 現役最古級の帆船", lat = 32.720277, lon = -117.173555, hdg = 180.5,
+		model = "res://assets/museum_ships/starofindia.glb", model_yaw = 90.0, model_mid = 0.0,
+		L = 68.0, B = 10.7, T = 4.9, F = 2.8, hull = Color(0.05, 0.05, 0.05), band = Color(0.9, 0.9, 0.88), sail = true,
 		masts = [[0.24, 38.0, 5], [0.48, 40.0, 5], [0.72, 34.0, 0]], bowsprit = 11.0},
 ]
 
