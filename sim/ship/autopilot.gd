@@ -594,7 +594,10 @@ func in_trouble() -> bool:
 ## delta 秒進める (時間の早送り中は TimeWarp が何度も呼ぶ)
 func tick(delta: float) -> void:
 	var s := ship()
-	if s == null or mode == Mode.OFF:
+	if s == null:
+		return
+	s.sails.berthing = mode == Mode.NAV and phase != Phase.SAIL
+	if mode == Mode.OFF:
 		return
 	var i := s.info()
 	var hdg: float = i.heading_deg
@@ -607,6 +610,11 @@ func tick(delta: float) -> void:
 			return
 	else:
 		want = _hold(s, delta)
+	if s.sails.sail_only():
+		var before := s.sails.tacking()
+		want = s.sails.course_for(want, hdg, s.speed_knots() * 0.5144, delta)
+		if s.sails.tacking() and not before:
+			note.emit("風上なので、ジグザグに進みます（間切り）")
 	_steer(s, want, hdg)
 
 

@@ -603,13 +603,14 @@ static func _add_surface(mesh: ArrayMesh, tris: PackedVector3Array, col: Color, 
 
 ## モデルの中の三角形を全部、モデルの根の座標で集める (物理の形を作るため)。
 ## part_starts を渡すと、部品 (メッシュの面のまとまり) ごとの最初の頂点の番号を足していく
-static func collect_triangles(model: Node, part_starts: Array = []) -> PackedVector3Array:
+## part_names には、部品ごとに節の名前を足す
+static func collect_triangles(model: Node, part_starts: Array = [], part_names: Array = []) -> PackedVector3Array:
 	var out := PackedVector3Array()
-	_collect(model, Transform3D.IDENTITY, out, true, part_starts)
+	_collect(model, Transform3D.IDENTITY, out, true, part_starts, part_names)
 	return out
 
 
-static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_root: bool, part_starts: Array) -> void:
+static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_root: bool, part_starts: Array, part_names: Array) -> void:
 	var t := xf
 	if node is Node3D and not is_root:
 		t = xf * (node as Node3D).transform
@@ -644,8 +645,10 @@ static func _collect(node: Node, xf: Transform3D, out: PackedVector3Array, is_ro
 			else:
 				for i in range(0, idx.size() - 2, 3):
 					out.append(t * v[idx[i]]); out.append(t * v[idx[i + 1]]); out.append(t * v[idx[i + 2]])
+	while part_names.size() < part_starts.size():
+		part_names.append(String(node.name))
 	for c in node.get_children():
-		_collect(c, t, out, false, part_starts)
+		_collect(c, t, out, false, part_starts, part_names)
 
 
 # ======================================================================

@@ -65,6 +65,7 @@ func advance(t: float) -> void:
 	var wnd := Vector3.ZERO
 	var bank := Vector2.ZERO
 	var side := Vector3.ZERO
+	var sail := Vector3.ZERO
 	var delta := 0.0 if s.azipod else deg_to_rad(s.max_rudder_deg) * s.rudder
 	for i in n:
 		var b := Basis(Vector3.UP, yaw)
@@ -81,6 +82,7 @@ func advance(t: float) -> void:
 			wnd = env[0]
 			bank = env[1]
 			side = s.thrusters.forces(xf, s.ocean, u)
+		sail = s._sail_forces(h, fwd, right, u, v, r, 0.0)
 		var hull := m.hull_forces(u, v, r)
 		if deep and m.resistance:
 			hull.x += signf(u) * (m.resistance.total(u) - s.sub.resistance(m.resistance, u))
@@ -95,9 +97,9 @@ func advance(t: float) -> void:
 			xp *= cos(th)
 			n_screw *= cos(th)
 			rud += Vector3(0.0, y_pod, -s._prop_pos.z * y_pod)
-		var X := hull.x + rud.x + xp + wnd.x
-		var Y := hull.y + rud.y + side.x + wnd.y + bank.x
-		var N := hull.z + rud.z + n_screw + side.y - m.x_G * Y + wnd.z + bank.y
+		var X := hull.x + rud.x + xp + wnd.x + sail.x
+		var Y := hull.y + rud.y + side.x + wnd.y + bank.x + sail.y
+		var N := hull.z + rud.z + n_screw + side.y - m.x_G * Y + wnd.z + bank.y + sail.z
 		var mx := m.m_x()
 		var my := m.m_y()
 		vel += (fwd * ((X + (my - mx) * v_g * r) / (s.mass + mx)) + right * ((Y + (my - mx) * u * r) / (s.mass + my))) * h
@@ -128,7 +130,8 @@ func place(dt: float, k: float) -> void:
 	if not s.sub.on:
 		_rise *= exp(-dt / 1.5)
 	_pitch = lerpf(_pitch, w[1], a)
-	_roll = lerpf(_roll, w[2], a)
+	var lean := s.sails.heel_for(s.mass, s.spec.gm) if s.sails.on and s.spec else 0.0
+	_roll = lerpf(_roll, w[2] - lean, a)
 	var p := s.global_position
 	var xf := Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, _pitch) * Basis(Vector3.BACK, _roll), Vector3(p.x, w[0] + _rise, p.z))
 	s.global_transform = xf

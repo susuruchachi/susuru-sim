@@ -50,6 +50,8 @@ const LEVELS_ABOVE_MAX := 10
 var raw_tris := PackedVector3Array()
 ## 部品 (メッシュの面のまとまり) ごとの raw_tris の最初の番号 (空なら全体で 1 つ)
 var part_starts := PackedInt32Array()
+## 帆の部品の番号 (船体の形・重心・風の抵抗に入れない。力は SailRig が計算する)
+var sail_parts := {}
 var source_format := "gltf"
 
 # ---- 画面から変えられる設定 ----
@@ -91,8 +93,13 @@ func _init(tris := PackedVector3Array(), fmt := "gltf") -> void:
 static func from_model(model: Node3D) -> HullAnalyzer:
 	var fmt: String = model.get_meta("source_format", "gltf")
 	var starts := []
-	var an := HullAnalyzer.new(ModelLoader.collect_triangles(model, starts), fmt)
+	SailRig.restore(model)
+	var owners := []
+	var an := HullAnalyzer.new(ModelLoader.collect_triangles(model, starts, owners), fmt)
 	an.part_starts = PackedInt32Array(starts)
+	for i in owners.size():
+		if SailRig.is_sail_name(owners[i]):
+			an.sail_parts[i] = true
 	return an
 
 
@@ -233,11 +240,14 @@ func analyze(threaded := true) -> HullSpec:
 	var lmax := cmax.duplicate()
 	var shell_area := 0.0
 	var shell_y := 0.0
-	var skip := _appendage_parts(tris, part_starts, center, Loa, bmax.x - bmin.x)
+	var sail_tri := _sail_tris(tris, bmin, bmax)
+	var skip := _appendage_parts(tris, part_starts, center, Loa, bmax.x - bmin.x, sail_tri)
 	for t in range(0, tris.size() - 2, 3):
 		var a := tris[t] - center
 		var b := tris[t + 1] - center
 		var c := tris[t + 2] - center
+		if not sail_tri.is_empty() and sail_tri[t / 3] == 1:
+			continue
 		var ar := 0.5 * (b - a).cross(c - a).length()
 		shell_area += ar
 		shell_y += ar * (a.y + b.y + c.y) / 3.0
@@ -702,7 +712,8 @@ func analyze(threaded := true) -> HullSpec:
 	if kg_use <= 0.0:
 		var shell_kg := shell_y / maxf(shell_area, 1.0e-9) - center.y - y_keel
 		kg_use = 0.6 * shell_kg + 0.4 * 0.3 * D
-		var gm_min := maxf(0.35, 0.04 * Bwl)
+		# 帆船は、帆に押されても立っていられるように、底にバラストをたくさん積む
+		var gm_min := maxf(0.35, (0.04 if sail_tri.is_empty() else 0.11) * Bwl)
 		if km - kg_use < gm_min:
 			kg_use = km - gm_min
 			spec.notes.append("重心: 形からの推定では復原力が足りないので、バラストで GM %.2f m まで下げたとしました" % gm_min)
@@ -742,7 +753,17 @@ func analyze(threaded := true) -> HullSpec:
 	size_engine(spec, r_design * margin)
 
 	# ---- 風を受ける面積 (船室・マストなども含めたモデル全体の影) ----
-	spec.wind = WindLoad.from_triangles(spec.model_transform * raw_tris, 0.0, 0.0)
+	# 帆の分は SailRig が別に計算するので除く
+	var hard := raw_tris
+	if not sail_tri.is_empty():
+		hard = PackedVector3Array()
+		var from := 0
+		for p in part_starts.size() + 1:
+			var at := part_starts[p] if p < part_starts.size() else raw_tris.size()
+			if at > from and sail_tri[from / 3] == 0:
+				hard.append_array(raw_tris.slice(from, at))
+			from = at
+	spec.wind = WindLoad.from_triangles(spec.model_transform * hard, 0.0, 0.0)
 	return spec
 
 
@@ -767,6 +788,28 @@ static func size_engine(spec: HullSpec, need_resist: float) -> void:
 	spec.max_thrust = RHO * n_hi * n_hi * pow(Dp, 4.0) * mm.k0 * float(spec.n_props)
 
 
+## 帆の三角形に 1 を立てる (帆が無ければ空)。船の底まであるもの・船の大半を占めるものは、名前だけで帆ではない
+func _sail_tris(tris: PackedVector3Array, bmin: Vector3, bmax: Vector3) -> PackedByteArray:
+	var out := PackedByteArray()
+	for p: int in sail_parts:
+		var a := part_starts[p]
+		var b := part_starts[p + 1] if p + 1 < part_starts.size() else tris.size()
+		if b <= a:
+			continue
+		var lo := tris[a]
+		var hi := lo
+		for i in range(a, b):
+			lo = lo.min(tris[i])
+			hi = hi.max(tris[i])
+		if lo.y < lerpf(bmin.y, bmax.y, 0.08) or hi.z - lo.z > 0.6 * (bmax.z - bmin.z):
+			continue
+		if out.is_empty():
+			out.resize(tris.size() / 3)
+		for i in range(a / 3, b / 3):
+			out[i] = 1
+	return out
+
+
 ## 船体ではない小さな部品 (スクリュー・舵・軸と軸の覆い・安定ひれ・救命艇・マストなど) の三角形に 1 を立てる。
 ## 部品が別のメッシュになっていれば、断面で船体とくっついて見えても外せる。
 ## 「船の長さの 15% より短く、かつ (中心線をまたがない、または幅が船の 8% より薄い)」部品。
@@ -774,7 +817,7 @@ static func size_engine(spec: HullSpec, need_resist: float) -> void:
 ## (船体を細かい部品に分けて作ったモデル) 何も外さない。
 ## 左右の外側にあって前後に長く背の高い板 (長さの 4%・幅の 25% より大きい) は、何枚かに分けて作った
 ## 外板なので残す (クイーン・メリー: 外すと喫水のあたりから下しか船体にならなかった)。
-static func _appendage_parts(tris: PackedVector3Array, starts: PackedInt32Array, center: Vector3, loa: float, width: float) -> PackedByteArray:
+static func _appendage_parts(tris: PackedVector3Array, starts: PackedInt32Array, center: Vector3, loa: float, width: float, sails := PackedByteArray()) -> PackedByteArray:
 	var out := PackedByteArray()
 	if starts.size() < 2:
 		return out
@@ -787,6 +830,8 @@ static func _appendage_parts(tris: PackedVector3Array, starts: PackedInt32Array,
 		var t1 := (starts[p + 1] if p + 1 < starts.size() else tris.size()) / 3
 		if t1 <= t0:
 			continue
+		if not sails.is_empty() and sails[t0] == 1:
+			continue   # 帆は船体の面積にも、外す部品にも数えない
 		var lo := tris[t0 * 3] - center
 		var hi := lo
 		var area := 0.0
