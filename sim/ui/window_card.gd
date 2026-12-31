@@ -5,7 +5,7 @@ extends VBoxContainer
 
 signal changed
 
-const MODE_NAMES := ["自動で決める", "光らせない", "窓として面ごと光らせる", "画像の暗い所 (描かれた窓) だけ光らせる"]
+const MODE_NAMES := ["自動で決める", "光らせない", "窓として面ごと光らせる", "画像の暗い所 (描かれた窓) だけ光らせる", "航行灯として光らせる"]
 const TINT_NAMES := ["電球の色", "白", "青白い色"]
 
 var picking := false
@@ -50,7 +50,7 @@ func _init(p: ModelPanel, can_tap: bool) -> void:
 	g.add_child(l)
 	_tint = _choice(TINT_NAMES, g)
 	_tint.item_selected.connect(func(_i): _edited())
-	p._note(self, "窓の材質を選ぶと、3D でその面が少しのあいだ水色に光ります。名前が「Window」「窓」などの材質と、透けるガラスは自動で光らせます。"
+	p._note(self, "窓の材質を選ぶと、3D でその面が少しのあいだ水色に光ります。名前が「Window」「窓」などの材質と、透けるガラスは自動で光らせます。「Nav_Red」「Nav_Green」「Nav_White」や「舷灯」などの航行灯も自動で点けます。"
 		+ "壁の画像に窓が描いてあるときは、その壁を選んで「画像の暗い所だけ」にしてください。光るのは夜 (宇宙ではいつも) です。")
 
 
@@ -101,6 +101,7 @@ func _fill() -> void:
 	_items = WindowGlow.list(_model, _plane) if is_instance_valid(_model) else [] as Array[Dictionary]
 	_mat.clear()
 	var lit := PackedStringArray()
+	var nav := PackedStringArray()
 	for i in _items.size():
 		var it := _items[i]
 		Glyphs.can_show(it.key)
@@ -110,7 +111,7 @@ func _fill() -> void:
 		if it.key == old:
 			_mat.select(i)
 		if _on(it) and not it.glow:
-			lit.append(it.key)
+			(nav if _mode_of(it) == "nav" else lit).append(it.key)
 	if old == "":
 		for i in _items.size():
 			if _on(_items[i]):
@@ -119,13 +120,18 @@ func _fill() -> void:
 	_info.text = "モデルを開くと、材質が選べます。" if _items.is_empty() else (
 		"窓として光らせる材質: " + "、".join(lit) if not lit.is_empty() else (
 		"もとから光る材質を使っています。" if _items.any(func(it): return it.glow) else "窓だと分かる材質が見つかりませんでした。下で選ぶと光らせられます。"))
+	if not nav.is_empty():
+		_info.text += "\n航行灯として光らせる材質: " + "、".join(nav)
 	_show_mode()
 
 
-func _on(it: Dictionary) -> bool:
+func _mode_of(it: Dictionary) -> String:
 	var m := String(cfg.get("windows", {}).get(it.key, ""))
-	if m == "":
-		m = it.auto
+	return m if m != "" else String(it.auto)
+
+
+func _on(it: Dictionary) -> bool:
+	var m := _mode_of(it)
 	return m != "off" and (m != "" or it.glow)
 
 

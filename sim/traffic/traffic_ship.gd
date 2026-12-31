@@ -112,7 +112,7 @@ func setup_stand(f: FleetStand, ocean: Ocean) -> void:
 		_rig = FleetRig.new()
 		_mesh.add_child(_rig)
 		_rig.setup(f, _mesh.visibility_range_end)
-	_mesh.add_child(TrafficLights.make(length, beam, freeboard, type))
+	_mesh.add_child(NavLamps.make(f.nav) if not f.nav.is_empty() else TrafficLights.make(length, beam, freeboard, type))
 	if not f.funnels.is_empty():
 		var sm := FunnelSmoke.new()
 		add_child(sm)
