@@ -33,6 +33,19 @@ var ships: Array[TrafficShip] = []
 var own_count := 0
 var take_own: Callable
 signal own_appeared(s: TrafficShip)
+
+## 人が海図から出せる隻数と、出せる・残しておく距離 [m]
+const PLACE_MAX := 12
+const PLACE_R := 15000.0
+const KEEP_R := 25000.0
+## ついて来る船の間隔 (Formation.SPACING の倍率)
+var spacing := 1.0
+## 自船の自動操船が追いかけている船 (無ければ null) と、その船・自船の通った跡
+var chased: TrafficShip
+var chased_trail := Formation.Trail.new()
+var own_trail := Formation.Trail.new()
+var _own_last := Vector2.INF
+var _ranks := 0
 var _own_cool := 0.0
 
 var _rng := RandomNumberGenerator.new()
@@ -72,15 +85,202 @@ func set_own_count(n: int) -> void:
 func _number(own: bool) -> int:
 	var n := 0
 	for s in ships:
-		if (s.stand != null) == own:
+		if (s.stand != null) == own and not s.kept:
 			n += 1
 	return n
+
+
+# ---------------------------------------------------------------- 人が出した船・指示
+
+func placed() -> int:
+	var n := 0
+	for s in ships:
+		if s.kept:
+			n += 1
+	return n
+
+
+## p に船を出せない理由 (出せるなら空)
+func place_error(p: Vector2, length := 100.0, draft := 4.0) -> String:
+	if paused:
+		return "運河の中には船を出せません"
+	if placed() >= PLACE_MAX:
+		return "出せる船は %d 隻までです。いらない船を片付けてください" % PLACE_MAX
+	if p.distance_to(_center()) > PLACE_R:
+		return "遠すぎます。自分から %d km 以内の海を選んでください" % roundi(PLACE_R / 1000.0)
+	if not _water(p, draft):
+		return "そこは陸か、この船には浅すぎる所です"
+	var pl := _player()
+	if pl and p.distance_to(_p2(pl)) < 0.5 * (pl.hull_length + length) + 20.0:
+		return "自分の船に近すぎます"
+	for o in ships:
+		if p.distance_to(o.pos) < 0.5 * (o.length + length) + 20.0:
+			return "ほかの船に近すぎます"
+	return ""
+
+
+## 種類 type (TrafficBuilder.TYPES) の船を p に出す。出せなければ理由を返す
+func place_type(type: String, p: Vector2, order: TrafficShip.Order) -> String:
+	var s := TrafficShip.new()
+	s.name = "Placed_%s" % type
+	s.setup(type, _rng)
+	return _put(s, p, order)
+
+
+## 保存した船の写しを p に出す
+func place_stand(f: FleetStand, p: Vector2, order: TrafficShip.Order) -> String:
+	var s := TrafficShip.new()
+	s.name = "Placed_%s" % f.id
+	s.setup_stand(f, ocean)
+	return _put(s, p, order)
+
+
+func _put(s: TrafficShip, p: Vector2, order: TrafficShip.Order) -> String:
+	var err := place_error(p, s.length, s.draft)
+	if err != "":
+		s.free()
+		return err
+	s.pos = p
+	# 自船と同じ向き。先が陸なら、開けている向き
+	var pl := _player()
+	var f := -pl.global_transform.basis.z if pl else Vector3.FORWARD
+	var psi := atan2(f.x, -f.z)
+	s.psi = psi
+	for k in 12:
+		var a := psi + ceili(k / 2.0) * deg_to_rad(30.0) * (1.0 if k % 2 == 1 else -1.0)
+		if _clear(p, p + Vector2(sin(a), -cos(a)) * 2000.0, s.draft):
+			s.psi = wrapf(a, -PI, PI)
+			break
+	s.psi_cmd = s.psi
+	s.u = 0.0 if order == TrafficShip.Order.STOP else s.service_speed * 0.5
+	add_child(s)
+	s.place(ocean, 1.0, true)
+	ships.append(s)
+	command(s, order)
+	return ""
+
+
+## 船に指示する
+func command(s: TrafficShip, order: TrafficShip.Order) -> void:
+	s.kept = true
+	s.order = order
+	_ranks += 1
+	s.rank = _ranks
+	s.settled = false
+	s.avoid = 0.0
+	s.too_slow = false
+	s.station_off = 0.0
+	if order == TrafficShip.Order.FREE:
+		s.route = PackedVector2Array([s.pos + s.forward() * (600.0 if s.wander else SPAWN_R)])
+		s.route_i = 0
+
+
+func remove_ship(s: TrafficShip) -> void:
+	ships.erase(s)
+	s.queue_free()
+
+
+## 同じ持ち場では、自船に近い船から順に並ぶ (前の船を追い越して入ろうとしない)。一度着いたら入れ替えない (曲がるたびに替わってしまう)
+func _line_up(s: TrafficShip, lead: Vector2) -> void:
+	for o in ships:
+		if o != s and o.order == s.order and o.rank < s.rank and not (s.settled and o.settled) and s.pos.distance_to(lead) + 0.5 * (s.length + o.length) < o.pos.distance_to(lead):
+			var r := o.rank
+			o.rank = s.rank
+			s.rank = r
+
+
+## 同じ持ち場で、s より自船に近い側に並ぶ船の分の距離
+func _extra(s: TrafficShip) -> float:
+	var x := 0.0
+	for o in ships:
+		if o != s and o.order == s.order and o.rank < s.rank:
+			x += o.length + Formation.gap_back(o.length, s.length, spacing) if s.order == TrafficShip.Order.ASTERN \
+				else o.beam + Formation.gap_side(o.length, s.length, spacing)
+	return x
+
+
+static func _spot(o: TrafficShip.Order) -> Formation.Spot:
+	return {TrafficShip.Order.RIGHT: Formation.Spot.RIGHT, TrafficShip.Order.LEFT: Formation.Spot.LEFT}.get(o, Formation.Spot.ASTERN)
+
+
+## 自船につく船の [針路, 速さ]
+func _station(s: TrafficShip, pl: Ship) -> Array:
+	var top := s.service_speed * 1.15
+	var lead := NavRules.of_ship(pl)
+	_line_up(s, lead.pos)
+	var g := Formation.steer(NavRules.of_traffic(s), lead, own_trail, _spot(s.order), _extra(s), spacing,
+		top, 0.4 * s.service_speed / s.speed_lag())
+	s.station_off = g.off
+	s.settled = s.settled or g.off < maxf(0.5 * s.length, 30.0)
+	s.too_slow = lead.vel.length() > top
+	var spd: float = g.speed
+	# 前を走る仲間に近づきすぎたら待つ
+	var f := s.forward()
+	for o in ships:
+		if o == s or not o.escorting():
+			continue
+		var d := o.pos - s.pos
+		if d.dot(f) > 0.0 and d.dot(f) < 0.6 * (s.length + o.length) + 30.0 and absf(d.cross(f)) < 0.5 * (s.beam + o.beam) + 20.0:
+			spd = minf(spd, 0.6 * o.u)
+			continue
+		# 持ち場へ向かう途中で仲間とぶつかりそう: 相手を前に見る船 (互いに前なら、後から並んだ船) が待つ
+		var c := cpa(s.pos, s.velocity(), o.pos, o.velocity())
+		if c.y > 0.0 and c.y < 120.0 and c.x < 0.4 * (s.length + o.length) + 20.0 and (o.velocity() - s.velocity()).length() > 0.7 \
+				and d.dot(f) > 0.0 and (d.dot(o.forward()) > 0.0 or s.rank > o.rank):
+			spd = minf(spd, 0.3 * s.service_speed)
+	# 自船が曲がるときは、遅れないよう先に舵を切る
+	var ahead := 0.0 if g.hold else clampf(-pl.angular_velocity.y * s.helm_lag(), -0.8, 0.8)
+	return [wrapf(g.course + ahead, -PI, PI), spd]
+
+
+## 自船が遠くへ移った (出発地点を変えた): ついて来ている船も持ち場へ移す
+func _bring(pl: Ship) -> void:
+	own_trail.pts.clear()
+	var lead := NavRules.of_ship(pl)
+	var f := Vector2(sin(lead.psi), -cos(lead.psi))
+	var right := Vector2(-f.y, f.x)
+	for s in ships:
+		if not s.escorting():
+			continue
+		var x := _extra(s)
+		var p := lead.pos - f * (0.5 * (s.length + lead.length) + Formation.gap_back(s.length, lead.length, spacing) + x)
+		if s.order != TrafficShip.Order.ASTERN:
+			p = lead.pos + right * (0.5 * (s.beam + lead.beam) + Formation.gap_side(s.length, lead.length, spacing) + x) * (1.0 if s.order == TrafficShip.Order.RIGHT else -1.0)
+		if _water(p, s.draft):
+			s.pos = p
+			s.psi = lead.psi
+			s.psi_cmd = lead.psi
+			s.u = 0.0
+			s.r = 0.0
+
+
+func _follow_trails(pl: Ship) -> void:
+	var p := _p2(pl)
+	if _own_last != Vector2.INF and p.distance_to(_own_last) > 1000.0:
+		_bring(pl)
+	_own_last = p
+	own_trail.add(p)
+	if chased != null and (not is_instance_valid(chased) or not chased in ships):
+		chased = null
+	if chased:
+		chased_trail.add(chased.pos)
+
+
+## 自船が追いかける船を決める (null = やめる)
+func chase(s: TrafficShip) -> void:
+	if s != chased:
+		chased_trail.pts.clear()
+	chased = s
+	if s:
+		s.kept = true
+		if s.escorting():
+			command(s, TrafficShip.Order.FREE)
 
 
 func _trim(own: bool, n: int) -> void:
 	var over := _number(own) - n
 	for i in range(ships.size() - 1, -1, -1):
-		if over > 0 and (ships[i].stand != null) == own:
+		if over > 0 and (ships[i].stand != null) == own and not ships[i].kept:
 			ships[i].queue_free()
 			ships.remove_at(i)
 			over -= 1
@@ -120,6 +320,7 @@ func _process(delta: float) -> void:
 		return
 	delta = minf(delta, 0.1)
 	var center := _center()
+	_follow_trails(pl)
 	# 足りない分を出す (1 コマに 1 隻まで)。最初は見えるところにも散らばせる
 	_spawn_cool -= delta
 	if _number(false) < count:
@@ -135,7 +336,7 @@ func _process(delta: float) -> void:
 	_frame += 1
 	# 遠ざかった・着いた船は入れ替える
 	for s in ships.duplicate():
-		if s.arrived or s.pos.distance_to(center) > SPAWN_R * 1.25:
+		if s.arrived or s.pos.distance_to(center) > (KEEP_R if s.kept else SPAWN_R * 1.25) and s != chased:
 			ships.erase(s)
 			s.queue_free()
 	var dt := delta * TimeWarp.now
@@ -342,20 +543,23 @@ static func _offset(pts: PackedVector2Array, off: float) -> PackedVector2Array:
 func _others(me: TrafficShip, pl: Ship) -> Array[NavRules.Vessel]:
 	var out: Array[NavRules.Vessel] = []
 	for o in ships:
-		if o != me:
+		# 自船につく仲間どうしは、持ち場で間隔を取る
+		if o != me and not (me.escorting() and o.escorting()):
 			out.append(NavRules.of_traffic(o))
-	if not pl.sub.under():
+	# ついて行く相手・ついて来る相手とは、避け合わない
+	if not pl.sub.under() and not me.escorting() and me != chased:
 		out.append(NavRules.of_ship(pl))   # 潜っている潜水艦は見えない
 	if ice:
 		out.append_array(ice.vessels(me.pos))
 	return out
 
 
-## ほかの船すべて (自船の自動操船が見る)
+## ほかの船 (自船の自動操船が見る)。自船につく船は向こうが間隔を取り、追いかけている船との間隔は Formation で決めるので除く
 func vessels() -> Array[NavRules.Vessel]:
 	var out: Array[NavRules.Vessel] = []
 	for o in ships:
-		out.append(NavRules.of_traffic(o))
+		if not o.escorting() and o != chased:
+			out.append(NavRules.of_traffic(o))
 	if ice:
 		out.append_array(ice.vessels(_p2(_player())))
 	return out
@@ -378,7 +582,29 @@ static func safe_dist(la: float, lb: float) -> float:
 func _think(s: TrafficShip, pl: Ship) -> void:
 	if s.arrived:
 		return
-	# 目的地への針路
+	if s.order == TrafficShip.Order.STOP:
+		s.psi_cmd = s.psi
+		s.u_cmd = -0.3 * s.service_speed if s.u > 0.5 else 0.0
+		return
+	var base := 0.0
+	var spd := 0.0
+	if s.escorting():
+		var g := _station(s, pl)
+		base = g[0]
+		spd = g[1]
+	else:
+		base = _to_goal(s)
+		if s.arrived:
+			return
+		spd = s.service_speed * (0.5 if s.wander else 1.0)
+	_steer_clear(s, pl, base, spd)
+	if s.escorting():
+		# 持ち場を保てるよう、速さのずれを 15 秒で詰めるだけの力を出す (止まりたいときは後進)
+		s.u_cmd = clampf(s.u + s.speed_lag() * (s.u_cmd - s.u) / 15.0, -0.4 * s.service_speed, 1.15 * s.service_speed)
+
+
+## 目的地 (航路の次の点) への針路。着いたら arrived
+func _to_goal(s: TrafficShip) -> float:
 	var goal := s.route[s.route_i]
 	# 避けていて通り過ぎた点 (次の区間の向きで見て後ろ) は飛ばす
 	var passed := false
@@ -391,12 +617,18 @@ func _think(s: TrafficShip, pl: Ship) -> void:
 		else:
 			s.route_i += 1
 			if s.route_i >= s.route.size():
-				s.arrived = true
-				return
+				if not s.kept:
+					s.arrived = true
+					return 0.0
+				# 人が出した船は消さずに、同じ向きへ走り続ける
+				s.route.append(s.pos + s.forward() * SPAWN_R)
 			goal = s.route[s.route_i]
 	var to := goal - s.pos
-	var base := atan2(to.x, -to.y)
-	var spd := s.service_speed * (0.5 if s.wander else 1.0)
+	return atan2(to.x, -to.y)
+
+
+## 針路 base・速さ spd から、ほかの船と陸・浅瀬をよけた指令を決める
+func _steer_clear(s: TrafficShip, pl: Ship, base: float, spd: float) -> void:
 	var horizon := clampf(12.0 * s.length / maxf(s.service_speed, 1.0), 300.0, 900.0)
 	var risky: Array[NavRules.Vessel] = []
 	var must_act := false
@@ -456,6 +688,8 @@ func _think(s: TrafficShip, pl: Ship) -> void:
 	var head := wrapf(base + want, -PI, PI)
 	# 陸・浅瀬を避ける: 先が陸なら、陸に当たらない一番近い針路へ (同じなら右へ)
 	var ahead := clampf(maxf(s.u, 2.0) * 150.0, maxf(6.0 * s.length, 400.0), 1500.0)
+	if s.escorting():
+		ahead = clampf(s.u * 40.0, 1.5 * s.length, 600.0)   # 自船の通れた所を行くので、近くだけ
 	if not narrow.is_empty():
 		ahead = maxf(2.0 * s.length, 60.0)   # 寄る動きを、遠くの岸のために打ち消さない
 	if not _clear(s.pos, s.pos + Vector2(sin(head), -cos(head)) * ahead, s.draft, 20.0 if not narrow.is_empty() else 60.0):
@@ -477,7 +711,7 @@ func _think(s: TrafficShip, pl: Ship) -> void:
 		if not found:
 			head = wrapf(s.psi + PI * 0.5, -PI, PI)
 		# 漁船は行き先を海の方へ選び直す
-		if s.wander:
+		if s.wander and not s.escorting():
 			s.route[0] = s.pos + Vector2(sin(head), -cos(head)) * 600.0
 	s.psi_cmd = head
 	s.u_cmd = spd
@@ -694,6 +928,10 @@ func nearest_info() -> Dictionary:
 
 ## 原点が移った
 func geo_rebase(sh: Geo.Shift) -> void:
+	own_trail.pts = sh.arr(own_trail.pts)
+	chased_trail.pts = sh.arr(chased_trail.pts)
+	if _own_last != Vector2.INF:
+		_own_last = sh.v2(_own_last)
 	for s in ships:
 		s.pos = sh.v2(s.pos)
 		s.route = sh.arr(s.route)

@@ -48,6 +48,18 @@ var freeboard := 5.0
 ## 衝突のあと、機関を止めている残り時間 [秒]
 var stopped := 0.0
 
+## 自船からの指示: 自由に航行、自船の後ろ・右・左につく、止まって待つ
+enum Order { FREE, ASTERN, RIGHT, LEFT, STOP }
+var order := Order.FREE
+## 人が出した・指示した船。隻数の設定では数えず、遠くへ行くまで消さない
+var kept := false
+## 同じ持ち場に並ぶ順 (小さいほど自船に近い)
+var rank := 0
+var settled := false
+## 持ち場までの距離 [m] と、相手が速すぎて追いつけないか
+var station_off := 0.0
+var too_slow := false
+
 ## 保存した自分の船の写し (AI の船なら null)
 var stand: FleetStand
 
@@ -116,6 +128,22 @@ func forward() -> Vector2:
 	return Vector2(sin(psi), -cos(psi))
 
 
+## 自船について走っているか
+func escorting() -> bool:
+	return order == Order.ASTERN or order == Order.RIGHT or order == Order.LEFT
+
+
+## 速力の 1 次遅れの時定数 [秒]
+func speed_lag() -> float:
+	return 30.0 + 0.6 * length
+
+
+## 一定の速さで回り続ける相手に合わせるとき、針路の指令より船首が遅れる時間 [秒] (step の自動操舵の式から)
+func helm_lag() -> float:
+	var U := maxf(absf(u), 1.0)
+	return (length / (1.1 * U) + 2.0 * length / U) / 1.5
+
+
 func velocity() -> Vector2:
 	return forward() * u + drift
 
@@ -134,7 +162,7 @@ func step(dt: float) -> void:
 	var cmd := 0.0 if stopped > 0.0 else u_cmd
 	stopped = maxf(stopped - dt, 0.0)
 	# 速力の 1 次遅れ (大きい船ほどゆっくり)。旋回中は速力が落ちる
-	var tu := 30.0 + 0.6 * length
+	var tu := speed_lag()
 	u += (cmd * (1.0 - 0.35 * clampf(absf(rudder) / MAX_RUDDER, 0.0, 1.0)) - u) / tu * dt
 	psi = wrapf(psi + r * dt, -PI, PI)
 	drift *= exp(-dt / 25.0)

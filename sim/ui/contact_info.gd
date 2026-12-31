@@ -65,6 +65,13 @@ static func state(s: TrafficShip) -> String:
 			return "船体に穴があき、浸水しています"
 	if s.stopped > 0.0:
 		return "衝突のあと、機関を止めています"
+	if s.order == TrafficShip.Order.STOP:
+		return "止まって待っています" if s.u < 0.5 else "止まろうとしています"
+	if s.escorting():
+		var t: String = {TrafficShip.Order.ASTERN: "自分の後ろ", TrafficShip.Order.RIGHT: "自分の右", TrafficShip.Order.LEFT: "自分の左"}[s.order]
+		if s.too_slow:
+			return "%sへ向かっていますが、追いつけません（最高 %.0f ノット）" % [t, s.service_speed * 1.15 / KN]
+		return "%sについて走っています" % t if s.station_off < maxf(s.length, 60.0) else "%sへ向かっています（あと %s）" % [t, length_text(s.station_off)]
 	if s.avoid > deg_to_rad(3.0):
 		return "ほかの船を避けています"
 	return "操業中" if s.wander else "航行中"

@@ -9,14 +9,14 @@ extends SceneTree
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_main_compiles", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_museum_ships", "test_collada", "test_split_hull_import",
-		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_saved_fleet", "test_bridge", "test_nav_rules",
+		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_formation", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_steady_views", "test_chart_world", "test_chart_contacts", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
+	["test_grounding", "test_autopilot_avoids", "test_follow_ship", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -2628,6 +2628,149 @@ func test_traffic() -> void:
 	tr.ships.clear()
 	fb.free()
 	world.queue_free()
+	await steps(2)
+
+
+## 海図から船を出す、ついて来させる、追いかける
+func test_formation() -> void:
+	# 跡: 角を曲がった道のりで測る
+	var tl := Formation.Trail.new()
+	for i in 11:
+		tl.add(Vector2(0, -100.0 * i))
+	for i in range(1, 6):
+		tl.add(Vector2(100.0 * i, -1000))
+	var on := tl.locate(Vector2(10, -500), Vector2(520, -1000))
+	check("跡: 曲がり角をたどって距離を測る", absf(on.x - 1020.0) < 1.0 and absf(on.y - 10.0) < 0.1 and tl.at(1020.0, Vector2(520, -1000)).distance_to(Vector2(0, -500)) < 1.0, str(on))
+
+	# 自船 (針路北 → 右へ曲がる → 止まる) に、3 つの持ち場の船がつく
+	var w := make_world(0)
+	var me: Ship = w[2]
+	me.freeze = true
+	var tr := Traffic.new()
+	tr.get_ship = func(): return me
+	w[0].add_child(tr)
+	tr.set_process(false)
+	tr.count = 0
+	tr._rng.seed = 3
+	var O := TrafficShip.Order
+	check("船を出す: 近すぎる・遠すぎる所は断る", tr.place_type("tug", Vector2(5, 5), O.FREE) != "" and tr.place_type("tug", Vector2(40000, 0), O.FREE) != "" and tr.ships.is_empty())
+	var ok := true
+	for q in [["container", Vector2(700, 900), O.ASTERN], ["tug", Vector2(-300, -600), O.ASTERN], ["coaster", Vector2(-500, 100), O.RIGHT], ["ferry", Vector2(200, 700), O.LEFT], ["warship", Vector2(600, -500), O.RIGHT]]:
+		ok = ok and tr.place_type(q[0], q[1], q[2]) == ""
+	check("船を出す: 5 隻を出せて、隻数の設定では数えない", ok and tr.ships.size() == 5 and tr._number(false) == 0)
+	tr.set_count(0)
+	check("船を出す: 隻数を 0 にしても残る", tr.ships.size() == 5)
+	var p := Vector2.ZERO
+	var psi := 0.0
+	var v := 5.0
+	var touch := 0
+	var hist := {}
+	var dt := 0.2
+	for i in 10500:       # 35 分
+		var t := i * dt
+		if t > 900.0 and t < 1100.0:
+			psi = minf(psi + 0.01 * dt, 1.5)
+		v = 5.0 if t < 1700.0 else maxf(v - 0.02 * dt, 0.0)
+		p += Vector2(sin(psi), -cos(psi)) * v * dt
+		me.global_transform = Transform3D(Basis(Vector3.UP, -psi), Vector3(p.x, 0, p.y))
+		me.linear_velocity = Vector3(sin(psi), 0, -cos(psi)) * v
+		me.angular_velocity = Vector3(0, -0.01 if t > 900.0 and psi < 1.5 else 0.0, 0)
+		tr._follow_trails(me)
+		if i % 5 == 0:
+			for s in tr.ships:
+				tr._think(s, me)
+		for s in tr.ships:
+			s.step(dt)
+		var cap := [p + Vector2(sin(psi), -cos(psi)) * 4.0, p - Vector2(sin(psi), -cos(psi)) * 4.0, 2.0]
+		for a in tr.ships.size():
+			if not Traffic._capsule_hit(cap, tr.ships[a].capsule()).is_empty():
+				touch += 1
+			for b in range(a + 1, tr.ships.size()):
+				if not Traffic._capsule_hit(tr.ships[a].capsule(), tr.ships[b].capsule()).is_empty():
+					touch += 1
+		if i in [4400, 8400, 10499]:
+			hist[i] = tr.ships.map(func(s): return [s.type, roundi(s.station_off), snappedf(s.u, 0.1)])
+	check("ついて来る船: ぶつからない", touch == 0, "%d コマ" % touch)
+	check("ついて来る船: 直進中は持ち場にいて同じ速さ", hist[4400].all(func(h): return h[1] < 60 and absf(h[2] - 5.0) < 0.6), str(hist[4400]))
+	check("ついて来る船: 曲がったあとも持ち場へ戻る", hist[8400].all(func(h): return h[1] < 90), str(hist[8400]))
+	check("ついて来る船: 自船が止まると止まる", hist[10499].all(func(h): return h[2] < 0.4 and h[1] < 250), str(hist[10499]))
+	# 出発地点を変えると、いっしょに移る
+	me.global_position = Vector3(50000, 0, 50000)
+	tr._follow_trails(me)
+	check("ついて来る船: 出発地点を変えてもいっしょ", tr.ships.all(func(s): return s.pos.distance_to(Vector2(50000, 50000)) < 2500.0))
+	# 指示をやめる・待たせる・消さない
+	var s0 := tr.ships[0]
+	tr.command(s0, O.STOP)
+	for i in 3000:
+		if i % 5 == 0:
+			tr._think(s0, me)
+		s0.step(dt)
+	check("止まって待つ", absf(s0.u) < 0.3)
+	tr.command(s0, O.FREE)
+	for i in 6000:
+		if i % 5 == 0:
+			tr._think(s0, me)
+		s0.step(dt)
+	check("自由に航行: 行き先に着いても消えずに走り続ける", not s0.arrived and s0.u > 4.0)
+	w[0].queue_free()
+	await steps(2)
+
+
+## 自船が、ほかの船の後ろ・横につく (物理あり)
+func test_follow_ship() -> void:
+	var hz := Engine.physics_ticks_per_second
+	var w := make_world(0)
+	var ship: Ship = w[2]
+	var tg := Telegraph.new()
+	tg.ship = ship
+	tg.visible = false
+	var wh := HelmWheel.new()
+	wh.ship = ship
+	wh.visible = false
+	var tr := Traffic.new()
+	tr.get_ship = func(): return ship
+	var ap := Autopilot.new()
+	ap.get_ship = tr.get_ship
+	ap.telegraph = tg
+	ap.wheel = wh
+	ap.traffic = tr
+	for n in [tg, wh, tr, ap]:
+		w[0].add_child(n)
+	tr.count = 0
+	tr.set_process(false)
+	await steps(hz)
+	check("追いかける: 出す", tr.place_type("tug", Vector2(60, -200), TrafficShip.Order.FREE) == "")
+	var s := tr.ships[0]
+	s.service_speed = 3.0
+	s.u = 3.0
+	ap.follow(s, Formation.Spot.ASTERN)
+	var bells := [0]
+	tg.order_changed.connect(func(_o): bells[0] += 1)
+	var mn := [INF]
+	var run := func(sec: int) -> void:
+		for i in hz * sec:
+			await physics_frame
+			if i % hz == 0:
+				tr._think(s, ship)
+			s.step(1.0 / hz)
+			tr._follow_trails(ship)
+			mn[0] = minf(mn[0], s.pos.distance_to(Vector2(ship.global_position.x, ship.global_position.z)))
+	await run.call(100)
+	check("追いかける: 相手の後ろで同じ速さ", ap.mode == Autopilot.Mode.FOLLOW and ap._fo_off < 15.0 and absf(ship.linear_velocity.length() - s.u) < 0.4, "%.1f m, %.2f / %.2f m/s, 最接近 %.0f m, ベル %d" % [ap._fo_off, ship.linear_velocity.length(), s.u, mn[0], bells[0]])
+	check("追いかける: 相手は避けない", s.avoid == 0.0 and tr.vessels().is_empty())
+	ap.follow(s, Formation.Spot.RIGHT)
+	await run.call(80)
+	var rel := Vector2(ship.global_position.x, ship.global_position.z) - s.pos
+	var side := rel.dot(Vector2(-s.forward().y, s.forward().x))
+	check("並んで走る: 相手の右の真横", side > 15.0 and absf(rel.dot(s.forward())) < 15.0 and mn[0] > 10.0, "横 %.0f m 前後 %.0f m 最接近 %.0f m" % [side, rel.dot(s.forward()), mn[0]])
+	tg.step(-1)
+	await steps(3)
+	check("追いかける: テレグラフを動かすとやめる", ap.mode == Autopilot.Mode.OFF and tr.chased == null and ap.lead == null)
+	ap.follow(s, Formation.Spot.ASTERN)
+	tr.remove_ship(s)
+	await steps(3)
+	check("追いかける: 相手が消えたら針路を保つ", ap.mode == Autopilot.Mode.HEADING)
+	w[0].queue_free()
 	await steps(2)
 
 
