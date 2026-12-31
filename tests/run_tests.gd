@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_named_gun_bones", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_sails", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_follow_ship", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
-	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_window_glow", "test_nav_lamps", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_ice_shelf", "test_day_lights", "test_window_glow", "test_nav_lamps", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -7830,6 +7830,29 @@ func test_day_lights() -> void:
 	var lc := RocketBuilder.to_cfg(RocketBuilder.build("cruiser")[1].rocket)
 	check("明かり: 宇宙船の強さの設定", lc.lamp_k == 1.0 and lc.lamp_w == 0.0)
 	await process_frame
+
+
+## 南極の棚氷: 段で高さの意味が変わる標高タイルでも、いつも海。海底に載った氷・深くない所は陸のまま
+func test_ice_shelf() -> void:
+	var enc := func(h: float) -> Color:
+		var v := int((h + 32768.0) * 256.0)
+		return Color8((v >> 16) & 255, (v >> 8) & 255, v & 255)
+	var surf := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+	var bed := surf.duplicate() as Image
+	surf.fill(enc.call(68.0))
+	surf.fill_rect(Rect2i(0, 0, 128, 128), enc.call(1819.0))
+	bed.fill(enc.call(-407.0))
+	bed.fill_rect(Rect2i(64, 32, 32, 32), enc.call(150.0))
+	var s := LandMask.ice_shelf(surf, bed, Vector2i(64, 0), 12, PackedByteArray())
+	check("棚氷: 浮いた氷は海、厚い氷は陸", s[200 * 256 + 200] == 1 and s[10 * 256 + 10] == 0)
+	check("棚氷: 岩盤が海面より上なら陸", s[200 * 256 + 60] == 0)
+	check("棚氷: 書き換えると海になる", LandMask.from_terrarium(surf, PackedByteArray(), 12, PackedByteArray(), PackedByteArray(), s)
+		and Terrain._hpix(surf, Vector2i(200, 200), true) == -0.5 and absf(Terrain._hpix(surf, Vector2i(10, 10), true) - 1819.0) < 0.1)
+	var half := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+	half.fill(enc.call(68.0))
+	LandMask.put_quarter(bed, half.save_png_to_buffer(), 3)
+	check("棚氷: 細かい段の表面を 4 分の 1 に縮めて入れる", bed.get_pixel(200, 200) == enc.call(68.0) and bed.get_pixel(10, 10) == enc.call(-407.0))
+	check("棚氷: 南緯 60 度より南だけ", LandMask.antarctic(12, 3699) and not LandMask.antarctic(12, 2800))
 
 
 func test_airports() -> void:

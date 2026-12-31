@@ -68,16 +68,67 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 	return changed
 
 
+## 南極の棚氷 (ロス棚氷など、海に浮いた厚い氷) を海として扱うための地図。南極でなければ空。
+## Terrarium の南極は、段 10 までが氷の下の岩盤の高さ (棚氷なら海底)、段 11 からが氷の表面の高さ。地図の水域では棚氷は陸。
+## そのままだと、遠くからは海なのに、近づくと海面の上に平らな陸が現れて船が打ち上げられる。
+## surf: 段 z の高さの画像、bed: 段 10 の画像 (bed_at = surf の左上の画素の、bed の中の番号)。pbf が空なら氷かどうかは見ない
+static func ice_shelf(surf: Image, bed: Image, bed_at: Vector2i, z: int, pbf: PackedByteArray) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.resize(65536)
+	out.fill(0)
+	var ice := PackedByteArray()
+	if not pbf.is_empty():
+		var lc := Mvt.read_polygons(pbf, "landcover")
+		if lc.features.is_empty():
+			return out
+		ice = rasterize(lc, 256, func(p): return p.get("class", "") == "ice")
+	var s := surf.get_data()
+	var b := bed.get_data()
+	var d := z - BED_Z
+	for i in 65536:
+		if not ice.is_empty() and ice[i] == 0:
+			continue
+		var j := ((bed_at.y + ((i >> 8) >> d)) * 256 + bed_at.x + ((i & 255) >> d)) * 3
+		var deep := 32768.0 - (b[j] * 256.0 + b[j + 1] + b[j + 2] / 256.0)
+		if deep <= 0.0:
+			continue
+		# 浮く氷は、海面の上の高さの 7 倍ほどが水の下にある。それより浅ければ海底に載った氷 (陸)
+		var h := s[i * 3] * 256.0 + s[i * 3 + 1] + s[i * 3 + 2] / 256.0 - 32768.0
+		if h * 6.0 < deep + 30.0:
+			out[i] = 1
+	return out
+
+
+## 1 つ細かい段の高さの画像 png を縦横半分にして (画素を 1 つおきに)、img の q 番目 (0 左上, 1 右上, 2 左下, 3 右下) の場所に入れる
+static func put_quarter(img: Image, png: PackedByteArray, q: int) -> void:
+	var sub := Image.new()
+	if png.is_empty() or sub.load_png_from_buffer(png) != OK:
+		return
+	sub.convert(Image.FORMAT_RGB8)
+	sub.resize(128, 128, Image.INTERPOLATE_NEAREST)
+	img.blit_rect(sub, Rect2i(0, 0, 128, 128), Vector2i(q & 1, q >> 1) * 128)
+
+
+## Terrarium の南極で、岩盤の高さが入っているいちばん細かい段
+const BED_Z := 10
+
+
+## タイルの全部が南緯 60 度より南か
+static func antarctic(z: int, y: int) -> bool:
+	return y >= 0.7096 * (1 << z)
+
+
 ## 海外の Terrarium の高さ画像 img (256x256, RGB8) を、OpenStreetMap の水域で海岸線を決め直して地理院の形式に書き換える。
 ## Terrarium は SRTM などの約 30 m 格子で、海岸線が粗く、浅瀬・港の水路が 0 m 以上 (= 陸) になっていることがある。
 ## 水域 (海と、低い川・湖・運河・ドック。池やプールは陸のまま) の画素は「値なし」(= 海、深さは Bathymetry)、それ以外は陸 (0 m 以下なら FILL_H)。
 ## pbf が空 (取れなかった) なら何もしない。書き換えたら true
 ## pools: パナマ運河のそばなら、画素ごとの水面の番号 (PanamaCanal.tile_pools)。湖の画素は NA + 水面の高さ [cm] にする
+## shelf: ice_shelf (1 = 南極の、海に浮いた棚氷)
 ## canal: SuezCanal.tile_mask (1 = 運河の水。地図の水域に運河の面が無いので中心線から描いたもの)
-static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := PackedByteArray(), canal := PackedByteArray()) -> bool:
-	if pbf.is_empty():
+static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := PackedByteArray(), canal := PackedByteArray(), shelf := PackedByteArray()) -> bool:
+	if pbf.is_empty() and shelf.is_empty():
 		return false
-	var wl := Mvt.read_polygons(pbf, "water")
+	var wl := Mvt.read_polygons(pbf, "water") if not pbf.is_empty() else {"features": [], "extent": 4096}
 	var sea := PackedByteArray()
 	var river := PackedByteArray()
 	var low := PackedByteArray()
@@ -103,7 +154,7 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 				inland[i] = 0
 		lvt = _levels(inland, hs)
 	var pier := PackedByteArray()
-	var tl := Mvt.read_polygons(pbf, "transportation")
+	var tl := Mvt.read_polygons(pbf, "transportation") if not pbf.is_empty() else {"features": [], "extent": 4096}
 	if tl.features.is_empty():
 		pier.resize(65536)
 		pier.fill(0)
@@ -131,7 +182,7 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 			v = int(round((lv if river[i] else maxf(h, lv + 0.6)) * 100.0)) + (NA if river[i] else 0)
 		elif pool == 255:
 			v = int(round(maxf(h, 1.0) * 100.0))
-		elif not canal.is_empty() and canal[i] != 0:
+		elif (not canal.is_empty() and canal[i] != 0) or (not shelf.is_empty() and shelf[i] != 0 and pier[i] == 0):
 			v = NA
 		elif pier[i] == 0 and (sea[i] or low[i]):
 			# 高い川・湖は NA + 水面の高さ [cm]

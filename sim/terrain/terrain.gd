@@ -67,7 +67,7 @@ func _ready() -> void:
 		for k in _res.keys():
 			if _res[k].get("gsi", false) and _res[k].state == 2:
 				_fill_reclaimed(k)
-			elif k.begins_with("h/") and _res[k].state == 2 and not _res[k].get("enc", false) \
+			elif k.begins_with("h/") and _res[k].state == 2 and (not _res[k].get("enc", false) or _res[k].get("no_map", false)) \
 					and int(k.split("/")[1]) >= MASK_MIN_Z:
 				# 水域を知る前に来た海外のタイルは取り直す (海岸線を決め直す)
 				_res.erase(k))
@@ -380,7 +380,7 @@ func _relocate_coast(rk: String, img: Image) -> void:
 	var r: Dictionary = _res[rk]
 	var p := rk.split("/")
 	var z := int(p[1])
-	if _of_template.is_empty() or z < MASK_MIN_Z:
+	if z < MASK_MIN_Z or (_of_template.is_empty() and not LandMask.antarctic(z, int(p[3]))):
 		if z < 10:   # 粗い段は平らにする滑走路がない
 			_set_height(rk, img, 1)
 			return
@@ -389,15 +389,52 @@ func _relocate_coast(rk: String, img: Image) -> void:
 				_set_height(rk, img, 1))
 		return
 	var url := _of_template.replace("{z}", p[1]).replace("{x}", p[2]).replace("{y}", p[3])
-	fetcher.fetch([url], ["of/%s/%s/%s.pbf" % [p[1], p[2], p[3]]], func(body: PackedByteArray, _i: int):
+	var tx := int(p[2])
+	var ty := int(p[3])
+	if LandMask.antarctic(z, ty):
+		# 南極: 棚氷を見分けるのに、岩盤の高さ (段 10) も要る
+		var d := z - LandMask.BED_Z
+		var b := Vector3i(LandMask.BED_Z, tx >> d, ty >> d)
+		fetcher.fetch([HEIGHT_URL % [b.x, b.y, b.z]], ["h/%d/%d/%d.png" % [b.x, b.y, b.z]], func(bed: PackedByteArray, _i: int):
+			if d > 0 or bed.is_empty():
+				_relocate_coast_with(rk, img, r, url, bed)
+				return
+			# 段 10 そのものは岩盤の高さなので、表面の高さは 1 つ細かい段の 4 枚を縮めて使う
+			var left := [4]
+			for q in 4:
+				var c := Vector3i(z + 1, tx * 2 + (q & 1), ty * 2 + (q >> 1))
+				fetcher.fetch([HEIGHT_URL % [c.x, c.y, c.z]], ["h/%d/%d/%d.png" % [c.x, c.y, c.z]], func(sub: PackedByteArray, _j: int):
+					LandMask.put_quarter(img, sub, q)
+					left[0] -= 1
+					if left[0] == 0:
+						_relocate_coast_with(rk, img, r, url, bed)))
+	else:
+		_relocate_coast_with(rk, img, r, url, PackedByteArray())
+
+
+## bed: 南極なら、岩盤の高さの画像 (段 LandMask.BED_Z の PNG)
+func _relocate_coast_with(rk: String, img: Image, r: Dictionary, url: String, bed: PackedByteArray) -> void:
+	if not is_same(_res.get(rk), r):
+		return
+	var p := rk.split("/")
+	var z := int(p[1])
+	var tx := int(p[2])
+	var ty := int(p[3])
+	r.no_map = url.is_empty()      # 地図の場所をまだ知らない (南極だけ)。分かったら取り直す
+	fetcher.fetch([url] if url != "" else [], ["of/%s/%s/%s.pbf" % [p[1], p[2], p[3]]], func(body: PackedByteArray, _i: int):
 		if not is_same(_res.get(rk), r):
 			return
-		var tx := int(p[2])
-		var ty := int(p[3])
 		var pools := PanamaCanal.tile_pools(z, tx, ty)
 		var suez := SuezCanal.tile_mask(z, tx, ty)
 		jobs.run(func():
-			var ok := LandMask.from_terrarium(img, body, z, pools, suez)
+			var shelf := PackedByteArray()
+			var bi := Image.new()
+			if not bed.is_empty() and bi.load_png_from_buffer(bed) == OK:
+				bi.convert(Image.FORMAT_RGB8)
+				var d := z - LandMask.BED_Z
+				var m := (1 << d) - 1
+				shelf = LandMask.ice_shelf(img, bi, Vector2i(tx & m, ty & m) * (256 >> d), z, body)
+			var ok := LandMask.from_terrarium(img, body, z, pools, suez, shelf)
 			if pools.is_empty():
 				Airports.flatten(img, z, tx, ty, ok)
 			return ok,
