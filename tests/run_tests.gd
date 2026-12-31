@@ -7832,27 +7832,25 @@ func test_day_lights() -> void:
 	await process_frame
 
 
-## 南極の棚氷: 段で高さの意味が変わる標高タイルでも、いつも海。海底に載った氷・深くない所は陸のまま
+## 南極の棚氷: 段で高さの意味が変わる標高タイルでも、いつも船の入れない陸
 func test_ice_shelf() -> void:
 	var enc := func(h: float) -> Color:
 		var v := int((h + 32768.0) * 256.0)
 		return Color8((v >> 16) & 255, (v >> 8) & 255, v & 255)
-	var surf := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
-	var bed := surf.duplicate() as Image
-	surf.fill(enc.call(68.0))
-	surf.fill_rect(Rect2i(0, 0, 128, 128), enc.call(1819.0))
+	var bed := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
 	bed.fill(enc.call(-407.0))
-	bed.fill_rect(Rect2i(64, 32, 32, 32), enc.call(150.0))
-	var s := LandMask.ice_shelf(surf, bed, Vector2i(64, 0), 12, PackedByteArray())
-	check("棚氷: 浮いた氷は海、厚い氷は陸", s[200 * 256 + 200] == 1 and s[10 * 256 + 10] == 0)
-	check("棚氷: 岩盤が海面より上なら陸", s[200 * 256 + 60] == 0)
-	check("棚氷: 書き換えると海になる", LandMask.from_terrarium(surf, PackedByteArray(), 12, PackedByteArray(), PackedByteArray(), s)
-		and Terrain._hpix(surf, Vector2i(200, 200), true) == -0.5 and absf(Terrain._hpix(surf, Vector2i(10, 10), true) - 1819.0) < 0.1)
-	var half := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
-	half.fill(enc.call(68.0))
-	LandMask.put_quarter(bed, half.save_png_to_buffer(), 3)
+	var top := bed.duplicate() as Image
+	top.fill(enc.call(68.0))
+	LandMask.put_quarter(bed, top.save_png_to_buffer(), 3)
 	check("棚氷: 細かい段の表面を 4 分の 1 に縮めて入れる", bed.get_pixel(200, 200) == enc.call(68.0) and bed.get_pixel(10, 10) == enc.call(-407.0))
+	LandMask.from_coarse(bed, top, Vector2(32, 48), 16.0)
+	check("棚氷: 粗い段も氷の表面の高さになる", absf(Terrain._hpix(bed, Vector2i(5, 250), false) - 68.0) < 0.01)
 	check("棚氷: 南緯 60 度より南だけ", LandMask.antarctic(12, 3699) and not LandMask.antarctic(12, 2800))
+	check("棚氷: ロス棚氷の中と外", IceShelf.inside(-80.927, -162.227) and not IceShelf.inside(-77.0, -175.0) and not IceShelf.inside(35.0, 139.0))
+	var out := IceShelf.way_out(-80.927, -162.227)
+	check("棚氷: 外の海へ出す", out > -79.0 and out < -76.0 and not IceShelf.inside(out, -162.227), "%.2f" % out)
+	var bad := IceShelf.list().filter(func(e): return IceShelf.shape(e).mesh.get_surface_count() == 0)
+	check("棚氷: 海図の形が全部作れる", IceShelf.list().size() > 100 and bad.is_empty(), "%d 個, 失敗 %d" % [IceShelf.list().size(), bad.size()])
 
 
 func test_airports() -> void:

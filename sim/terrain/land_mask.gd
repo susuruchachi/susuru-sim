@@ -68,35 +68,35 @@ static func apply(img: Image, pbf: PackedByteArray, z: int) -> bool:
 	return changed
 
 
-## 南極の棚氷 (ロス棚氷など、海に浮いた厚い氷) を海として扱うための地図。南極でなければ空。
-## Terrarium の南極は、段 10 までが氷の下の岩盤の高さ (棚氷なら海底)、段 11 からが氷の表面の高さ。地図の水域では棚氷は陸。
-## そのままだと、遠くからは海なのに、近づくと海面の上に平らな陸が現れて船が打ち上げられる。
-## surf: 段 z の高さの画像、bed: 段 10 の画像 (bed_at = surf の左上の画素の、bed の中の番号)。pbf が空なら氷かどうかは見ない
-static func ice_shelf(surf: Image, bed: Image, bed_at: Vector2i, z: int, pbf: PackedByteArray) -> PackedByteArray:
-	var out := PackedByteArray()
-	out.resize(65536)
-	out.fill(0)
-	var ice := PackedByteArray()
-	if not pbf.is_empty():
-		var lc := Mvt.read_polygons(pbf, "landcover")
-		if lc.features.is_empty():
-			return out
-		ice = rasterize(lc, 256, func(p): return p.get("class", "") == "ice")
-	var s := surf.get_data()
-	var b := bed.get_data()
-	var d := z - BED_Z
+## 南極 (Terrarium の段 5〜10 は氷の下の岩盤の高さ、段 4 と段 11 からは氷の表面の高さ) の、段 z の画像 img を、
+## 段 COARSE_Z の画像 coarse から広げた表面の高さに書き換える (遠くの粗い段)。at = 画像の左上の、coarse の中の画素、span = 画素の数
+static func from_coarse(img: Image, coarse: Image, at: Vector2, span: float) -> void:
+	var c := coarse.get_data()
+	var hs := PackedFloat32Array()
+	hs.resize(65536)
 	for i in 65536:
-		if not ice.is_empty() and ice[i] == 0:
-			continue
-		var j := ((bed_at.y + ((i >> 8) >> d)) * 256 + bed_at.x + ((i & 255) >> d)) * 3
-		var deep := 32768.0 - (b[j] * 256.0 + b[j + 1] + b[j + 2] / 256.0)
-		if deep <= 0.0:
-			continue
-		# 浮く氷は、海面の上の高さの 7 倍ほどが水の下にある。それより浅ければ海底に載った氷 (陸)
-		var h := s[i * 3] * 256.0 + s[i * 3 + 1] + s[i * 3 + 2] / 256.0 - 32768.0
-		if h * 6.0 < deep + 30.0:
-			out[i] = 1
-	return out
+		hs[i] = c[i * 3] * 256.0 + c[i * 3 + 1] + c[i * 3 + 2] / 256.0 - 32768.0
+	var out := PackedByteArray()
+	out.resize(65536 * 3)
+	for y in 256:
+		var fy := clampf(at.y + (y + 0.5) / 256.0 * span - 0.5, 0.0, 254.999)
+		var iy := int(fy)
+		for x in 256:
+			var fx := clampf(at.x + (x + 0.5) / 256.0 * span - 0.5, 0.0, 254.999)
+			var ix := int(fx)
+			var j := iy * 256 + ix
+			var h := lerpf(lerpf(hs[j], hs[j + 1], fx - ix), lerpf(hs[j + 256], hs[j + 257], fx - ix), fy - iy)
+			var v := clampi(roundi((h + 32768.0) * 256.0), 0, 16777215)
+			var o := (y * 256 + x) * 3
+			out[o] = v >> 16
+			out[o + 1] = (v >> 8) & 255
+			out[o + 2] = v & 255
+	img.set_data(256, 256, false, Image.FORMAT_RGB8, out)
+
+
+const COARSE_Z := 4
+## 棚氷・氷河なのに標高タイルが 0 m 以下 (欠けている) の所の高さ [m]
+const ICE_H := 30.0
 
 
 ## 1 つ細かい段の高さの画像 png を縦横半分にして (画素を 1 つおきに)、img の q 番目 (0 左上, 1 右上, 2 左下, 3 右下) の場所に入れる
@@ -123,12 +123,12 @@ static func antarctic(z: int, y: int) -> bool:
 ## 水域 (海と、低い川・湖・運河・ドック。池やプールは陸のまま) の画素は「値なし」(= 海、深さは Bathymetry)、それ以外は陸 (0 m 以下なら FILL_H)。
 ## pbf が空 (取れなかった) なら何もしない。書き換えたら true
 ## pools: パナマ運河のそばなら、画素ごとの水面の番号 (PanamaCanal.tile_pools)。湖の画素は NA + 水面の高さ [cm] にする
-## shelf: ice_shelf (1 = 南極の、海に浮いた棚氷)
+## polar: 南極。高さの欠けた氷を ICE_H にする
 ## canal: SuezCanal.tile_mask (1 = 運河の水。地図の水域に運河の面が無いので中心線から描いたもの)
-static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := PackedByteArray(), canal := PackedByteArray(), shelf := PackedByteArray()) -> bool:
-	if pbf.is_empty() and shelf.is_empty():
+static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := PackedByteArray(), canal := PackedByteArray(), polar := false) -> bool:
+	if pbf.is_empty():
 		return false
-	var wl := Mvt.read_polygons(pbf, "water") if not pbf.is_empty() else {"features": [], "extent": 4096}
+	var wl := Mvt.read_polygons(pbf, "water")
 	var sea := PackedByteArray()
 	var river := PackedByteArray()
 	var low := PackedByteArray()
@@ -154,13 +154,18 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 				inland[i] = 0
 		lvt = _levels(inland, hs)
 	var pier := PackedByteArray()
-	var tl := Mvt.read_polygons(pbf, "transportation") if not pbf.is_empty() else {"features": [], "extent": 4096}
+	var tl := Mvt.read_polygons(pbf, "transportation")
 	if tl.features.is_empty():
 		pier.resize(65536)
 		pier.fill(0)
 	else:
 		var unit := Geo.tile_size(z) / float(tl.extent)
 		pier = rasterize(tl, 256, func(p): return p.get("class", "") == "pier", PIER_MIN_AREA / (unit * unit))
+	var ice := PackedByteArray()
+	if polar:
+		var lc := Mvt.read_polygons(pbf, "landcover")
+		if not lc.features.is_empty():
+			ice = rasterize(lc, 256, func(p): return p.get("class", "") == "ice")
 	var src := img.get_data()
 	var out := PackedByteArray()
 	out.resize(src.size())
@@ -182,13 +187,13 @@ static func from_terrarium(img: Image, pbf: PackedByteArray, z: int, pools := Pa
 			v = int(round((lv if river[i] else maxf(h, lv + 0.6)) * 100.0)) + (NA if river[i] else 0)
 		elif pool == 255:
 			v = int(round(maxf(h, 1.0) * 100.0))
-		elif (not canal.is_empty() and canal[i] != 0) or (not shelf.is_empty() and shelf[i] != 0 and pier[i] == 0):
+		elif not canal.is_empty() and canal[i] != 0:
 			v = NA
 		elif pier[i] == 0 and (sea[i] or low[i]):
 			# 高い川・湖は NA + 水面の高さ [cm]
 			v = NA if sea[i] or lvt.is_empty() or lvt[i] < SEA_H else NA + mini(roundi(lvt[i] * 100.0), LAKE_END - NA - 1)
 		elif h <= 0.0:
-			v = fill
+			v = fill if ice.is_empty() or ice[i] == 0 else int(ICE_H * 100.0)
 		else:
 			v = int(round(h * 100.0))
 		out[i * 3] = (v >> 16) & 255
