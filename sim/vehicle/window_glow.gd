@@ -23,7 +23,7 @@ const NOT := "(?i)frame|trim|sill|mullion|shutter|wiper|枠|雨戸|bridge|wheel_
 ## 船橋の中 (Interior_Bridge)・床・扉は光らせない。船内のあるモデルは、手前のガラスを光らせずに中を見せる
 const ROOM := "(?i)^interior([ ._#-]*\\d+)*$|^室内$"
 const CEILING := "(?i)ceiling_?light|天井灯|天井の明かり"
-const ANY_ROOM := "(?i)^interior|^室内"
+const ANY_ROOM := "(?i)^interior|^bridge_?interior|^室内"
 const CEILING_K := 2.5
 const NOT_GLASS := "(?i)water|sea|ocean|smoke|flame|fire|net|wire|rope|shield|field|水|海|煙|炎|網"
 
