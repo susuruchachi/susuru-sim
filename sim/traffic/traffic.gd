@@ -312,6 +312,8 @@ func _process(delta: float) -> void:
 	var pl := _player()
 	if pl == null:
 		return
+	if sky:
+		TrafficLights.set_on(1.0 - smoothstep(-4.0, 2.0, sky.sun_elevation_deg()))
 	# 運河の閘門・湖では他船を出さない (海の船は高さの違う水面に浮いている)
 	if paused:
 		for s in ships:
@@ -345,8 +347,6 @@ func _process(delta: float) -> void:
 		_think_t = 1.0
 		for s in ships:
 			_think(s, pl)
-	if sky:
-		TrafficLights.set_on(1.0 - smoothstep(-4.0, 2.0, sky.sun_elevation_deg()))
 	var i := 0
 	for s in ships:
 		var n := clampi(ceili(dt / 0.5), 1, 20)

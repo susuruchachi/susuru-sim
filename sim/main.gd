@@ -22,6 +22,7 @@ var waterway: Waterway
 var env_panel: EnvPanel
 ## 読み込んだモデルの明かり (無ければ null)
 var vehicle_lights: VehicleLights
+var nav_lamps: MeshInstance3D
 ## 煙突の煙 (無ければ null)
 var funnel_smoke: FunnelSmoke
 var weather: Weather
@@ -982,6 +983,12 @@ func _make_submarine() -> void:
 func _make_vehicle_lights(model: Node3D, vis: Node3D, spec: HullSpec, fit: Array) -> void:
 	if is_instance_valid(vehicle_lights):
 		vehicle_lights.queue_free()
+	if is_instance_valid(nav_lamps):
+		nav_lamps.queue_free()
+	# 「配置」で航海灯を置いてあれば、そちらを使う (二重に光らせない)
+	nav_lamps = null if fit.any(func(it): return String(it.get("kind", "")).begins_with("nav_")) else NavLamps.make(NavLamps.find(model, spec.model_transform))
+	if nav_lamps:
+		vis.add_child(nav_lamps)
 	vehicle_lights = VehicleLights.attach(model, vis, GraphicsQuality.value("lights"), Fittings.lights(fit, spec.model_transform))
 	if vehicle_lights:
 		var ls: Dictionary = model_panel.light_settings()

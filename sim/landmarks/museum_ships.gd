@@ -418,6 +418,9 @@ static func bundled_model(d: Dictionary, scene: PackedScene) -> Node3D:
 	GlowMaterials.register(m)
 	var bb := model_box(m)
 	m.position.z -= -float(d.model_mid) if d.has("model_mid") else bb.get_center().z
+	var nav := NavLamps.make(NavLamps.find(m, m.transform))
+	if nav:
+		holder.add_child(nav)
 	return holder
 
 
@@ -473,8 +476,11 @@ func _load_user_models(eyes: Array[Vector2]) -> void:
 		WindowGlow.apply(model, {})
 		GlowMaterials.register(model)
 		holder.add_child(model)
+		var nav := NavLamps.make(NavLamps.find(model, model.transform))
+		if nav:
+			model.add_sibling(nav)
 		add_child(holder)
-		_set_range(model, 0.0, USER_NEAR)
+		_set_range(holder, 0.0, USER_NEAR)
 		(e.node as MeshInstance3D).visibility_range_begin = USER_NEAR
 		e.user = [holder]
 		approached.emit("%s を自作モデルに差し替えました" % e.d.name)

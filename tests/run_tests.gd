@@ -17,7 +17,7 @@ const GROUPS := [
 	["test_ballistics", "test_weapon_rig", "test_named_gun_bones", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_sails", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_follow_ship", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
-	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_window_glow", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
+	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_window_glow", "test_nav_lamps", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
 var failures := 0
@@ -3235,8 +3235,8 @@ func test_museum_ships() -> void:
 		var auto := {}
 		for it in WindowGlow.list(g):
 			auto[it.key] = it.auto
-		var bad: Array = auto.keys().filter(func(k: String): return (auto[k] != "") != (k in ["Interior", "Ceiling_Light", "Window", "Window_Port", "Skylight"]))
-		check("%s: 夜に光るのは窓・部屋・天井の明かりだけ" % d.name, bad.is_empty(), str(auto.keys().filter(func(k): return auto[k] != "")) + str(bad))
+		var bad: Array = auto.keys().filter(func(k: String): return (auto[k] != "") != (k in ["Interior", "Ceiling_Light", "Window", "Window_Port", "Skylight", "Nav_Red", "Nav_Green", "Nav_White"]))
+		check("%s: 夜に光るのは窓・部屋・天井の明かりと航行灯だけ" % d.name, bad.is_empty(), str(auto.keys().filter(func(k): return auto[k] != "")) + str(bad))
 		m.free()
 	# 船は遠くに置いたまま飛行機で近づいても、モデルを読む
 	var ms := MuseumShips.new()
@@ -7582,6 +7582,46 @@ func test_aircraft_analyzer() -> void:
 	await process_frame
 
 
+## モデルに作ってある航行灯 (Nav_Light_*、Nav_Red など) を、名前で見つけて点ける
+func test_nav_lamps() -> void:
+	var b := VehicleLights.brightness()
+	VehicleLights._brightness = 1.0
+	GlowMaterials.set_sun_elevation(-10.0)
+	for d: Dictionary in MuseumShips.SHIPS:
+		if not d.has("model"):
+			continue
+		var h := MuseumShips.bundled_model(d, load(d.model))
+		var m := h.get_child(0) as Node3D
+		var want := m.find_children("Nav_Light_*", "MeshInstance3D", true, false).size()
+		var got := NavLamps.find(m, m.transform)
+		var ok := got.size() == want and (want == 0) == (h.get_child_count() == 1)
+		for l in got:
+			var p: Vector3 = l.pos
+			ok = ok and (l.kind != "green" or p.x > 1.0) and (l.kind != "red" or p.x < -1.0) and (l.kind != "stern" or p.z > 0.3 * d.L) and l.kind != "white"
+		check("航行灯: %s の %d 個が決まりの側に点く" % [d.name, want], ok, str(got))
+		h.free()
+	var cr: Node3D = (load("res://assets/museum_ships/caroline.glb") as PackedScene).instantiate()
+	var on := {}
+	for it in WindowGlow.list(cr):
+		if it.auto == "nav":
+			on[it.key] = it.mats[0]
+	var keys := on.keys()
+	keys.sort()
+	check("航行灯: 灯の面だけが光る (箱・板・羅針儀の球は光らない)", keys == ["Nav_Green", "Nav_Red", "Nav_White"], str(keys))
+	WindowGlow.apply(cr, {})
+	var red: BaseMaterial3D = on["Nav_Red"]
+	check("航行灯: 夜は自分の色で光る", red.emission == NavLamps.RED and red.emission_energy_multiplier > 1.0)
+	GlowMaterials.set_sun_elevation(40.0)
+	check("航行灯: 昼は消える", red.emission_energy_multiplier == 0.0)
+	WindowGlow.apply(cr, {"windows": {"Nav_Red": "off", "White": "off"}})
+	check("航行灯: 選んで消せる", NavLamps.find(cr, Transform3D.IDENTITY).all(func(l): return l.kind != "red"))
+	WindowGlow.restore(cr)
+	check("航行灯: もとに戻せる", NavLamps.find(cr, Transform3D.IDENTITY).is_empty() and not red.has_meta(NavLamps.META))
+	cr.free()
+	VehicleLights._brightness = b
+	await process_frame
+
+
 ## 光る材質になっていない窓 (暗い板・透けるガラス・画像に描いた窓) も、夜に光らせる
 func test_window_glow() -> void:
 	var b := VehicleLights.brightness()
@@ -7594,7 +7634,7 @@ func test_window_glow() -> void:
 			d[it.key] = it
 		return d
 	var items: Dictionary = by.call(hk)
-	check("窓: 氷川丸は窓・部屋・天井の明かりが光り、船橋の中とガラスは光らない", items.keys().filter(func(k): return items[k].auto != "") == ["Window", "Interior", "Ceiling_Light"], str(items.keys()))
+	check("窓: 氷川丸は窓・部屋・天井の明かりが光り、船橋の中とガラスは光らない", items.keys().filter(func(k): return items[k].auto == "window") == ["Window", "Interior", "Ceiling_Light"], str(items.keys()))
 	WindowGlow.apply(hk, {})
 	var w: BaseMaterial3D = items["Window"].mats[0]
 	var dark := w.albedo_color
@@ -7660,7 +7700,7 @@ func test_window_glow() -> void:
 	vis.add_child(model)
 	lamp.emission_enabled = false
 	red.emission_enabled = false
-	WindowGlow.apply(model, {"windows": {"壁": "dark", "マテリアル.001": "off", "Translucent_Glass_Gray": "off"}})
+	WindowGlow.apply(model, {"windows": {"壁": "dark", "マテリアル.001": "off", "Translucent_Glass_Gray": "off", "舷灯": "off"}})
 	wall.uv1_scale = Vector3(1, 1, 1)
 	(model.get_child(7) as Node3D).scale = Vector3.ONE * 40.0
 	var vl := VehicleLights.attach(model, vis, 0)
