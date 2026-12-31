@@ -64,11 +64,23 @@ func _ready() -> void:
 	lights.name = "StreetLights"
 	lights.buildings = self
 	add_child(lights)
+	ask_template(fetcher, func(t: String): _template = t)
+
+
+## OpenStreetMap のタイルの URL の型をもらう。通信に失敗したら、間をあけて何度でもやり直す
+## (一度の失敗で、建物・川・海外の海岸線がずっと出ないままにならないように)
+static func ask_template(f: TileFetcher, done: Callable, wait := 5.0) -> void:
+	if not f.is_inside_tree():
+		return
 	var day := Time.get_date_string_from_system().replace("-", "")
-	fetcher.fetch([TILEJSON_URL], ["of/tilejson-%s.json" % day], func(body: PackedByteArray, _i: int):
+	f.fetch([TILEJSON_URL], ["of/tilejson-%s.json" % day], func(body: PackedByteArray, _i: int):
 		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
 		if j is Dictionary and j.get("tiles", []).size() > 0:
-			_template = j.tiles[0])
+			done.call(j.tiles[0])
+		elif not f.offline and f.is_inside_tree():
+			f.get_tree().create_timer(wait).timeout.connect(func():
+				if is_instance_valid(f):
+					ask_template(f, done, minf(wait * 2.0, 60.0))))
 
 
 func set_night(n: float) -> void:

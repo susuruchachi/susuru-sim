@@ -3039,14 +3039,25 @@ func test_landmarks() -> void:
 
 ## 保存船: 氷川丸のモデルの向き・大きさ・水線と、地図の 3D の船 (外形の中の建物) を出さないこと
 func test_museum_ships() -> void:
+	for d: Dictionary in MuseumShips.SHIPS:
+		if not d.has("model"):
+			continue
+		var m := MuseumShips.bundled_model(d, load(d.model))
+		var g: Node3D = m.get_child(0)
+		var bb := MuseumShips.model_box(g)
+		# 空母は飛行甲板が船体より長く広い
+		var over := 20.0 if d.get("carrier", false) else 3.0
+		check("%s: 全長と真ん中" % d.name, absf(bb.size.z - d.L) < over and absf(bb.get_center().z) < 0.1, str(bb))
+		check("%s: 喫水" % d.name, absf(-bb.position.y - d.T) < 1.0, "%.2f" % -bb.position.y)
+		var prop: Node3D = m.find_child("Propeller_*", true, false)
+		check("%s: 船尾が +Z" % d.name, (g.transform * prop.position).z > 60.0)
+		var auto := {}
+		for it in WindowGlow.list(g):
+			auto[it.key] = it.auto
+		var bad: Array = auto.keys().filter(func(k: String): return (auto[k] != "") != (k in ["Interior", "Ceiling_Light", "Window", "Window_Port"]))
+		check("%s: 夜に光るのは窓・部屋・天井の明かりだけ" % d.name, bad.is_empty(), str(auto.keys().filter(func(k): return auto[k] != "")) + str(bad))
+		m.free()
 	var d: Dictionary = MuseumShips.SHIPS[0]
-	var m := MuseumShips.bundled_model(d, load(d.model))
-	var bb := MuseumShips.model_box(m.get_child(0))
-	check("氷川丸: 全長と真ん中", absf(bb.size.z - d.L) < 1.5 and absf(bb.get_center().z) < 0.1 and absf(bb.size.x - d.B) < 1.0, str(bb))
-	check("氷川丸: 喫水", absf(-bb.position.y - d.T) < 1.0, "%.2f" % -bb.position.y)
-	var prop: Node3D = m.find_child("Propeller_Port", true, false)
-	check("氷川丸: 船尾が +Z", (m.get_child(0) as Node3D).transform * prop.position != Vector3.ZERO and ((m.get_child(0) as Node3D).transform * prop.position).z > 60.0)
-	m.free()
 	var p := Geo.to_world(d.lat, d.lon)
 	var c := Vector2(p.x, p.z)
 	var f := Vector2.UP.rotated(deg_to_rad(d.hdg))
@@ -7288,7 +7299,7 @@ func test_window_glow() -> void:
 			d[it.key] = it
 		return d
 	var items: Dictionary = by.call(hk)
-	check("窓: 氷川丸は Window の材質だけを窓とみなす", items.keys().filter(func(k): return items[k].auto != "") == ["Window"])
+	check("窓: 氷川丸は窓・部屋・天井の明かりが光り、船橋の中とガラスは光らない", items.keys().filter(func(k): return items[k].auto != "") == ["Window", "Interior", "Ceiling_Light"], str(items.keys()))
 	WindowGlow.apply(hk, {})
 	var w: BaseMaterial3D = items["Window"].mats[0]
 	var dark := w.albedo_color

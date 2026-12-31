@@ -62,18 +62,15 @@ func _ready() -> void:
 	# OpenGL は深さの精度が粗い (24 bit、手前ほど細かい)。Vulkan/Metal (Mobile) は反転 Z の浮動小数で十分細かい
 	_fight_k = 4.0 / 16777216.0 if GraphicsQuality.is_compat() else 0.0
 	set_quality(quality)
-	var day := Time.get_date_string_from_system().replace("-", "")
-	fetcher.fetch([Buildings.TILEJSON_URL], ["of/tilejson-%s.json" % day], func(body: PackedByteArray, _i: int):
-		var j = JSON.parse_string(body.get_string_from_utf8()) if body.size() > 0 else null
-		if j is Dictionary and j.get("tiles", []).size() > 0:
-			_of_template = j.tiles[0]
-			for k in _res.keys():
-				if _res[k].get("gsi", false) and _res[k].state == 2:
-					_fill_reclaimed(k)
-				elif k.begins_with("h/") and _res[k].state == 2 and not _res[k].get("enc", false) \
-						and int(k.split("/")[1]) >= MASK_MIN_Z:
-					# 水域を知る前に来た海外のタイルは取り直す (海岸線を決め直す)
-					_res.erase(k))
+	Buildings.ask_template(fetcher, func(t: String):
+		_of_template = t
+		for k in _res.keys():
+			if _res[k].get("gsi", false) and _res[k].state == 2:
+				_fill_reclaimed(k)
+			elif k.begins_with("h/") and _res[k].state == 2 and not _res[k].get("enc", false) \
+					and int(k.split("/")[1]) >= MASK_MIN_Z:
+				# 水域を知る前に来た海外のタイルは取り直す (海岸線を決め直す)
+				_res.erase(k))
 	var layer := CanvasLayer.new()
 	layer.layer = 5
 	add_child(layer)
