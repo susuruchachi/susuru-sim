@@ -146,6 +146,9 @@ static func _gc_models() -> void:
 	var used := {}
 	for r in list():
 		used[String(r.get("model", {}).get("sha256", ""))] = true
+		var b = r.get("before_swap")  # 差し替える前のモデル (戻せるように残す)
+		if b is Dictionary:
+			used[String(b.get("model", {}).get("sha256", ""))] = true
 	var d := DirAccess.open(_model_dir())
 	if d == null:
 		return

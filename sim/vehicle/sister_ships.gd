@@ -49,11 +49,16 @@ static func same_frame(a: Dictionary, b: Dictionary) -> bool:
 	return _frame_xf(a).is_equal_approx(_frame_xf(b)) and absf(a["loa"] - b["loa"]) < 0.01 and absf(a["draft"] - b["draft"]) < 0.01
 
 
+## モデルの座標 → 船の座標
+static func xf_of(f: Dictionary) -> Transform3D:
+	var x: Array = f["xf"]
+	return Transform3D(Basis(Vector3(x[0], x[1], x[2]), Vector3(x[3], x[4], x[5]), Vector3(x[6], x[7], x[8])), Vector3(x[9], x[10], x[11]))
+
+
 ## モデルの座標 → 船の中での割合の位置 (y は船底から)
 static func _frame_xf(f: Dictionary) -> Transform3D:
-	var x: Array = f["xf"]
-	var t := Transform3D(Basis(Vector3(x[0], x[1], x[2]), Vector3(x[3], x[4], x[5]), Vector3(x[6], x[7], x[8])),
-		Vector3(x[9], x[10] + float(f["draft"]), x[11]))
+	var t := xf_of(f)
+	t.origin.y += float(f["draft"])
 	return Transform3D(Basis.from_scale(Vector3.ONE / float(f["loa"])), Vector3.ZERO) * t
 
 

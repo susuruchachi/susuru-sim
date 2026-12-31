@@ -234,6 +234,16 @@ func _ready() -> void:
 		_setup_web_picker()
 		open.button_down.connect(_open_file_web_armed)
 	card.add_child(open)
+	var swap := _button("モデルだけ差し替える…")
+	swap.tooltip_text = "名前・重さ・煙突・視点・配置などの設定は残して、3D モデルのファイルだけを替えます"
+	swap.pressed.connect(_swap_current)
+	if OS.has_feature("web"):
+		swap.button_down.connect(_open_file_web_armed)
+	card.add_child(swap)
+	_unswap_btn = _button("差し替える前のモデルに戻す")
+	_unswap_btn.pressed.connect(func(): unswap(String(_record.get("id", ""))))
+	_unswap_btn.visible = false
+	card.add_child(_unswap_btn)
 	var row := HBoxContainer.new()
 	card.add_child(row)
 	var back := _button("内蔵の船")
@@ -478,7 +488,7 @@ func _ready() -> void:
 	card.add_child(_autoload)
 	_list = VBoxContainer.new()
 	card.add_child(_list)
-	_note(card, "保存した乗り物は、開くたびに設定がそのまま戻ります。保存したあとの変更は自動で上書きします。")
+	_note(card, "保存した乗り物は、開くたびに設定がそのまま戻ります。保存したあとの変更は自動で上書きします。「差し替え」は、設定を残したまま船のモデルのファイルだけを新しくします。飛行機・宇宙船は、開いてから「モデル」のページの「モデルだけ差し替える…」で替えられます。")
 	# 飛行機は別の画面 (Flight) で保存するので、一覧を出すたびに読み直す
 	_list.visibility_changed.connect(func():
 		if _list.is_visible_in_tree():
@@ -1575,12 +1585,30 @@ func _store_record() -> void:
 	_record["kind"] = "ship"   # 飛行機は Flight.save_model が保存する
 	_record["ship_class"] = NavRules.own_class
 	_record["ice_class"] = SeaIce.own_class
-	if String(_record.get("model", {}).get("sha256", "")) == "":
+	_fill_record()
+	var rec := _record
+	if String(rec.get("model", {}).get("sha256", "")) == "":
 		# 大きいモデルの sha256 とコピーは別スレッドで (スマホで画面が止まって落ちないように)
 		var fn := _file_name
 		var sp := _src_path
 		var sb := _src_bytes
-		_record["model"] = await sync.threaded(func(): return VehicleLibrary.store_model(fn, sp, sb))
+		var m: Dictionary = await sync.threaded(func(): return VehicleLibrary.store_model(fn, sp, sb))
+		rec["model"] = m
+		if is_same(rec, _record) and not _settling:
+			_fill_record()  # 待っている間に変えた設定も入れる。別の乗り物が開かれていたら、写しておいた分だけを保存する
+	if VehicleLibrary.save_record(rec):
+		var here := is_same(rec, _record)
+		if here:
+			_set_setting("last", rec["id"])
+			if _saved.get("id", "") == rec["id"]:
+				SisterShips.push(_saved, rec)
+			_saved = SisterShips.norm(rec)
+		if sync:
+			sync.sync()
+
+
+## 画面の設定を _record へ写す
+func _fill_record() -> void:
 	_record["ship"] = _ship_settings()
 	_record["lights"] = light_settings()
 	_record["turn_diameter"] = _turn.value
@@ -1600,13 +1628,169 @@ func _store_record() -> void:
 		{"type": "rudder", "auto": true, "area_m2": spec.rudder_area},
 	]
 	_record["frame"] = current_frame()
-	if VehicleLibrary.save_record(_record):
-		_set_setting("last", _record["id"])
-		if _saved.get("id", "") == _record["id"]:
-			SisterShips.push(_saved, _record)
-		_saved = SisterShips.norm(_record)
+
+
+# ======================================================================
+# モデルの差し替え: 設定は残して、3D モデルのファイルだけを替える。
+# 保存した記録は、新しいモデルの形の計算が終わるまで書き換えない (読めないファイルなら元のまま)
+# ======================================================================
+
+## 差し替えで変わるもの。差し替える前の分を記録の before_swap に残し、戻せるようにする
+const SWAP_KEYS := ["model", "ship", "frame", "bridge", "views", "funnels", "weapons", "fittings", "axes", "dae_scale_fix"]
+## 次に選ばれるファイルで差し替える記録
+var _swap := {}
+## 差し替え中の、元の記録。計算が終わるまで持つ
+var _swap_from := {}
+var _swap_tried := false
+var _swap_prev := []
+var _unswap_btn: Button
+
+
+func _swap_current() -> void:
+	if model == null or spec == null:
+		_status.text = "先に、差し替える船を「保存・一覧」から開いてください。"
+	elif _settling:
+		_status.text = "船の形を計算中です。終わってから差し替えてください。"
+	else:
+		_pick_swap(_record)
+
+
+func _pick_swap(r: Dictionary) -> void:
+	_for_plane = false
+	_status.text = "「%s」の新しいモデルのファイルを選んでください。設定は残ります。" % r.get("name", "")
+	_save_status.text = _status.text
+	_pick_file(Callable(), r)
+
+
+## 読み込む直前: 差し替えなら、元の記録の設定を次のモデルに使う
+func _begin_swap(r: Dictionary) -> void:
+	_swap_from = {}
+	if r.is_empty():
+		return
+	var old := VehicleLibrary.load_record(String(r.get("id", ""))) if int(r.get("rev", 0)) > 0 else {}
+	if old.is_empty() or old.get("deleted", false):
+		if r.get("id") == _record.get("id") and model != null and spec != null and not _settling:
+			_fill_record()  # まだ保存していない船: 画面の設定を使う
+		old = SisterShips.norm(r)
+	if not SisterShips.has_frame(old):
+		_status.text = "元のモデルの形を調べています…"
+		old["frame"] = await frame_of(old)
+	reset_kind()
+	_swap_prev = [_file_name, _src_path, _src_bytes]
+	_swap_tried = false
+	_swap_from = old
+	_cfg_pending = old.duplicate(true)
+	_cfg_pending["model"] = {}
+
+
+## 差し替えのファイルが読めなかった: 開いている船に戻す
+func _drop_swap() -> void:
+	if _swap_from.is_empty():
+		return
+	_swap_from = {}
+	_cfg_pending = {}
+	_file_name = _swap_prev[0]
+	_src_path = _swap_prev[1]
+	_src_bytes = _swap_prev[2]
+
+
+## 新しいモデルの向きと縮尺を、元のモデルに合わせる。計算し直すなら true
+func _fit_swap(s: HullSpec) -> bool:
+	if _swap_from.is_empty() or _swap_tried or not SisterShips.has_frame(_swap_from):
+		return false
+	_swap_tried = true
+	var again := false
+	var was := SisterShips.xf_of(_swap_from["frame"]).basis
+	var now := s.model_transform.basis
+	# 形が変わって船首の見分けが逆になった: 元の向きのままにする
+	var e := (_want["rot"] as Basis).orthonormalized()
+	var turn := e.inverse() * now.orthonormalized() * was.orthonormalized().inverse() * e
+	if _near(turn, Basis(Vector3.UP, PI)):
+		_want["flip"] = not _want.get("flip", false)
+		again = true
+	# 同じ縮尺で作り直したモデルなら、船首などを伸ばしても縮尺を変えない。単位が違うモデルなら全長を合わせる
+	var loa: float = _swap_from["frame"]["loa"]
+	var same := s.length_overall * was.get_scale().x / now.get_scale().x
+	var want := same if same > loa * 0.8 and same < loa * 1.25 else loa
+	if absf(want - s.length_overall) > 1.0e-3 * want:
+		_want["length"] = want
+		again = true
+	# 自動の喫水はモデルの原点からも決まる。原点が違うモデルでも、浮く深さは変えない
+	var d: float = _swap_from["frame"]["draft"]
+	if _want["draft"] <= 0.0 and _want["mass_t"] <= 0.0 and absf(s.draft - d) > 0.01 * d:
+		_want["draft"] = d
+		again = true
+	return again
+
+
+static func _near(a: Basis, b: Basis) -> bool:
+	return (a.x - b.x).length() < 0.02 and (a.y - b.y).length() < 0.02 and (a.z - b.z).length() < 0.02
+
+
+## 新しいモデルの座標が元と同じか。同じなら視点や煙突の位置はそのまま使える
+static func same_place(a: Dictionary, b: Dictionary) -> bool:
+	var p := SisterShips.xf_of(a)
+	var q := SisterShips.xf_of(b)
+	var k := p.basis.get_scale().x
+	if not _near(p.basis / k, q.basis / k):
+		return false
+	var d := q.origin - p.origin
+	d.y += float(b["draft"]) - float(a["draft"])
+	return d.length() < 0.06 * float(a["loa"])
+
+
+## 計算が終わった: 位置を新しいモデルに合わせ、元のモデルを記録に残す
+func _finish_swap() -> void:
+	var old := _swap_from
+	_swap_from = {}
+	if SisterShips.has_frame(old) and not same_place(old["frame"], current_frame()):
+		var r := SisterShips.norm(old)
+		r["frame"] = current_frame()
+		SisterShips.copy_parts(old, r, ["views", "funnels", "weapons", "fittings"])
+		funnel_tab.set_funnels(r.get("funnels", []), funnel_tab.mt)
+		place_tab.set_items(r.get("fittings", []))
+		weapon_tab.set_cfg(r.get("weapons", {}))
+		_set_bridge_from(r)
+	if String(old.get("model", {}).get("sha256", "")) != "":
+		_record["before_swap"] = _swap_part(old)
+	_fill_record()
+	_saved = SisterShips.norm(_record)  # 位置の合わせ直しは、姉妹船へ写さない
+
+
+static func _swap_part(r: Dictionary) -> Dictionary:
+	var out := {}
+	for k: String in SWAP_KEYS:
+		if r.has(k):
+			out[k] = r[k]
+	return SisterShips.norm(out)
+
+
+## 差し替える前のモデルと位置に戻す。もう一度押すと新しい方に戻る
+func unswap(id: String) -> void:
+	if _settling:
+		return
+	var b = VehicleLibrary.load_record(id).get("before_swap")
+	if not b is Dictionary:
+		return
+	var p := VehicleLibrary.model_path(b.get("model", {}))
+	if p == "" and sync:
+		p = await sync.download_model(b.get("model", {}))
+	if p == "":
+		_status.text = "前のモデル %s がこのデバイスに見つかりません。" % b.get("model", {}).get("name", "")
+		return
+	var r := VehicleLibrary.load_record(id)  # 待っている間の変更も残す
+	var now := _swap_part(r)
+	for k: String in SWAP_KEYS:
+		if b.has(k):
+			r[k] = b[k]
+		else:
+			r.erase(k)
+	r["before_swap"] = now
+	if VehicleLibrary.save_record(r):
 		if sync:
 			sync.sync()
+		_refresh_list()
+		await open_record(r)
 
 
 ## 開いている船の、モデル → 船の座標と大きさ (姉妹船で位置を合わせるため)
@@ -1699,6 +1883,18 @@ func _list_row(box: Control, r: Dictionary) -> void:
 	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	b.pressed.connect(open_record.bind(r))
 	row.add_child(b)
+	if not r.get("kind", "ship") in CRAFT:
+		var sw := Button.new()
+		sw.text = "差し替え"
+		sw.tooltip_text = "設定は残して、3D モデルのファイルだけを替えます"
+		sw.focus_mode = Control.FOCUS_NONE
+		sw.custom_minimum_size = Vector2(76, 40)
+		sw.mouse_filter = Control.MOUSE_FILTER_PASS
+		sw.pressed.connect(func():
+			if OS.has_feature("web"):
+				_open_file_web_armed()  # 一覧は指で送るので、押し下げではなく押し終えてから開く
+			_pick_swap(r))
+		row.add_child(sw)
 	var del := Button.new()
 	del.text = "削除"
 	del.focus_mode = Control.FOCUS_NONE
@@ -1939,8 +2135,9 @@ func _take_image(path: String, bytes: PackedByteArray, fname: String) -> bool:
 	return true
 
 
-func _pick_file(image := Callable()) -> void:
+func _pick_file(image := Callable(), swap := {}) -> void:
 	_image_cb = image
+	_swap = swap  # 前に選ばずに閉じた差し替えは忘れる
 	if OS.has_feature("web"):
 		_open_file_web()
 		return
@@ -2091,6 +2288,11 @@ func _load_path(path: String, display := "") -> void:
 		return
 	if display == "" and _take_plane(path, PackedByteArray(), path.get_file()):
 		return
+	var swap := _swap if display == "" else {}
+	_swap = {}
+	if path.get_extension().to_lower() == "skp" and not swap.is_empty():
+		_status.text = ".skp には差し替えられません。.dae・.zip・.glb などに書き出してから選んでください。"
+		return
 	if path.get_extension().to_lower() == "skp" and display == "":
 		_apply_skp(FileAccess.get_file_as_bytes(path))
 		return
@@ -2100,6 +2302,7 @@ func _load_path(path: String, display := "") -> void:
 	if display == "" and VehicleBundle.is_bundle(path):
 		_import_all(path)
 		return
+	await _begin_swap(swap)
 	ColladaLoader.scale_fix = _cfg_pending.get("dae_scale_fix", []) if not _cfg_pending.is_empty() else []
 	var prev := [_file_name, _src_path, _src_bytes]
 	_file_name = display if display != "" else path.get_file()
@@ -2119,6 +2322,7 @@ func _load_path(path: String, display := "") -> void:
 				name += "." + _guess_ext(bytes)
 			if name.get_extension() == "skp":
 				# 拡張子の無いパス (スマホの content://) で選ばれた .skp: 開いているモデルはそのまま
+				_drop_swap()
 				_file_name = prev[0]; _src_path = prev[1]; _src_bytes = prev[2]
 				_apply_skp(bytes)
 				return
@@ -2132,6 +2336,11 @@ func _load_bytes(bytes: PackedByteArray, name: String) -> void:
 	if carry_tab.take("", bytes, name):
 		return
 	if _take_plane("", bytes, name):
+		return
+	var swap := _swap
+	_swap = {}
+	if name.get_extension().to_lower() == "skp" and not swap.is_empty():
+		_status.text = ".skp には差し替えられません。.dae・.zip・.glb などに書き出してから選んでください。"
 		return
 	if name.get_extension().to_lower() == "skp":
 		_apply_skp(bytes)
@@ -2154,6 +2363,7 @@ func _load_bytes(bytes: PackedByteArray, name: String) -> void:
 			DirAccess.remove_absolute(tmp)
 			if bundle:
 				return
+	await _begin_swap(swap)
 	ColladaLoader.scale_fix = _cfg_pending.get("dae_scale_fix", []) if not _cfg_pending.is_empty() else []
 	_file_name = name
 	_src_path = ""
@@ -2217,7 +2427,13 @@ static func _guess_ext(bytes: PackedByteArray) -> String:
 func _model_loaded(m: Node3D) -> void:
 	if m == null:
 		_status.text = "読み込めませんでした: " + ModelLoader.last_error
+		if not _swap_from.is_empty():
+			_status.text += "\n「%s」は元のモデルのままです。" % _swap_from.get("name", "")
+			_save_status.text = _status.text
+			_drop_swap()
 		return
+	if not _swap_from.is_empty():
+		ModelLoader.last_vehicle = {}  # 書き出した .zip に差し替えたとき: 中の設定は使わない
 	model = m
 	_info = ModelLoader.last_info
 	var sea := remove_sea_planes(m)  # glb など、どの形式でも海面の板は船の形の計算を狂わせる
@@ -2366,9 +2582,17 @@ func _finished() -> void:
 	_pending = null
 	if s == null:
 		_status.text = "船体の形が作れませんでした (水に浮く部分が見つかりません)"
+		if not _swap_from.is_empty():
+			_status.text += "\n保存した「%s」はまだ元のモデルのままです。" % _swap_from.get("name", "")
+		return
+	if _fit_swap(s):
+		_run()
 		return
 	spec = s
 	_settling = false
+	var swapped := not _swap_from.is_empty()
+	if swapped:
+		_finish_swap()
 	ShipAppendages.measure(model, s)
 	if _want.get("keep", false):
 		_want.erase("keep")
@@ -2394,7 +2618,18 @@ func _finished() -> void:
 		s.rudder_area, "モデルの舵 %d 枚から" % n_rud if s.rudder_from_model else "自動"]
 	# 保存済みの乗り物は、変えた設定をすぐ上書き。ただし開いただけ (設定が同じ) なら書かない:
 	# 古い設定のまま新しい時刻で保存すると、同期で別の端末の新しい設定 (前後反転など) を上書きしてしまう
-	if int(_record.get("rev", 0)) > 0 and not _same_settings(_record.get("ship", {}), _ship_settings()):
+	_unswap_btn.visible = _record.has("before_swap") and int(_record.get("rev", 0)) > 0
+	if swapped:
+		var t := "「%s」のモデルを %s に差し替えました。設定はそのままです。" % [_name.text, _file_name]
+		if int(_record.get("rev", 0)) > 0:
+			await _store_record()
+			VehicleLibrary._gc_models()  # 2 つ前のモデルのコピーを消す
+			_refresh_list()
+		else:
+			t += "「保存」を押すと残ります。"
+		_status.text += "\n" + t
+		_save_status.text = t
+	elif int(_record.get("rev", 0)) > 0 and not _same_settings(_record.get("ship", {}), _ship_settings()):
 		await _store_record()
 		_save_status.text = "「%s」に保存しました。" % _record["name"]
 		_refresh_list()
