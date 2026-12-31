@@ -6255,13 +6255,40 @@ func test_sync_guard() -> void:
 ## 1 ファイルの大きさに上限がある Storage のまね
 class FakeStorage extends SupabaseClient:
 	var files := {}
+	## B2 のまね。b2_code が 200 以外なら受付 (Edge Function) がその番号を返す
+	var b2 := {}
+	var b2_code := 404
+	var b2_busy := 0
 	var cap := 0
 	var posts := 0
 
 	func ensure_session() -> bool:
 		return true
 
+	func _store(method: String, path: String) -> Dictionary:
+		var out := {"code": b2_code, "body": PackedByteArray(), "json": {}}
+		if path.contains("op=list"):
+			out["json"] = {"files": b2.keys().map(func(k): return {"name": k})}
+		elif path.contains("op=put") == (method == "POST"):
+			out["json"] = {"url": "b2://" + path.get_slice("name=", 1)}
+		return out
+
+	func request_url(method: String, full: String, body := PackedByteArray()) -> Dictionary:
+		var k := full.trim_prefix("b2://")
+		if b2_busy > 0:
+			b2_busy -= 1
+			return {"code": 503, "body": PackedByteArray(), "json": null}
+		if method == "PUT":
+			posts += 1
+			b2[k] = body
+			return {"code": 200, "body": PackedByteArray(), "json": null}
+		if not b2.has(k):
+			return {"code": 404, "body": PackedByteArray(), "json": null}
+		return {"code": 200, "body": b2[k], "json": JSON.parse_string(b2[k].get_string_from_utf8()) if k.ends_with(".parts") else null}
+
 	func request(method: String, path: String, body := PackedByteArray(), _headers := {}, _auth := true) -> Dictionary:
+		if path.begins_with("/functions/"):
+			return _store(method, path)
 		if path.ends_with("/list/models"):
 			return {"code": 200, "body": PackedByteArray(), "json": files.keys().map(func(k): return {"name": String(k).get_file()})}
 		var k := path.get_slice("/models/", 1)
@@ -6307,15 +6334,42 @@ func test_sync_big_model() -> void:
 	DirAccess.remove_absolute(got)
 	c.files.erase(sync._model_object(m) + ".p2")
 	check("同期: 一部が欠けていたら壊れたモデルを置かない", await sync.download_model(m) == "" and not FileAccess.file_exists(m["copy"]))
+	# B2 が使えるアカウント: B2 だけに置く。まだ引っ越していないものは Storage から読む
+	c.files.clear()
+	VehicleLibrary.store_model("big.glb", "", raw)
+	for i in 2:
+		sync._tried.clear()
+		sync._b2 = -1
+		c.b2_code = 503 if i == 0 else 200
+		c.b2_busy = 1
+		cf_erase(c.user_id)
+		await sync._upload_missing()
+		if i == 0:
+			check("同期: B2 に繋がらないときは Storage に置かず次に回す", c.files.is_empty() and c.b2.is_empty())
+	check("同期: B2 が使えるときは B2 だけに送る (混雑なら送り直す)", c.files.is_empty() and c.b2.size() == 6, "%d / %d" % [c.files.size(), c.b2.size()])
+	DirAccess.remove_absolute(m["copy"])
+	got = await sync.download_model(m)
+	check("同期: B2 から受け取ると元に戻る", got != "" and FileAccess.get_file_as_bytes(got) == raw)
+	DirAccess.remove_absolute(m["copy"])
+	for k in c.b2:
+		c.files[c.user_id + "/" + k] = c.b2[k]
+	c.b2.clear()
+	got = await sync.download_model(m)
+	check("同期: B2 に無いモデルは Storage から受け取る", got != "" and FileAccess.get_file_as_bytes(got) == raw)
+	DirAccess.remove_absolute(m["copy"])
 	VehicleLibrary.delete_record(r["id"])
 	DirAccess.remove_absolute(VehicleLibrary._dir().path_join(r["id"] + ".json"))
 	VehicleLibrary.dir_override = ""
+	cf_erase(c.user_id)
+	sync.queue_free()
+
+
+func cf_erase(uid: String) -> void:
 	var cf := ConfigFile.new()
 	cf.load(VehicleSync.UPLOADED)
-	if cf.has_section(c.user_id):
-		cf.erase_section(c.user_id)
+	if cf.has_section(uid):
+		cf.erase_section(uid)
 		cf.save(VehicleSync.UPLOADED)
-	sync.queue_free()
 
 
 ## 前のフライトシムの ZIP を読んで保存し、部品の設定から飛べる機体を作る
