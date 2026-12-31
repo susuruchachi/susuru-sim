@@ -5,10 +5,11 @@ extends Node
 ##   NAV: 海図で選んだ目的地へ向かう。実在の航路 (LaneRouter) に沿った道順で走り、先の海を扇形に調べて
 ##        陸・浅瀬をよけ、近づくと減速して止まる。目的地が岸壁のそばなら岸壁と平行に止まり、
 ##        タグボート (ShipTugs、60 m 以上の船) が押して着岸させる。係留中に出発するとタグが引き離してから走り出す
-## どちらのときも、他船とぶつかりそうなら規則どおりに減速・停止・変針してよける (CollisionAvoider)
+##   FOLLOW: 海図で選んだ船を追いかける・横に並んで走る (Formation)。機関の回転を細かく合わせて間隔を保つ
+## どのときも、他船とぶつかりそうなら規則どおりに減速・停止・変針してよける (CollisionAvoider)
 ## 舵輪を手で回す (A/D キー・ドラッグ) と自動操船は切れる。
 
-enum Mode { OFF, HEADING, NAV }
+enum Mode { OFF, HEADING, NAV, FOLLOW }
 
 signal changed
 signal note(text: String)
@@ -43,6 +44,17 @@ var cruise := 3
 var status := ""
 
 var _scan_t := 0.0
+## 追いかける船と、その後ろ・右・左
+var lead: TrafficShip
+var spot := Formation.Spot.ASTERN
+var _fo_t := 0.0
+var _fo_course := 0.0
+var _fo_speed := 0.0
+var _fo_thr := 0.0
+var _fo_trim := 0.0            # 波・風などで足りない分の加速度 [m/s²]
+var _fo_behind := 0.0          # 全速でも離されている時間 [s]
+var _fo_off := 0.0
+var _bell_t := 0.0
 var _avoid := 0.0       # 陸をよけるために針路をずらしている角度 [度]
 var _slow := false
 var _arrived := false
@@ -110,6 +122,12 @@ func ship() -> Ship:
 
 
 func set_mode(m: Mode, msg := "") -> void:
+	if mode == Mode.FOLLOW and m != Mode.FOLLOW:
+		lead = null
+		if traffic:
+			traffic.chase(null)
+		if ship():
+			ship().throttle_cmd = Telegraph.THROTTLE[telegraph.answer]
 	mode = m
 	_detour = null
 	avoider.reset()
@@ -128,13 +146,143 @@ func set_mode(m: Mode, msg := "") -> void:
 	_avoid = 0.0
 	_arrived = false
 	var s := ship()
-	if m == Mode.NAV and s:
+	if (m == Mode.NAV or m == Mode.FOLLOW) and s:
 		s.screws.follow_all()
 	if m == Mode.HEADING and s:
 		heading = roundf(s.info().heading_deg)
 	if m == Mode.OFF:
 		status = msg if msg != "" else "手動"
 	changed.emit()
+
+
+## 船 t を追いかける (後ろ・右・左)
+func follow(t: TrafficShip, where: Formation.Spot) -> void:
+	var s := ship()
+	if s == null or traffic == null:
+		return
+	if s.mooring.moored:
+		s.mooring.release()
+	set_mode(Mode.FOLLOW)
+	lead = t
+	spot = where
+	_last_o = 99
+	_scan_t = 0.0
+	traffic.chase(t)
+	_fo_t = 0.0
+	_fo_thr = s.throttle_cmd
+	_fo_trim = 0.0
+	_fo_behind = 0.0
+	_bell_t = 0.0
+	_stuck = false
+	_slow = false
+	status = follow_text()
+	changed.emit()
+
+
+func follow_text() -> String:
+	if lead == null or not is_instance_valid(lead):
+		return ""
+	return lead.type_name + ["を追いかけています", "の右に並んで走ります", "の左に並んで走ります"][spot]
+
+
+## 追いかける: 針路を返し、機関の回転 (throttle_cmd) を相手の速さに細かく合わせる
+func _follow(s: Ship, hdg: float, delta: float) -> float:
+	if lead == null or not is_instance_valid(lead) or not lead in traffic.ships:
+		note.emit("追いかけていた船がいなくなりました。針路を保ちます")
+		set_mode(Mode.HEADING)
+		return heading
+	if _last_o != 99 and telegraph.order != _last_o:
+		set_mode(Mode.OFF, "テレグラフを動かしたので、追いかけるのをやめました")
+		return hdg
+	var p := s.global_position
+	var flat := Vector3(p.x, 0.0, p.z)
+	_fo_t -= delta
+	_bell_t -= delta
+	if _fo_t <= 0.0:
+		var dt := 0.25 - _fo_t
+		_fo_t = 0.25
+		var me := NavRules.of_ship(s)
+		var him := NavRules.of_traffic(lead)
+		var u := me.vel.dot(Vector2(sin(me.psi), -cos(me.psi)))
+		var astern := _accel_at(s, u, -0.3 if s.screws.can_astern() else 0.0)
+		var g := Formation.steer(me, him, traffic.chased_trail, spot, 0.0, traffic.spacing, 1000.0, maxf(-astern * 0.7, 0.01))
+		_fo_course = fposmod(rad_to_deg(g.course + (0.0 if g.hold else clampf(lead.r * 0.8 * me.length / maxf(u, 1.0), -0.5, 0.5))), 360.0)
+		_fo_speed = g.speed
+		_fo_off = g.off
+		var top := 1.0
+		if avoider.active:
+			top = Telegraph.THROTTLE[clampi(avoider.cap, -3, 3)]
+		if _slow:
+			top = minf(top, Telegraph.THROTTLE[1])
+		if _stuck:
+			top = minf(top, 0.0 if u < 0.5 else -0.3)
+		# 速さのずれを 8 秒で詰める加速度になる機関の出力
+		var err := _fo_speed - u
+		if absf(err) < 1.0 and top == 1.0:
+			_fo_trim = clampf(_fo_trim + err * dt * 0.004, -0.05, 0.05)
+		_fo_thr = minf(_throttle_for(s, u, err / 8.0 + _fo_trim), top)
+		if g.hold and absf(u) < 0.3:
+			_fo_thr = 0.0
+			_fo_trim = 0.0
+		_fo_behind = _fo_behind + dt if _fo_thr > 0.99 and him.vel.length() > u + 0.2 and err > 0.0 else 0.0
+		# テレグラフの針は近い段へ (ベルが鳴り続けないよう、大きく変わったときだけ)
+		if _last_o == 99 or (_bell_t <= 0.0 and absf(_fo_thr - Telegraph.THROTTLE[_last_o]) > 0.25):
+			_bell_t = 10.0
+			_last_o = _near_order(_fo_thr)
+			telegraph.set_order(_last_o)
+	s.throttle_cmd = _fo_thr
+	_avoid_ships(s, _fo_course, PackedVector2Array(), 3, delta)
+	var brg := avoider.course(_fo_course)
+	_scan_t -= delta / maxf(TimeWarp.now / 30.0, 1.0)
+	if _scan_t <= 0.0:
+		_scan_t = 1.0
+		var L := maxf(s.hull_length, 10.0)
+		if _fo_speed < 0.1:
+			_avoid = 0.0
+			_slow = false
+			_stuck = false
+		else:
+			_scan(s, flat, brg, minf(maxf(6.0 * L, 150.0), maxf(Vector2(p.x, p.z).distance_to(lead.pos), 2.0 * L)), hdg, _turn_r(s, L))
+	status = "%s  持ち場まで %s  相手 %.1f ノット" % [follow_text(), _fmt(_fo_off), lead.velocity().length() * 1.943844]
+	if _fo_behind > 60.0:
+		status += "\n全速でも相手のほうが速く、離されています"
+	if absf(_avoid) > 0.5 or _stuck:
+		status += "\n陸・浅瀬をよけています" if not _stuck else "\n前方に陸・浅瀬があるので止まっています"
+	if avoider.note != "":
+		status += "\n" + avoider.note
+	return fposmod(brg + _avoid, 360.0)
+
+
+static func _near_order(thr: float) -> int:
+	var best := 0
+	for o in range(-3, 4):
+		if absf(Telegraph.THROTTLE[o] - thr) < absf(Telegraph.THROTTLE[best] - thr):
+			best = o
+	return best
+
+
+## 速さ u [m/s] で機関の出力が thr のときの加速度 (Ship と同じ式。静かな水で)
+func _accel_at(s: Ship, u: float, thr: float) -> float:
+	var m := s.maneuver
+	var keep := [m.last_thrust, m.last_X_P, m.last_crossflow_weight]
+	var a: float = (m.hull_forces(u, 0.0, 0.0).x + m.propeller_force(u, 0.0, 0.0, thr * s.max_rps)) / (s.mass + m.m_x())
+	m.last_thrust = keep[0]
+	m.last_X_P = keep[1]
+	m.last_crossflow_weight = keep[2]
+	return a
+
+
+## 加速度 a になる機関の出力 (二分して探す)
+func _throttle_for(s: Ship, u: float, a: float) -> float:
+	var lo := -0.5 if s.screws.can_astern() else 0.0
+	var hi := 1.0
+	for i in 8:
+		var mid := 0.5 * (lo + hi)
+		if _accel_at(s, u, mid) < a:
+			lo = mid
+		else:
+			hi = mid
+	return hi if hi > 0.995 else 0.5 * (lo + hi)
 
 
 ## 途中で切れた (手動にした・アプリを閉じた) 自動航行を再開できるか
@@ -453,6 +601,10 @@ func tick(delta: float) -> void:
 	var want := heading
 	if mode == Mode.NAV:
 		want = _navigate(s, hdg, delta)
+	elif mode == Mode.FOLLOW:
+		want = _follow(s, hdg, delta)
+		if mode == Mode.OFF:
+			return
 	else:
 		want = _hold(s, delta)
 	_steer(s, want, hdg)
@@ -915,7 +1067,7 @@ static func _fmt(m: float) -> String:
 
 
 func mode_name() -> String:
-	return ["切 (手動)", "針路保持 %03d°" % roundi(heading), "目的地へ自動航行"][mode]
+	return ["切 (手動)", "針路保持 %03d°" % roundi(heading), "目的地へ自動航行", follow_text()][mode]
 
 
 ## 原点が移った: 目的地と道順の点を直す

@@ -5,6 +5,7 @@ extends Control
 ## PC: ドラッグで移動、ホイールで拡大縮小。スマホ: 1 本指で移動、2 本指のピンチで拡大縮小。M キーで開閉。
 ## ほかの船・飛行機・氷山をタップすると、名前・大きさ・針路・速さ・距離などを出す (ContactInfo)。
 ## 地図を軽くタップ (クリック) するとその地点を選び、「ここから出発」で船をそこへ移せる。
+## 「ここに船を出す」で選んだ地点にほかの船を出し、押した船には、ついて来る・並んで走るなどの指示ができる (ChartShips)。
 ## 「水深」: 海底の深さ (Bathymetry の格子) を段彩 + 等深線で重ね、選んだ地点・マウスの下の水深を出す。
 
 ## 選んだ地点 (世界の点) から出発したい
@@ -56,6 +57,16 @@ var _rain_map := RainMap.new()
 var _dtex := {}                  # "x/y" → ImageTexture (false = 描く物なし)
 var _dqueue: Array[Vector2i] = []
 var _hover = null
+## ほかの船・保存した船・自動操船 (船を出す、指示する、追いかける)
+var traffic: Traffic
+var fleet: SavedFleet
+var autopilot: Autopilot
+## 船に乗っていて、ついて来させたり追いかけたりできるか
+var can_order: Callable
+var orders: ChartShips
+## 左上に少しの間出す知らせ
+var _say := ""
+var _say_t := 0.0
 var _pick_depth: Label
 
 var get_ship: Callable
@@ -195,6 +206,16 @@ func _ready() -> void:
 			autopilot_requested.emit(_pick)
 		_set_pick(null))
 	_pick_bar.add_child(ap)
+	if traffic:
+		var put := _button("ここに船を出す")
+		put.add_theme_color_override("font_color", Color(0.55, 0.8, 1.0))
+		put.pressed.connect(func():
+			if _pick != null:
+				orders.open(_pick))
+		_pick_bar.add_child(put)
+		orders = ChartShips.new()
+		orders.chart = self
+		add_child(orders)
 	var no := _button("取り消し")
 	no.pressed.connect(func(): _set_pick(null))
 	_pick_bar.add_child(no)
@@ -217,6 +238,13 @@ func _button(t: String) -> Button:
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_size_override("font_size", 18)
 	return b
+
+
+## 左上に知らせを出す
+func say(t: String, sec := 7.0) -> void:
+	_say = t
+	_say_t = sec
+	queue_redraw()
 
 
 func toggle() -> void:
@@ -252,6 +280,7 @@ func _process(delta: float) -> void:
 	if not visible:
 		return
 	_fit_center()
+	_say_t -= delta
 	# 水深の色の画像は 1 フレームに 1 枚だけ作る (PC の CPU が弱いので)
 	if not _dqueue.is_empty():
 		var k: Vector2i = _dqueue.pop_front()
@@ -479,6 +508,8 @@ func _draw() -> void:
 			if _hover != null:
 				_info.text += "\nカーソルの所  " + _depth_str(_hover)
 			_draw_depth_legend()
+	if _say_t > 0.0:
+		_info.text += "\n" + _say
 
 
 # ---------------------------------------------------------------- 航路標識の名前

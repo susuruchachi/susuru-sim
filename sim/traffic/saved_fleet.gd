@@ -7,6 +7,8 @@ extends Node3D
 ## 今乗っている乗り物は出さない。ここで沈められても、保存した記録は変わらない (読むだけ)
 
 signal message(text: String)
+## 海図から頼まれた船を出した・出せなかった
+signal placed(text: String)
 
 ## [名前, 船, 飛行機, 宇宙船 (空), 宇宙船 (宇宙)]
 const MODES: Array = [["なし", 0, 0, 0, 0], ["少し", 2, 1, 1, 1], ["ふつう", 4, 2, 1, 2], ["多い", 8, 4, 2, 4]]
@@ -19,6 +21,10 @@ var main: Node3D
 var traffic: Traffic
 var mode := 2
 var flyers: Array[FleetFlyer] = []
+
+## 海図から頼まれた船 [記録, 場所 (緯度経度), 指示]。原点が移っても変わらないよう緯度経度で持つ
+var _asked: Array = []
+var _asking := []            # いま用意しているもの
 
 var _ready_q := {"ship": [], "plane": [], "spacecraft": []}
 var _thread: Thread
@@ -135,6 +141,17 @@ func _prepare(delta: float) -> void:
 		var r: Array = _thread.wait_to_finish()
 		_thread = null
 		var s: FleetStand = r[0]
+		if not _asking.is_empty():
+			var q := _asking
+			_asking = []
+			_wait = maxf(_wait, 1.0)
+			if s == null:
+				placed.emit("「%s」のモデルを読み込めませんでした" % q[0].get("name", ""))
+				return
+			var w := Geo.to_world(q[1].x, q[1].y)
+			var err := traffic.place_stand(s, Vector2(w.x, w.z), q[2])
+			placed.emit("「%s」を出しました" % s.title if err == "" else "「%s」を出せません: %s" % [s.title, err])
+			return
 		if s:
 			_recent[s.id] = true
 			_ready_q[s.kind].append(s)
@@ -149,6 +166,12 @@ func _prepare(delta: float) -> void:
 		if _empty[k] <= 0.0:
 			_empty.erase(k)
 	_wait -= delta
+	if not _asked.is_empty() and not main.model_panel.settling() and not main.flight.busy:
+		_asking = _asked.pop_front()
+		var rec: Dictionary = _asking[0]
+		_thread = Thread.new()
+		_thread.start(func() -> Array: return [_fetch(rec), true, false], Thread.PRIORITY_LOW)
+		return
 	# 自分で開いている間は、読み込みを取り合わない
 	if _wait > 0.0 or (Flight.rush and not _space) or main.model_panel.settling() or main.flight.busy:
 		return
@@ -181,12 +204,35 @@ static func _make(kind: String, skip: Array, recent: Dictionary, space: bool) ->
 	var rec: Dictionary = (fresh if not fresh.is_empty() else list).pick_random()
 	var key := FleetStand.key_of(rec)
 	var old := FileAccess.file_exists(FleetStand.DIR.path_join(key + ".res"))
+	return [_fetch(rec), not old, false]
+
+
+## (別スレッド) 写しを用意する。途中でアプリが落ちた回数を覚えておく
+static func _fetch(rec: Dictionary) -> FleetStand:
+	var cf := ConfigFile.new()
+	cf.load(STATE)
+	var key := FleetStand.key_of(rec)
 	cf.set_value("tries", key, int(cf.get_value("tries", key, 0)) + 1)
 	cf.save(STATE)
 	var s := FleetStand.fetch(rec)
 	cf.set_value("tries", key, null if s else 9)     # 形が読めなかったものも、設定を変えるまで試さない
 	cf.save(STATE)
-	return [s, not old, false]
+	return s
+
+
+## 海図から出せる、保存した船の記録
+static func ships_to_place() -> Array:
+	if not works():
+		return []
+	var cf := ConfigFile.new()
+	cf.load(STATE)
+	return VehicleLibrary.list().filter(func(r):
+		return Flight.kind_of(r) == "ship" and usable(r, false) and int(cf.get_value("tries", FleetStand.key_of(r), 0)) < 2)
+
+
+## 保存した船 rec を、海図の p に出す (モデルの用意ができたら placed で知らせる)
+func place(rec: Dictionary, p: Vector3, order: TrafficShip.Order) -> void:
+	_asked.append([rec, Geo.to_latlon(p), order])
 
 
 ## 出せる乗り物か: 名前をつけて保存してあり、このデバイスにモデルがある。
@@ -214,7 +260,7 @@ func _process(delta: float) -> void:
 				_drop(f)
 			else:
 				f.visible = f.phase == FleetFlyer.Phase.SPACE or not sp
-	if mode > 0 or _thread:
+	if mode > 0 or _thread or not _asked.is_empty():
 		_prepare(delta)
 	var me: Node3D = main.vehicle()
 	if me == null:
@@ -240,7 +286,7 @@ func _drop(f: FleetFlyer) -> void:
 func _manage(me: Node3D) -> void:
 	var mine := _mine()
 	for s in traffic.ships:
-		if s.stand and s.stand.id in mine:
+		if s.stand and s.stand.id in mine and not s.kept:
 			s.arrived = true        # その船に乗り換えた
 	var c := Vector2(me.global_position.x, me.global_position.z)
 	for f: FleetFlyer in flyers.duplicate():
