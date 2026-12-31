@@ -14,7 +14,7 @@ const GROUPS := [
 		"test_views", "test_steady_views", "test_chart_world", "test_chart_contacts", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
-	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_sails", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
+	["test_ballistics", "test_weapon_rig", "test_named_gun_bones", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_sails", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_follow_ship", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_window_glow", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
@@ -5765,6 +5765,48 @@ func test_weapon_rig() -> void:
 	rig.setup(s, s)
 	var ok := rig.mounts.size() == 1
 	check("英語の名前の砲塔: 口径と砲身 2 本", ok and rig.mounts[0].cal == 203.0 and rig.mounts[0].barrels.size() == 1 and rig.muzzles(rig.mounts[0]).size() == 2)
+	s.queue_free()
+
+
+## 砲身の名前に「砲塔」が入るボーン (砲塔1_406mm_砲1): 砲身の軸は X で砲口の目印があり、砲塔の軸は喫水線の高さ。目安の角度も使う
+func test_named_gun_bones() -> void:
+	var s := Node3D.new()
+	root.add_child(s)
+	var sk := Skeleton3D.new()
+	s.add_child(sk)
+	# 砲身は休めの姿勢で 40° 上を向いている
+	var up40 := Basis(Vector3.UP, PI * 0.5) * Basis(Vector3.BACK, deg_to_rad(40.0))
+	for x in [["砲座1_406mm", -1, Vector3(0, 0, -60), Basis.IDENTITY], ["砲塔1_406mm", 0, Vector3.ZERO, Basis.IDENTITY],
+			["砲塔1_406mm_砲1", 1, Vector3(-2, 9, -4), up40], ["砲塔1_406mm_砲1_砲口", 2, Vector3(16, 0, 0), Basis.IDENTITY],
+			["砲塔1_406mm_砲2", 1, Vector3(2, 9, -4), up40], ["砲塔1_406mm_砲2_砲口", 4, Vector3(16, 0, 0), Basis.IDENTITY]]:
+		var b := sk.add_bone(x[0])
+		if x[1] >= 0:
+			sk.set_bone_parent(b, x[1])
+		sk.set_bone_rest(b, Transform3D(x[3], x[2]))
+		sk.set_bone_pose(b, Transform3D(x[3], x[2]))
+	sk.set_bone_meta(1, "extras", {"旋回の目安_度": [-145, 145], "仰角の目安_度": [-2, 45]})
+	for x in [["箱", 1, Vector3(12, 3, 14), Vector3(0, 9, 3)], ["筒1", 2, Vector3(16, 0.6, 0.6), Vector3(8, 0, 0)], ["筒2", 4, Vector3(16, 0.6, 0.6), Vector3(8, 0, 0)]]:
+		var at := BoneAttachment3D.new()
+		sk.add_child(at)
+		at.bone_idx = x[1]
+		at.add_child(_box_node(x[0], x[2], x[3]))
+	s.add_child(_box_node("Wire", Vector3(0.1, 0.1, 80), Vector3(0, 12, -40)))
+	var rig := WeaponRig.new()
+	rig.setup(s, s)
+	var ok: bool = rig.mounts.size() == 1 and rig.mounts[0].barrels.size() == 2
+	check("「砲塔1_406mm_砲1」を砲塔 1 の砲身と見る", ok, str(rig.mounts.map(func(m): return [m.key, m.barrels.size()])))
+	if ok:
+		var m := rig.mounts[0]
+		check("旋回の中心はボーンの位置 (前後・左右)", Vector2(m.pivot.x, m.pivot.z).distance_to(Vector2(0, -60)) < 0.01 and m.pivot.y > 5.0, str(m.pivot))
+		check("休めの仰角 40° が分かる", absf(rad_to_deg(m.barrels[0].elev0) - 40.0) < 0.5 and (m.fwd as Vector3).z < -0.99, "%.1f°" % rad_to_deg(m.barrels[0].elev0))
+		var want := Vector3(cos(0.3), sin(0.3), 0)
+		var a := WeaponRig.angles_to(m, want)
+		rig.set_angles(m, a.x, a.y)
+		check("砲身 (X 軸) が狙った向きを向く", sk.get_bone_global_pose(2).basis.x.normalized().distance_to(want) < 0.01, str(sk.get_bone_global_pose(2).basis.x))
+		var lim := NavalGuns.default_limits(m)
+		check("モデルに書いてある目安の角度を使う", lim.left == 145.0 and lim.right == 145.0 and lim.emin == -2.0 and lim.elev == 45.0, str(lim))
+	check("張り線は砲身のじゃまに数えない", WeaponRig.wires(s).size() == 1)
+	check("目安の無い高角砲は真上近くまで、主砲は 45° まで", NavalGuns.default_limits({"cal": 127.0}).elev == 85.0 and NavalGuns.default_limits({"cal": 356.0}).elev == 45.0)
 	s.queue_free()
 
 

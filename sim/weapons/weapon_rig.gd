@@ -45,9 +45,16 @@ static func is_turret_name(n: String) -> bool:
 
 
 static func is_barrel_name(n: String) -> bool:
-	if is_other_weapon(n) or n.contains("砲塔"):
+	if is_other_weapon(n):
 		return false
+	if n.contains("砲塔"):
+		return _rx("砲塔.*[_ .・][^_ .・]*(砲|砲身)$").search(label_of(n)) != null   # 「砲塔1_406mm_砲1」= 砲塔1 の 1 番の砲身
 	return label_of(n).ends_with("砲") or _rx("(?i)barrel|砲身").search(n) != null
+
+
+## 砲口の目印 (「〜_砲口」): 砲身の先に置いた、形の無い部品やボーン
+static func is_muzzle_name(n: String) -> bool:
+	return label_of(n).ends_with("砲口") or _rx("(?i)muzzle").search(n) != null
 
 
 static func is_director_name(n: String) -> bool:
@@ -130,6 +137,39 @@ static func _reset(n: Node) -> void:
 				(n as Skeleton3D).set_bone_pose(b, r[b])
 
 
+## モデルに書いてある砲塔の目安 (glTF の extras。Blender の「カスタムプロパティ」): {left, right, emin, elev [度], cal [mm]}。
+## 「旋回の目安_度」 [右 (マイナス), 左]、「仰角の目安_度」 [下, 上]、「砲径mm」
+static func guide_of(it: Dictionary) -> Dictionary:
+	var ex: Variant = null
+	if it.bone >= 0:
+		var sk := it.node as Skeleton3D
+		if sk.has_bone_meta(it.bone, "extras"):
+			ex = sk.get_bone_meta(it.bone, "extras")
+	elif (it.node as Node).has_meta("extras"):
+		ex = (it.node as Node).get_meta("extras")
+	var out := {}
+	if not ex is Dictionary:
+		return out
+	var yaw := _pair(ex.get("旋回の目安_度"))
+	if yaw != Vector2.INF and yaw.x <= 0.0 and yaw.y >= 0.0:
+		out["right"] = -yaw.x
+		out["left"] = yaw.y
+	var el := _pair(ex.get("仰角の目安_度"))
+	if el != Vector2.INF and el.y > 0.0:
+		out["emin"] = clampf(el.x, -20.0, 0.0)
+		out["elev"] = el.y
+	var cal: Variant = ex.get("砲径mm")
+	if (cal is float or cal is int) and cal > 0:
+		out["cal"] = float(cal)
+	return out
+
+
+static func _pair(v: Variant) -> Vector2:
+	if (v is Array or v is PackedFloat32Array or v is PackedFloat64Array) and v.size() == 2 and (v[0] is float or v[0] is int) and (v[1] is float or v[1] is int):
+		return Vector2(minf(v[0], v[1]), maxf(v[0], v[1]))
+	return Vector2.INF
+
+
 static func _under(t: Array[Dictionary], i: int, anc: int) -> bool:
 	var p: int = t[i].up
 	while p >= 0:
@@ -201,6 +241,9 @@ func setup(ship: Node3D, visual: Node3D) -> void:
 		var cal := caliber_from_name(label)
 		if cal <= 0.0:
 			cal = caliber_from_name(t[i].name)
+		m["guide"] = guide_of(t[i])
+		if cal <= 0.0:
+			cal = float(m.guide.get("cal", 0.0))
 		# 名前に口径が無ければ砲身の長さから (見えている砲身は口径の 40 倍ほど)
 		m["cal"] = cal if cal > 0.0 else Ballistics.nearest_caliber(1000.0 * float(m.len) / 40.0)
 		m["group"] = group_name(label + " " + String(t[i].name), m.cal)
@@ -368,8 +411,16 @@ func _make_mount(t: Array[Dictionary], i: int, turrets: Array[int], skins: Dicti
 	for p in pts:
 		bb = bb.expand(p)
 	var pivot := rel.origin
-	if not bb.grow(0.15 * bb.size.length()).has_point(pivot):
-		pivot = bb.get_center()   # 原点がモデル全体の原点のまま: 部品の真ん中で回す
+	var room := bb.grow(0.15 * bb.size.length())
+	if not room.has_point(pivot):
+		# 旋回の軸は上下どこにあっても同じ: 軸が喫水線の高さなどに置いてあれば、砲塔の高さまで軸に沿ってずらす
+		var h0 := INF
+		for p in pts:
+			h0 = minf(h0, (p - pivot).dot(up))
+		var on_axis := pivot + up * h0
+		# 何基もの砲塔の原点が同じ所なら、それはモデル全体の原点で、軸ではない
+		var shared := turrets.any(func(k): return k != i and (t[k].rel as Transform3D).origin.distance_to(rel.origin) < 0.01 * bb.size.length())
+		pivot = on_axis if room.has_point(on_axis) and not shared else bb.get_center()   # 軸が分からなければ部品の真ん中で回す
 	# 機銃は小さくて数が多いので切り離さない (砲塔ごと回るだけ)
 	var small := caliber_from_name(String(t[i].name))
 	if bi.is_empty() and (small <= 0.0 or small >= 57.0):
@@ -383,8 +434,12 @@ func _make_mount(t: Array[Dictionary], i: int, turrets: Array[int], skins: Dicti
 		var d := brel.basis.y.normalized()
 		if t[k].split:
 			d = _far_dir(bp, pivot, up).normalized()   # 何本もの砲身が 1 つのメッシュになっている
-		elif t[k].mesh or absf(d.dot(up)) > 0.94:
-			d = _long_dir(bp, brel.origin, d)
+		else:
+			var mz := _muzzle_dir(t, k)
+			if mz != Vector3.ZERO:
+				d = mz      # 砲口の目印がある: ボーンの軸の決め方によらず、根もとから砲口へ
+			elif t[k].mesh or absf(d.dot(up)) > 0.94:
+				d = _long_dir(bp, brel.origin, d)
 		var h := _flat(d, up)
 		if h.length() < 0.05:
 			continue
@@ -423,6 +478,16 @@ func _make_mount(t: Array[Dictionary], i: int, turrets: Array[int], skins: Dicti
 	m["radius"] = rad
 	m["body"] = _body(_points(t, i, skins, bi), pivot, up, m.fwd, barrels.is_empty())
 	return m
+
+
+## 砲身の根もとから砲口の目印への向き。目印が無ければ ZERO
+static func _muzzle_dir(t: Array[Dictionary], k: int) -> Vector3:
+	var from := (t[k].rel as Transform3D).origin
+	var sum := Vector3.ZERO
+	for q in t.size():
+		if is_muzzle_name(t[q].name) and _under(t, q, k):
+			sum += (t[q].rel as Transform3D).origin - from
+	return sum.normalized() if sum.length() > 1.0e-4 else Vector3.ZERO
 
 
 ## 砲身の太さの半径: 中ほどから先の点の、砲身の中心線からの距離 (多い方から 1 割は手すりなどとみなして除く)
@@ -786,6 +851,15 @@ func turret_nodes() -> Dictionary:
 	for m in mounts:
 		if not m.joint.is_empty() and m.joint.bone < 0:
 			out[m.joint.node] = true
+	return out
+
+
+## 張り線 (空中線・索・満艦飾) の部品。砲身の行く手をふさぐ物に数えない: 撃つときは外すもので、艦尾まで張ってあると後ろの砲が回れなくなる
+static func wires(visual: Node) -> Dictionary:
+	var out := {}
+	for n in visual.find_children("*", "MeshInstance3D", true, false):
+		if _rx("(?i)(^|[^a-z])(wires?|rigging|ropes?|antenna_?wires?)([^a-z]|$)|張り線|空中線|ワイヤ|ロープ").search(String(n.name)) != null:
+			out[n] = true
 	return out
 
 

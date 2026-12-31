@@ -147,9 +147,9 @@ func _refresh() -> void:
 		var c: Dictionary = cfg.get("mounts", {}).get(m.key, {})
 		_f.cal.set_value_no_signal(float(c.get("cal", 0.0)))
 		_f.reload.set_value_no_signal(float(c.get("reload", 0.0)))
-		_f.left.set_value_no_signal(float(c.get("left", 150.0)))
-		_f.right.set_value_no_signal(float(c.get("right", 150.0)))
-		_f.elev.set_value_no_signal(float(c.get("elev", 45.0)))
+		_f.left.set_value_no_signal(float(c.get("left", m.dflt.left)))
+		_f.right.set_value_no_signal(float(c.get("right", m.dflt.right)))
+		_f.elev.set_value_no_signal(float(c.get("elev", m.dflt.elev)))
 		_group.select(maxi(GROUPS.find(m.group), 0))
 	var ex: Array = cfg.get("extra", [])
 	if x >= 0 and x < ex.size():

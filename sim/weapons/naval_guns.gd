@@ -70,7 +70,9 @@ func set_ship(s: Ship, cfg: Dictionary, model_xf: Transform3D) -> void:
 		rig.setup(s, s._visual)
 	configure(cfg, model_xf)
 	if s.spec and s._visual:
-		var tris := DeckMap.triangles(s, s._visual, rig.turret_nodes())
+		var skip := rig.turret_nodes()
+		skip.merge(WeaponRig.wires(s._visual))
+		var tris := DeckMap.triangles(s, s._visual, skip)
 		var l := s.hull_length
 		var b := s.hull_beam
 		var d := DeckMap.new()
@@ -150,10 +152,12 @@ func configure(cfg: Dictionary, model_xf: Transform3D) -> void:
 		m["reload_s"] = float(c.get("reload", 0.0)) if float(c.get("reload", 0.0)) > 0.0 else g.reload
 		m["trav"] = deg_to_rad(g.traverse)
 		m["erate"] = deg_to_rad(g.elevate)
-		m["yaw_l"] = deg_to_rad(clampf(float(c.get("left", 150.0)), 0.0, 180.0))
-		m["yaw_r"] = deg_to_rad(clampf(float(c.get("right", 150.0)), 0.0, 180.0))
-		m["emin"] = deg_to_rad(-5.0)
-		m["emax"] = deg_to_rad(clampf(float(c.get("elev", 45.0)), 5.0, 90.0))
+		m["dflt"] = default_limits(m)
+		m["yaw_l"] = deg_to_rad(clampf(float(c.get("left", m.dflt.left)), 0.0, 180.0))
+		m["yaw_r"] = deg_to_rad(clampf(float(c.get("right", m.dflt.right)), 0.0, 180.0))
+		m["own_yaw"] = absf(float(m.yaw_l) - deg_to_rad(m.dflt.left)) > 0.01 or absf(float(m.yaw_r) - deg_to_rad(m.dflt.right)) > 0.01
+		m["emin"] = deg_to_rad(m.dflt.emin)
+		m["emax"] = deg_to_rad(clampf(float(c.get("elev", m.dflt.elev)), 5.0, 90.0))
 		m["v0"] = g.v0
 		m["table"] = Ballistics.table(m.cal, g.v0, minf(rad_to_deg(m.emax), 50.0))
 		m["load"] = 0.0
@@ -166,6 +170,14 @@ func configure(cfg: Dictionary, model_xf: Transform3D) -> void:
 	changed.emit()
 
 
+## 設定していないときの限界 [度]: モデルに書いてある目安、無ければ口径から (高角砲・機銃はぐるりと回り、真上近くまで上がる)
+static func default_limits(m: Dictionary) -> Dictionary:
+	var small: bool = m.cal <= 130.0 and not m.get("virtual", false)
+	var out := {"left": 180.0, "right": 180.0, "emin": -10.0, "elev": 85.0} if small else {"left": 150.0, "right": 150.0, "emin": -5.0, "elev": 45.0}
+	out.merge(m.get("guide", {}), true)
+	return out
+
+
 ## 旋回できる範囲 [lo, hi] (元の向きから、左回りが正)。砲身が船体に当たる手前まで
 func _limits(m: Dictionary) -> void:
 	m["lo"] = -float(m.yaw_r)
@@ -173,6 +185,16 @@ func _limits(m: Dictionary) -> void:
 	m["clear"] = deck.clearance(m) if deck.nx > 0 else [PackedFloat32Array(), PackedFloat32Array()]
 	if not (m.get("gap", {}) as Dictionary).is_empty():
 		GunClear.apply(m, m.gap)
+		# 片側がすぐ艦橋などに当たる砲は、その分を開いた側へ回せる (前や後ろを向けて休ませてある舷側の砲)。
+		# 舷窓の砲 (目安がもともと狭い) と、自分で角度を決めた砲はそのまま
+		if not m.own_yaw and float(m.yaw_l) + float(m.yaw_r) > deg_to_rad(120.0):
+			var no_l := float(m.yaw_l) - float(m.hi)
+			var no_r := float(m.yaw_r) + float(m.lo)
+			if no_r > no_l + 0.01:
+				m.hi = minf(float(m.yaw_l) + no_r, PI)
+			elif no_l > no_r + 0.01:
+				m.lo = -minf(float(m.yaw_r) + no_l, PI)
+			GunClear.apply(m, m.gap)
 		return
 	if deck.nx == 0 or (m.axis as Vector3).y < 0.7:      # 甲板の図で決められるのは、上を向いた砲塔だけ
 		return
