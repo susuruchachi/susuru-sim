@@ -110,7 +110,7 @@ func refresh() -> void:
 		_pick.add_item(p.name)
 		if p.id == now:
 			_pick.select(_pick.item_count - 1)
-	_del.visible = now != SpacePorts.DEFAULT.id
+	_del.visible = now != SpacePorts.DEFAULT.id and now != Iss.PORT.id
 	_texts()
 
 
@@ -134,5 +134,5 @@ func _texts() -> void:
 	_stop.visible = _auto.visible
 	_out.visible = d.on and docked
 	_move.visible = d.on and not docked
-	_here.visible = d.on and not docked
+	_here.visible = d.on and not docked and not d.at_iss()
 	reset_size()

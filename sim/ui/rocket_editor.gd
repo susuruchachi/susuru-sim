@@ -1093,23 +1093,23 @@ func _show_guns() -> void:
 	var e := LineEdit.new()
 	e.text = String(own.get("name", SpaceArms.group_name(m.label)))
 	e.max_length = 20
-	e.text_submitted.connect(func(t): _set_group(t))
+	e.text_submitted.connect(func(t): _set_weapon_group(t))
 	e.focus_exited.connect(func():
 		if e.is_inside_tree() and e.text != String(_gun_group(m).get("name", SpaceArms.group_name(m.label))):
-			_set_group(e.text))
+			_set_weapon_group(e.text))
 	card.add_child(e)
 	_note(card, "同じ名前の砲がひとまとまりになり、手で撃つか自動で撃つかを一緒に選べます")
 	g = _grid(card)
 	_pick(g, "飛び始めたとき", {"0": "手で撃つ", "25": "自動（レーザーは充電 25%）", "50": "自動（レーザーは充電 50%）", "100": "自動（レーザーは充電 最大）"},
 		str([0, 25, 50, 100].filter(func(x): return x <= (int(own.get("autoPower", 50)) if own.get("autoFire", false) else 0)).back()), func(k):
 			if own.is_empty():
-				_set_group(e.text, false)
+				_set_weapon_group(e.text, false)
 			var w := _gun_group(m)
 			w["autoFire"] = k != "0"
 			w["autoPower"] = maxf(float(k), 1.0) if k != "0" else 50.0)
 
 
-func _set_group(nm: String, show := true) -> void:
+func _set_weapon_group(nm: String, show := true) -> void:
 	nm = nm.strip_edges()
 	if nm == "" or _rig.mounts.is_empty():
 		return

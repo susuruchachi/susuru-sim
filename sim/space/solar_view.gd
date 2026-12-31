@@ -14,6 +14,7 @@ var terrain := BodyTerrain.new()
 ## 天体の名前を画面に出すか
 var names := false
 var target := ""                 # 行き先に選んだ天体
+var iss: Iss
 var _discs := {}                 # 番号 → [MeshInstance3D, ShaderMaterial, 写真を読んだか]
 var _rings := {}
 var _air: MeshInstance3D
@@ -692,6 +693,8 @@ class Marks:
 		for q in rows:
 			if q[0] == m:
 				home = q
+		if view.iss and view.iss.visible and view.iss.rocket():
+			_iss(cam, font, used)
 		for q in rows:
 			var b: Solar.Body = q[0]
 			var r: float = rank.call(b)
@@ -717,6 +720,28 @@ class Marks:
 			draw_arc(p, rr, 0.0, TAU, 40, c * Color(1, 1, 1, 0.7), 1.0, true)
 			draw_string_outline(font, Vector2(box.position.x, box.end.y - 4.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, Color(0, 0, 0, 0.6))
 			draw_string(font, Vector2(box.position.x, box.end.y - 4.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, c)
+
+
+	## ISS の名前と距離 (地球の陰のときは出さない)
+	func _iss(cam: Camera3D, font: Font, used: Array[Rect2]) -> void:
+		var i := view.iss
+		var d := i.distance()
+		var o := cam.global_position + i.pos.normalized() * 1000.0
+		var h := Iss.RE + i.rocket().height_now
+		var b := i.pos.y * h / d      # 地球の中心までの距離 h の、視線の向きの分
+		if d < 300.0 or cam.is_position_behind(o) or b < 0.0 and d > -b and h * h - b * b < Iss.RE * Iss.RE:
+			return
+		var p := cam.unproject_position(o if d > 5000.0 else i.rocket().global_position + i.pos)
+		var text := "ISS  %s" % SolarView.far_text(d)
+		var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		var side := cam.unproject_position(cam.global_position + i.pos.normalized() * 1000.0 + cam.global_basis.x * 60000.0 / d).distance_to(cam.unproject_position(cam.global_position + i.pos.normalized() * 1000.0))
+		var box := Rect2(p + Vector2(12.0 + side, -w.y * 0.5), w)
+		used.append(box)
+		var c := Color(1.0, 0.95, 0.7, 0.9)
+		if d > 1500.0:
+			draw_arc(p, 8.0, 0.0, TAU, 24, c * Color(1, 1, 1, 0.7), 1.0, true)
+		draw_string_outline(font, Vector2(box.position.x, box.end.y - 4.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, Color(0, 0, 0, 0.6))
+		draw_string(font, Vector2(box.position.x, box.end.y - 4.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, c)
 
 
 static func far_text(d: float) -> String:

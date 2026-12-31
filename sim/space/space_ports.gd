@@ -42,7 +42,7 @@ static func save() -> bool:
 
 ## 選べる港。最後はいつも標準の港
 static func all() -> Array:
-	return data().ports + [DEFAULT]
+	return data().ports + [DEFAULT, Iss.PORT]
 
 
 static func target() -> Dictionary:

@@ -437,7 +437,8 @@ func set_hour(h: float) -> void:
 		_fog_base = 3.912 / maxf(visibility, 50.0)
 		_update_fog()
 		# 明るさの自動調整の代わり: 薄暗いときは露出を上げる (人の目が慣れるのと同じ)
-		var lum := sun_color.g * maxf(sun_dir.y, 0.0) + horizon_color.g * 2.0
+		# 宇宙では、太陽が低くても船は正面から照らされる
+		var lum := sun_color.g * maxf(maxf(sun_dir.y, 0.0), 0.7 * space_dark(altitude)) + horizon_color.g * 2.0
 		lum += light_color.g * maxf(light_dir.y, 0.0) * float(use_moon)
 		# 夜は目が暗さに慣れるぶん、もう少し上げる。ただし月が暗いほど上げない (新月の真夜中は本当に暗い)
 		exposure = clampf(1.5 / maxf(lum, 0.05), 0.5, 1.5 + 2.0 * night * sqrt(mb))
