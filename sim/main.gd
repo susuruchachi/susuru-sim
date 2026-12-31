@@ -241,6 +241,7 @@ func _ready() -> void:
 	museum.name = "MuseumShips"
 	museum.terrain = terrain
 	museum.get_ship = func(): return ship
+	museum.get_viewer = vehicle
 	museum.approached.connect(func(t): hud.toast(t, 8.0))
 	add_child(museum)
 
