@@ -7,7 +7,7 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_fast_flight", "test_core", "test_main_compiles", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
+	["test_fast_flight", "test_core", "test_main_compiles", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_model_swap", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_museum_ships", "test_collada", "test_split_hull_import",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_formation", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
@@ -1184,6 +1184,91 @@ func test_vehicle_bundle() -> void:
 	for d in [a, b]:
 		ModelLoader._remove_dir(d)
 	DirAccess.remove_absolute(zip)
+
+
+## 保存した船のモデルの差し替え: 設定と位置が残り、読めないときは元のまま、前のモデルに戻せる
+func test_model_swap() -> void:
+	VehicleLibrary.dir_override = "user://test_swap"
+	ModelLoader._remove_dir("user://test_swap")
+	ModelLoader._remove_dir("user://test_swap_src")
+	DirAccess.make_dir_recursive_absolute("user://test_swap_src")
+	# 船体 (12 m) を k 倍して d だけずらした .obj。bow = 船首に足す棒の長さ
+	var obj := func(nm: String, k: float, d: Vector3, bow := 0.0) -> String:
+		var tris := HullBuilder.build()
+		var t := ""
+		var z := 0.0
+		for v in tris:
+			z = minf(z, v.z)
+		for q in [Vector3(-0.05, 0.5, z), Vector3(0.05, 0.5, z), Vector3(0, 0.5, z - bow)] if bow > 0.0 else []:
+			tris.append(q)
+		for v in tris:
+			var w := v * k + d
+			t += "v %f %f %f\n" % [w.x, w.y, w.z]
+		for i in range(1, tris.size() + 1, 3):
+			t += "f %d %d %d\n" % [i, i + 1, i + 2]
+		var p := "user://test_swap_src/" + nm
+		var f := FileAccess.open(p, FileAccess.WRITE)
+		f.store_string(t)
+		f.close()
+		return p
+	var p := ModelPanel.new()
+	root.add_child(p)
+	var ready := func():
+		while p._task >= 0 or p._settling or (int(p._record.get("rev", 0)) > 0 and String(p._record["model"].get("sha256", "")) == ""):
+			await process_frame
+		await process_frame
+	await p._load_path(obj.call("a.obj", 1.0, Vector3.ZERO))
+	await ready.call()
+	p._name.text = "改良する船"
+	p.funnel_tab.set_funnels([{"base": [0.0, 2.0, 1.0], "height": 2.0, "diameter": 0.5, "type": "coal"}], p.funnel_tab.mt)
+	p.views = [{"name": "甲板", "pos": [0.5, 2.0, -3.0], "dir": [0.0, 0.0, -1.0]}]
+	p._turn.set_value_no_signal(7.0)
+	await p._save(false)
+	var id: String = p._record["id"]
+	var first := VehicleLibrary.load_record(id)
+	var at := func(r: Dictionary) -> Vector3:
+		var b: Array = r["funnels"][0]["base"]
+		return SisterShips.xf_of(r["frame"]) * Vector3(b[0], b[1], b[2])
+	var swap := func(path: String) -> Dictionary:
+		p._swap = VehicleLibrary.load_record(id)
+		await p._load_path(path)
+		await ready.call()
+		return VehicleLibrary.load_record(id)
+	# 同じ座標のまま船首を伸ばした: 縮尺と位置は変わらない
+	var r: Dictionary = await swap.call(obj.call("b.obj", 1.0, Vector3.ZERO, 1.0))
+	check("差し替え: 同じ記録のままモデルだけ替わる", r["model"]["sha256"] != first["model"]["sha256"] and r["name"] == "改良する船" and r["turn_diameter"] == 7.0
+		and VehicleLibrary.list().size() == 1, "%s %s" % [r["turn_diameter"], VehicleLibrary.list().size()])
+	check("差し替え: 伸ばしても縮尺は同じ、煙突・視点はモデルの同じ所", absf(r["frame"]["loa"] - first["frame"]["loa"] - 1.0) < 0.05
+		and r["funnels"][0]["base"] == first["funnels"][0]["base"] and r["views"][0]["pos"] == first["views"][0]["pos"], "%.2f → %.2f m" % [first["frame"]["loa"], r["frame"]["loa"]])
+	# 読めないファイル: 記録も、開いている船もそのまま
+	var bad := FileAccess.open("user://test_swap_src/bad.glb", FileAccess.WRITE)
+	bad.store_string("x")
+	bad.close()
+	var same: Dictionary = await swap.call("user://test_swap_src/bad.glb")
+	check("差し替え: 読めないファイルなら元のまま", same == r and p._cfg_pending.is_empty() and p._file_name == "b.obj")
+	await p.unswap(id)
+	await ready.call()
+	var back := VehicleLibrary.load_record(id)
+	check("差し替え: 前のモデルに戻せる", back["model"]["sha256"] == first["model"]["sha256"] and back["funnels"] == first["funnels"]
+		and back["before_swap"]["model"]["sha256"] == r["model"]["sha256"] and absf(p.spec.length_overall - first["frame"]["loa"]) < 0.01)
+	# 単位と原点が違うモデル: 大きさを合わせ、煙突は船の同じ所へ動かす
+	var c: Dictionary = await swap.call(obj.call("c.obj", 39.37, Vector3(0, 100, 900)))
+	check("差し替え: 単位・原点が違っても、大きさと煙突の場所が合う", absf(c["frame"]["loa"] - first["frame"]["loa"]) < 0.02
+		and (at.call(c) as Vector3).distance_to(at.call(first)) < 0.1 and absf(c["funnels"][0]["height"] - 2.0) < 0.05,
+		"%s → %s  全長 %.2f  喫水 %.2f → %.2f" % [at.call(first), at.call(c), c["frame"]["loa"], first["frame"]["draft"], c["frame"]["draft"]])
+	# 前後が逆に見分けられた船: 元の向きのまま
+	p._want["flip"] = true
+	p._run()
+	await ready.call()
+	var f0 := VehicleLibrary.load_record(id)
+	f0["frame"] = c["frame"]  # 元の向きは flip なし、記録は flip あり = 見分けが逆になったのと同じ
+	VehicleLibrary.write_raw(f0)
+	var f1: Dictionary = await swap.call(obj.call("d.obj", 39.37, Vector3(0, 100, 900), 0.1))
+	check("差し替え: 船首の見分けが変わっても元の向きのまま", ModelPanel._near(SisterShips.xf_of(f1["frame"]).basis.orthonormalized(), SisterShips.xf_of(c["frame"]).basis.orthonormalized()))
+	p.queue_free()
+	ModelLoader._remove_dir("user://test_swap")
+	ModelLoader._remove_dir("user://test_swap_src")
+	VehicleLibrary.dir_override = ""
 
 
 ## 姉妹船: 原点・向き・大きさの違うモデルでも、視点と煙突が船の同じ所に来る。変えた項目だけが写る
