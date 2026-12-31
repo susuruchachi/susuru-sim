@@ -533,6 +533,11 @@ func others(r: Rocket) -> Array[Dictionary]:
 	if is_instance_valid(dock) and dock.on and is_instance_valid(dock._view) and dock.distance() < 1.0e6:
 		l.append({"id": "@dock", "name": dock.port.get("name", "母港"), "kind": "宇宙港", "p": dock._view.global_position - r.global_position, "v": dock.to_world() * -dock.vel,
 			"len": 0.0, "col": GREEN, "fwd": Vector3.ZERO})
+	var iss: Iss = flight.main.space.iss if flight.main and flight.main.get("space") else null
+	if iss and iss.known and iss.rocket() == r and not Solar.away():
+		l = l.filter(func(o): return o.id != "@dock" or not dock.at_iss())
+		var b := r.orbit.frame().inverse() * iss.frame()
+		l.append({"id": "@iss", "name": "ISS", "kind": "国際宇宙ステーション・高さ %d km" % roundi(iss.orbit.alt() / 1000.0), "p": iss.pos, "v": iss.vel, "len": Iss.SIZE, "col": Color(1.0, 0.95, 0.7), "fwd": -b.z})
 	return l
 
 
@@ -929,7 +934,7 @@ func _mini_text(r: Rocket, f: Font, fs: int) -> void:
 func contacts(r: Rocket) -> Array:
 	var l := []
 	for o in others(r):
-		if o.id.begins_with("@f"):
+		if o.id.begins_with("@f") or o.id == "@iss" and o.p.length() < 1.0e6:
 			l.append([o.p, o.col, 3.2])
 	if is_instance_valid(flight.arms):
 		for t in flight.arms.targets():
@@ -1095,7 +1100,8 @@ func _text(r: Rocket) -> void:
 func look_near() -> void:
 	var far := 1000.0
 	for id in _others:
-		far = maxf(far, (_others[id].p as Vector3).length())
+		if id != "@iss" or _others.size() == 1 or _others[id].p.length() < 1.0e6:
+			far = maxf(far, (_others[id].p as Vector3).length())
 	look("ship", far * 2.8)
 
 

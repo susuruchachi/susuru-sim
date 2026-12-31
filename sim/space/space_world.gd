@@ -9,6 +9,7 @@ extends Node
 var main: Node3D
 var globe := Globe.new()
 var view := SolarView.new()       # 太陽・惑星・衛星・小惑星
+var iss := Iss.new()             # 国際宇宙ステーション
 var active := false
 var _off: Array = []             # [節, 前の process_mode, 前の visible]
 var _from := Vector2.ZERO        # 地上の物が覚えている座標の原点 (緯度, 経度)
@@ -26,6 +27,11 @@ func _ready() -> void:
 	view.sky = main.sky
 	view.globe = globe
 	add_child(view)
+	iss.name = "Iss"
+	iss.main = main
+	iss.message.connect(func(t): main.hud.toast(t, 8.0))
+	view.iss = iss
+	add_child(iss)
 	RenderingServer.frame_pre_draw.connect(_late)
 
 

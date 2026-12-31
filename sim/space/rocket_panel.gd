@@ -49,6 +49,7 @@ func _ready() -> void:
 		_btn(f, s.name, Color(0.88, 0.95, 1.0), func(): _start(flight.start_pad.bind(s.lat, s.lon, s.name, s.y)))
 	_btn(f, "今いる所のそば", Color(0.6, 1.0, 0.75), func(): _start(flight.start_pad_here))
 	_btn(f, "軌道の上から（高さ 400 km）", Color(0.75, 0.8, 1.0), func(): _start(flight.start_orbit))
+	_btn(f, "ISS のそばから（本物が今いる所）", Color(0.75, 0.8, 1.0), func(): _start(flight.start_iss))
 	_label("「自動で軌道へ」で打ち上げ、「自動で帰還」で地上へ戻ります。立って降りられる機体は発射台へ、カプセルは近くの海へ降ります。「飛行機」の画面で目的地を選んでおくと、立って降りる機体はそこへ降ります。", Color(0.65, 0.75, 0.82))
 	_head("太陽系の天体へ")
 	_groups = _flow()
@@ -64,7 +65,7 @@ func _ready() -> void:
 	_back = _btn(_vb, "船に戻る", Color(1.0, 0.8, 0.45), func():
 		flight.main.hud.close_panels()
 		flight.leave())
-	_label("地球・惑星の画像: Solar System Scope (CC BY 4.0)、NASA / JPL / USGS / JAXA。地形: USGS。軌道: JPL Horizons", Color(0.5, 0.6, 0.68))
+	_label("地球・惑星の画像: Solar System Scope (CC BY 4.0)、NASA / JPL / USGS / JAXA。地形: USGS。軌道: JPL Horizons。ISS の形: NASA、軌道: CelesTrak", Color(0.5, 0.6, 0.68))
 	flight.changed.connect(func():
 		if visible:
 			refresh())

@@ -12,17 +12,21 @@ const PHASES := ["", "港に対して止まる", "入口へ", "進入中", "最�
 const FAR := 2.0e5             # これより遠い港は描かない
 const V_MAX := 120.0
 const LAT_MAX := 40.0
+const ISS_IN := 2.0e4          # ISS にこれより近づいたら港にする・離れたらやめる
+const ISS_OUT := 4.0e4
 const INNER := 200.0           # 横のずれの許しが狭い区間 [m]
 const FACES := {"px": [Vector3.RIGHT, Vector3.FORWARD, Vector3.UP], "nx": [Vector3.LEFT, Vector3.BACK, Vector3.UP], "py": [Vector3.UP, Vector3.RIGHT, Vector3.FORWARD],
 	"ny": [Vector3.DOWN, Vector3.RIGHT, Vector3.BACK], "pz": [Vector3.BACK, Vector3.RIGHT, Vector3.UP], "nz": [Vector3.FORWARD, Vector3.LEFT, Vector3.UP]}
 
 var r: Rocket
 var arms: SpaceArms
+var iss: Iss                    # 国際宇宙ステーション (港の 1 つ)
 var on := false                 # 港が軌道にある
 var phase := Phase.FREE
 var port := {}
 var station := Orbit.new()
-var home := Basis.IDENTITY      # 母港の座標 → 回らない座標
+var home := Basis.IDENTITY      # 母港の座標 → 回らない座標 (ISS では、軌道と一緒に回る)
+var spin := Vector3.ZERO         # その回る速さ (母港の座標) [rad/s]
 var goal := Transform3D.IDENTITY # 入港したときの艦 (母港の座標)
 var gate := Transform3D.IDENTITY # 港 (母港の座標)
 var at := Vector3.ZERO           # 艦の位置と速さ (母港の座標)
@@ -81,14 +85,8 @@ static func face(rs: RocketSpec, cg: Vector3) -> Transform3D:
 
 ## 今の艦の軌道に母港を置き、艦を港 p の手前 (docked なら港の中) に移す
 func place(p: Dictionary, docked: bool) -> void:
-	port = p
-	station = r.orbit.copy()
-	home = (r.orbit.frame() * Basis.looking_at(-r.global_basis.z, Vector3.UP)).orthonormalized()
-	_last = r.elapsed
-	_make_port()
-	on = true
+	_set_port(p)
 	var L := r.rs.hull.size.z
-	_entry = maxf(350.0, _keep + L)
 	at = goal.origin if docked else goal.origin + gate.basis * Vector3(L * 0.3 + 15.0, L * 0.1 + 8.0, _entry + maxf(250.0, L))
 	vel = Vector3.ZERO
 	_was = at
@@ -104,10 +102,53 @@ func place(p: Dictionary, docked: bool) -> void:
 	changed.emit()
 
 
+func _set_port(p: Dictionary) -> void:
+	port = p
+	_last = r.elapsed
+	spin = Vector3.ZERO
+	if at_iss():
+		_follow_iss()
+	else:
+		station = r.orbit.copy()
+		home = (r.orbit.frame() * Basis.looking_at(-r.global_basis.z, Vector3.UP)).orthonormalized()
+	_make_port()
+	on = true
+	_entry = maxf(350.0, _keep + r.rs.hull.size.z)
+
+
+func at_iss() -> bool:
+	return port.get("id", "") == "iss" and iss != null
+
+
+func _follow_iss() -> void:
+	station = iss.orbit
+	home = iss.frame()
+	spin = home.inverse() * Iss.turn_of(station)
+
+
+## 自分で飛んで ISS に近づいた: 艦はそのままで、ISS を港にする
+func near_iss() -> void:
+	_set_port(Iss.PORT)
+	phase = Phase.FREE
+	_measure()
+	_was = at
+	_touch = true
+	message.emit("ISS のそばに来ました。「港」の画面から、自動で入港できます")
+	changed.emit()
+
+
+## 艦の位置と速さを、母港の座標で測る
+func _measure() -> void:
+	var inv := home.inverse()
+	var o := r.orbit
+	at = inv * Vector3(o.x - station.x, o.y - station.y, o.z - station.z)
+	vel = inv * Vector3(o.vx - station.vx, o.vy - station.vy, o.vz - station.vz) - spin.cross(at)
+
+
 ## 艦の軌道を、母港の座標の at と vel に合わせる
 func _put(b: Variant = null) -> void:
 	var p := home * at
-	var v := home * vel
+	var v := home * (vel + spin.cross(at))
 	var o := r.orbit
 	o.x = station.x + p.x
 	o.y = station.y + p.y
@@ -136,11 +177,15 @@ func _make_port() -> void:
 	gate = SpacePorts.pose(port)
 	var cg := Vector3(0, 0, r._cg) + r._cxy
 	var f := face(r.rs, cg)
+	if at_iss() and not FACES.has(r.rs.dock.get("axis", "")):      # 決めていない船は、船首を付ける
+		f = Transform3D(Basis.IDENTITY, r.rs.hull.get_center() + Vector3.FORWARD * r.rs.hull.size.z * 0.5 - cg)
 	var turn := gate.basis * f.basis.inverse()
 	goal = Transform3D(turn, gate.origin - turn * f.origin)
 	var m := SpacePorts.load_model(port)
 	var tris := PackedVector3Array()
-	if m:
+	if at_iss():
+		tris = gate.affine_inverse() * iss.triangles()
+	elif m:
 		_view.add_child(m)
 		tris = DeckMap.triangles(_view, m, {})
 	elif port.id == "standard":
@@ -342,7 +387,17 @@ func _hold_attitude() -> void:
 
 
 func _physics_process(_dt: float) -> void:
-	if not on or not is_instance_valid(r):
+	if not is_instance_valid(r):
+		return
+	if iss and iss.near and not (on and phase != Phase.FREE):
+		var d := iss.distance()
+		if d < ISS_IN and not at_iss() and (not on or distance() > d):
+			near_iss()
+		elif on and at_iss() and d > ISS_OUT:
+			on = false
+			port = {}
+			changed.emit()
+	if not on:
 		return
 	if not r.high or r.wrecked or Solar.away():      # 港は地球の軌道にある
 		on = false
@@ -353,12 +408,12 @@ func _physics_process(_dt: float) -> void:
 	_last = r.elapsed
 	if t <= 0.0:
 		return
-	station.step(t)
-	var inv := home.inverse()
-	var o := r.orbit
+	if at_iss():
+		_follow_iss()
+	else:
+		station.step(t)
 	_was = at
-	at = inv * Vector3(o.x - station.x, o.y - station.y, o.z - station.z)
-	vel = inv * Vector3(o.vx - station.vx, o.vy - station.vy, o.vz - station.vz)
+	_measure()
 	if phase == Phase.DOCKED:
 		if r.lit or r.slide.length() > 0.3:
 			var pushed := r.lit

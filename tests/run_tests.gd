@@ -7,7 +7,7 @@ extends SceneTree
 ## 試験の組。CI では組ごとに別のマシンで同時に走らせる (.github/workflows/tests.yml)。
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
-	["test_fast_flight", "test_core", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
+	["test_fast_flight", "test_core", "test_main_compiles", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_vehicle_bundle", "test_model_bulb_and_appendages",
 		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_museum_ships", "test_collada", "test_split_hull_import",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
@@ -16,7 +16,7 @@ const GROUPS := [
 		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
-	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
+	["test_grounding", "test_autopilot_avoids", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
 	["test_flight_memory", "test_airplane", "test_airplane_landing", "test_airplane_controls", "test_airplane_no_speed_cap", "test_plane_pilot", "test_plane_vtol", "test_plane_fx", "test_flight_hud_text", "test_aircraft_analyzer", "test_airports", "test_day_lights", "test_sync_guard", "test_sync_big_model", "test_flight_sim_pack", "test_gear_model", "test_plane_bones", "test_ship_sim_carry", "test_plane_config", "test_plane_thrust_line", "test_tail_bumper", "test_screws", "test_warp_ship", "test_warp_plane", "test_multi_touch", "test_sub_parts", "test_submarine", "test_underwater"],
 ]
 
@@ -8828,4 +8828,82 @@ func test_warp_plane() -> void:
 				info = "うち早送り %.0f 秒 (1 秒分 %.0f µs)、やり直し %d 回" % [by, us / maxf(by, 1.0), p.tries]
 			a.queue_free()
 		check("早送り: %s が自動操縦で同じころに着く" % t, took[0] < INF and took[1] < INF and absf(took[1] / took[0] - 1.0) < 0.08, "%s 秒、%s" % [took, info])
+	await process_frame
+
+
+## アプリ本体と、そこから使う全部のスクリプトが読める (1 つでも書き方の誤りがあると、アプリが始まらない)
+func test_main_compiles() -> void:
+	var s := load("res://sim/main.gd") as GDScript
+	check("アプリ本体のスクリプトが読める", s != null and s.can_instantiate())
+
+
+## 国際宇宙ステーション: 軌道要素から本当の位置に置く・近くでは宇宙船と同じ動き・回っていても入港できる
+func test_iss() -> void:
+	var tle := "\n".join(Iss.TLE)
+	Iss.el = Iss.parse(JSON.stringify({"line1": Iss.TLE[0], "line2": Iss.TLE[1]}))
+	check("ISS の軌道要素を読む", not Iss.el.is_empty() and Iss.el == Iss.parse(tle) and absf(Iss.el.jd - 2461404.13540893) < 1.0e-6 and Iss.parse("<html>") == {}, str(Iss.el))
+	# くわしい式 (SGP4) の答え [km]
+	var worst := 0.0
+	for q: Array in [[0.0, 4121.2966, 5408.5967, -0.0057], [0.03, -4747.8275, -4719.4337, 1134.5499], [1.0, -4333.7840, -5215.2040, -379.0576], [5.0, -4956.6332, -4267.7422, -1832.5992]]:
+		var jd: float = Iss.el.jd + q[0]
+		var o := Iss.at(jd, Iss.spin(jd))
+		worst = maxf(worst, Vector3(o.x / 1000.0 - q[1], o.y / 1000.0 - q[2], o.z / 1000.0 - q[3]).length())
+	check("ISS の位置が、くわしい計算とほぼ同じ", worst < 25.0, "ずれ %.1f km まで" % worst)
+	var w := Iss.wait_for_sun(Iss.el.jd)
+	check("ISS に日が当たるまでの待ち時間は 1 周以内", w >= 0.0 and w < 5400.0, "%.0f 秒" % w)
+	Solar.use(Solar.body("earth"))
+	Solar.set_jd(Iss.el.jd + 1.0)
+	var m := _gun_ship_model()
+	var c := Flight.cfg_from(SpaceSimPack.to_plane({"hull": {"hasModel": true, "scale": 1.0, "dims": {"x": 16, "y": 33, "z": 160}}, "mass": 1.0e6, "inertiaFactor": 1.0,
+		"mains": [{"position": {"x": 0, "y": 0, "z": 80}, "thrust": 1.0e7, "diameter": 5}], "gyro": {"torque": 1.0e8},
+		"rcs": {"thrust": 5.0e5, "pods": [{"position": {"x": 8, "y": 0, "z": -60}, "normal": {"x": 1, "y": 0, "z": 0}}, {"position": {"x": -8, "y": 0, "z": 60}, "normal": {"x": -1, "y": 0, "z": 0}}]}}))
+	var r := Rocket.new(RocketBuilder.from_model(AircraftAnalyzer.from_model(m)._tris, "ISS へ行く艦", c))
+	root.add_child(r)
+	r.set_physics_process(false)
+	r.set_visual(m)
+	r.place_in_orbit(20.0, 140.0, 400000.0)
+	var s := Iss.new()
+	s.offline = true
+	root.add_child(s)
+	s.set_physics_process(false)
+	s.reset(r)
+	r.orbit = s.orbit.copy()
+	r._from_orbit()
+	s.reset(r)
+	check("ISS の高さと傾き", s.orbit.alt() > 4.0e5 and s.orbit.alt() < 4.4e5 and absf(s.orbit.elements().inc - 51.63) < 0.1 and absf(s.orbit.lat()) < 51.8, "%.0f km" % (s.orbit.alt() / 1000.0))
+	var d := SpaceDock.new()
+	root.add_child(d)
+	d.set_physics_process(false)
+	d.iss = s
+	d.setup(r)
+	var log := []
+	d.message.connect(func(t): log.append(t))
+	var run := func(t: float, stop: Callable) -> float:
+		var k := 0.0
+		while k < t and not stop.call():
+			r.step(1.0 / 60.0)
+			s.follow(r)
+			d._physics_process(1.0 / 60.0)
+			k += 1.0 / 60.0
+		return k
+	var t0 := Time.get_ticks_msec()
+	d.place(Iss.PORT, false)
+	print("ISS の港の用意 %d ms" % (Time.get_ticks_msec() - t0))
+	check("船首が ISS の接舷口を向く", (-r.global_basis.z).dot(d.to_world() * Vector3.BACK) > 0.999)
+	d.start_auto()
+	var t: float = run.call(900.0, func(): return d.phase in [SpaceDock.Phase.DOCKED, SpaceDock.Phase.FREE])
+	check("回っている ISS に自動で入港する", d.phase == SpaceDock.Phase.DOCKED, "%.0f 秒 残り %.2f m %s" % [t, d.distance(), str(log)])
+	run.call(120.0, func(): return false)
+	var bow := Transform3D(d.to_world().inverse() * r.global_basis, d.at) * (r.rs.hull.get_center() + Vector3.FORWARD * r.rs.hull.size.z * 0.5 - Vector3(0, 0, r._cg) - r._cxy)
+	check("入港中は ISS と一緒に回り、船首が接舷口にある", d.phase == SpaceDock.Phase.DOCKED and bow.distance_to(Vector3(0, -0.1, -21.0)) < 0.1, str(bow))
+	d.leave_port()
+	run.call(20.0, func(): return false)
+	check("ISS から出港して離れる", d.phase == SpaceDock.Phase.FREE and d.distance() > 5.0, "%.1f m" % d.distance())
+	# 港から外しても、近くにいればまた港になる
+	d.on = false
+	d.port = {}
+	run.call(0.1, func(): return false)
+	check("ISS に近づくと、港として選ばれる", d.on and d.at_iss())
+	for n: Node in [d, s, r]:
+		n.queue_free()
 	await process_frame

@@ -1525,6 +1525,7 @@ func _add_arms(r: Rocket) -> void:
 	dock.message.connect(func(t): message.emit(t))
 	dock.setup(r)
 	dock.arms = arms
+	dock.iss = main.space.iss if main.space else null
 	arms.dock = dock
 	voyage = SpaceVoyage.new()
 	voyage.name = "SpaceVoyage"
@@ -2060,12 +2061,42 @@ func start_voyage(key: String) -> void:
 	main.hud.close_panels()
 
 
+## ISS のそばから。日時は、今この瞬間 (本物の ISS が今いる所)
+func start_iss(docked := false) -> void:
+	if not picked_rocket():
+		return
+	start_orbit()
+	var r := rocket()
+	if dock == null or r == null:
+		return
+	_again = start_iss.bind(docked)
+	# 地球の影の中なら、日の出まで時計を進める
+	var now := Time.get_unix_time_from_system() / 86400.0 + 2440587.5
+	var wait := Iss.wait_for_sun(now)
+	main.space._time(false)
+	Solar.set_jd(now + wait / 86400.0)
+	r.orbit.ang = Solar.spin_angle(Solar.main)
+	var iss: Iss = main.space.iss
+	iss.reset(r)
+	r.orbit = iss.orbit.copy()
+	r._from_orbit()
+	iss.reset(r)
+	dock.place(Iss.PORT, docked)
+	iss.follow(r)
+	set_view(0, true)
+	message.emit(("ISS に入港しています。「出港」で離れます" if docked else "ISS の前にいます。「港」の画面から自動で入港できます")
+		+ "（%s上空・高さ %d km%s）" % [Iss.place_text(iss.orbit), roundi(iss.orbit.alt() / 1000.0), "・地球の影の中だったので、時計を %d 分進めました" % roundi(wait / 60.0) if wait > 0.0 else ""])
+
+
 ## 選んである港の近くの軌道から。docked なら、港に入った所から
 func start_dock(docked := false) -> void:
 	if not picked_rocket():
 		return
 	start_orbit()
 	if dock == null or rocket() == null:
+		return
+	if SpacePorts.target().id == Iss.PORT.id:
+		start_iss(docked)
 		return
 	_again = start_dock.bind(docked)
 	dock.place(SpacePorts.target(), docked)
