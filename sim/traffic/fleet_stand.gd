@@ -7,13 +7,19 @@ extends Resource
 
 const DIR := "user://tiles/fleet"
 ## 作り方を変えたら増やす (古い写しは使われなくなり、StorageCare が片付ける)
-const VERSION := 2
+const VERSION := 3
 ## 画像の大きさの合計 [画素] と、1 枚の長い辺の範囲
 const TEX_TOTAL := 6.0e6
 const TEX_MAX := 1024
 const TEX_MIN := 128
 ## 画像を持つ材質の数の上限。超えた分は平均の色で塗る
 const MAX_TEX := 24
+## 三角形が多すぎるとき、形のずれをどこまで許すか (乗り物の大きさに対する割合)。順に試す
+const COARSE := [0.0, 0.0006, 0.0015]
+## 遠くで使う粗い形のずれ [大きさに対する割合]。これより細い部品も、そこからは描かない
+const FAR := [0.0006, 0.0015, 0.004, 0.01, 0.025]
+## 表面積の合計に対してこれより広いつながりは、三角形が多くても捨てない (船体・上部構造・煙突など)
+const WIDE := 0.0006
 
 @export var kind := "ship"
 @export var mesh: ArrayMesh
@@ -243,16 +249,27 @@ static func pack(model: Node3D, xf: Transform3D, budget: int, moving: Array = []
 		p.erase("owners")
 		ctx.sets.append({})
 	_gather(model, xf, ctx, 0)
+	var raw := 0
+	for groups: Dictionary in ctx.sets:
+		for g: Dictionary in groups.values():
+			for b: Dictionary in g.subs.values():
+				raw += b.i.size() / 3
+	if raw > budget:
+		for groups: Dictionary in ctx.sets:
+			_join_backs(groups)
 	var total := 0
 	var texs := []
 	for groups: Dictionary in ctx.sets:
 		for g: Dictionary in groups.values():
-			total += g.i.size() / 3
+			g["n_tri"] = 0
+			for b: Dictionary in g.subs.values():
+				g.n_tri += b.i.size() / 3
+			total += g.n_tri
 			if g.tex:
 				texs.append(g)
 	if total == 0:
 		return null
-	texs.sort_custom(func(a, b): return a.i.size() > b.i.size())
+	texs.sort_custom(func(a, b): return a.n_tri > b.n_tri)
 	var uses := {}
 	for g: Dictionary in texs:
 		uses[g.tex] = true
@@ -262,18 +279,240 @@ static func pack(model: Node3D, xf: Transform3D, budget: int, moving: Array = []
 		if not made.has(g.tex):
 			made[g.tex] = _small(g.tex, side if made.size() < MAX_TEX else 1)
 		g.small = made[g.tex]
+	var keep := float(budget) / total
 	for k in moving.size():
-		moving[k]["mesh"] = _build(ctx.sets[k + 1], float(budget) / total, 400)
-	return _build(ctx.sets[0], float(budget) / total, 0)
+		# 小さな部品は欠けないように、三角形 400 枚までは減らさない
+		moving[k]["mesh"] = _build(ctx.sets[k + 1], keep, 400)
+	return _build(ctx.sets[0], keep, 0)
 
 
-## least: 三角形をこれより減らさない (小さな部品が欠けないように)
+## 表と裏で色が違う面は、同じ所に逆向きの 2 枚が重なっている (SketchUp など)。遠くの船には多すぎるので、
+## 外を向いた方だけを残し、両面から見えるようにする。どちらが外か分からない平らな板は 2 枚のまま
+static func _join_backs(groups: Dictionary) -> void:
+	var subs := []
+	for key: Array in groups:
+		if not groups[key].both and groups[key].clear == 0:
+			for b: Dictionary in groups[key].subs.values():
+				_split(b)
+				b["key"] = key
+				b["state"] = PackedByteArray()   # 三角形ごと: 0 = そのまま、1 = 捨てる、2 = 両面にする
+				b.state.resize(b.i.size() / 3)
+				subs.append(b)
+	var size := 0.0
+	for b: Dictionary in subs:
+		for x: AABB in b.boxes:
+			size = maxf(size, x.get_longest_axis_size())
+	var ids := {}
+	var seen := {}
+	for q in subs.size():
+		var b: Dictionary = subs[q]
+		var v: PackedVector3Array = b.v
+		var idx: PackedInt32Array = b.i
+		var at := PackedInt32Array()
+		at.resize(v.size())
+		for k in v.size():
+			at[k] = ids.get_or_add(v[k], ids.size())
+		for k in range(0, idx.size() - 2, 3):
+			var x := at[idx[k]]
+			var y := at[idx[k + 1]]
+			var z := at[idx[k + 2]]
+			# 一番小さい番号から始まるように回す。逆向きの三角形は y と z が入れ替わる
+			var t := Vector3i(x, y, z) if x < y and x < z else (Vector3i(y, z, x) if y < z else Vector3i(z, x, y))
+			var o: Variant = seen.get(Vector3i(t.x, t.z, t.y))
+			if o == null:
+				seen[t] = Vector2i(q, k)
+				continue
+			var c: Dictionary = subs[o.x]
+			if b.state[k / 3] != 0 or c.state[o.y / 3] != 0:
+				continue
+			var d := _outward(b, k, size)
+			var e := _outward(c, o.y, size)
+			if absf(d) > 0.05 and absf(e) > 0.05 and d * e < 0.0:   # 両方の見立てが合うときだけ
+				b.state[k / 3] = 2 if d > 0.0 else 1
+				c.state[o.y / 3] = 1 if d > 0.0 else 2
+	for b: Dictionary in subs:
+		var one := PackedInt32Array()
+		var two := PackedInt32Array()
+		for k in b.state.size():
+			if b.state[k] == 0:
+				one.append_array(b.i.slice(k * 3, k * 3 + 3))
+			elif b.state[k] == 2:
+				two.append_array(b.i.slice(k * 3, k * 3 + 3))
+		b.i = one
+		if two.is_empty():
+			continue
+		var key: Array = b.key.duplicate()
+		key[-1] = true
+		if not groups.has(key):
+			groups[key] = groups[b.key].duplicate()
+			groups[key].both = true
+			groups[key].subs = {}
+		groups[key].subs[["pair", groups[key].subs.size()]] = {"v": b.v, "n": b.n, "u": b.u, "c": b.c, "i": two}
+
+
+## 三角形 k が、属する部品の外を向いている度合い (-1 = 内向き 〜 1 = 外向き)
+static func _outward(b: Dictionary, k: int, size: float) -> float:
+	var p: Vector3 = b.v[b.i[k]]
+	var q: Vector3 = b.v[b.i[k + 1]]
+	var w: Vector3 = b.v[b.i[k + 2]]
+	var box: AABB = b.boxes[b.part[b.i[k]]]
+	var h := (box.size * 0.5).max(Vector3.ONE * 1e-4)
+	var mid := box.get_center()
+	if box.get_longest_axis_size() > 0.2 * size:   # 左舷だけの外板など: 船の中心線から見る
+		h.x += absf(mid.x)
+		mid.x = 0.0
+	return (w - p).cross(q - p).normalized().dot(((p + q + w) / 3.0 - mid) / h)
+
+
+## 組ごとに網の面を作る。keep: 残す三角形の割合、least: これより減らさない枚数。
+## 減らし方: まず形がほとんど変わらない範囲で三角形をつなぎ、まだ多ければ、つながった部品ごとに、
+## 目立たないもの (狭いのに三角形の多い、手すり・金具など) から丸ごと捨てる。大きな面に穴は開けない
 static func _build(groups: Dictionary, keep: float, least: int) -> ArrayMesh:
 	var out := ArrayMesh.new()
+	var subs := []
+	var total := 0
+	var box := AABB()
 	for g: Dictionary in groups.values():
-		if g.i.size() >= 3 and out.get_surface_count() < RenderingServer.MAX_MESH_SURFACES:
-			_add_group(out, g, maxf(keep, least * 3.0 / g.i.size()))
+		for b: Dictionary in g.subs.values():
+			if b.i.size() < 3:
+				continue
+			var bb := AABB(b.v[0], Vector3.ZERO)
+			for p: Vector3 in b.v:
+				bb = bb.expand(p)
+			box = bb if subs.is_empty() else box.merge(bb)
+			total += b.i.size() / 3
+			subs.append(b)
+	if subs.is_empty():
+		return null
+	var size := maxf(box.get_longest_axis_size(), 0.01)
+	var budget := maxi(int(total * keep), least)
+	var all_area := 0.0
+	for b: Dictionary in subs:
+		_simplify(b)
+		_split(b)
+		for x in b.area:
+			all_area += x
+	var err := 0.0
+	if total > budget:
+		var wide := all_area * WIDE
+		var pick := []
+		for e: float in COARSE:
+			err = e * size
+			pick = []
+			var n := 0
+			var must := 0
+			for b: Dictionary in subs:
+				var tris := PackedInt32Array()
+				tris.resize(b.area.size())
+				var l := _level(b, err)
+				for k in range(0, l.size(), 3):
+					tris[b.part[l[k]]] += 1
+				for k in tris.size():
+					if tris[k] > 0:
+						var big: bool = b.area[k] > wide
+						pick.append([INF if big else b.area[k] / sqrt(tris[k]), tris[k], b, k])
+						n += tris[k]
+						must += tris[k] if big else 0
+			if n <= budget or (e > 0.0 and must <= budget * 0.8):
+				break
+		pick.sort_custom(func(x, y): return x[0] > y[0])
+		var left := budget
+		var small := budget / 4   # 大きな面だけで予算を使い切っても、マストなどの分は残す
+		for x: Array in pick:
+			if x[0] < INF and x[1] > maxi(left, small):
+				x[2].width[x[3]] = -1.0   # 捨てる
+			else:
+				left -= x[1]
+				small -= x[1] if x[0] < INF else 0
+		if left < -1.5 * budget:   # 大きな面だけで多すぎる: 最後の手段として、小さな三角形から捨てる
+			for b: Dictionary in subs:
+				b["cut"] = 2.5 * budget / (budget - left)
+	for g: Dictionary in groups.values():
+		if out.get_surface_count() < RenderingServer.MAX_MESH_SURFACES:
+			_add_group(out, g, err, size)
 	return out if out.get_surface_count() > 0 else null
+
+
+## 粗い形を細かい順に作る: b.lod = [[ずれ [m], 三角形], ...]
+static func _simplify(b: Dictionary) -> void:
+	var a := []
+	a.resize(Mesh.ARRAY_MAX)
+	a[Mesh.ARRAY_VERTEX] = b.v
+	a[Mesh.ARRAY_NORMAL] = b.n
+	a[Mesh.ARRAY_TEX_UV] = b.u
+	a[Mesh.ARRAY_INDEX] = b.i
+	var im := ImporterMesh.new()
+	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, a)
+	im.generate_lods(25.0, 60.0, [])
+	b["lod"] = [[0.0, b.i]]
+	for k in im.get_surface_lod_count(0):
+		b.lod.append([im.get_surface_lod_size(0, k), im.get_surface_lod_indices(0, k)])
+
+
+## ずれが err [m] 以内で一番粗い形
+static func _level(b: Dictionary, err: float) -> PackedInt32Array:
+	var l: PackedInt32Array = b.i
+	for x: Array in b.lod:
+		if x[0] <= err:
+			l = x[1]
+	return l
+
+
+## つながった部品に分ける: b.part = 頂点 → 部品の番号、b.area = 面積 [m²]、b.width = 見た目の細さ [m]
+static func _split(b: Dictionary) -> void:
+	var v: PackedVector3Array = b.v
+	var idx: PackedInt32Array = b.i
+	var up := PackedInt32Array()
+	up.resize(v.size())
+	var at := {}   # 同じ位置の頂点はつながっている
+	for k in v.size():
+		up[k] = at.get_or_add(v[k], k)
+	at.clear()
+	for k in range(0, idx.size() - 2, 3):
+		var r := idx[k]
+		while up[r] != r:
+			up[r] = up[up[r]]
+			r = up[r]
+		for j in 2:
+			var q := idx[k + 1 + j]
+			while up[q] != q:
+				up[q] = up[up[q]]
+				q = up[q]
+			if q != r:
+				up[q] = r
+	var part := PackedInt32Array()
+	part.resize(v.size())
+	var id := {}
+	var lo := PackedVector3Array()
+	var hi := PackedVector3Array()
+	for k in v.size():
+		var r := k
+		while up[r] != r:
+			r = up[r]
+		up[k] = r
+		var c: int = id.get_or_add(r, id.size())
+		part[k] = c
+		if c == lo.size():
+			lo.append(v[k])
+			hi.append(v[k])
+		else:
+			lo[c] = lo[c].min(v[k])
+			hi[c] = hi[c].max(v[k])
+	var area := PackedFloat32Array()
+	area.resize(lo.size())
+	for k in range(0, idx.size() - 2, 3):
+		var o := v[idx[k]]
+		area[part[idx[k]]] += 0.5 * (v[idx[k + 1]] - o).cross(v[idx[k + 2]] - o).length()
+	var width := PackedFloat32Array()
+	for c in lo.size():
+		width.append(area[c] / maxf(lo[c].distance_to(hi[c]), 1e-6))
+	var boxes: Array[AABB] = []
+	for c in lo.size():
+		boxes.append(AABB(lo[c], hi[c] - lo[c]))
+	b["boxes"] = boxes
+	b["part"] = part
+	b["area"] = area
+	b["width"] = width
 
 
 static func _small(tex: Texture2D, side: int) -> Texture2D:
@@ -401,15 +640,21 @@ static func _add_surface(a: Array, m: BaseMaterial3D, t: Transform3D, groups: Di
 		rough = snappedf(m.roughness, 0.25)
 	if clear != 1:
 		col.a = 1.0
-	var key := [tex, clear, glow, glow_tex, metal, rough]
+	# 裏を描かない面はそのまま守る: 表が黒・裏が白のように、同じ所に向きの違う 2 枚が重なったモデルがある
+	var both := m == null or m.cull_mode == BaseMaterial3D.CULL_DISABLED
+	var key := [tex, clear, glow, glow_tex, metal, rough, both]
 	if not groups.has(key):
-		groups[key] = {"tex": tex, "small": null, "clear": clear, "glow": glow, "glow_tex": glow_tex, "metal": metal, "rough": rough,
-			"v": PackedVector3Array(), "n": PackedVector3Array(), "u": PackedVector2Array(), "c": PackedColorArray(), "i": PackedInt32Array()}
-	var g: Dictionary = groups[key]
+		groups[key] = {"tex": tex, "small": null, "clear": clear, "glow": glow, "glow_tex": glow_tex, "metal": metal, "rough": rough, "both": both, "subs": {}}
+	# 三角形をつなぐときに色が混ざらないように、色ごとに分けておく (描くときは 1 つの面にまとめる)
+	var painted: bool = m != null and m.vertex_color_use_as_albedo and a[Mesh.ARRAY_COLOR] != null
+	var sub: Variant = null if painted else col
+	if not groups[key].subs.has(sub):
+		groups[key].subs[sub] = {"v": PackedVector3Array(), "n": PackedVector3Array(), "u": PackedVector2Array(), "c": PackedColorArray(), "i": PackedInt32Array()}
+	var g: Dictionary = groups[key].subs[sub]
 	var idx: PackedInt32Array = a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX] != null else PackedInt32Array(range(v.size() - v.size() % 3))
 	idx = idx.duplicate()
 	var w := t * v
-	if t.basis.determinant() < 0.0:
+	if (t.basis.determinant() < 0.0) != (m != null and m.cull_mode == BaseMaterial3D.CULL_FRONT):
 		for k in range(0, idx.size() - 2, 3):
 			var q := idx[k]
 			idx[k] = idx[k + 1]
@@ -436,7 +681,7 @@ static func _add_surface(a: Array, m: BaseMaterial3D, t: Transform3D, groups: Di
 	var cs := PackedColorArray()
 	cs.resize(w.size())
 	cs.fill(col)
-	if m and m.vertex_color_use_as_albedo and a[Mesh.ARRAY_COLOR] != null:
+	if painted:
 		var vc: PackedColorArray = a[Mesh.ARRAY_COLOR]
 		for k in cs.size():
 			cs[k] = col * (vc[k] if m.vertex_color_is_srgb else vc[k].linear_to_srgb())
@@ -451,63 +696,62 @@ static func _add_surface(a: Array, m: BaseMaterial3D, t: Transform3D, groups: Di
 	g.i.append_array(idx)
 
 
-## まとめた 1 組を面にする。keep: 残す三角形の割合 (1 以上ならそのまま)。遠くで使う粗い形 (LOD) も付ける
-static func _add_group(out: ArrayMesh, g: Dictionary, keep: float) -> void:
+## まとめた 1 組を面にする。err: 近くの形のずれ [m]。遠くで使う粗い形 (LOD) も付ける
+static func _add_group(out: ArrayMesh, g: Dictionary, err: float, size: float) -> void:
+	var dst := [PackedVector3Array(), PackedVector3Array(), PackedVector2Array(), PackedColorArray()]
+	var errs := [err]
+	for f: float in FAR:
+		if f * size > err:
+			errs.append(f * size)
+	var lists := []
+	for e in errs:
+		lists.append(PackedInt32Array())
+	for b: Dictionary in g.subs.values():
+		if b.i.size() < 3:
+			continue
+		var map := PackedInt32Array()   # 使う頂点だけを移す
+		map.resize(b.v.size())
+		map.fill(-1)
+		for q in errs.size():
+			var l := _level(b, errs[q])
+			if b.has("cut"):
+				l = _biggest(b.v, l, maxi(int(l.size() / 3 * b.cut), 50))
+			var thin: float = errs[q] if q > 0 else 0.0
+			var to: PackedInt32Array = lists[q]
+			for k in range(0, l.size() - 2, 3):
+				if b.width[b.part[l[k]]] < thin:
+					continue
+				for j in 3:
+					var o := l[k + j]
+					if map[o] < 0:
+						map[o] = dst[0].size()
+						dst[0].append(b.v[o])
+						dst[1].append(b.n[o])
+						dst[2].append(b.u[o])
+						dst[3].append(b.c[o])
+					to.append(map[o])
+			lists[q] = to
+	if lists[0].is_empty():
+		return
+	var lods := {}
+	var last: int = lists[0].size()
+	for q in range(1, errs.size()):
+		if lists[q].size() >= 3 and lists[q].size() < 0.8 * last:
+			lods[errs[q]] = lists[q]
+			last = lists[q].size()
 	var a := []
 	a.resize(Mesh.ARRAY_MAX)
-	a[Mesh.ARRAY_VERTEX] = g.v
-	a[Mesh.ARRAY_NORMAL] = g.n
+	a[Mesh.ARRAY_VERTEX] = dst[0]
+	a[Mesh.ARRAY_NORMAL] = dst[1]
 	if g.tex or g.glow_tex:
-		a[Mesh.ARRAY_TEX_UV] = g.u
-	a[Mesh.ARRAY_COLOR] = g.c
-	a[Mesh.ARRAY_INDEX] = g.i
-	var im := ImporterMesh.new()
-	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, a)
-	im.generate_lods(25.0, 60.0, [])
-	var want := int(g.i.size() / 3 * keep)
-	var idx: PackedInt32Array = g.i
-	var from := 0
-	while keep < 1.0 and idx.size() / 3 > want and from < im.get_surface_lod_count(0):
-		idx = im.get_surface_lod_indices(0, from)
-		from += 1
-	if keep < 1.0 and idx.size() / 3 > want * 1.5:
-		idx = _biggest(g.v, idx, maxi(int(want * 1.5), 50))
-		from = im.get_surface_lod_count(0)
-	var lods := {}
-	for k in range(from, im.get_surface_lod_count(0)):
-		lods[im.get_surface_lod_size(0, k)] = im.get_surface_lod_indices(0, k)
-	# 使わなくなった頂点を捨てる
-	var map := PackedInt32Array()
-	map.resize(g.v.size())
-	map.fill(-1)
-	var b := [PackedVector3Array(), PackedVector3Array(), PackedVector2Array(), PackedColorArray()]
-	var lists: Array = [idx] + lods.values()
-	for q in lists.size():
-		var l: PackedInt32Array = lists[q]
-		for k in l.size():
-			var o := l[k]
-			if map[o] < 0:
-				map[o] = b[0].size()
-				b[0].append(g.v[o])
-				b[1].append(g.n[o])
-				b[2].append(g.u[o])
-				b[3].append(g.c[o])
-			l[k] = map[o]
-		lists[q] = l
-	var ks := lods.keys()
-	for q in ks.size():
-		lods[ks[q]] = lists[q + 1]
-	a[Mesh.ARRAY_VERTEX] = b[0]
-	a[Mesh.ARRAY_NORMAL] = b[1]
-	if a[Mesh.ARRAY_TEX_UV] != null:
-		a[Mesh.ARRAY_TEX_UV] = b[2]
-	a[Mesh.ARRAY_COLOR] = b[3]
+		a[Mesh.ARRAY_TEX_UV] = dst[2]
+	a[Mesh.ARRAY_COLOR] = dst[3]
 	a[Mesh.ARRAY_INDEX] = lists[0]
 	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], lods)
 	out.surface_set_material(out.get_surface_count() - 1, _material(g))
 
 
-## 面積の大きい順に n 枚だけ残す (部品がばらばらで、つなげて減らせない形のとき。細かい手すりなどから消える)
+## 面積の大きい順に n 枚だけ残す (大きな面だけで三角形が多すぎるときの最後の手段)
 static func _biggest(v: PackedVector3Array, idx: PackedInt32Array, n: int) -> PackedInt32Array:
 	var area := PackedFloat32Array()
 	for k in range(0, idx.size() - 2, 3):
@@ -531,7 +775,7 @@ static func _material(g: Dictionary) -> StandardMaterial3D:
 	m.albedo_texture = g.small
 	m.roughness = g.rough
 	m.metallic = 0.6 if g.metal else 0.0
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED if g.both else BaseMaterial3D.CULL_BACK
 	if g.clear == 1:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	elif g.clear == 2:

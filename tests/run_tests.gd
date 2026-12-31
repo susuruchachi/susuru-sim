@@ -2411,6 +2411,63 @@ func _fleet_parts() -> void:
 	me.free()
 
 
+## 表が黒・裏が白の筒 (同じ所に逆向きの 2 枚) と、たくさんの小さな玉: 白が表に出ない・大きな筒に穴が開かない
+func _fleet_backs() -> void:
+	var model := Node3D.new()
+	var tube := CylinderMesh.new()
+	tube.radial_segments = 60
+	tube.rings = 20
+	tube.height = 100.0
+	tube.top_radius = 10.0
+	tube.bottom_radius = 10.0
+	var arr := tube.get_mesh_arrays()
+	for k in 2:
+		var am := ArrayMesh.new()
+		if k == 1:
+			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+			idx.reverse()
+			arr[Mesh.ARRAY_INDEX] = idx
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color.BLACK if k == 0 else Color.WHITE
+		am.surface_set_material(0, mat)
+		var mi := MeshInstance3D.new()
+		mi.mesh = am
+		model.add_child(mi)
+	var ball := SphereMesh.new()
+	ball.radius = 0.2
+	ball.height = 0.4
+	ball.radial_segments = 16
+	ball.rings = 8
+	var red := StandardMaterial3D.new()
+	red.albedo_color = Color.RED
+	ball.material = red
+	for k in 100:
+		var mi := MeshInstance3D.new()
+		mi.mesh = ball
+		mi.position = Vector3(12, k - 50, 0)
+		model.add_child(mi)
+	for budget: int in [1000000, 4000]:
+		var mesh := FleetStand.pack(model, Transform3D.IDENTITY, budget)
+		var black := 0.0
+		var bad := 0
+		for s in mesh.get_surface_count():
+			var a := mesh.surface_get_arrays(s)
+			var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+			var c: PackedColorArray = a[Mesh.ARRAY_COLOR]
+			var i: PackedInt32Array = a[Mesh.ARRAY_INDEX]
+			var both := (mesh.surface_get_material(s) as BaseMaterial3D).cull_mode == BaseMaterial3D.CULL_DISABLED
+			for k in range(0, i.size(), 3):
+				var n := (v[i[k + 2]] - v[i[k]]).cross(v[i[k + 1]] - v[i[k]])
+				if c[i[k]] == Color.BLACK:
+					black += 0.5 * n.length()
+				elif c[i[k]] == Color.WHITE and (both or n.dot(v[i[k]] + v[i[k + 1]] + v[i[k + 2]]) > 0.0):
+					bad += 1
+		check("写し: 裏の色が表に出ない (予算 %d 枚)" % budget, bad == 0, "%d 枚" % bad)
+		check("写し: 大きな面に穴が開かない (予算 %d 枚)" % budget, absf(black / (TAU * 10.0 * 110.0) - 1.0) < 0.03, "%.0f m²" % black)
+	model.free()
+
+
 func test_saved_fleet() -> void:
 	# 細かい格子の船形: 三角形を減らしても大きさは変わらない。色の違う 2 つの材質は 1 つの面にまとまる
 	var model := Node3D.new()
@@ -2434,6 +2491,7 @@ func test_saved_fleet() -> void:
 	var cols: PackedColorArray = mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
 	check("写し: 色は頂点に残る", Color.RED in cols and Color.BLUE in cols)
 	model.free()
+	_fleet_backs()
 	_fleet_parts()
 
 	# 船: AI の船と別に数え、船の種類の決まりも引き継ぐ
