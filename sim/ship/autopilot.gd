@@ -309,7 +309,7 @@ var berth_side := 0
 ## 陸 (埠頭の上) を選んだら、この距離 [m] までの一番近い水を行き先にする (その岸壁に着ける)
 const QUAY_PICK := 400.0
 ## 航路・標識が届いたときに道順を決め直す回数の上限 (1 回の行き先あたり)
-const REPLANS := 8
+const REPLANS := 14
 
 
 ## 遠い旅は大洋の道を選ぶ (運河・喜望峰回り・北極海など)。選んだ理由を知らせる
@@ -388,6 +388,9 @@ func go_to(p: Vector3) -> void:
 const FAR_TRIP := 150000.0
 const FAR_FIX := 40000.0
 var _far_trip := false
+## 遠い旅で、目的地からこの距離に入ったら引き直す [m]。40 km では、港が川を 100 km 上った所にあると (ハンブルク)
+## 河口の干潟のあたりがまだ世界の航路網の大まかな線のままだった
+const FAR_DEST := 145000.0
 
 
 ## 何回目の go_to か (地図を待つ間に目的地が変わったかを見る。座標は原点が移ると変わるので比べない)
@@ -516,6 +519,7 @@ func _plan(sh: Ship) -> void:
 			note.emit("この船は大きすぎてパナマ運河の閘門に入れません")
 	var routes: Array = seamarks.all_marks()[1] if seamarks else []
 	_routes_n = _marks_n()
+	_bathy_n = _bathy_got()
 	# ブイ・立標のルールどおりに通る門をつないだ道 (港の中の航路筋)
 	var buoys: Array = BuoyChannels.routes(seamarks.all_marks()[0]) if seamarks else []
 	# 陸よけ探しは 1 フレーム 4 ms ずつ (重い道順で画面が何秒も止まらないよう)。探している間は今の道のまま
@@ -559,6 +563,47 @@ func _plan(sh: Ship) -> void:
 	_detour = null
 	_detour_wait = 0.0
 	_detour_fails = 0
+
+
+## 道の途中の航路標識を読む所: 船の先 FAR_FIX までと、目的地から FAR_DEST まで
+func _ask_marks(here: Vector2) -> void:
+	var out: Array[Vector2] = []
+	var end := Vector2(target.x, target.z)
+	var a := here
+	for b in remaining_route():
+		var n := clampi(ceili(a.distance_to(b) / 8000.0), 1, 200)
+		for i in n:
+			var q := a.lerp(b, float(i) / n)
+			if q.distance_to(here) < FAR_FIX or q.distance_to(end) < FAR_DEST:
+				var t := Geo.tile_at(Seamarks.Z, Vector3(q.x, 0.0, q.y)).floor()
+				if not t in out:
+					out.append(t)
+		a = b
+	seamarks.trip_tiles = out
+
+
+var _bathy_n := 0            # 道順を決め始めたときに届いていた水深のタイルの数
+
+
+func _bathy_got() -> int:
+	return terrain.bathy.got_n if terrain != null and "bathy" in terrain and terrain.bathy != null else 0
+
+
+## 道順を決めた後に水深のタイルが届いて、道が浅瀬・干潟を横切ると分かったか
+## (水深は道を調べたときに取り始めるので、初めて行く所では、決めるときにはまだ無い)
+func _bathy_late(here: Vector2) -> bool:
+	var n := _bathy_got()
+	if n == _bathy_n or terrain.bathy.fetcher.busy() > 0:
+		return false
+	_bathy_n = n
+	var end := Vector2(target.x, target.z)
+	var a := here
+	for b in route.slice(_wp):
+		if (not _far_trip or minf(a.distance_to(here), b.distance_to(here)) < FAR_FIX
+				or minf(a.distance_to(end), b.distance_to(end)) < FAR_DEST) and not router.clear(a, b):
+			return true
+		a = b
+	return false
 
 
 ## 道の区間のどれかが陸にかかるか
@@ -692,7 +737,7 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	var p := s.global_position
 	var flat := Vector3(p.x, 0.0, p.z)
 	var dist := flat.distance_to(target)
-	if _far_trip and not _planning and dist < FAR_FIX:
+	if _far_trip and not _planning and dist < FAR_DEST:
 		# 遠洋から目的地の近くへ来た: 港の中の細かい道を引き直す (水域の地図が届いたらもう一度)
 		_far_trip = false
 		router.water = null
@@ -712,7 +757,12 @@ func _navigate(s: Ship, hdg: float, delta: float) -> float:
 	if _replan_t <= 0.0:
 		_replan_t = 20.0
 		# 決め直しは重いので、航路か標識が増えたときだけ、多くて REPLANS 回
+		if seamarks:
+			_ask_marks(Vector2(flat.x, flat.z))
 		if not _planning and seamarks and _replans < REPLANS and dist > 3000.0 and _marks_n() != _routes_n:
+			_replans += 1
+			_plan(s)
+		elif not _planning and _replans < REPLANS and dist > 3000.0 and _bathy_late(Vector2(flat.x, flat.z)):
 			_replans += 1
 			_plan(s)
 	if _planning:

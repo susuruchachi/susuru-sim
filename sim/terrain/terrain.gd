@@ -636,6 +636,14 @@ func height_at(p: Vector3) -> float:
 	return h
 
 
+## 海の所で、潮が引くと干上がるほど浅い所 (干潟・砂州) か。水深の格子が -1 m より高い。
+## height_at はそこを地形タイルの粗い値 (-1 m 前後 = 深さ不明と同じ) で返すので、道順が干潟を浅瀬と思わず横切っていた。
+## 格子の値が無い所 (0 m ちょうど) は分からないので false。岸のそばは陸の格子が混ざるので、呼ぶ側で岸から離れた所だけに使う
+func dries_at(p: Vector3) -> bool:
+	var b := bathy.elevation_at(p)
+	return not is_nan(b) and b > -1.0 and absf(b) > 0.001
+
+
 ## 建物などを置く、海抜の高さ [m] (湖はその水面の高さ)
 func elev_at(p: Vector3) -> float:
 	if not PanamaCanal.near:

@@ -40,6 +40,8 @@ var _msil_queue: Array = []
 var focus = null
 ## 自動航行の行き先 (Vector3、null = なし)。そのまわりのタイルも取る
 var trip = null
+## 自動航行の道の途中で読むタイル (段 Z の番号。原点が移っても変わらない)
+var trip_tiles: Array[Vector2] = []
 var _t_check := 0.0
 var _floating: Array = []
 static var _light_mat: ShaderMaterial
@@ -87,23 +89,31 @@ func _check_tiles() -> void:
 	for c: Vector2 in centers:
 		if _fetch_around(c):
 			return
+	# 自動航行の道の途中 (河口から港まで 100 km ほどある川では、行き先のまわりだけだと河口のブイが読まれない)
+	for c: Vector2 in trip_tiles:
+		if _fetch_tile(c, Vector2i.ZERO):
+			return
 
 
 func _fetch_around(c: Vector2) -> bool:
 	for d: Vector2i in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
 			Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
-		var tx := int(c.x) + d.x
-		var ty := int(c.y) + d.y
-		var key := "%d/%d" % [tx, ty]
-		if _tiles.has(key):
-			continue
-		if _retry.get(key, 0.0) > Time.get_ticks_msec():
-			continue
-		_tiles[key] = null
-		_inflight = true
-		_fetch(tx, ty, key)
-		return true
+		if _fetch_tile(c, d):
+			return true
 	return false
+
+
+## c のタイルから d だけ離れたタイルを取り始める。もうある・やり直しを待っているなら false
+func _fetch_tile(c: Vector2, d: Vector2i) -> bool:
+	var tx := int(c.x) + d.x
+	var ty := int(c.y) + d.y
+	var key := "%d/%d" % [tx, ty]
+	if _tiles.has(key) or _retry.get(key, 0.0) > Time.get_ticks_msec():
+		return false
+	_tiles[key] = null
+	_inflight = true
+	_fetch(tx, ty, key)
+	return true
 
 
 func _fetch(tx: int, ty: int, key: String) -> void:

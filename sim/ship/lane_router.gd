@@ -44,6 +44,8 @@ var _grid := {}              # Vector2i(1 km) → [点]
 var _grid_far := {}          # Vector2i(50 km) → [点] (遠くまで探すとき)
 var _line: PackedInt32Array = []   # 点ごとの航路の番号
 var _no_corr := false
+var _is_net := {}            # 世界の航路網の点
+var _net_seen := {}          # 陸・浅瀬にかからないか調べた網の線 (点の組)
 var _ends: Array = []        # [出発点, 目的地]
 var _corr := {}              # Vector2i(500 m) → [[a, b], ...] 航路筋の線分
 var _nojoin: PackedByteArray = []  # 1 = 乗り換え線を作らない点 (世界の航路網)。2 = 川の中心線の点 (RIVER_JOIN までだけつなぐ)
@@ -128,6 +130,12 @@ func _plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 				dcost *= 4.0   # 水の上の道が見つからない: 陸を突っ切る線なので、川の線・航路を回る道を選ぶ
 	_adj[S].append([T, dcost])
 	var path := _astar(S, T)
+	# 世界の航路網の線は河口や湾では大まかで、陸や干潟をまっすぐ横切ることがある (エルベ川・ヴェーザー川の河口)。
+	# 選ばれた道の網の線だけを調べ、通れない線は高く数えて選び直す
+	for _k in NET_TRIES:
+		if not await _raise_net(path, from, to):
+			break
+		path = _astar(S, T)
 	if path.size() == 2 and water_path.size() > 1:
 		return water_path
 	var out := PackedVector2Array()
@@ -136,7 +144,94 @@ func _plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 			out.append(_pts[i])
 	if out.is_empty():
 		out.append(to)
-	return await avoid_land(from, _simplify(out))
+	return await _unloop(from, await avoid_land(from, _simplify(out)))
+
+
+## 行って戻る所 (川の中の島の裏の水路にある門まで入って引き返すなど) を、海の上をまっすぐ行けるなら省く。
+## 鋭く折り返す点の前後で、まっすぐにすると一番短くなる 2 点を探す (LOOP_MAX より長い寄り道は触らない)
+const LOOP_MAX := 12000.0
+const LOOP_TRIES := 40
+func _unloop(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
+	var p := PackedVector2Array([from])
+	p.append_array(path)
+	var yt := Time.get_ticks_usec()
+	var s := 1
+	while s < p.size() - 1:
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
+		if p[s].distance_to(from) > fix_within:
+			break
+		if (p[s] - p[s - 1]).normalized().dot((p[s + 1] - p[s]).normalized()) > -0.3:
+			s += 1
+			continue
+		var cand := []       # [省ける長さ, i, j]
+		var li := 0.0
+		for i in range(s - 1, -1, -1):
+			li += p[i].distance_to(p[i + 1])
+			var l := li
+			for j in range(s + 1, p.size()):
+				l += p[j - 1].distance_to(p[j])
+				if l > LOOP_MAX:
+					break
+				var save := l - p[i].distance_to(p[j])
+				if save > 0.3 * l:
+					cand.append([save, i, j])
+			if li > LOOP_MAX:
+				break
+		cand.sort_custom(func(x, y): return x[0] > y[0])
+		var cut := false
+		cand.resize(mini(cand.size(), LOOP_TRIES))
+		# 数十 m だけ後ろへ戻る小さなぎざぎざは、その点だけ省く
+		cand.append([0.0, s - 1, s + 1])
+		if s + 2 < p.size():
+			cand.append([0.0, s - 1, s + 2])
+		for c in cand:
+			if _clear(p[c[1]], p[c[2]], 20.0):
+				p = p.slice(0, c[1] + 1) + p.slice(c[2])
+				s = maxi(1, c[1])
+				cut = true
+				break
+		if not cut:
+			s += 1
+	return p.slice(1)
+
+
+## 網の線を調べて選び直す回数の上限と、通れない線の重みの倍率
+const NET_TRIES := 12
+const NET_BAD := 6.0
+## 遠い旅でも、目的地からこの距離 [m] までは網の線を調べる (大洋の途中は調べない)
+const NET_NEAR_TO := 145000.0
+
+
+## path の中の世界の航路網の線で、陸・浅瀬にかかるものを高くする。一つでもあれば true
+func _raise_net(path: Array, from: Vector2, to: Vector2) -> bool:
+	var bad := false
+	var yt := Time.get_ticks_usec()
+	for k in path.size() - 1:
+		var a: int = path[k]
+		var b: int = path[k + 1]
+		if not _is_net.has(a) or not _is_net.has(b) or _net_seen.has(Vector2i(a, b)):
+			continue
+		var pa := _pts[a]
+		var pb := _pts[b]
+		var near := Geometry2D.get_closest_point_to_segment(from, pa, pb).distance_to(from) < fix_within \
+			or Geometry2D.get_closest_point_to_segment(to, pa, pb).distance_to(to) < NET_NEAR_TO
+		if not near:
+			continue
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
+		_net_seen[Vector2i(a, b)] = true
+		_net_seen[Vector2i(b, a)] = true
+		if _clear(pa, pb):
+			continue
+		bad = true
+		for e in [[a, b], [b, a]]:
+			for l in _adj[e[0]]:
+				if l[0] == e[1]:
+					l[1] *= NET_BAD
+	return bad
 
 
 ## avoid_land で陸よけするのは出発点からこの距離 [m] までの区間だけ (遠洋の長い道は出港の所だけ先に直し、
@@ -664,6 +759,8 @@ func _blocked(q: Vector2) -> bool:
 		# 水域でも浅瀬 (海底の深さが喫水に足りない所) は通らない。陸の高さは見ない (川は標高が水面の高さのことがある)
 		if terrain == null:
 			return false
+		if _flat(q):
+			return _no_corr or not _in_corridor(q)
 		var hb: float = terrain.height_at(Vector3(q.x, 0.0, q.y))
 		shallow = not is_nan(hb) and hb <= -1.0 and -hb < draft * 1.2 + 1.0
 	else:
@@ -674,6 +771,8 @@ func _blocked(q: Vector2) -> bool:
 			return false
 		if h > 0.0:
 			return true
+		if _flat(q):
+			return _no_corr or not _in_corridor(q)
 		shallow = h <= -1.0 and -h < draft * 1.2 + 1.0
 	# 航路筋 (ブイの門・航路の線のすぐそば) は浚渫して深さを保っている。水深のデータは粗く (100 m 前後の格子)
 	# 幅 200 m ほどの浚渫した航路は浅く見えるので、そこは浅瀬とみなさない
@@ -683,6 +782,27 @@ func _blocked(q: Vector2) -> bool:
 			if q.distance_to(e) < END_FREE:
 				return false
 	return shallow and (_no_corr or not _in_corridor(q))
+
+
+## 沖の干潟・砂州 (潮が引くと干上がる所) か。岸から FLAT_SHORE 以内は、水深の粗い格子に陸が混ざって高く見えるだけの
+## ことがあるので干潟とみなさない (港・川の中は岸の線に任せる)。出発点・目的地のそばも通す
+const FLAT_SHORE := 300.0
+func _flat(q: Vector2) -> bool:
+	if not terrain.has_method("dries_at") or not terrain.dries_at(Vector3(q.x, 0.0, q.y)):
+		return false
+	for e in _ends:
+		if q.distance_to(e) < END_FREE:
+			return false
+	for i in 8:
+		var s := q + Vector2.from_angle(TAU * i / 8.0) * FLAT_SHORE
+		var wa := water.water_at(s) if water != null else -1
+		if wa == 0:
+			return false
+		if wa < 0:
+			var h: float = terrain.height_at(Vector3(s.x, 0.0, s.y))
+			if not is_nan(h) and h > 0.0:
+				return false
+	return true
 
 
 ## 航路筋 (航路の線・ブイの門をつなぐ線) から CORRIDOR [m] 以内か
@@ -747,6 +867,8 @@ func _build(routes: Array) -> void:
 	_line = PackedInt32Array()
 	_nojoin = PackedByteArray()
 	_corr = {}
+	_is_net = {}
+	_net_seen = {}
 	var joints := {}
 	var ends := PackedInt32Array()   # 航路・ブイの門の線の端の点
 	var lane_ends := PackedInt32Array()   # そのうち航路 (ブイの門でない) の端
@@ -794,6 +916,11 @@ func _build(routes: Array) -> void:
 					_link(prev, id, one_way, GUESS_LANE if guess else lw)
 				prev = id
 		_link(prev, _joint(pts[-1], li, joints, net) if builtin else _add(pts[-1], li), one_way, GUESS_LANE if guess else lw)
+		if r.type == "net":
+			for k in range(first, _pts.size()):
+				_is_net[k] = true
+			for q: Vector2 in pts:
+				_is_net[_joint(q, li, joints, net)] = true
 		if r.type != "river" and not net and _pts.size() > first:
 			ends.append(first)
 			ends.append(_pts.size() - 1)
