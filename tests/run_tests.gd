@@ -4054,6 +4054,13 @@ func test_route_tidal_flat() -> void:
 					dry += 1
 			a = b
 		check("干潟を横切る航路網の線があっても水路を通る (%s)" % c[0], go.size() > 1 and dry == 0, "%d 点, 干潟 %d" % [go.size(), dry])
+	# 行って戻る枝 (島の裏の門まで入って引き返す) は省く。間に干潟があって近道できないときは残す
+	var u := LaneRouter.new()
+	u.terrain = t
+	u.draft = 8.0
+	var spur := await u._unloop(Vector2.ZERO, PackedVector2Array([Vector2(0, -1000), Vector2(900, -4000), Vector2(300, -1200), Vector2(0, -5000)]))
+	var keep := await u._unloop(Vector2(0, -7500), PackedVector2Array([Vector2(3000, -7500), Vector2(3000, -12500), Vector2(0, -12500)]))
+	check("行って戻る枝は省き、干潟を回る道は残す", LaneRouter._length(Vector2.ZERO, spur) < 5200.0 and keep.size() == 3, "%s / %s" % [spur, keep])
 	# 入れてある航路網: 北海からハンブルクへの線は、ノイヴェルク島の南の干潟でなく北の水路 (53.96°N 8.5°E あたり) を通る
 	var g := GlobalRoute.choose(Vector2(54.6, 5.0), Vector2(53.54, 9.93), 200.0, 30.0, 9.0, 180.0)
 	var north := false

@@ -144,7 +144,57 @@ func _plan(routes: Array, from: Vector2, to: Vector2) -> PackedVector2Array:
 			out.append(_pts[i])
 	if out.is_empty():
 		out.append(to)
-	return await avoid_land(from, _simplify(out))
+	return await _unloop(from, await avoid_land(from, _simplify(out)))
+
+
+## 行って戻る所 (川の中の島の裏の水路にある門まで入って引き返すなど) を、海の上をまっすぐ行けるなら省く。
+## 鋭く折り返す点の前後で、まっすぐにすると一番短くなる 2 点を探す (LOOP_MAX より長い寄り道は触らない)
+const LOOP_MAX := 12000.0
+const LOOP_TRIES := 40
+func _unloop(from: Vector2, path: PackedVector2Array) -> PackedVector2Array:
+	var p := PackedVector2Array([from])
+	p.append_array(path)
+	var yt := Time.get_ticks_usec()
+	var s := 1
+	while s < p.size() - 1:
+		if slice_us > 0 and Time.get_ticks_usec() - yt > slice_us:
+			await (Engine.get_main_loop() as SceneTree).process_frame
+			yt = Time.get_ticks_usec()
+		if p[s].distance_to(from) > fix_within:
+			break
+		if (p[s] - p[s - 1]).normalized().dot((p[s + 1] - p[s]).normalized()) > -0.3:
+			s += 1
+			continue
+		var cand := []       # [省ける長さ, i, j]
+		var li := 0.0
+		for i in range(s - 1, -1, -1):
+			li += p[i].distance_to(p[i + 1])
+			var l := li
+			for j in range(s + 1, p.size()):
+				l += p[j - 1].distance_to(p[j])
+				if l > LOOP_MAX:
+					break
+				var save := l - p[i].distance_to(p[j])
+				if save > 0.3 * l:
+					cand.append([save, i, j])
+			if li > LOOP_MAX:
+				break
+		cand.sort_custom(func(x, y): return x[0] > y[0])
+		var cut := false
+		cand.resize(mini(cand.size(), LOOP_TRIES))
+		# 数十 m だけ後ろへ戻る小さなぎざぎざは、その点だけ省く
+		cand.append([0.0, s - 1, s + 1])
+		if s + 2 < p.size():
+			cand.append([0.0, s - 1, s + 2])
+		for c in cand:
+			if _clear(p[c[1]], p[c[2]], 20.0):
+				p = p.slice(0, c[1] + 1) + p.slice(c[2])
+				s = maxi(1, c[1])
+				cut = true
+				break
+		if not cut:
+			s += 1
+	return p.slice(1)
 
 
 ## 網の線を調べて選び直す回数の上限と、通れない線の重みの倍率
