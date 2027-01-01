@@ -4,7 +4,7 @@ class_name WindowGlow
 ##   2. 暗い色の板で、材質の名前が「Window」「窓」など (氷川丸など)
 ##   3. 透けるガラス (SketchUp の「Translucent_Glass_Gray」や、名前の無い半透明の材質)
 ##   4. 暗い色の小さな板で、材質はほかの所と共通 (SketchUp など) → WindowFinder が形で見分けて、別の材質に分ける
-##   5. 窓の奥に部屋を作ってある (Interior・Ceiling_Light) → 部屋と天井の明かりを光らせ、ガラスは透かす
+##   5. 窓の奥に部屋や通路を作ってある (Interior・Promenade_Wall・Ceiling_Light) → 壁と天井の明かりを光らせ、ガラスは透かす
 ##   6. 壁の画像に窓が描いてある → 自動では見分けられないので、乗り物の画面で材質を選んでもらう
 ## 決め方は記録の "lights" に入れる: windows = {材質の名前: "off" / "window" / "dark" / "nav" (航行灯。NavLamps)} (無ければ自動)、win_k = 明るさの倍率、
 ## win_tint = 光の色 (TINTS の番号)。もとの材質は meta に覚えておき、いつでも戻せる。
@@ -23,8 +23,11 @@ const NOT := "(?i)frame|trim|sill|mullion|shutter|wiper|枠|雨戸|bridge|wheel_
 ## 船橋の中 (Interior_Bridge)・床・扉は光らせない。船内のあるモデルは、手前のガラスを光らせずに中を見せる
 const ROOM := "(?i)^interior([ ._#-]*\\d+)*$|^室内$"
 const CEILING := "(?i)ceiling_?light|天井灯|天井の明かり"
-const ANY_ROOM := "(?i)^interior|^bridge_?interior|^室内"
+## 遊歩甲板の通路の壁 (窓ガラスの奥に見える)
+const PROMENADE := "(?i)^promenade[ _-]?wall([ ._#-]*\\d+)*$"
+const ANY_ROOM := "(?i)^interior|^bridge_?interior|^室内|^promenade[ _-]?wall"
 const CEILING_K := 2.5
+const PROMENADE_K := 0.7 / ENERGY
 const NOT_GLASS := "(?i)water|sea|ocean|smoke|flame|fire|net|wire|rope|shield|field|水|海|煙|炎|網"
 
 static var _re := {}
@@ -104,7 +107,7 @@ static func list(model: Node, plane := false) -> Array[Dictionary]:
 
 ## 名前から窓だと分かる材質か (ガラスは含まない)
 static func is_named(it: Dictionary) -> bool:
-	return it.hint or _has(NAMED, it.key) or _has(ROOM, it.key) or _has(CEILING, it.key)
+	return it.hint or _has(NAMED, it.key) or _has(ROOM, it.key) or _has(CEILING, it.key) or _has(PROMENADE, it.key)
 
 
 static func _is_window(it: Dictionary, plane: bool, lit: bool) -> bool:
@@ -207,6 +210,8 @@ static func _light(m: BaseMaterial3D, mode: String, k: float, tint: Color, live:
 			m.emission = Color(c.r, c.g, c.b) / maxf(c.r, c.g)
 	# 透けるガラスは、光も透ける分だけ弱く描かれる
 	var e := ENERGY * k * _boost(m) * (CEILING_K if _has(CEILING, m.resource_name) else 1.0)
+	if _has(PROMENADE, m.resource_name):
+		e *= PROMENADE_K
 	if mode == "nav":
 		m.emission = NavLamps.hue(m.albedo_color)
 		e = NavLamps.ENERGY * _boost(m)

@@ -3235,7 +3235,7 @@ func test_museum_ships() -> void:
 		var auto := {}
 		for it in WindowGlow.list(g):
 			auto[it.key] = it.auto
-		var bad: Array = auto.keys().filter(func(k: String): return (auto[k] != "") != (k in ["Interior", "Ceiling_Light", "Window", "Window_Port", "Skylight", "Nav_Red", "Nav_Green", "Nav_White"]))
+		var bad: Array = auto.keys().filter(func(k: String): return (auto[k] != "") != (k in ["Interior", "Promenade_Wall", "Ceiling_Light", "Window", "Window_Port", "Skylight", "Nav_Red", "Nav_Green", "Nav_White"]))
 		check("%s: 夜に光るのは窓・部屋・天井の明かりと航行灯だけ" % d.name, bad.is_empty(), str(auto.keys().filter(func(k): return auto[k] != "")) + str(bad))
 		m.free()
 	# 船は遠くに置いたまま飛行機で近づいても、モデルを読む
@@ -7696,6 +7696,22 @@ func test_window_glow() -> void:
 	WindowGlow.restore(hk)
 	check("窓: もとに戻せる", not WindowGlow.glows_now(w) and not WindowGlow.glows_now(wh) and not w.has_meta(GlowMaterials.META))
 	hk.free()
+	# 遊歩甲板の通路の壁は 0.7 の暖色で光り、手前のガラスは透けたまま
+	var prom := Node3D.new()
+	for nm: String in ["Promenade_Wall", "Promenade_Deck", "Glass"]:
+		var pm := StandardMaterial3D.new()
+		pm.resource_name = nm
+		pm.albedo_color = Color(0.9, 0.9, 0.88)
+		var box := BoxMesh.new()
+		box.material = pm
+		var pi := MeshInstance3D.new()
+		pi.mesh = box
+		prom.add_child(pi)
+	WindowGlow.apply(prom, {})
+	items = by.call(prom)
+	var pwall: BaseMaterial3D = items["Promenade_Wall"].mats[0]
+	check("窓: 遊歩甲板の通路の壁 (Promenade_Wall) が 0.7 の暖色で光り、床とガラスは光らない", items.keys().filter(func(k): return WindowGlow.glows_now(items[k].mats[0])) == ["Promenade_Wall"] and is_equal_approx(pwall.emission_energy_multiplier, 0.7) and pwall.emission.r > pwall.emission.b)
+	prom.free()
 	# 名前の無いガラス・網・枠、もとから明かりのあるモデル
 	var model := Node3D.new()
 	var add := func(nm: String, c: Color, clear := false) -> StandardMaterial3D:
