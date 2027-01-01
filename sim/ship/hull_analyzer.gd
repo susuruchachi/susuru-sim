@@ -28,7 +28,7 @@ extends RefCounted
 ##    最高速力を指定したら、静かな海でその速さで抵抗と推力が釣り合う大きさにする。
 ## 8) 風: モデル全体を横と正面から見た水面より上の影の面積と中心 (WindLoad)。
 
-const RULE := 2
+const RULE := 3
 const RHO := 1025.0
 const G := 9.81
 ## 形を調べる細かい断面の数と、横の升目の数
@@ -63,6 +63,8 @@ var extra_rotation := Basis.IDENTITY
 var flip_bow := false
 ## 自動で決める規則の版。1 = 前の規則 (船首は端の水面下の細さ、喫水は型深さの 55% だけ)。
 ## 2 = 船首は端から 2 割入った所の幅、大きな船の喫水は幅からも決める。
+## 3 = 左右・上下の向きを、間引かずに全部の三角形で決める (2 までは 40 万枚以上のモデルで、左右交互に並んだ面の
+##     片舷だけを数えて、船を横倒しにすることがあった)。
 ## 保存した船の「前後反転」は保存したときの規則が基準なので、記録の版 (ship.rule) のまま計算する
 var rule := RULE
 ## 前の計算と同じ縮尺のまま計算する (少し傾けただけのとき。length_overall は使わない)
@@ -137,7 +139,7 @@ func analyze(threaded := true) -> HullSpec:
 	var up := conv_up
 	var lon := -1
 	# 船は左右対称だが、前後・上下は対称でない。いちばん鏡に映した形に近い向きを左右とする
-	var lateral := _symmetric_axis(raw_tris, bmin, ext)
+	var lateral := _symmetric_axis(raw_tris, bmin, ext, rule < 3)
 	if lateral >= 0:
 		var a := (lateral + 1) % 3
 		var b := (lateral + 2) % 3
@@ -148,8 +150,8 @@ func analyze(threaded := true) -> HullSpec:
 			# 決まりと長さが食い違う (寝かせたモデル、または長さより高いマストの帆船)。
 			# 上下の向きでは、面の大部分 (船体) が下の端に寄り、真ん中にはマストくらいしか無い。
 			# 前後の向きでは船体が端から端まで続く。真ん中の半分にある面の割合が小さい方を上下とする
-			var fa := _central_fraction(raw_tris, bmin, ext, a)
-			var fb := _central_fraction(raw_tris, bmin, ext, b)
+			var fa := _central_fraction(raw_tris, bmin, ext, a, rule < 3)
+			var fb := _central_fraction(raw_tris, bmin, ext, b, rule < 3)
 			up = a if fa < fb else b
 		lon = b if up == a else a
 	else:
@@ -924,12 +926,13 @@ static func _select_stations(half: PackedFloat32Array, keel: PackedFloat32Array,
 
 
 ## 面積の分布がいちばん鏡映しに近い軸 (左右の向き)。はっきりしなければ -1
-static func _symmetric_axis(tris: PackedVector3Array, bmin: Vector3, ext: Vector3) -> int:
+static func _symmetric_axis(tris: PackedVector3Array, bmin: Vector3, ext: Vector3, thinned := false) -> int:
 	const N := 12
 	var hist := PackedFloat32Array()
 	hist.resize(N * N * N)
 	var inv := Vector3(N / maxf(ext.x, 1.0e-9), N / maxf(ext.y, 1.0e-9), N / maxf(ext.z, 1.0e-9))
-	var step := maxi(1, tris.size() / 3 / 200000) * 3  # 細かいモデルは間引いて数える
+	# 一定の間隔で間引くと、左右交互に並んだ面の片舷だけを数えてしまう。間引くのは前の規則で保存した船だけ
+	var step := maxi(1, tris.size() / 3 / 200000) * 3 if thinned else 3
 	for t in range(0, tris.size() - 2, step):
 		var a := tris[t]
 		var b := tris[t + 1]
@@ -965,8 +968,8 @@ static func _symmetric_axis(tris: PackedVector3Array, bmin: Vector3, ext: Vector
 
 
 ## 軸の真ん中の半分 (25〜75%) にある面積の割合
-static func _central_fraction(tris: PackedVector3Array, bmin: Vector3, ext: Vector3, axis: int) -> float:
-	var step := maxi(1, tris.size() / 3 / 200000) * 3
+static func _central_fraction(tris: PackedVector3Array, bmin: Vector3, ext: Vector3, axis: int, thinned := false) -> float:
+	var step := maxi(1, tris.size() / 3 / 200000) * 3 if thinned else 3
 	var inside := 0.0
 	var total := 0.0
 	for t in range(0, tris.size() - 2, step):

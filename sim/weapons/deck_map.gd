@@ -16,6 +16,8 @@ var top := PackedFloat32Array()
 var flight_deck := {}
 ## 艦橋の一番上 (細いマスト・煙突は除く)。見つからなければ INF
 var tower := Vector3.INF
+## true にすると build を途中でやめる (別の船に替わったとき、主スレッドを待たせない)
+var stop := false
 
 
 ## 砲塔 (skip) を除いた三角形を集める (主スレッドで)
@@ -58,7 +60,17 @@ static func _collect(n: Node, xf: Transform3D, skip: Dictionary, out: Array) -> 
 
 
 func build(tris: PackedVector3Array, length: float, beam: float) -> void:
-	cell = maxf(length / 260.0, 0.05)
+	# length は水線長なので、横倒しなど向きの違うモデルでは船体よりずっと短いことがある。升目を船全体の大きさより
+	# 細かくしすぎると、大きな面 1 枚ごとに何万点も打って何分も終わらない
+	var box := Rect2()
+	if tris.size() > 0:
+		var p := Vector2(tris[0].x, tris[0].z)
+		var q := p
+		for v in tris:
+			p = p.min(Vector2(v.x, v.z))
+			q = q.max(Vector2(v.x, v.z))
+		box = Rect2(p, q - p)
+	cell = maxf(maxf(length / 260.0, 0.05), maxf(beam, maxf(box.size.x, box.size.y)) / 400.0)
 	lo = Vector2(-0.75 * beam - 3.0 * cell, -0.6 * length)
 	nx = int(ceil(-2.0 * lo.x / cell))
 	nz = int(ceil(1.2 * length / cell))
@@ -67,6 +79,8 @@ func build(tris: PackedVector3Array, length: float, beam: float) -> void:
 	var inv := 1.0 / cell
 	var thin := 0.12 * cell
 	for i in range(0, tris.size() - 2, 3):
+		if stop:
+			return
 		var a := tris[i]
 		var b := tris[i + 1]
 		var c := tris[i + 2]

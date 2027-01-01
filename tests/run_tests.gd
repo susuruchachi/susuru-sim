@@ -8,7 +8,7 @@ extends SceneTree
 ## 重い試験 (物理を長く進めるもの) は時間がそろうように分けてある。新しい試験もどれかの組に入れる
 const GROUPS := [
 	["test_fast_flight", "test_core", "test_main_compiles", "test_ios_pick_model_file", "test_top_shift", "test_telemetry_fold", "test_vehicle_library", "test_sister_ships", "test_model_swap", "test_vehicle_bundle", "test_model_bulb_and_appendages",
-		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_museum_ships", "test_collada", "test_split_hull_import",
+		"test_rudder_prop_parts", "test_gizmo", "test_fittings", "test_silos", "test_signal_flags", "test_flag_wires", "test_model_flags", "test_draco", "test_city_tile", "test_real_bridges", "test_city_style", "test_i3s", "test_srb", "test_landmarks", "test_museum_ships", "test_collada", "test_split_hull_import", "test_big_model_turn",
 		"test_auto_normal_map", "test_model_images", "test_crash_note", "test_traffic", "test_formation", "test_saved_fleet", "test_bridge", "test_nav_rules",
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_steady_views", "test_chart_world", "test_chart_contacts", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
@@ -2045,6 +2045,37 @@ func test_gizmo() -> void:
 	check("ギズモ: Y の輪で Y のまわりに 0.5 rad 回る", pr == ir and absf(absf(ang) - 0.5) < 0.02 and g.global_position.length() < 1e-4,
 		"%d/%d %.3f" % [pr, ir, ang])
 	vp.free()
+
+
+## 40 万枚以上で左右の面が交互に並んだモデル (オリンピック) の向きと、横倒しにしたときの甲板の図が止まらないこと
+func test_big_model_turn() -> void:
+	var tris := PackedVector3Array()
+	var hull := HullBuilder.build(100.0, 16.0, 6.0, 6.0, 40, 12)
+	for i in range(0, hull.size(), 3):
+		if hull[i].x + hull[i + 1].x + hull[i + 2].x > 0.0:
+			for m in [1.0, -1.0]:
+				for k in 3:
+					var p := hull[i + (k if m > 0.0 else 2 - k)]
+					tris.append(Vector3(-p.z, p.y, p.x * m))   # 船首が +X
+	while tris.size() < 1200000:
+		tris.append_array(tris)
+	var an := HullAnalyzer.new(tris)
+	var lo := Vector3(-50, -6, -8)
+	var ext := Vector3(100, 12, 16)
+	check("向き: 左右交互に並んだ細かいモデルでも左右が分かる", HullAnalyzer._symmetric_axis(tris, lo, ext) == 2
+		and an.rule == HullAnalyzer.RULE and HullAnalyzer._symmetric_axis(tris, lo, ext, true) != 2)
+	# 水線長 3 m・高さ 270 m の向きに置いた大きな面
+	var d := DeckMap.new()
+	var t0 := Time.get_ticks_msec()
+	var big := PackedVector3Array()
+	for i in 300:
+		big.append_array([Vector3(-130, i * 0.1, -15), Vector3(130, i * 0.1, -15), Vector3(130, i * 0.1, 15)])
+	d.build(big, 3.0, 200.0)
+	check("甲板の図: 向きの違うモデルでも升目が細かくなりすぎない", d.cell > 0.6 and d.nx * d.nz < 400000, "%.2f m %d ms" % [d.cell, Time.get_ticks_msec() - t0])
+	var e := DeckMap.new()
+	e.stop = true
+	e.build(big, 250.0, 28.0)
+	check("甲板の図: 途中でやめられる", e.at(0, 0) < -1.0e8)
 
 
 ## 外板が何枚もの部品に分かれた船 (クイーン・メリー)、遠くに飛んだ部品のある .dae (テュートニック)、船首の規則の版
