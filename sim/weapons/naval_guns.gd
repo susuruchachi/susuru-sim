@@ -27,6 +27,7 @@ var cam: OrbitCamera
 var ship: Ship
 var rig := WeaponRig.new()
 var deck := DeckMap.new()
+var _building: DeckMap   # 別スレッドで作っている図
 ## 撃つ砲のまとまり (主砲・副砲…) の入・切
 var groups := {}
 var aiming := false
@@ -76,6 +77,7 @@ func set_ship(s: Ship, cfg: Dictionary, model_xf: Transform3D) -> void:
 		var l := s.hull_length
 		var b := s.hull_beam
 		var d := DeckMap.new()
+		_building = d
 		_task = WorkerThreadPool.add_task(func():
 			d.build(tris, l, b)
 			_deck_done.call_deferred(d), false, "甲板の高さの図")
@@ -99,6 +101,9 @@ func _wait_task() -> void:
 
 
 func _wait_deck() -> void:
+	if _building:
+		_building.stop = true   # できあがったあとに呼ばれたなら何も変わらない
+		_building = null
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1

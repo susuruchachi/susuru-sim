@@ -2494,6 +2494,8 @@ func _model_loaded(m: Node3D) -> void:
 		_saved = SisterShips.norm(_record)
 		_name.text = String(_record.get("name", ""))
 		_want = want_from_record(_cfg_pending)
+		if SisterShips.has_frame(_swap_from) and (_want["rot"] as Basis).is_equal_approx(Basis.IDENTITY):
+			_want["rule"] = HullAnalyzer.RULE  # 手で回していない船: 新しいモデルの向きは今の規則で (前後・喫水は _fit_swap が元に合わせる)
 		_weight_mode = String(_cfg_pending.get("ship", {}).get("weight_mode", ""))
 		_set_light_inputs(_cfg_pending)
 		_turn.set_value_no_signal(float(_cfg_pending.get("turn_diameter", 0.0)))
@@ -2582,7 +2584,7 @@ func _run() -> void:
 	a.submarine = bool(sub_cfg.get("on", SubParts.model_is_submarine(model)))
 	_task = WorkerThreadPool.add_task(func():
 		_pending = a.analyze()
-		_finished.call_deferred(), false, "船体の形の計算")
+		_finished.call_deferred(), true, "船体の形の計算")   # 画面で待っているので、地形などの裏の仕事より先に
 
 
 func _finished() -> void:
