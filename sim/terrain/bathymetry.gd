@@ -28,6 +28,8 @@ const ATTRIBUTION := "水深: GMRT (Ryan et al. 2009) / EMODnet Bathymetry"
 var fetcher: TileFetcher
 ## "x/y" → {state: 1 取得中 2 済 3 無し, w, h, data, lat0, lat1, lon0, lon1}
 var _tiles := {}
+## 届いたタイルの数 (自動航行が、道順を決めた後に水深が届いたかを見る)
+var got_n := 0
 var _last := {}
 var _last_x := -1
 var _last_y := -1
@@ -122,7 +124,9 @@ func _request(x: int, y: int) -> void:
 	caches.append("bathy/g/%d/%d/%d.tif" % [Z, x, y])
 	# 開いて直すのは 1 枚に 0.1 秒ほどかかるので別スレッドで
 	fetcher.fetch(urls, caches, func(body: PackedByteArray, _i: int):
-		fetcher.jobs.run(_decode.bind(body, lat0, lat1, lon0, lon1), func(r: Dictionary): _tiles[key] = r))
+		fetcher.jobs.run(_decode.bind(body, lat0, lat1, lon0, lon1), func(r: Dictionary):
+			_tiles[key] = r
+			got_n += 1))
 
 
 ## 届いた GeoTIFF → タイルの記録

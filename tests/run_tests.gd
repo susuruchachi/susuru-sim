@@ -13,7 +13,7 @@ const GROUPS := [
 		"test_collision_avoider", "test_river_traffic", "test_autopilot_turn_circle", "test_autopilot_resume", "test_autopilot_unjam", "test_autopilot_turn_room", "test_autopilot_berth_side", "test_global_route", "test_bridge_gear", "test_engine_sound",
 		"test_views", "test_steady_views", "test_chart_world", "test_chart_contacts", "test_editor_pages", "test_weather_radar", "test_history_weather", "test_night_sky", "test_horn_signals", "test_horn_echo", "test_lightning", "test_lightning_hits_plane", "test_power_setting", "test_screenshot_file", "test_clip", "test_storage_care", "test_graphics_detail", "test_lane_router", "test_detour_slices", "test_sea_routes",
 		"test_route_land", "test_route_river", "test_floating_origin", "test_route_water_map",
-		"test_buoy_channels", "test_route_shoal", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
+		"test_buoy_channels", "test_route_shoal", "test_route_tidal_flat", "test_route_breakwater", "test_route_river_to_river", "test_route_river_center", "test_route_narrow_gate", "test_sea_ice"],
 	["test_ballistics", "test_weapon_rig", "test_named_gun_bones", "test_gun_clear", "test_guns", "test_air_group", "test_flooding", "test_flood_rooms", "test_flood_overtop", "test_traffic_sinking", "test_turn_setting", "test_side_thrusters", "test_prop_wash", "test_hull_wash", "test_water_blast", "test_tug_crew", "test_restricted_water", "test_mooring", "test_wind", "test_sails", "test_torpedo", "test_ice_ship", "test_autopilot_iceberg"],
 	["test_model_import", "test_panama_canal", "test_seaplane", "test_seaplane_pilot", "test_float_fit"],
 	["test_grounding", "test_autopilot_avoids", "test_follow_ship", "test_tugs", "test_bg_fire_frees_data", "test_ship_dozes_in_flight", "test_orbit", "test_saturn", "test_gravity_ship", "test_craft_sea", "test_solar", "test_trip", "test_space_sim_carry", "test_side_turrets", "test_entry_shell", "test_craft_tips", "test_airless_fx", "test_field_wake", "test_land_no_sea", "test_space_arms", "test_space_dock", "test_iss", "test_space_voyage", "test_thunderbird3", "test_stars_far", "test_star_map", "test_star_map_contacts"],
@@ -4022,6 +4022,47 @@ func test_route_shoal() -> void:
 		a = b
 	r._no_corr = false
 	check("浅瀬の上を通る航路網の線があっても、道順は浅瀬をよける", ok, "%d 点" % go.size())
+
+
+class FakeFlat:
+	## 深さ 20 m の海に、x -6..6 km, z -12..-8 km の干潟 (水深の格子は +1 m、地形は -0.9 m = 深さ不明と同じ値を返す)。
+	## x 2.6〜3.4 km に水路
+	func dries_at(p: Vector3) -> bool:
+		return p.z < -8000.0 and p.z > -12000.0 and absf(p.x) < 6000.0 and absf(p.x - 3000.0) > 400.0
+	func height_at(p: Vector3) -> float:
+		return -0.9 if dries_at(p) else -20.0
+
+
+## 世界の航路網の線が干潟をまっすぐ横切っていても (エルベ川の河口)、水路を通る。水路に別の線があればそちらを選ぶ
+func test_route_tidal_flat() -> void:
+	var t := FakeFlat.new()
+	var net := func(p: Array) -> Dictionary:
+		return {"type": "net", "builtin": true, "net": true, "one_way": false, "step": 5000.0, "pts": PackedVector2Array(p)}
+	var straight: Dictionary = net.call([Vector2(0, -500), Vector2(0, -19500)])
+	var way: Dictionary = net.call([Vector2(0, -500), Vector2(3000, -7000), Vector2(3000, -13000), Vector2(0, -19500)])
+	for c in [["水路に線が無い", [straight]], ["水路に線がある", [straight, way]]]:
+		var r := LaneRouter.new()
+		r.terrain = t
+		r.draft = 8.0
+		var go := await r.plan(c[1], Vector2.ZERO, Vector2(0, -20000))
+		var dry := 0
+		var a := Vector2.ZERO
+		for b in go:
+			for i in 400:
+				var q := a.lerp(b, i / 400.0)
+				if t.dries_at(Vector3(q.x, 0.0, q.y)):
+					dry += 1
+			a = b
+		check("干潟を横切る航路網の線があっても水路を通る (%s)" % c[0], go.size() > 1 and dry == 0, "%d 点, 干潟 %d" % [go.size(), dry])
+	# 入れてある航路網: 北海からハンブルクへの線は、ノイヴェルク島の南の干潟でなく北の水路 (53.96°N 8.5°E あたり) を通る
+	var g := GlobalRoute.choose(Vector2(54.6, 5.0), Vector2(53.54, 9.93), 200.0, 30.0, 9.0, 180.0)
+	var north := false
+	for i in g.pts.size() - 1:
+		for k in 50:
+			var q: Vector2 = g.pts[i].lerp(g.pts[i + 1], k / 50.0)
+			if absf(q.y - 8.45) < 0.03:
+				north = q.x > 53.955
+	check("北海 → ハンブルクの航路網の線はエルベ川の水路を通る", g.ok and north, "%d 点" % g.pts.size())
 
 
 ## 汽笛・テレグラフの設定: 和音を 1 音ずつ変えられ、乗り物の記録 (to_dict / from_dict) で戻る
