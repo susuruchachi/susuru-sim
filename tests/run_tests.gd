@@ -6569,6 +6569,29 @@ func test_sync_big_model() -> void:
 	DirAccess.remove_absolute(got)
 	c.files.erase(sync._model_object(m) + ".p2")
 	check("同期: 一部が欠けていたら壊れたモデルを置かない", await sync.download_model(m) == "" and not FileAccess.file_exists(m["copy"]))
+	# Android で選んだだけで、拡張子もコピーも無い記録: 元が読めるうちにコピーを作る
+	var picked := "user://test_sync_big/msf%3A123"
+	var glb := "glTF".to_ascii_buffer() + raw
+	var pf := FileAccess.open(picked, FileAccess.WRITE)
+	pf.store_buffer(glb)
+	pf.close()
+	var q := VehicleLibrary.new_record()
+	q["model"] = {"name": "msf%3A123", "ext": "", "path": picked, "sha256": FileAccess.get_sha256(picked)}
+	VehicleLibrary.save_record(q)
+	await sync._adopt_picked()
+	var qm: Dictionary = VehicleLibrary.load_record(q["id"])["model"]
+	check("同期: 場所だけ覚えた記録にコピーと拡張子を付ける", qm.get("name") == "123.glb" and qm["ext"] == "glb"
+		and FileAccess.get_file_as_bytes(String(qm.get("copy", ""))) == glb, str(qm))
+	VehicleLibrary.save_record(q)  # 開いたままの画面が古い記録で保存しても戻らない
+	check("同期: 直した記録を古い場所で上書きしない", VehicleLibrary.load_record(q["id"])["model"].get("ext") == "glb")
+	check("同期: 分かる名前はそのまま使う", ModelPanel.picked_name("オリンピック.zip", picked, glb) == "オリンピック.zip"
+		and ModelPanel.picked_name("", "content://a/document/primary%3ADownload%2FShip.glb", glb) == "Ship.glb"
+		and ModelPanel.picked_name("No. 2 ship", picked, glb) == "No. 2 ship.glb")
+	check("同期: 登録したデバイスにしか無いモデルは理由を出す", await sync.download_model({"sha256": "x", "ext": ""}) == "" and sync.why != "")
+	VehicleLibrary.delete_record(q["id"])
+	DirAccess.remove_absolute(VehicleLibrary._dir().path_join(q["id"] + ".json"))
+	DirAccess.remove_absolute(String(qm.get("copy", "")))
+	DirAccess.remove_absolute(picked)
 	# B2 が使えるアカウント: B2 だけに置く。まだ引っ越していないものは Storage から読む
 	c.files.clear()
 	VehicleLibrary.store_model("big.glb", "", raw)

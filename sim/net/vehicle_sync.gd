@@ -23,6 +23,8 @@ var _part := PART
 var _tried := {}
 ## 今回の同期で送れなかったモデルの理由 (最後の「同期しました」で消えないように残す)
 var _failed := ""
+## 最後にモデルを受け取れなかった理由 (画面に出す)
+var why := ""
 ## B2 を使えるか (-1 = まだ分からない)。使えないと分かったら起動し直すまで聞かない
 var _b2 := -1
 
@@ -72,6 +74,7 @@ func _sync_once() -> void:
 	var remote := {}
 	for row in r["json"]:
 		remote[row["id"]] = row
+	await _adopt_picked()
 	var local := {}
 	for rec in VehicleLibrary.list(true):
 		local[rec["id"]] = rec
@@ -110,6 +113,26 @@ func _sync_once() -> void:
 			return
 	await _upload_missing()
 	_say("同期しました（送信 %d・受信 %d）%s" % [up.size(), want.size(), "\n" + _failed if _failed != "" else ""])
+
+
+## 前の版が Android で選んだファイルの場所だけを覚えた記録を直す (拡張子が無く、コピーも無いので同期されない)。
+## 元のファイルがまだ読めて、中身も同じなら、コピーを作って名前に拡張子を付ける
+func _adopt_picked() -> void:
+	for rec in VehicleLibrary.list():
+		var m: Dictionary = rec.get("model", {})
+		var p := String(m.get("path", ""))
+		if String(m.get("ext", "")) != "" or String(m.get("copy", "")) != "" or String(m.get("sha256", "")) == "" \
+				or p == "" or _tried.has(p) or not FileAccess.file_exists(p):
+			continue
+		_tried[p] = true
+		var nm := ModelPanel._android_name(p)
+		var made: Dictionary = await threaded(func():
+			var bytes := FileAccess.get_file_as_bytes(p)
+			return {} if bytes.is_empty() else VehicleLibrary.store_model(ModelPanel.picked_name(nm, p, bytes), "", bytes))
+		var now := VehicleLibrary.load_record(rec["id"])  # 待っている間の変更も残す
+		if made.get("sha256", "") == m["sha256"] and made.has("copy") and now.get("model", {}).get("sha256", "") == m["sha256"]:
+			now["model"] = made
+			VehicleLibrary.save_record(now)
 
 
 ## 設定は同期できたのにモデルが Storage に無いもの (前の版で大きすぎた、途中で通信が切れた など) を送る
@@ -298,7 +321,14 @@ func _get_parts(m: Dictionary) -> Dictionary:
 
 ## このデバイスに無いモデルを Storage から受け取る。置いた場所、失敗なら ""
 func download_model(m: Dictionary) -> String:
-	if not client.configured() or not await client.ensure_session() or String(m.get("sha256", "")) == "":
+	why = ""
+	if String(m.get("sha256", "")) == "":
+		return ""
+	if String(m.get("ext", "")) == "":
+		why = "登録したデバイスにしか無いモデルです。登録したデバイスでアプリを最新にして開くと、同期されます。"
+		return ""
+	if not client.configured() or not await client.ensure_session():
+		why = "同期にログインしていないので、モデルを受け取れません。" if not client.logged_in() else "同期先に繋がりません (%s)" % client.last_error
 		return ""
 	_say("モデル %s を受け取っています…" % m.get("name", ""))
 	var r := await _get_object(_model_object(m))
@@ -317,7 +347,8 @@ func download_model(m: Dictionary) -> String:
 		r = await _get_object(_model_object(m, false))
 		body = r["body"]
 	if r["code"] != 200 or body.is_empty():
-		_say("モデルを受け取れませんでした (%d) %s" % [r["code"], _err(r)])
+		why = "モデルを受け取れませんでした (%d) %s" % [r["code"], _err(r)]
+		_say(why)
 		return ""
 	var dst := VehicleLibrary.model_copy_path(m)
 	DirAccess.make_dir_recursive_absolute(dst.get_base_dir())
