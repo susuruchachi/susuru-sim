@@ -1950,6 +1950,8 @@ func open_record(r: Dictionary) -> void:
 			pend["model"]["copy"] = p
 	if p == "":
 		_save_status.text = "「%s」のモデル %s がこのデバイスに見つかりません。同じファイルを開くと、保存した設定で浮かべます。" % [r.get("name", ""), m.get("name", "")]
+		if sync and sync.why != "":
+			_save_status.text += "\n" + sync.why
 		_status.text = _save_status.text
 		return
 	_save_status.text = "「%s」を開いています…" % r.get("name", "")
@@ -2296,6 +2298,15 @@ func _open_file_web() -> void:
 
 
 func _load_path(path: String, display := "") -> void:
+	if display == "" and path.begins_with("content://") and not (FlightSimPack.is_pack(path) or VehicleBundle.is_bundle(path)):
+		# Android で選んだファイル: この場所はあとで開けなくなることがあり、名前に拡張子も無い (msf%3A123 など)。
+		# そのまま記録すると、コピーも同期もできず「名前だけの船」になるので、中身と本当の名前で読む
+		var bytes := FileAccess.get_file_as_bytes(path)
+		if bytes.is_empty():
+			_status.text = "選んだファイルを読めませんでした。もう一度選んでください。"
+			return
+		await _load_bytes(bytes, picked_name(_android_name(path), path, bytes))
+		return
 	if display == "" and _take_image(path, PackedByteArray(), path.get_file()):
 		return
 	if display == "" and carry_tab.take(path, PackedByteArray(), path.get_file()):
@@ -2416,6 +2427,32 @@ func _apply_skp(bytes: PackedByteArray) -> void:
 		_load_path(_src_path, _file_name)
 	else:
 		_load_bytes(_src_bytes, _file_name)
+
+
+## 選んだファイルの名前。拡張子が分からなければ中身から付ける
+static func picked_name(shown: String, path: String, bytes: PackedByteArray) -> String:
+	var n := shown if shown != "" else path.uri_decode().get_file().get_slice(":", path.uri_decode().get_file().get_slice_count(":") - 1)
+	if n.get_extension() == "" or n.get_extension().length() > 5 or n.get_extension().contains(" "):
+		n += "." + _guess_ext(bytes)
+	return n
+
+
+## Android の content:// の、画面に出ている方のファイル名。分からなければ ""
+static func _android_name(uri: String) -> String:
+	var rt = Engine.get_singleton("AndroidRuntime") if Engine.has_singleton("AndroidRuntime") else null
+	if rt == null:
+		return ""
+	var Uri = JavaClassWrapper.wrap("android.net.Uri")
+	var cur = rt.getApplicationContext().getContentResolver().query(Uri.parse(uri), PackedStringArray(["_display_name"]), "", PackedStringArray(), "")
+	if JavaClassWrapper.get_exception() != null or cur == null:
+		return ""
+	var out := ""
+	if cur.moveToFirst():
+		var s = cur.getString(0)
+		if s is String:
+			out = s
+	cur.close()
+	return out if JavaClassWrapper.get_exception() == null else ""
 
 
 static func _guess_ext(bytes: PackedByteArray) -> String:

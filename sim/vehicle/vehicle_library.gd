@@ -63,6 +63,12 @@ static func load_record(id: String) -> Dictionary:
 static func save_record(r: Dictionary) -> bool:
 	DirAccess.make_dir_recursive_absolute(_dir())
 	r["format"] = FORMAT
+	var m: Dictionary = r.get("model", {})
+	if String(m.get("ext", "")) == "" and String(m.get("sha256", "")) != "":
+		# 開いている間に同期がコピーと拡張子を付けていたら (VehicleSync._adopt_picked)、古い場所で上書きしない
+		var disk: Dictionary = load_record(String(r.get("id", ""))).get("model", {})
+		if disk.get("sha256", "") == m["sha256"] and String(disk.get("ext", "")) != "":
+			r["model"] = disk
 	r["rev"] = int(r.get("rev", 0)) + 1
 	r["updated"] = int(Time.get_unix_time_from_system())
 	return write_raw(r)
